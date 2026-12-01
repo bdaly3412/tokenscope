@@ -28,6 +28,6 @@ Follow [observer and CLI installation / uninstallation](docs/core.md#install-and
 
 ## Limits and release gates
 
-Named CLI selection and dedicated dashboard isolation passed against disposable profiles; shared-dashboard switching and the documented disable transaction remain open. The normal-Observe loopback interval does not establish overhead below 2%. Account quota and spend, provider reconciliation, CCE provenance and non-Chat transport attribution remain unverified or out of scope. **No-go for an isolated subscription pilot until the gates below are met and live use is separately approved.** Observe is the only live mode.
+Named CLI selection, dedicated-dashboard isolation, and authenticated secondary-profile API routing passed against disposable profiles. The documented disable transaction remains open. The normal-Observe loopback interval does not establish overhead below 2%. Account quota and spend, provider reconciliation, CCE provenance and non-Chat transport attribution remain unverified or out of scope. **No-go for an isolated subscription pilot until the gates below are met and live use is separately approved.** Observe is the only live mode.
 
 [Architecture](docs/architecture.md) · [Environment audit](docs/environment-audit.md) · [Integration matrix](docs/integration-capabilities.md) · [Source audit](docs/research.md) · [Competitive analysis](docs/competitive-analysis.md) · [Security boundaries](docs/threat-model.md) · [Implementation and rollout gates](docs/implementation-plan.md)

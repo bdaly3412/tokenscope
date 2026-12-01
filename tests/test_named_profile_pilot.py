@@ -17,8 +17,20 @@ from test_core_hermes_integration import ROOT, _child, _guard, _isolated_env, _l
 def _worker(operation, source, sandbox, port, *argv):
     # The same guard used by the standalone loopback integration goes on before
     # Hermes's CLI import. Only bootstrap/provisioning, not selection, is bypassed.
-    _guard(Path(sandbox), port if operation == 'workload' else 0)
+    root = Path(sandbox).resolve()
+    host_cmd = [sys.executable, '-B', '-I', __file__, 'plugin-host', source, sandbox, '0']
+
+    def allow_host(executable, command, cwd, env):
+        return (operation == 'dashboard' and command in (host_cmd, subprocess.list2cmdline(host_cmd))
+                and (executable is None or Path(executable).resolve() == Path(sys.executable).resolve()) and cwd and env
+                and Path(cwd).resolve().parent == root / '.hermes' / 'profiles'
+                and Path(env.get('HERMES_HOME', '')).resolve() == Path(cwd).resolve())
+
+    _guard(root, port if operation == 'workload' else 0, allow_spawn=allow_host)
     sys.path[:0] = [source, str(ROOT)]
+    if operation == 'plugin-host':
+        from hermes_cli.plugin_host_child import main as plugin_main
+        raise SystemExit(plugin_main())
     sys.argv = ['hermes', *argv]
     from hermes_cli import main
     from hermes_constants import get_hermes_home
@@ -32,7 +44,11 @@ def _worker(operation, source, sandbox, port, *argv):
         raise SystemExit(report(sys.argv[1:]))
     if operation == 'dashboard':
         import uvicorn
+        from hermes_cli.plugin_host import PluginHost
         from hermes_cli.web_server import app
+        # Preserve the real host protocol and selection; only wrap the Python
+        # entry point so the subprocess inherits the same deny-network guard.
+        PluginHost._argv = lambda self: host_cmd
         uvicorn.run(app, host='127.0.0.1', port=port, log_level='warning', lifespan='off')
     elif operation == 'workload':
         _child(source, sys.argv[1], port, selected_home=home)
@@ -50,7 +66,8 @@ def test_named_profile_switch_and_rollback(tmp_path):
     root.mkdir()
     (root / 'config.yaml').write_text('{}\n', encoding='utf-8')
     env = _isolated_env(tmp_path, root)
-    env.update(HERMES_DISABLE_LAZY_INSTALLS='1', HERMES_ENABLE_PROJECT_PLUGINS='0')
+    env.update(HERMES_DISABLE_LAZY_INSTALLS='1', HERMES_ENABLE_PROJECT_PLUGINS='0',
+               HERMES_RUNTIME_DIR=str(tmp_path / 'tools'), UV_OFFLINE='1')
     names = ('pilot-alpha', 'pilot-beta')
     homes = {name: root / 'profiles' / name for name in names}
     for home in homes.values():
@@ -147,14 +164,13 @@ def test_named_profile_switch_and_rollback(tmp_path):
     with dashboard('alpha-sticky') as a, dashboard('beta-explicit', '-p', beta) as b:
         count_dashboard(a, 2)
         count_dashboard(b, 4)
-        # The machine dashboard uses a separate hosted worker for a secondary
-        # profile's user plugin. Never accept the launch profile as a fallback.
+        # The machine dashboard uses a separate hosted worker for secondary plugins.
         status, body = _get(a[0], endpoint + '?profile=' + beta, a[1])
-        if status == 200:
-            assert json.loads(body)['summary']['requests'] == 4
-        else:
-            assert status == 502 and b'plugin host' in body, (status, body)
+        assert status == 200, (status, body)
+        assert json.loads(body)['summary']['requests'] == 4
         print(f'Secondary-profile dashboard API status: {status}')
+        status, body = _get(b[0], endpoint + '?profile=' + alpha, b[1])
+        assert status == 200 and json.loads(body)['summary']['requests'] == 2, (status, body)
         assert _get(a[0], endpoint, b[1])[0] == 401
         assert _get(b[0], endpoint, a[1])[0] == 401
         for handle in (a, b):
@@ -188,9 +204,13 @@ def test_named_profile_switch_and_rollback(tmp_path):
     before_disable = config.read_bytes()
     disable = attempt('hermes', '-p', alpha, 'plugins', 'disable', 'tokenscope')
     if disable.returncode:
-        assert 'AdmissionRefused' in disable.stderr and 'integration cannot spawn' in disable.stderr, disable.stderr
+        assert 'AdmissionRefused' in disable.stderr and any(message in disable.stderr for message in (
+            'integration cannot spawn', 'integration only permits its loopback fixture',
+            'integration cannot send datagrams or resolve external hosts',
+            'integration can only write inside scratch',
+        )), disable.stderr
         assert config.read_bytes() == before_disable
-        print('Documented disable refused: PM subprocess required by host; checking file removal separately.')
+        print('Documented disable refused: ' + disable.stderr.strip().splitlines()[-1])
     shutil.rmtree(homes[alpha] / 'plugins' / 'tokenscope')
     # _child asserts the observer and fixture hooks are absent in the restarted process.
     workload(alpha, 'replay-off')

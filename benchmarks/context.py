@@ -25,6 +25,7 @@ def _distribution(samples):
 
 
 OBSERVE_PAIRS = 80
+IDLE_OBSERVE_PAIRS = 240
 
 
 def run(pairs, observe=False):
@@ -70,7 +71,7 @@ def run(pairs, observe=False):
         'measurement': 'two run_conversation calls; excludes process/agent setup, unload and final drain',
         'enabled_arm': 'TokenScope normal Observe (fixture attribution disabled)' if observe else
                        'TokenScope ledger and fixture attribution',
-        'stopping_rule': 'fixed 80 measured pairs after one warm-up; abort on any failed check; no optional stopping'
+        'stopping_rule': f'fixed {pairs} measured pairs after one warm-up; abort on any failed check; no optional stopping'
                          if observe else 'fixed requested pair count after one warm-up',
         'paired_trials': pairs, 'warmup_pairs_discarded': 1,
         'verified_http_requests_per_arm': 2 * pairs, 'verified_task_outputs_per_arm': 2 * pairs,
@@ -87,17 +88,20 @@ def run(pairs, observe=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--pairs', type=int)
-    parser.add_argument('--observe', action='store_true', help='Run the fixed 80-pair normal Observe gate')
+    arms = parser.add_mutually_exclusive_group()
+    arms.add_argument('--observe', action='store_true', help='Repeat the original 80-pair normal Observe run')
+    arms.add_argument('--observe-idle', action='store_true', help='Independent 240-pair normal Observe run; reserve the host first')
     args = parser.parse_args()
-    if args.observe and args.pairs is not None:
-        parser.error('--observe uses a fixed sample count; do not specify --pairs')
-    pairs = OBSERVE_PAIRS if args.observe else (12 if args.pairs is None else args.pairs)
+    observe = args.observe or args.observe_idle
+    if observe and args.pairs is not None:
+        parser.error('Observe protocols use fixed sample counts; do not specify --pairs')
+    pairs = IDLE_OBSERVE_PAIRS if args.observe_idle else OBSERVE_PAIRS if observe else (12 if args.pairs is None else args.pairs)
     if pairs < 2:
         parser.error('at least two pairs required')
     for name in ('TOKENSCOPE_HERMES_SOURCE', 'TOKENSCOPE_HERMES_PYTHON'):
         if not os.environ.get(name):
             parser.error(f'set {name}')
-    print(json.dumps(run(pairs, args.observe), indent=2))
+    print(json.dumps(run(pairs, observe), indent=2))
 
 
 if __name__ == '__main__':

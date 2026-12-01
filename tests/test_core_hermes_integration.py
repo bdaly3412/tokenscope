@@ -148,7 +148,7 @@ def test_installed_hermes_agent_uses_loopback_fixture_only(tmp_path):
             data['reasoning_tokens']) == (1, 21, 8, 7, 3)
 
 
-def _guard(root, port):
+def _guard(root, port, *, allow_spawn=None):
     # Launch machinery can provision runtimes or recover a source update. The caller
     # already supplied an installed interpreter; exercise the agent, not its updater.
     bootstrap = ModuleType('hermes_bootstrap')
@@ -172,6 +172,8 @@ def _guard(root, port):
     socket.socketpair = internal_pair
 
     def audit(event, args):
+        if event == 'subprocess.Popen' and allow_spawn is not None and allow_spawn(*args):
+            return
         if event in ('subprocess.Popen', 'os.system', 'os.startfile', 'os.exec', 'os.posix_spawn'):
             raise PermissionError('integration cannot spawn external processes')
         if event in ('socket.sendto', 'socket.gethostbyname', 'socket.gethostbyaddr'):
