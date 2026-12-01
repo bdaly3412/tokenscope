@@ -1,0 +1,23 @@
+{
+  "workload": "log-error-anchor-v1",
+  "evidence": "offline deterministic fixture, not model or task savings",
+  "paired_trials": 21,
+  "live_experiment_budget": 0,
+  "correctness": "preserve full diagnostic; artifact arm additionally verifies byte-for-byte recovery",
+  "arms": {
+    "raw": {
+      "passed": 21,
+      "median_visible_bytes": 10905,
+      "median_ns": 1300,
+      "min_ns": 1100,
+      "max_ns": 2800
+    },
+    "artifact": {
+      "passed": 21,
+      "median_visible_bytes": 389,
+      "median_ns": 5918200,
+      "min_ns": 5241000,
+      "max_ns": 6532700
+    }
+  }
+}

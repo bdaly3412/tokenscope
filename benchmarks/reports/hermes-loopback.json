@@ -1,0 +1,45 @@
+{
+  "requests": 1,
+  "input_tokens": 21,
+  "output_tokens": 8,
+  "cached_input_tokens": 7,
+  "cache_write_tokens": 0,
+  "reasoning_tokens": 3,
+  "tasks": [
+    {
+      "task_id": "hermes:07a8ec49-56c9-4ac2-b39c-e08ae81a3d1d",
+      "attribution": "inferred",
+      "requests": 1,
+      "input_tokens": 21,
+      "output_tokens": 8,
+      "cached_input_tokens": 7,
+      "cache_write_tokens": 0,
+      "reasoning_tokens": 3,
+      "with_usage": 1,
+      "failed": 0,
+      "auxiliary": 0,
+      "stream_handoffs": 0
+    }
+  ],
+  "coverage": {
+    "with_usage": 1,
+    "failed": 0,
+    "auxiliary": 0,
+    "stream_handoffs": 0,
+    "without_usage": 0,
+    "scope": "observed_hermes_request_events",
+    "account_complete": false,
+    "attribution": {
+      "explicit": 0,
+      "inferred": 1,
+      "unallocated": 0
+    }
+  },
+  "account": {
+    "identity": null,
+    "plan": null,
+    "quota_remaining": null,
+    "actual_cost": null
+  },
+  "evidence": "Captured Hermes AIAgent loopback fixture; not subscription usage"
+}

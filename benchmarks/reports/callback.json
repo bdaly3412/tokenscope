@@ -1,0 +1,8 @@
+{
+  "measurement": "callback enqueue vs noop; excludes background IO and end-to-end host latency",
+  "paired_trials": 80,
+  "captured_after_drain": 80,
+  "median_paired_delta_ns": 6200.0,
+  "p95_paired_delta_ns": 10200,
+  "production_overhead_percent": null
+}

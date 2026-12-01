@@ -1,0 +1,75 @@
+"""Read-only JSON CLI for a profile ledger."""
+
+import argparse
+import json
+import os
+import sqlite3
+from pathlib import Path
+
+from .core import inspect_task, reader, summary
+
+
+def _default_db():
+    try:
+        from hermes_constants import get_hermes_home
+    except ImportError:
+        if not os.environ.get('HERMES_HOME'):
+            raise ValueError('set HERMES_HOME or pass --db when running outside Hermes') from None
+        home = Path(os.environ['HERMES_HOME'])
+    else:
+        home = get_hermes_home()
+    return home / 'tokenscope' / 'ledger.sqlite3'
+
+
+def _health(db_path, doctor=False):
+    result = {'mode': 'observe', 'db_path': str(db_path), 'ledger': 'not_initialized',
+              'observer_liveness': 'unknown', 'counters': {}, 'last_completion_at': None}
+    with reader(db_path) as db:
+        if db is None:
+            if doctor:
+                result['integrity'] = 'not_checked'
+            return result
+        result['ledger'] = 'initialized'
+        result['counters'] = dict(db.execute('SELECT name, count FROM observer_health'))
+        result['last_completion_at'] = db.execute('SELECT max(ended_at) FROM requests').fetchone()[0]
+        if doctor:
+            result['journal_mode'] = db.execute('PRAGMA journal_mode').fetchone()[0]
+            result['integrity'] = ('ok' if [row[0] for row in db.execute('PRAGMA quick_check')] == ['ok']
+                                   else 'failed')
+    return result
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog='tokenscope')
+    parser.add_argument('--db', type=Path, help='override profile ledger path')
+    commands = parser.add_subparsers(dest='command', required=True)
+    for name in ('stats', 'status', 'doctor'):
+        commands.add_parser(name)
+    task_commands = commands.add_parser('task').add_subparsers(dest='action', required=True)
+    for action in ('inspect', 'export'):
+        select = task_commands.add_parser(action).add_mutually_exclusive_group(required=True)
+        select.add_argument('task_id', nargs='?')
+        select.add_argument('--unallocated', action='store_true')
+    args = parser.parse_args(argv)
+    try:
+        db = args.db or _default_db()
+        if args.command == 'stats':
+            data = summary(db)
+        elif args.command == 'task':
+            rows = inspect_task(db, args.task_id)
+            data = rows if args.action == 'export' else {'task_id': args.task_id, 'requests': rows}
+        else:
+            health = _health(db, doctor=args.command == 'doctor')
+            print(json.dumps(health, indent=2))
+            return int(args.command == 'doctor' and (health['integrity'] != 'ok' or health.get('journal_mode') != 'wal'))
+    except (OSError, sqlite3.Error) as error:
+        print(json.dumps({'error': 'ledger_unavailable', 'type': type(error).__name__}))
+        return 1
+    except ValueError as error:
+        parser.error(str(error))
+    print(json.dumps(data, indent=2))
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

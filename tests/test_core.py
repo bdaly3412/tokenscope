@@ -1,0 +1,46 @@
+import json
+import sqlite3
+
+from tokenscope.core import inspect_task, record, summary
+
+
+def test_ledger_is_idempotent_and_tracks_reported_usage(tmp_path):
+    db = tmp_path / 'ledger.sqlite3'
+    report = {'api_request_id': 'turn-1:api:1', 'session_id': 'session-1',
+              'provider': 'anthropic', 'api_mode': 'anthropic_messages',
+              'usage': {'input_tokens': 4, 'prompt_tokens': 13, 'output_tokens': 6,
+                        'cache_read_tokens': 7, 'cache_write_tokens': 2, 'reasoning_tokens': 3}}
+    assert record(db, 'post_api_request', report)
+    assert not record(db, 'post_api_request', report)
+    assert record(db, 'api_request_error', {**report, 'usage': None, 'ended_at': 18.5,
+                                         'error': {'type': 'RateLimitError', 'message': 'not stored'},
+                                         'status_code': 429})
+    data = summary(db)
+    assert json.loads(json.dumps(data)) == data
+    assert (data['requests'], data['input_tokens'], data['output_tokens'], data['cached_input_tokens']) == (2, 13, 6, 7)
+    assert (data['cache_write_tokens'], data['reasoning_tokens']) == (2, 3)
+    assert data['coverage']['with_usage'] == 1
+    assert data['coverage']['failed'] == 1
+    assert data['tasks'][0]['attribution'] == 'inferred'
+    assert data['account']['quota_remaining'] is None
+    with sqlite3.connect(db) as conn:
+        assert conn.execute('PRAGMA journal_mode').fetchone() == ('wal',)
+
+
+def test_auxiliary_stream_handoff_is_not_a_confirmed_completion(tmp_path):
+    db = tmp_path / 'ledger.sqlite3'
+    assert record(db, 'post_auxiliary_call', {'api_request_id': 'stream', 'aux_task': 'vision',
+                                             'streaming': True, 'usage': None, 'error': None})
+    assert inspect_task(db, None)[0]['outcome'] == 'stream_handoff'
+    assert summary(db)['coverage']['stream_handoffs'] == 1
+
+
+def test_main_retries_can_share_a_logical_id(tmp_path):
+    db = tmp_path / 'ledger.sqlite3'
+    common = {'api_request_id': 'turn:api:1', 'started_at': 1.0, 'retry_count': 0}
+    for ended in (2.0, 3.0):
+        assert record(db, 'api_request_error', {**common, 'ended_at': ended})
+        assert not record(db, 'api_request_error', {**common, 'ended_at': ended})
+    assert record(db, 'post_api_request', common)
+    assert record(db, 'post_api_request', {**common, 'started_at': 4.0})
+    assert summary(db)['requests'] == 4

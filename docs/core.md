@@ -1,0 +1,57 @@
+# TokenScope core and Hermes observer
+
+TokenScope runs in **observe** mode only. It does not change prompts, responses, routing, retries, cache settings, or tools. It does not make provider calls or read credentials. Enabling the Hermes plugin starts a per-process worker for the selected profile; the dashboard and reporting CLI need not run in the same process.
+
+## Install and remove
+
+Tested with installed Hermes v0.23.3 (`caafe5389a`). Start with a disposable profile. From the TokenScope checkout, with `HERMES_HOME` explicitly set to the target Hermes profile directory (Git Bash syntax):
+
+```bash
+: "${HERMES_HOME:?Set HERMES_HOME to the target profile directory}"
+plugin="$HERMES_HOME/plugins/tokenscope"
+mkdir -p "$plugin/tokenscope"
+cp plugins/hermes/{__init__.py,plugin.yaml} "$plugin/"
+cp tokenscope/*.py "$plugin/tokenscope/"
+hermes plugins enable tokenscope
+```
+
+Confirm the Hermes invocation targets that same profile before enabling. Restart the target Hermes process after enabling so discovery runs. No install into Hermes’ managed Python is needed. The plugin resolves `get_hermes_home() / 'tokenscope' / 'ledger.sqlite3'` during registration; it never combines profiles.
+
+For the reporting CLI, use `python -m tokenscope.cli` from the checkout or `python -m pip install .` in a separate CLI environment (Python 3.10+, no runtime dependencies). `--db` overrides discovery and comes before the command. In standalone Python, set `HERMES_HOME` explicitly or pass `--db`.
+
+```bash
+tokenscope stats
+tokenscope status
+tokenscope doctor
+tokenscope task inspect 'hermes:YOUR_HERMES_TASK_ID'
+tokenscope task export --unallocated > unallocated.json
+```
+
+`status` reports ledger presence, cumulative writer counters and latest recorded completion timestamp, not process liveness. `doctor` also checks WAL mode and SQLite integrity; it exits nonzero for a missing or incompatible ledger. `task export` emits a JSON array of metadata rows; `inspect` puts the same rows in an object with the task ID. Inspect/export produce no rows for an unknown task. Use approved storage for these exports: IDs, model names, and timing are metadata, not anonymous data.
+
+To uninstall, run `hermes plugins disable tokenscope` for the same profile, stop/restart its Hermes processes, and remove only its `plugins/tokenscope/` directory. Retain `$HERMES_HOME/tokenscope/` for reporting or delete it separately after stopping all writers; SQLite’s sidecar files belong with the ledger. Uninstall the CLI with `python -m pip uninstall tokenscope` in its separate environment, if installed.
+
+## Accounting contract
+
+- `tokenscope.core.summary(db_path)` returns JSON-compatible `requests`, `input_tokens`, `output_tokens`, `cached_input_tokens`, `cache_write_tokens`, `reasoning_tokens`, `tasks`, `coverage`, and `account`. `tasks` partitions all observed rows. Missing ledger: empty totals, not proof of no use.
+- TokenScope listens to `post_api_request`, `api_request_error`, and `post_auxiliary_call`, never turn summaries or request bodies. Main-loop retries share a logical request ID/start; a failure adds the supplied end time and retry counter to its identity, while the eventual success is separate. Auxiliary retries use the per-attempt start and retry counter. Exact hook replays are idempotent. Absent identity is counted as invalid; missing timestamps make attempt deduplication less precise. A streamed auxiliary handoff counts as observed activity, not a confirmed completion or a usage report.
+- Hermes v0.23.3 emits **canonical** usage. Anthropic Messages reports disjoint uncached input, cache read, and cache creation; OpenAI Chat/Responses prompt totals already include cache, and Hermes splits them for its canonical fields. Hermes’ Chat normalizer also recognizes provider-specific aliases such as DeepSeek `prompt_cache_hit_tokens` and Kimi `cached_tokens`. The ledger uses canonical `prompt_tokens`, or `input_tokens + cache_read_tokens + cache_write_tokens` when all three canonical buckets exist. Cache read and creation are subsets of that **total**, not additional input. Reasoning/thinking is a subset of reported output, never added again. Ordinary native auxiliary adapters may translate to Chat shape before Hermes canonicalizes usage. Any adapter error or upstream normalization loss cannot be repaired from these hooks; in particular, Hermes may report canonical zero for an omitted detail, and a provider-reported cache count is not proof of effective savings.
+- Usage omitted by Hermes is stored as SQL `NULL`, not per-row zero; `with_usage` means at least one token field was available, not necessarily every field. Aggregate token sums include only available values. Coverage counts `with_usage`, `without_usage`, `failed`, `auxiliary`, `stream_handoffs`, and requests by attribution; failure and auxiliary counts can overlap. Provider account identity, plan, remaining quota and actual cost stay `null`. These events do not establish account coverage, task success, savings, or a billing denominator.
+- `bind_task(db_path, hermes_task_id, task_id)` is an explicit binding for trusted callers; it applies retroactively and prospectively within that ledger. Use a non-sensitive task ID, excluding reserved `hermes:`, `turn:`, and `session:` prefixes. Hermes can generate a task ID itself and does not expose its provenance on these hooks: unbound IDs are therefore inferred, with fallbacks to turn then session; calls with none are unallocated (`task_id: null`).
+- The callback allowlists bounded metadata before a nonblocking enqueue. It neither stores nor queues base URLs, credentials, prompts, responses, tool bodies, raw usage objects, or free-form errors. It keeps only identifiers, request status/timing, numerical usage, and error type/status code. The bounded queue holds 512 pending rows per observer. Overflow drops new rows; SQLite runs on the worker with WAL and uniqueness constraints. Queue and validation losses show as `dropped`/`invalid`. `write_errors` counts unsuccessful row writes plus initial health-only storage failures; no row replay is attempted. Health persists when SQLite is writable. Clean unload/exit allows up to three seconds to drain; crashes and shutdown timeouts can lose queued rows or unflushed counters. Ledger growth is not capped and no retention policy is installed.
+- This is not a transport tap. It cannot see a start with no terminal event, physical retries hidden inside a transport/SDK, or surfaces that bypass these hooks (e.g. the separate Codex app-server loop). Unsupported and untested routes or Hermes versions may report less than expected. No account reconciliation or cross-profile read is attempted.
+
+## Verification and evidence
+
+```bash
+python -m pytest -q tests/test_core.py tests/test_core_observer.py
+TOKENSCOPE_HERMES_SOURCE=/path/to/installed/hermes-agent \
+TOKENSCOPE_HERMES_PYTHON=/path/to/its/installed/python \
+  python -m pytest -q tests/test_core_hermes_integration.py
+```
+
+The integration tests skip unless both paths are supplied. They stage the same directory plugin in a fresh `HERMES_HOME`, with no inherited provider environment. The child disables launcher/update bootstrap (not the agent or hooks), uses standard-library TCP dialing, and guards Python subprocess, external network, and outside-scratch ledger/credential access. No plugin was enabled on a production profile.
+
+- **Installed hook dispatch + synthetic payloads:** real loader/dispatcher, replayed success and failure events, plus a failed and a successful turnless auxiliary call. Ledger: 4 requests, 30 input, 9 output, 13 cached input; 2 failures and 2 auxiliary calls. Synthetic prompt/error text was absent from the ledger.
+- **Installed `AIAgent` + deterministic loopback fixture:** one real HTTP `POST /v1/chat/completions` against `127.0.0.1`; observed output matched fixture. Ledger: 1 request, 21 input, 8 output, 7 cached input, 3 reasoning. This checks one non-streaming Chat Completions path; usage values were fixture-provided, not measured by a provider.
+- **Not exercised:** paid APIs, subscription accounting, live Anthropic/Codex traffic, gateway deployment, or production overhead. These results do not establish a production rollout gate.
