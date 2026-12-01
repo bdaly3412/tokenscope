@@ -7,6 +7,8 @@ import socket
 import subprocess
 import sys
 import threading
+import time
+from contextlib import contextmanager
 from pathlib import Path
 from types import ModuleType
 
@@ -17,28 +19,47 @@ PRIVATE = 'TOKENSCOPE_PRIVATE_FIXTURE_TEXT'
 def _exercise(tmp_path, variant, port=0):
     import pytest
 
-    source = os.environ.get('TOKENSCOPE_HERMES_SOURCE')
-    python = os.environ.get('TOKENSCOPE_HERMES_PYTHON')
-    if not source or not python:
+    if not all(os.environ.get(k) for k in ('TOKENSCOPE_HERMES_SOURCE', 'TOKENSCOPE_HERMES_PYTHON')):
         pytest.skip('set TOKENSCOPE_HERMES_SOURCE and TOKENSCOPE_HERMES_PYTHON for installed Hermes integration')
-        return  # pytest.skip does not return
-    home = tmp_path / 'profile'
-    plugin = home / 'plugins' / 'tokenscope'
-    shutil.copytree(ROOT / 'plugins' / 'hermes', plugin, ignore=shutil.ignore_patterns('__pycache__'))
-    shutil.copytree(ROOT / 'tokenscope', plugin / 'tokenscope', ignore=shutil.ignore_patterns('__pycache__'))
-    (home / 'config.yaml').write_text('plugins:\n  enabled: [tokenscope]\n', encoding='utf-8')
+    return _launch(tmp_path, variant, port)[0]
+
+
+def _isolated_env(tmp_path, home):
     env = {k: os.environ[k] for k in ('SYSTEMROOT', 'WINDIR', 'SYSTEMDRIVE') if k in os.environ}
     env.update({k: str(tmp_path) for k in ('HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TMP', 'TEMP', 'TMPDIR')})
     env.update(HERMES_HOME=str(home), HERMES_MANAGED_DIR=str(tmp_path), XDG_CONFIG_HOME=str(tmp_path),
                XDG_CACHE_HOME=str(tmp_path), XDG_DATA_HOME=str(tmp_path))
-    result = subprocess.run([python, '-B', '-I', __file__, source, variant, str(port)], env=env,
+    return env
+
+
+def _launch(tmp_path, variant, port):
+    enabled = variant != 'replay-off'
+    home = tmp_path / 'profile'
+    plugin = home / 'plugins' / 'tokenscope'
+    shutil.copytree(ROOT / 'plugins' / 'hermes', plugin, ignore=shutil.ignore_patterns('__pycache__'))
+    shutil.copytree(ROOT / 'tokenscope', plugin / 'tokenscope', ignore=shutil.ignore_patterns('__pycache__'))
+    config = f'plugins:\n  enabled: {"[tokenscope]" if enabled else "[]"}\n'
+    if port:
+        config += (f'model:\n  provider: custom\n  default: fixture-model\n  base_url: http://127.0.0.1:{port}/v1\n'
+                   '  context_length: 65536\n  streaming: false\n')
+    (home / 'config.yaml').write_text(config, encoding='utf-8')
+    env = _isolated_env(tmp_path, home)
+    if variant == 'replay-on':
+        env['TOKENSCOPE_CONTEXT_FIXTURE_PORT'] = str(port)
+    result = subprocess.run([os.environ['TOKENSCOPE_HERMES_PYTHON'], '-B', '-I', __file__,
+                             os.environ['TOKENSCOPE_HERMES_SOURCE'], variant, str(port)], env=env,
                             cwd=tmp_path, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=45)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert PRIVATE not in result.stderr
+    assert PRIVATE not in result.stderr + result.stdout
+    assert 'Exception in thread tokenscope-writer' not in result.stderr, result.stderr
     db = home / 'tokenscope' / 'ledger.sqlite3'
-    assert db.is_file()
-    assert PRIVATE.encode() not in db.read_bytes()
-    return db
+    assert db.is_file() == enabled
+    if enabled:
+        assert PRIVATE.encode() not in db.read_bytes()
+    if port:
+        timing, = [line for line in result.stdout.splitlines() if line.startswith('FIXTURE_TIMING ')]
+        return db, json.loads(timing.removeprefix('FIXTURE_TIMING '))
+    return db, None
 
 
 def test_installed_hermes_dispatches_synthetic_payloads(tmp_path):
@@ -53,16 +74,43 @@ def test_installed_hermes_dispatches_synthetic_payloads(tmp_path):
     assert len(inspect_task(db, None)) == 2
 
 
-def test_installed_hermes_agent_uses_loopback_fixture_only(tmp_path):
+def test_installed_hermes_matches_replayed_user_slot_on_wire(tmp_path, capsys):
+    from tokenscope.cli import main
+
+    with _loopback() as (port, requests):
+        db = _exercise(tmp_path, 'replay-on', port)
+    assert len(requests) == 2
+    first_users = [next((i, m['content']) for i, m in enumerate(r[3]) if m['role'] == 'user')
+                   for r in requests]
+    assert first_users == [(1, PRIVATE), (1, PRIVATE)]
+    assert main(['--db', str(db), 'context', 'inspect']) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report['status'] == 'captured'
+    assert [r['message_index'] for r in report['requests']] == [i for i, _ in first_users]
+    assert [r['fixture_usage'] for r in report['requests']] == [
+        dict(prompt_tokens=21, output_tokens=8, cache_read_tokens=7, reasoning_tokens=3)] * 2
+    assert [r['slot_observation'] for r in report['requests']] == ['first_observed', 'same_slot_replay']
+    assert [r['unexplained_prompt_gap_diagnostic'] for r in report['requests']] == [13, 13]
+    component, = report['analysis']['components']
+    assert component['requests_present'] == 2
+    assert component['repeated_estimate'] == (len(PRIVATE) + 3) // 4
+    assert component['forecast_token_exposures'] is None
+    assert PRIVATE.encode() not in db.with_name('context-fixture.json').read_bytes()
+
+
+@contextmanager
+def _loopback():
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-    from tokenscope.core import summary
 
     requests = []
 
     class Fixture(BaseHTTPRequestHandler):
         def do_POST(self):
+            if self.headers.get('Authorization') != 'Bearer fixture-dummy-key':
+                self.send_error(400)
+                return
             data = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-            requests.append((self.command, self.path, data['model']))
+            requests.append((self.command, self.path, data['model'], data['messages']))
             body = json.dumps({'id': 'local-completion', 'object': 'chat.completion', 'created': 1,
                                'model': 'fixture-model', 'choices': [{'index': 0, 'finish_reason': 'stop',
                                'message': {'role': 'assistant', 'content': 'fixture-ok'}}],
@@ -79,21 +127,28 @@ def test_installed_hermes_agent_uses_loopback_fixture_only(tmp_path):
             pass
 
     with ThreadingHTTPServer(('127.0.0.1', 0), Fixture) as server:
-        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
         worker.start()
         try:
-            db = _exercise(tmp_path, 'loopback', server.server_port)
+            yield server.server_port, requests
         finally:
             server.shutdown()
             worker.join()
-    assert requests == [('POST', '/v1/chat/completions', 'fixture-model')]
+
+
+def test_installed_hermes_agent_uses_loopback_fixture_only(tmp_path):
+    from tokenscope.core import summary
+
+    with _loopback() as (port, requests):
+        db = _exercise(tmp_path, 'loopback', port)
+    assert [r[:3] for r in requests] == [('POST', '/v1/chat/completions', 'fixture-model')]
+    assert not db.with_name('context-fixture.json').exists()
     data = summary(db)
     assert (data['requests'], data['input_tokens'], data['output_tokens'], data['cached_input_tokens'],
             data['reasoning_tokens']) == (1, 21, 8, 7, 3)
 
 
-def _child(source, variant, port):
-    root = Path(os.environ['HERMES_HOME']).parent
+def _guard(root, port):
     # Launch machinery can provision runtimes or recover a source update. The caller
     # already supplied an installed interpreter; exercise the agent, not its updater.
     bootstrap = ModuleType('hermes_bootstrap')
@@ -140,15 +195,27 @@ def _child(source, variant, port):
         if event == 'sqlite3.connect' and not Path(args[0]).resolve().is_relative_to(root):
             raise PermissionError('integration can only open databases inside scratch')
     sys.addaudithook(audit)
-    sys.path.insert(0, source)
+
+
+def _child(source, variant, port, *, selected_home=None):
+    if selected_home is None:
+        root = Path(os.environ['HERMES_HOME']).parent
+        _guard(root, port)
+        sys.path.insert(0, source)
+        selected_home = root / 'profile'
+    else:
+        # Named-profile runner installed the guard before importing the real CLI.
+        root = selected_home.parents[2]
     from hermes_cli import lifecycle
     from hermes_cli.plugins import discover_plugins, get_plugin_manager
     from hermes_constants import get_hermes_home
 
-    assert get_hermes_home() == root / 'profile'
+    assert get_hermes_home() == selected_home
     discover_plugins()
+    enabled = variant != 'replay-off'
     for hook in ('post_api_request', 'api_request_error', 'post_auxiliary_call'):
-        assert lifecycle.has_hook(hook), hook
+        assert bool(lifecycle.has_hook(hook)) == enabled, hook
+    assert bool(lifecycle.has_hook('pre_api_request')) == (variant == 'replay-on')
     if variant == 'synthetic':
         common = dict(api_request_id='turn:api:1', session_id='synthetic-session', task_id='task',
                       turn_id='turn', provider='openai-codex', api_mode='codex_responses', started_at=1.0)
@@ -168,19 +235,27 @@ def _child(source, variant, port):
         from run_agent import AIAgent
 
         url = f'http://127.0.0.1:{port}/v1'
-        (root / 'profile' / 'config.yaml').write_text(
-            f'plugins:\n  enabled: [tokenscope]\nmodel:\n  provider: custom\n  default: fixture-model\n'
-            f'  base_url: {url}\n  context_length: 65536\n  streaming: false\n', encoding='utf-8')
         agent = AIAgent(base_url=url, api_key='fixture-dummy-key', provider='custom', requested_provider='custom',
                         api_mode='chat_completions', model='fixture-model', platform='cli', max_iterations=1,
                         skip_background_review=True, skip_memory=True, skip_context_files=True, quiet_mode=True,
                         enabled_toolsets=[], cwd=str(root))
         try:
+            outputs = []
+            start = time.perf_counter_ns()
             result = agent.run_conversation(PRIVATE, system_message='Deterministic fixture only.')
-            assert result['final_response'] == 'fixture-ok', result.get('failure_reason')
+            outputs.append(result['final_response'])
+            if variant.startswith('replay-'):
+                result = agent.run_conversation('Second deterministic fixture turn.',
+                                                system_message='Deterministic fixture only.',
+                                                conversation_history=result['messages'])
+                outputs.append(result['final_response'])
+            elapsed = time.perf_counter_ns() - start
+            assert outputs == ['fixture-ok'] * (2 if variant.startswith('replay-') else 1)
+            print('FIXTURE_TIMING ' + json.dumps(dict(elapsed_ns=elapsed, outputs=outputs)))
         finally:
             agent.close()
-    assert get_plugin_manager().unload('tokenscope')
+    if enabled:
+        assert get_plugin_manager().unload('tokenscope')
 
 
 if __name__ == '__main__':

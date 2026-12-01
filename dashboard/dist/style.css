@@ -74,3 +74,6 @@
   .ts-hero { padding: 1rem; }
   .ts-label-col { min-width: 8rem; }
 }
+
+.ts-note, .ts-foot { margin: 0.125rem 0 0; font-size: 0.8125rem; color: var(--ts-muted); max-width: 60ch; }
+.ts-foot { margin: 0.5rem 0 0; }

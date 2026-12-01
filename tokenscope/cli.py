@@ -45,6 +45,7 @@ def main(argv=None):
     commands = parser.add_subparsers(dest='command', required=True)
     for name in ('stats', 'status', 'doctor'):
         commands.add_parser(name)
+    commands.add_parser('context').add_subparsers(dest='action', required=True).add_parser('inspect')
     task_commands = commands.add_parser('task').add_subparsers(dest='action', required=True)
     for action in ('inspect', 'export'):
         select = task_commands.add_parser(action).add_mutually_exclusive_group(required=True)
@@ -55,6 +56,10 @@ def main(argv=None):
         db = args.db or _default_db()
         if args.command == 'stats':
             data = summary(db)
+        elif args.command == 'context':
+            from .context import inspect_fixture
+
+            data = inspect_fixture(db)
         elif args.command == 'task':
             rows = inspect_task(db, args.task_id)
             data = rows if args.action == 'export' else {'task_id': args.task_id, 'requests': rows}

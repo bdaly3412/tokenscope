@@ -7,6 +7,7 @@ Local-first, observe-only accounting for Hermes agent requests. This is a workin
 ```sh
 python -m tokenscope.cli --help
 python -m tokenscope.cli --db PATH/TO/ledger.sqlite3 stats
+python -m tokenscope.cli --db PATH/TO/ledger.sqlite3 context inspect
 python -m benchmarks.offline
 python -m benchmarks.observer
 python -m pytest -q tests
@@ -20,12 +21,13 @@ Follow [observer and CLI installation / uninstallation](docs/core.md#install-and
 
 ## What is implemented
 
-- `tokenscope/`, `plugins/hermes/`: bounded asynchronous observer, versioned WAL ledger, deduplicated request attempts, cache/reasoning subset accounting, explicit task bindings and labelled fallbacks. CLI reports and export; dashboard shows task rows, composition and coverage.
-- `lab/`: standalone deterministic libraries for estimated context exposure/debt, prefix change detection, opt-in scoped artifact storage and recovery, advisory routing, cost allocation, soft budgets and repeated failures. They use caller-supplied inputs; **not connected to live enforcement or live prompt provenance**.
-- `benchmarks/`: reproducible local fixtures. [Captured host telemetry](benchmarks/reports/hermes-loopback.json) comes from an actual isolated Hermes turn against a deterministic fixture. [Error-anchor benchmark](benchmarks/reports/log-error-anchor.json) measures representation bytes and diagnostic recovery. [Callback benchmark](benchmarks/reports/callback.json) measures enqueue latency, not total workload latency. No production or monetary savings claim.
+- `tokenscope/`, `plugins/hermes/`: asynchronous observer with [retention, disk admission and loss counters](docs/ledger-pilot.md). The CLI and authenticated dashboard distinguish reported zero, unreported fields and partial sums.
+- `context inspect`: [fixture-only attribution](docs/context-attribution.md) follows a plain user message across two actual Chat Completions requests. It does not identify CCE, skill or tool provenance or observe normal subscription traffic.
+- `lab/`: offline context exposure/debt, prefix analysis, artifact recovery and advisory policies. No runtime enforcement.
+- `benchmarks/`: [normal-Observe loopback run](benchmarks/reports/observe-loopback-paired.json), [fixture-attribution comparison](benchmarks/reports/context-loopback-paired.json) and [offline error-anchor experiment](benchmarks/reports/log-error-anchor.json). The separate callback measurement does not represent whole-workload latency. No production or monetary savings claim.
 
 ## Limits and release gates
 
-Active profiles, real subscription quotas, SKU prices and account spend are not collected. Standalone Claude Code, Codex and OpenCode adapters, live context attribution, tool spans, lifecycle/outcome tracking, bounded ledger retention, approved enforcement/rollback and eight-workflow live benchmarking are not delivered. Repeated writes after storage failure, shutdown loss, per-field partial usage, the effect of host profile switching and long-term disk growth require additional work. No production deployment or public-release approval. Production rollout is gated on measured success-adjusted outcomes, capture rate, reconciliation, latency and independent review.
+Named CLI selection and dedicated dashboard isolation passed against disposable profiles; shared-dashboard switching and the documented disable transaction remain open. The normal-Observe loopback interval does not establish overhead below 2%. Account quota and spend, provider reconciliation, CCE provenance and non-Chat transport attribution remain unverified or out of scope. **No-go for an isolated subscription pilot until the gates below are met and live use is separately approved.** Observe is the only live mode.
 
 [Architecture](docs/architecture.md) · [Environment audit](docs/environment-audit.md) · [Integration matrix](docs/integration-capabilities.md) · [Source audit](docs/research.md) · [Competitive analysis](docs/competitive-analysis.md) · [Security boundaries](docs/threat-model.md) · [Implementation and rollout gates](docs/implementation-plan.md)

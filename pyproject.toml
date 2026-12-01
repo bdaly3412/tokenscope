@@ -12,4 +12,4 @@ requires-python = ">=3.10"
 tokenscope = "tokenscope.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["tokenscope*"]
+include = ["tokenscope*", "lab*"]

@@ -7,6 +7,7 @@ killed afterwards. Skipped when no Hermes checkout is found (set HERMES_AGENT_DI
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -19,7 +20,7 @@ import urllib.request
 
 import pytest
 
-from test_dashboard_support import AGENT, DASHBOARD, REPO, make_ledger
+from test_dashboard_support import AGENT, DASHBOARD, FIXTURE, FIXTURE_COMPLETE, FIXTURE_EDGE, REPO, make_ledger
 
 
 
@@ -64,19 +65,19 @@ def _get(base, path, token: str | None = TOKEN):
         return e.code, e.read()
 
 
-@pytest.fixture(scope="module")
-def dashboard(tmp_path_factory):
-    root = tmp_path_factory.mktemp("hermes-isolated")
+@contextlib.contextmanager
+def launch(root, token=TOKEN, fixture=FIXTURE):
+    """One disposable host dashboard: own HERMES_HOME, own token, own loopback port."""
     home = root / "home"
     plug = home / "plugins" / "tokenscope"
     plug.mkdir(parents=True)
     shutil.copytree(DASHBOARD, plug / "dashboard", ignore=shutil.ignore_patterns("__pycache__"))
     (home / "config.yaml").write_text("plugins:\n  enabled:\n    - tokenscope\n", encoding="utf-8")
-    make_ledger(home)
+    make_ledger(home, fixture)
     port = _free_port()
     keep = ("SystemRoot", "SYSTEMROOT", "PATH", "PATHEXT", "COMSPEC", "TEMP", "TMP", "LOCALAPPDATA", "APPDATA")
     env = {k: v for k, v in os.environ.items() if k in keep}
-    env.update(HERMES_HOME=str(home), HOME=str(root), USERPROFILE=str(root), HERMES_DASHBOARD_SESSION_TOKEN=TOKEN,
+    env.update(HERMES_HOME=str(home), HOME=str(root), USERPROFILE=str(root), HERMES_DASHBOARD_SESSION_TOKEN=token,
                PYTHONPATH=os.pathsep.join([HOST[1], str(AGENT), str(REPO)]), PYTHONIOENCODING="utf-8", HERMES_ENABLE_PROJECT_PLUGINS="0",
                HERMES_DISABLE_LAZY_INSTALLS="1")  # host flag: no relaunch / dependency build in the throwaway home
     # uvicorn on the host's ASGI app directly (routes and plugin mounts exist at import): start_server() would
@@ -97,7 +98,7 @@ def dashboard(tmp_path_factory):
             time.sleep(0.5)
         else:
             pytest.fail("dashboard did not start")
-        yield {"base": base, "home": home, "root": root, "port": port, "proc": proc, "env": env}
+        yield {"base": base, "home": home, "root": root, "port": port, "proc": proc, "env": env, "token": token}
     finally:
         proc.terminate()
         try:
@@ -105,6 +106,25 @@ def dashboard(tmp_path_factory):
         except subprocess.TimeoutExpired:
             proc.kill()
         log.close()
+
+
+@pytest.fixture(scope="module")
+def dashboard(tmp_path_factory):
+    with launch(tmp_path_factory.mktemp("hermes-isolated")) as d:
+        yield d
+
+
+@pytest.fixture(scope="module")
+def complete_dashboard(tmp_path_factory):
+    """Every request reports usage, so the composition bar is legitimately drawn."""
+    with launch(tmp_path_factory.mktemp("hermes-complete"), fixture=FIXTURE_COMPLETE) as d:
+        yield d
+
+
+@pytest.fixture(scope="module")
+def edge_dashboard(tmp_path_factory):
+    with launch(tmp_path_factory.mktemp("hermes-edge"), fixture=FIXTURE_EDGE) as d:
+        yield d
 
 
 def test_manifest_is_discovered_with_the_host_contract(dashboard):
@@ -160,3 +180,51 @@ def test_missing_ledger_is_reported_and_not_created(dashboard):
         assert not ledger_dir.exists()
     finally:
         hold.rename(ledger_dir)
+
+
+def _ledger_bytes(home):
+    return (home / "tokenscope" / "ledger.sqlite3").read_bytes()
+
+
+def test_two_simultaneous_dashboards_stay_isolated(tmp_path):
+    """Two live hosts, two profiles, two tokens: each answers only from its own HERMES_HOME, and no request
+    value (``profile``, ``home``, the other profile's path or name) moves a read to the other ledger."""
+    with launch(tmp_path / "a", "token-a-not-a-secret", FIXTURE) as a, launch(tmp_path / "b", "token-b-not-a-secret", FIXTURE_EDGE) as b:
+        assert a["port"] != b["port"] and a["home"] != b["home"]
+        want = {"a": 18, "b": 8}
+        before = {n: _ledger_bytes(d["home"]) for n, d in (("a", a), ("b", b))}
+        for _ in range(2):  # interleaved, so a shared cache or global would show
+            for name, d, other in (("a", a, b), ("b", b, a)):
+                code, body = _get(d["base"], "/api/plugins/tokenscope/summary", d["token"])
+                data = json.loads(body)
+                assert code == 200 and data["status"] == "ok" and data["summary"]["requests"] == want[name], name
+                assert {t.get("task_id") for t in data["summary"]["tasks"]} & {"billing-refactor", "all-zero"} == \
+                    ({"billing-refactor"} if name == "a" else {"all-zero"})
+                # the other dashboard's token is not valid here
+                assert _get(d["base"], "/api/plugins/tokenscope/summary", other["token"])[0] == 401
+                assert _get(d["base"], "/api/plugins/tokenscope/summary", None)[0] == 401
+        # injected selectors, aimed at the other profile, change nothing
+        for name, d, other in (("a", a, b), ("b", b, a)):
+            for q in (f"?profile={other['home'].parent.name}", f"?profile={other['home']}", f"?home={other['home']}",
+                      f"?db={other['home']}/tokenscope/ledger.sqlite3", "?profile=default&profile=../x"):
+                code, body = _get(d["base"], "/api/plugins/tokenscope/summary" + q, d["token"])
+                assert code in (200, 400, 404, 422), q
+                if code == 200:
+                    data = json.loads(body)
+                    assert data["summary"]["requests"] == want[name] and data["ledger"] == "tokenscope/ledger.sqlite3", q
+                    assert str(other["home"]) not in body.decode()
+        # the ledgers themselves were not written to by any of this (WAL sidecars aside)
+        assert {n: _ledger_bytes(d["home"]) for n, d in (("a", a), ("b", b))} == before
+
+
+def test_read_sidecars_are_bounded_and_do_not_weaken_reads(dashboard):
+    """Measures what a GET leaves next to the ledger: only the SQLite WAL sidecars, stable across repeated reads."""
+    d = dashboard["home"] / "tokenscope"
+    for _ in range(3):
+        assert json.loads(_get(dashboard["base"], "/api/plugins/tokenscope/summary")[1])["status"] == "ok"
+    first = {p.name: p.stat().st_size for p in d.iterdir()}
+    for _ in range(3):
+        _get(dashboard["base"], "/api/plugins/tokenscope/summary")
+    assert {p.name: p.stat().st_size for p in d.iterdir()} == first
+    assert set(first) <= {"ledger.sqlite3", "ledger.sqlite3-shm", "ledger.sqlite3-wal"}
+    print("sidecar sizes after repeated GETs:", first)

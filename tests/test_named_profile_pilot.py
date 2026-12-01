@@ -1,0 +1,208 @@
+"""Offline pilot: real Hermes -p/sticky resolver, CLI, ASGI dashboard and rollback."""
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import time
+
+if __name__ == '__main__':  # -I omits the script directory.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from test_core_hermes_integration import ROOT, _child, _guard, _isolated_env, _loopback
+
+
+def _worker(operation, source, sandbox, port, *argv):
+    # The same guard used by the standalone loopback integration goes on before
+    # Hermes's CLI import. Only bootstrap/provisioning, not selection, is bypassed.
+    _guard(Path(sandbox), port if operation == 'workload' else 0)
+    sys.path[:0] = [source, str(ROOT)]
+    sys.argv = ['hermes', *argv]
+    from hermes_cli import main
+    from hermes_constants import get_hermes_home
+
+    if operation == 'hermes':
+        raise SystemExit(main.main())
+    home = get_hermes_home()
+    assert home.is_relative_to(Path(sandbox)), home
+    if operation == 'cli':
+        from tokenscope.cli import main as report
+        raise SystemExit(report(sys.argv[1:]))
+    if operation == 'dashboard':
+        import uvicorn
+        from hermes_cli.web_server import app
+        uvicorn.run(app, host='127.0.0.1', port=port, log_level='warning', lifespan='off')
+    elif operation == 'workload':
+        _child(source, sys.argv[1], port, selected_home=home)
+    else:
+        raise AssertionError(operation)
+
+
+def test_named_profile_switch_and_rollback(tmp_path):
+    import pytest
+    from test_dashboard_integration import _free_port, _get
+
+    if not all(os.environ.get(k) for k in ('TOKENSCOPE_HERMES_SOURCE', 'TOKENSCOPE_HERMES_PYTHON')):
+        pytest.skip('set installed Hermes source and Python paths')
+    root = tmp_path / '.hermes'
+    root.mkdir()
+    (root / 'config.yaml').write_text('{}\n', encoding='utf-8')
+    env = _isolated_env(tmp_path, root)
+    env.update(HERMES_DISABLE_LAZY_INSTALLS='1', HERMES_ENABLE_PROJECT_PLUGINS='0')
+    names = ('pilot-alpha', 'pilot-beta')
+    homes = {name: root / 'profiles' / name for name in names}
+    for home in homes.values():
+        plugin = home / 'plugins' / 'tokenscope'
+        shutil.copytree(ROOT / 'plugins' / 'hermes', plugin, ignore=shutil.ignore_patterns('__pycache__'))
+        shutil.copytree(ROOT / 'tokenscope', plugin / 'tokenscope', ignore=shutil.ignore_patterns('__pycache__'))
+        shutil.copytree(ROOT / 'dashboard', plugin / 'dashboard', ignore=shutil.ignore_patterns('__pycache__'))
+        # Fixture identities only; no clone, launcher aliases, or keychain changes.
+        (home / 'config.yaml').write_text(
+            'plugins:\n  enabled: [tokenscope]\n'
+            'model:\n  provider: custom\n  default: fixture-model\n  context_length: 65536\n  streaming: false\n',
+            encoding='utf-8',
+        )
+
+    def command(op, port, argv):
+        return [os.environ['TOKENSCOPE_HERMES_PYTHON'], '-B', '-I', __file__, op,
+                os.environ['TOKENSCOPE_HERMES_SOURCE'], str(tmp_path), str(port), *argv]
+
+    def attempt(op, *argv, port=0):
+        return subprocess.run(command(op, port, argv), cwd=tmp_path, env=env, capture_output=True,
+                              text=True, encoding='utf-8', errors='replace', timeout=45)
+
+    def call(op, *argv, port=0, fail=False):
+        result = attempt(op, *argv, port=port)
+        if fail:
+            assert result.returncode in (1, 2) and 'profile' in result.stderr.lower(), result.stderr
+            assert not result.stdout.strip(), result.stdout
+            return result.stderr
+        assert result.returncode == 0, result.stdout + result.stderr
+        return result.stdout
+
+    def workload(profile, variant):
+        with _loopback() as (port, wire):
+            output = call('workload', '-p', profile, variant, port=port)
+        assert [r[:3] for r in wire] == [('POST', '/v1/chat/completions', 'fixture-model')] * 2
+        timing, = [line for line in output.splitlines() if line.startswith('FIXTURE_TIMING ')]
+        assert json.loads(timing.split(' ', 1)[1])['outputs'] == ['fixture-ok', 'fixture-ok']
+
+    def cli(*argv):
+        return json.loads(call('cli', *argv))
+
+    def count_cli(profile, want, *selector):
+        assert cli(*selector, 'stats')['requests'] == want
+        assert Path(cli(*selector, 'status')['db_path']) == homes[profile] / 'tokenscope' / 'ledger.sqlite3'
+
+    @contextmanager
+    def dashboard(label, *selector):
+        port = _free_port()
+        token = f'tokenscope-fixture-session-{label}'
+        base = f'http://127.0.0.1:{port}'
+        log_path = tmp_path / f'{label}.log'
+        with log_path.open('wb') as log:
+            proc = subprocess.Popen(command('dashboard', port, selector), cwd=tmp_path,
+                                    env={**env, 'HERMES_DASHBOARD_SESSION_TOKEN': token},
+                                    stdout=log, stderr=subprocess.STDOUT)
+            try:
+                for _ in range(120):
+                    assert proc.poll() is None, log_path.read_text(errors='replace')
+                    try:
+                        if _get(base, '/api/status', None)[0] == 200:
+                            break
+                    except OSError:
+                        pass
+                    time.sleep(0.2)
+                else:
+                    pytest.fail('dashboard did not start: ' + log_path.read_text(errors='replace'))
+                yield base, token
+            finally:
+                proc.terminate()
+                try:
+                    proc.wait(5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(5)
+
+    endpoint = '/api/plugins/tokenscope/summary'
+
+    def count_dashboard(handle, want):
+        base, token = handle
+        assert _get(base, endpoint, None)[0] == 401
+        status, body = _get(base, endpoint, token)
+        assert status == 200, (status, body)
+        assert json.loads(body)['summary']['requests'] == want
+
+    alpha, beta = names
+    for name in names:
+        workload(name, 'replay-observe')
+    workload(beta, 'replay-observe')
+    count_cli(alpha, 2, '-p', alpha)
+    count_cli(beta, 4, '-p', beta)
+    call('hermes', 'profile', 'use', alpha)
+    count_cli(alpha, 2)
+
+    with dashboard('alpha-sticky') as a, dashboard('beta-explicit', '-p', beta) as b:
+        count_dashboard(a, 2)
+        count_dashboard(b, 4)
+        # The machine dashboard uses a separate hosted worker for a secondary
+        # profile's user plugin. Never accept the launch profile as a fallback.
+        status, body = _get(a[0], endpoint + '?profile=' + beta, a[1])
+        if status == 200:
+            assert json.loads(body)['summary']['requests'] == 4
+        else:
+            assert status == 502 and b'plugin host' in body, (status, body)
+        print(f'Secondary-profile dashboard API status: {status}')
+        assert _get(a[0], endpoint, b[1])[0] == 401
+        assert _get(b[0], endpoint, a[1])[0] == 401
+        for handle in (a, b):
+            for invalid in ('pilot-stale', '..%2Finvalid'):
+                assert _get(handle[0], endpoint + '?profile=' + invalid, handle[1])[0] in (400, 404, 422)
+        call('hermes', 'profile', 'use', beta)
+        count_cli(beta, 4)
+        count_cli(alpha, 2, '-p', alpha)
+        with dashboard('beta-sticky') as switched:
+            count_dashboard(switched, 4)
+        count_dashboard(a, 2)  # Sticky switch does not retarget already-running servers.
+        count_dashboard(b, 4)
+        ledgers = [home / 'tokenscope' / 'ledger.sqlite3' for home in homes.values()]
+        before_invalid = [p.read_bytes() for p in ledgers]
+        with _loopback() as (port, wire):
+            call('workload', '-p', 'pilot-stale', 'replay-observe', port=port, fail=True)
+            call('workload', '-p', '../invalid', 'replay-observe', port=port, fail=True)
+            (root / 'active_profile').write_text('pilot-stale\n', encoding='utf-8')
+            call('cli', 'stats', fail=True)
+            call('dashboard', port=port, fail=True)
+            call('workload', 'replay-observe', port=port, fail=True)
+            assert wire == []
+        count_dashboard(a, 2)
+        count_dashboard(b, 4)
+        assert [p.read_bytes() for p in ledgers] == before_invalid
+    assert not (root / 'tokenscope').exists()
+    call('hermes', '-p', beta, 'profile', 'use', beta)
+
+    before = cli('-p', alpha, 'stats')
+    config = homes[alpha] / 'config.yaml'
+    before_disable = config.read_bytes()
+    disable = attempt('hermes', '-p', alpha, 'plugins', 'disable', 'tokenscope')
+    if disable.returncode:
+        assert 'AdmissionRefused' in disable.stderr and 'integration cannot spawn' in disable.stderr, disable.stderr
+        assert config.read_bytes() == before_disable
+        print('Documented disable refused: PM subprocess required by host; checking file removal separately.')
+    shutil.rmtree(homes[alpha] / 'plugins' / 'tokenscope')
+    # _child asserts the observer and fixture hooks are absent in the restarted process.
+    workload(alpha, 'replay-off')
+    assert cli('-p', alpha, 'stats') == before
+    assert cli('-p', alpha, 'doctor')['integrity'] == 'ok'
+    with dashboard('alpha-rolled-back', '-p', alpha) as rolled:
+        assert _get(rolled[0], endpoint, rolled[1])[0] == 404
+        status, body = _get(rolled[0], '/api/dashboard/plugins', rolled[1])
+        assert status == 200 and all(p['name'] != 'tokenscope' for p in json.loads(body))
+        assert _get(rolled[0], '/dashboard-plugins/tokenscope/dist/index.js', None)[0] == 404
+    assert cli('-p', beta, 'stats')['requests'] == 4
+
+
+if __name__ == '__main__':
+    _worker(*sys.argv[1:4], int(sys.argv[4]), *sys.argv[5:])
