@@ -9,6 +9,7 @@ import random
 import runpy
 import statistics
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -37,6 +38,9 @@ def run(pairs, observe=False):
     with tempfile.TemporaryDirectory(prefix='tokenscope-paired-') as root:
         # One unreported warm-up pair warms host/OS state; each arm still starts fresh.
         for i in range(-1, pairs):
+            if observe and i in (-1, 0):
+                print('Loopback warm-up started' if i == -1 else 'Warm-up verified; measured pairs started',
+                      file=sys.stderr, flush=True)
             pair = {}
             order = ('off', 'on') if i % 2 == 0 else ('on', 'off')
             with harness['_loopback']() as (port, wire):
@@ -57,6 +61,9 @@ def run(pairs, observe=False):
                     else:
                         assert captured['status'] == 'not_captured'
                     pair[f'{arm}_ms'] = timing['elapsed_ns'] / 1_000_000
+                    if observe and pairs == IDLE_OBSERVE_PAIRS:
+                        pair[f'{arm}_requests'] = len(requests)
+                        pair[f'{arm}_outputs'] = len(timing['outputs'])
             if i >= 0:
                 samples.append(dict(order=list(order), **pair))
     disabled = [r['off_ms'] for r in samples]

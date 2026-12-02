@@ -54,6 +54,8 @@ TOKENSCOPE_HERMES_PYTHON=/path/to/its/installed/python \
   python -m pytest -q tests/test_core_hermes_integration.py
 ```
 
+The full Windows suite uses `UV_OFFLINE=1 uv run --no-project --with pytest --with fastapi --with httpx --with playwright python -m pytest -q -p no:cacheprovider -rs tests`, the installed Hermes paths above, and `PLAYWRIGHT_BROWSERS_PATH` pointing to the scratch `pw-shim` (Chromium 1248 aliased as 1255).
+
 The integration tests skip unless both paths are supplied. They stage the same directory plugin in a fresh `HERMES_HOME`, with no inherited provider environment. The child disables launcher/update bootstrap (not the agent or hooks), uses standard-library TCP dialing, and guards Python subprocess, external network, and outside-scratch ledger/credential access. No plugin was enabled on a production profile.
 
 - **Installed hook dispatch + synthetic payloads:** real loader/dispatcher, replayed success and failure events, plus a failed and a successful turnless auxiliary call. Ledger: 4 requests, 30 input, 9 output, 13 cached input; 2 failures and 2 auxiliary calls. Synthetic prompt/error text was absent from the ledger.

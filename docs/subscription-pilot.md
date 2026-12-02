@@ -1,6 +1,6 @@
 # Isolated Observe-only subscription pilot (design, not started)
 
-Status: **design only. Not approved, not started, no quota spent.** This document fixes the pilot's scope, its pass/fail criteria, stop conditions, rollback and data handling *before* any live request. Nothing here changes a production profile, permission or collector.
+Status: **no-go for approval. Not approved, not started, no quota spent.** The idle-host latency gate remains open, and Hermes session counts cannot verify attempt coverage. This document records the proposed scope, pass/fail criteria, stop conditions, rollback and data handling. Nothing here changes a production profile, permission or collector.
 
 ## Scope
 
@@ -19,13 +19,13 @@ The workload is Ben's ordinary low-risk interactive use typed into `hermes -p ts
 
 ## Independent sources
 
-**Coverage and reconciliation do not trust the ledger alone.** The independent source is the pilot profile's own Hermes session store, `…/profiles/ts-pilot/state.db`, opened read-only. Hermes core writes it in the agent loop; the TokenScope plugin never touches it. Per session it records `api_call_count`, `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens` and `ended_at`.
+**Proposed independent source (not sufficient for the current claim).** The pilot profile's own Hermes session store, `…/profiles/ts-pilot/state.db`, is opened read-only. Hermes core writes it; TokenScope never touches it. Per session it records `api_call_count`, `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens` and `ended_at`. The [offline counter check](#pre-flight-blockers-offline-before-approval-is-acted-on) found that `api_call_count` omits failed attempts.
 
 Claude Code transcripts (`~/.claude/projects/**/*.jsonl`) are **not usable** on this route. The DirectSDK provider launches Claude Code with `--no-session-persistence` (`directsdk.py`, line 1201), so these requests write no transcript, and no project folder exists for the provider workdir. The shared login at `C:/Users/jpdal/.claude` is never read or written by the pilot tooling.
 
 What the session store cannot do: it comes from the same in-process usage object Hermes receives. Reconciling against it verifies TokenScope's capture, projection, storage and deduplication. It does **not** check Anthropic's metering. No per-request provider-side record is available on this route without modifying the provider plugin, which is out of scope. Claude `/usage` window percentages are logged before and after each session as a coarse sanity record only, with no pass/fail role.
 
-## Definitions
+## Definitions (proposed, not validated)
 
 - **Claimed request:** one main-loop model API call on `ts-pilot`, counted by `state.db` `sessions.api_call_count`.
 - **Captured request:** a ledger row with `kind='main'` and that session's `session_id`.
@@ -47,7 +47,18 @@ What the session store cannot do: it comes from the same in-process usage object
 ## Pre-flight blockers (offline, before approval is acted on)
 
 1. **Idle-host latency gate.** See the [latency gate record](implementation-plan.md#latency-gate-record).
-2. **Counter equivalence.** Use a loopback test to confirm that `state.db` `api_call_count` equals the number of main `post_api_request` plus `api_request_error` events. Include one retried request, and confirm auxiliary calls are excluded from the session token totals. Until this passes, criteria 1–2 rest on an unverified assumption.
+2. **Counter equivalence failed.** The installed-Hermes loopback regression test (`test_installed_hermes_session_counter_mapping`, Hermes `caafe5389a`) reads both SQLite stores after closing each disposable session. No requests left the fixture. Token tuples below are `(input, output, cache read, cache write)`; the state input column is **uncached**, while ledger input is **inclusive**.
+
+| Case | Fixture HTTP calls (all kinds) | `sessions.api_call_count` | Ledger main rows (success + error) | Session token totals | Ledger main token sums |
+| --- | ---: | ---: | ---: | --- | --- |
+| Plain two-request tool turn | 2 | 2 | 2 + 0 | (24, 16, 14, 4) | (42, 16, 14, 4) |
+| One 503, recovered by Hermes retry | 2 | 1 | 1 + 1 | (12, 8, 7, 2) | (21, 8, 7, 2) |
+| Terminal 400 | 1 | 0 | 0 + 1 | (0, 0, 0, 0) | No usage (`NULL` in the error row) |
+| Two main requests and one in-turn auxiliary call | 3 | 2 | 2 + 0 | (24, 16, 14, 4) | (42, 16, 14, 4) |
+
+On this path, `api_call_count` tracks successful main calls, not attempts. The 503 and its successful retry share a logical `request_id`; the terminal 400 is visible only in the ledger. Both error rows have no usage in all four fields. For sessions with reported main usage, compare ledger input to `sessions.input_tokens + cache_read_tokens + cache_write_tokens`; output and both cache columns match as-is. The explicitly invoked auxiliary call contributes neither to the count nor to token totals in `sessions`: its separate `session_model_usage` task row is `(27, 12, 11, 5)` for one call; the auxiliary ledger row has inclusive input `43`.
+
+**Criteria 1–2 are unverifiable as defined.** Filtering to success would hide missed failed attempts, and a missing error row can make an incomplete session look complete. The existing duplicate rule also misidentifies a legitimate retry. The fixture proves the token conversion, not a sound independent all-attempt denominator or a way to identify complete sessions. Do not change the claim or count failed rows using the ledger as its own denominator. Next: identify an independent, offline-verifiable attempt record that includes retries and terminal errors.
 
 ## Stop conditions (any one ends the pilot for the day; items marked † end it entirely)
 

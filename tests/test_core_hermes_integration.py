@@ -8,7 +8,7 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from types import ModuleType
 
@@ -16,11 +16,15 @@ ROOT = Path(__file__).resolve().parents[1]
 PRIVATE = 'TOKENSCOPE_PRIVATE_FIXTURE_TEXT'
 
 
-def _exercise(tmp_path, variant, port=0):
+def _require_installed():
     import pytest
 
     if not all(os.environ.get(k) for k in ('TOKENSCOPE_HERMES_SOURCE', 'TOKENSCOPE_HERMES_PYTHON')):
         pytest.skip('set TOKENSCOPE_HERMES_SOURCE and TOKENSCOPE_HERMES_PYTHON for installed Hermes integration')
+
+
+def _exercise(tmp_path, variant, port=0):
+    _require_installed()
     return _launch(tmp_path, variant, port)[0]
 
 
@@ -42,6 +46,8 @@ def _launch(tmp_path, variant, port):
     if port:
         config += (f'model:\n  provider: custom\n  default: fixture-model\n  base_url: http://127.0.0.1:{port}/v1\n'
                    '  context_length: 65536\n  streaming: false\n')
+    if variant.startswith('counter-'):
+        config += 'auxiliary:\n  title_generation:\n    enabled: false\n'  # Keep auxiliary traffic explicit.
     (home / 'config.yaml').write_text(config, encoding='utf-8')
     env = _isolated_env(tmp_path, home)
     if variant == 'replay-on':
@@ -98,8 +104,29 @@ def test_installed_hermes_matches_replayed_user_slot_on_wire(tmp_path, capsys):
     assert PRIVATE.encode() not in db.with_name('context-fixture.json').read_bytes()
 
 
+def _counter_response(case, attempt):
+    aux = case == 'auxiliary' and attempt == 2
+    if case == 'terminal' or (case == 'retry' and attempt == 1):
+        status = 400 if case == 'terminal' else 503
+        return status, {'error': {'message': 'synthetic fixture failure', 'type': 'fixture_error'}}
+    tool_round = case in ('plain', 'auxiliary') and attempt == 1
+    message = {'role': 'assistant', 'content': 'fixture-ok'}
+    if tool_round:
+        message = {'role': 'assistant', 'content': None, 'tool_calls': [{
+            'id': 'counter-tool-1', 'type': 'function',
+            'function': {'name': 'counter_fixture_tool', 'arguments': '{}'},
+        }]}
+    prompt, output, read, write = (43, 12, 11, 5) if aux else (21, 8, 7, 2)
+    return 200, {'id': 'counter-fixture', 'object': 'chat.completion', 'created': 1,
+                 'model': 'fixture-model', 'choices': [{'index': 0, 'message': message,
+                    'finish_reason': 'tool_calls' if tool_round else 'stop'}],
+                 'usage': {'prompt_tokens': prompt, 'completion_tokens': output,
+                           'total_tokens': prompt + output,
+                           'prompt_tokens_details': {'cached_tokens': read, 'cache_write_tokens': write}}}
+
+
 @contextmanager
-def _loopback():
+def _loopback(counter_case=None):
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
     requests = []
@@ -111,13 +138,18 @@ def _loopback():
                 return
             data = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
             requests.append((self.command, self.path, data['model'], data['messages']))
-            body = json.dumps({'id': 'local-completion', 'object': 'chat.completion', 'created': 1,
-                               'model': 'fixture-model', 'choices': [{'index': 0, 'finish_reason': 'stop',
-                               'message': {'role': 'assistant', 'content': 'fixture-ok'}}],
-                               'usage': {'prompt_tokens': 21, 'completion_tokens': 8, 'total_tokens': 29,
-                                         'prompt_tokens_details': {'cached_tokens': 7},
-                                         'completion_tokens_details': {'reasoning_tokens': 3}}}).encode()
-            self.send_response(200)
+            if counter_case:
+                status, payload = _counter_response(counter_case, len(requests))
+            else:
+                status = 200
+                payload = {'id': 'local-completion', 'object': 'chat.completion', 'created': 1,
+                           'model': 'fixture-model', 'choices': [{'index': 0, 'finish_reason': 'stop',
+                           'message': {'role': 'assistant', 'content': 'fixture-ok'}}],
+                           'usage': {'prompt_tokens': 21, 'completion_tokens': 8, 'total_tokens': 29,
+                                     'prompt_tokens_details': {'cached_tokens': 7},
+                                     'completion_tokens_details': {'reasoning_tokens': 3}}}
+            body = json.dumps(payload).encode()
+            self.send_response(status)
             self.send_header('Content-Type', 'application/json')
             self.send_header('Content-Length', str(len(body)))
             self.end_headers()
@@ -146,6 +178,59 @@ def test_installed_hermes_agent_uses_loopback_fixture_only(tmp_path):
     data = summary(db)
     assert (data['requests'], data['input_tokens'], data['output_tokens'], data['cached_input_tokens'],
             data['reasoning_tokens']) == (1, 21, 8, 7, 3)
+
+
+def test_installed_hermes_session_counter_mapping(tmp_path):
+    import sqlite3
+
+    # Fields: wire calls, persisted calls, ledger successes, error statuses, auxiliary calls.
+    cases = {
+        'plain': (2, 2, 2, [], 0),
+        'retry': (2, 1, 1, [503], 0),
+        'terminal': (1, 0, 0, [400], 0),
+        'auxiliary': (3, 2, 2, [], 1),
+    }
+    state_fields = 'input_tokens, output_tokens, cache_read_tokens, cache_write_tokens'
+    _require_installed()
+    for case, (wire_count, db_count, ok_count, errors, aux_count) in cases.items():
+        with _loopback(case) as (port, requests):
+            db, evidence = _launch(tmp_path / case, 'counter-' + case, port)
+        assert evidence is not None
+        assert [row[:3] for row in requests] == [('POST', '/v1/chat/completions', 'fixture-model')] * wire_count, case
+        session_id = evidence['session_id']
+        with (closing(sqlite3.connect(db.as_uri() + '?mode=ro', uri=True)) as ledger,
+              closing(sqlite3.connect((db.parents[1] / 'state.db').as_uri() + '?mode=ro', uri=True)) as state):
+            snapshot = state.execute(f'SELECT api_call_count, {state_fields}, ended_at FROM sessions WHERE id=?',
+                                     (session_id,)).fetchone()
+            usage = state.execute(f'SELECT api_call_count, {state_fields} FROM session_model_usage '
+                                  'WHERE session_id=? AND task=?', (session_id, 'counter_fixture')).fetchall()
+            rows = ledger.execute('SELECT kind, outcome, session_id, request_id, status_code, retry_count, '
+                                  'input_tokens, output_tokens, cached_input_tokens, cache_write_tokens FROM requests').fetchall()
+        main = [row for row in rows if row[0] == 'main']
+        ok = [row for row in main if row[1] == 'success']
+        failed = [row for row in main if row[1] == 'failed']
+        aux = [row for row in rows if row[0] == 'auxiliary']
+        assert len(main) == ok_count + len(errors) and len(ok) == ok_count, (case, rows)
+        assert all(row[2] == session_id for row in rows), (case, rows)
+        assert [row[4] for row in failed] == errors and all(row[5:] == (0, None, None, None, None) for row in failed), (case, rows)
+        assert len(aux) == aux_count and all(row[1] == 'success' and row[6:] == (43, 12, 11, 5) for row in aux), (case, rows)
+        assert usage == [(1, 27, 12, 11, 5)] * aux_count, (case, usage)
+        assert all(row[6:] == (21, 8, 7, 2) for row in ok), (case, rows)
+        assert snapshot and snapshot[-1] is not None, (case, snapshot)
+        assert snapshot[:5] == (db_count, 12 * ok_count, 8 * ok_count, 7 * ok_count, 2 * ok_count), (case, snapshot)
+        # Hermes stores uncached input; TokenScope stores the inclusive prompt total.
+        ledger_totals = tuple(sum(row[i] for row in ok) for i in range(6, 10))
+        assert (snapshot[1] + snapshot[3] + snapshot[4], *snapshot[2:5]) == ledger_totals, (case, snapshot, rows)
+        if case == 'retry':
+            assert ok[0][3] == failed[0][3], rows  # Retry reached the Hermes hook, not only the SDK.
+            assert requests[0][3] == requests[1][3]
+        if case in ('plain', 'auxiliary'):
+            assert len({row[3] for row in main}) == 2
+            assert requests[-1][3][-1]['role'] == 'tool'
+        if case == 'auxiliary':
+            assert requests[1][3] == [{'role': 'user', 'content': 'Auxiliary fixture only.'}]
+        print(f'{case}: HTTP={wire_count}, state={snapshot[:5]}, main rows={len(main)}, '
+              f'ledger main totals={ledger_totals}, auxiliary task usage={usage}')
 
 
 def _guard(root, port, *, allow_spawn=None):
@@ -199,6 +284,45 @@ def _guard(root, port, *, allow_spawn=None):
     sys.addaudithook(audit)
 
 
+def _counter_turn(root, url, case):
+    from agent.auxiliary_client import call_llm
+    from hermes_state import SessionDB
+    from run_agent import AIAgent
+    from tools.registry import registry
+
+    key = 'fixture-dummy-key'
+    model = 'fixture-model'
+
+    def tool(_args, **_kwargs):
+        if case == 'auxiliary':
+            response = call_llm(task='counter_fixture', provider='custom', model=model, base_url=url,
+                                api_key=key, api_mode='chat_completions',
+                                messages=[{'role': 'user', 'content': 'Auxiliary fixture only.'}])
+            assert response.choices[0].message.content == 'fixture-ok'
+        return '{"result":"fixture-tool-ok"}'
+
+    registry.register(name='counter_fixture_tool', toolset='counter_fixture', handler=tool,
+                      schema={'name': 'counter_fixture_tool', 'description': 'Local integration fixture.',
+                              'parameters': {'type': 'object', 'properties': {}}})
+    session_id = f'fixture-counter-{case}'
+    with closing(SessionDB(root / 'profile' / 'state.db')) as state:
+        agent = AIAgent(base_url=url, api_key=key, provider='custom', requested_provider='custom',
+                        api_mode='chat_completions', model=model, platform='cli', max_iterations=2,
+                        skip_background_review=True, skip_memory=True, skip_context_files=True, quiet_mode=True,
+                        enabled_toolsets=['counter_fixture'] if case in ('plain', 'auxiliary') else [],
+                        cwd=str(root), session_db=state, session_id=session_id)
+        try:
+            result = agent.run_conversation(PRIVATE, system_message='Deterministic fixture only.')
+            if case == 'terminal':
+                assert result.get('failed') and result.get('error'), result.keys()
+            else:
+                assert result['final_response'] == 'fixture-ok', result.keys()
+            state.end_session(session_id, 'fixture_complete')
+            print('FIXTURE_TIMING ' + json.dumps(dict(session_id=session_id)))
+        finally:
+            agent.close()
+
+
 def _child(source, variant, port, *, selected_home=None):
     if selected_home is None:
         root = Path(os.environ['HERMES_HOME']).parent
@@ -233,6 +357,8 @@ def _child(source, variant, port, *, selected_home=None):
         lifecycle.invoke_hook('post_auxiliary_call', **aux, started_at=2.0, retry_count=1,
                               usage=dict(prompt_tokens=9, input_tokens=4, cache_read_tokens=4,
                                          cache_write_tokens=1, output_tokens=3, reasoning_tokens=0))
+    elif variant.startswith('counter-'):
+        _counter_turn(root, f'http://127.0.0.1:{port}/v1', variant.removeprefix('counter-'))
     else:
         from run_agent import AIAgent
 
