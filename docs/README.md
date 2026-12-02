@@ -1,0 +1,12 @@
+# Documentation index
+
+- [core.md](core.md): observer, CLI, install and remove, accounting contract, verification.
+- [ledger-pilot.md](ledger-pilot.md): per-profile settings, retention, disk admission, named-profile and rollback evidence.
+- [dashboard.md](dashboard.md): dashboard tab, install, what each figure means.
+- [pilot-check.md](pilot-check.md): daily reconciliation check.
+- [subscription-pilot.md](subscription-pilot.md): designed, not run, not approved.
+- [directsdk-route.md](directsdk-route.md): offline DirectSDK route replay.
+- [context-attribution.md](context-attribution.md): fixture-only attribution.
+- [everyday-use.md](everyday-use.md): day-to-day use and rollback.
+- [implementation-plan.md](implementation-plan.md): release gates, latency gate record.
+- [architecture.md](architecture.md), [integration-capabilities.md](integration-capabilities.md), [environment-audit.md](environment-audit.md), [threat-model.md](threat-model.md), [research.md](research.md), [competitive-analysis.md](competitive-analysis.md).
