@@ -1,0 +1,132 @@
+{
+  "evidence": "installed Hermes against guarded synthetic loopback Chat fixture",
+  "hermes_source_revision": "caafe5389a",
+  "host_platform": "Windows",
+  "measurement": "two run_conversation calls; excludes process/agent setup, unload and final drain",
+  "enabled_arm": "TokenScope ledger and fixture attribution",
+  "paired_trials": 12,
+  "warmup_pairs_discarded": 1,
+  "verified_http_requests_per_arm": 24,
+  "verified_task_outputs_per_arm": 24,
+  "disabled_ms": {
+    "median": 960.77925,
+    "p95": 1155.2247
+  },
+  "enabled_ms": {
+    "median": 928.13275,
+    "p95": 1040.5778
+  },
+  "paired_delta_ms": {
+    "median": -48.73729999999995,
+    "p95": 143.0888
+  },
+  "paired_delta_percent": {
+    "median": -5.11971229991003,
+    "p95": 15.943237187308144
+  },
+  "median_paired_delta_percent_bootstrap_95_interval": [
+    -11.772130352927729,
+    6.306427735711952
+  ],
+  "interval_method": "percentile bootstrap over pairs; 10000 resamples, RNG seed 0",
+  "p95_method": "nearest rank; descriptive only",
+  "samples": [
+    {
+      "order": [
+        "off",
+        "on"
+      ],
+      "off_ms": 951.6589,
+      "on_ms": 1019.5904
+    },
+    {
+      "order": [
+        "on",
+        "off"
+      ],
+      "on_ms": 1040.5778,
+      "off_ms": 897.489
+    },
+    {
+      "order": [
+        "off",
+        "on"
+      ],
+      "off_ms": 1099.5471,
+      "on_ms": 889.0315
+    },
+    {
+      "order": [
+        "on",
+        "off"
+      ],
+      "on_ms": 919.3993,
+      "off_ms": 969.8996
+    },
+    {
+      "order": [
+        "off",
+        "on"
+      ],
+      "off_ms": 996.6116,
+      "on_ms": 859.433
+    },
+    {
+      "order": [
+        "on",
+        "off"
+      ],
+      "on_ms": 1037.9474,
+      "off_ms": 1027.1512
+    },
+    {
+      "order": [
+        "off",
+        "on"
+      ],
+      "off_ms": 947.1077,
+      "on_ms": 998.9584
+    },
+    {
+      "order": [
+        "on",
+        "off"
+      ],
+      "on_ms": 940.2108,
+      "off_ms": 1155.2247
+    },
+    {
+      "order": [
+        "off",
+        "on"
+      ],
+      "off_ms": 978.1241,
+      "on_ms": 882.4659
+    },
+    {
+      "order": [
+        "on",
+        "off"
+      ],
+      "on_ms": 876.9323,
+      "off_ms": 932.7774
+    },
+    {
+      "order": [
+        "off",
+        "on"
+      ],
+      "off_ms": 933.3874,
+      "on_ms": 886.4131
+    },
+    {
+      "order": [
+        "on",
+        "off"
+      ],
+      "on_ms": 936.8662,
+      "off_ms": 845.332
+    }
+  ],
+  "production_overhead_percent": null
+}

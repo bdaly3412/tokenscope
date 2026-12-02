@@ -1,0 +1,127 @@
+import sqlite3
+import threading
+import time
+from contextlib import closing
+
+import pytest
+
+from tokenscope import core
+from tokenscope.observer import Observer
+
+
+HOOK = 'post_api_request'
+
+
+def test_retention_uses_receipt_time_and_preserves_replay_window(tmp_path, monkeypatch):
+    path = tmp_path / 'ledger.sqlite3'
+    now = time.time()
+    monkeypatch.setattr(time, 'time', lambda: now)
+    monkeypatch.setenv('TOKENSCOPE_RETENTION_SECONDS', '100')
+    old = {'api_request_id': 'first', 'started_at': 1}
+    unknown_time = {'api_request_id': 'second'}
+    assert core.record(path, HOOK, old)
+    now += 50
+    assert core.record(path, HOOK, unknown_time)
+    now += 50
+    assert not core.record(path, HOOK, old)
+    now += 1
+    assert Observer(path).close()
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute('SELECT request_id FROM requests').fetchall() == [('second',)]
+        assert dict(db.execute('SELECT * FROM observer_health'))['pruned'] == 1
+    assert not core.record(path, HOOK, unknown_time)
+
+
+def test_disk_admission_counts_sidecar_and_preserves_replays(tmp_path, monkeypatch):
+    path = tmp_path / 'ledger.sqlite3'
+    monkeypatch.setenv('TOKENSCOPE_MAX_BYTES', str(4 * 1024 * 1024))
+    request = {'api_request_id': 'saved'}
+    assert core.record(path, HOOK, request)
+    # A separate sidecar (not a SQLite rollback journal) uses remaining headroom.
+    with (tmp_path / 'ledger.sqlite3.reserve').open('wb') as sidecar:
+        sidecar.truncate(4 * 1024 * 1024)
+    assert not core.record(path, HOOK, request)
+    with pytest.raises(sqlite3.DatabaseError, match='budget'):
+        core.record(path, HOOK, {'api_request_id': 'rejected'})
+    assert core.summary(path)['requests'] == 1
+
+
+def test_simultaneous_writers_respect_budget_while_reader_pins_wal(tmp_path, monkeypatch):
+    path = tmp_path / 'ledger.sqlite3'
+    limit = 384 * 1024
+    monkeypatch.setenv('TOKENSCOPE_MAX_BYTES', str(limit))
+    assert core.record(path, HOOK, {'api_request_id': 'seed'})
+
+    def submit(observer, prefix):
+        callback = observer.callback(HOOK)
+        for i in range(32):
+            callback(api_request_id=f'{prefix}-{i}')
+        callback(api_request_id='seed')
+
+    observers = [Observer(path), Observer(path)]
+    submitters = [threading.Thread(target=submit, args=(observer, str(i))) for i, observer in enumerate(observers)]
+    try:
+        with core.reader(path) as snapshot:
+            assert snapshot is not None
+            assert snapshot.execute('SELECT count(*) FROM requests').fetchone()[0] == 1
+            for thread in submitters:
+                thread.start()
+            for thread in submitters:
+                thread.join(timeout=5)
+                assert not thread.is_alive()
+            for observer in observers:
+                with observer.queue.all_tasks_done:
+                    assert observer.queue.all_tasks_done.wait_for(lambda: not observer.queue.unfinished_tasks, timeout=5)
+            wal = path.with_name(path.name + '-wal')
+            shm = path.with_name(path.name + '-shm')
+            assert wal.stat().st_size > 0 and shm.stat().st_size > 0
+            assert path.stat().st_size + wal.stat().st_size + shm.stat().st_size <= limit
+            assert snapshot.execute('SELECT count(*) FROM requests').fetchone()[0] == 1
+            assert core.summary(path)['requests'] > 1
+    finally:
+        for observer in observers:
+            assert observer.close()
+    with core.reader(path) as db:
+        assert db is not None
+        health = dict(db.execute('SELECT * FROM observer_health'))
+        count = db.execute('SELECT count(*) FROM requests').fetchone()[0]
+        assert db.execute('PRAGMA journal_mode').fetchone()[0] == 'wal'
+    assert health['worker_starts'] == health['duplicates'] == 2
+    assert 0 < health['disk_dropped'] == health['dropped']
+    assert count + health['dropped'] == 65
+    assert core.record(path, HOOK, {'api_request_id': 'after-checkpoint'})
+
+
+def test_migration_preserves_old_identity_for_full_window(tmp_path, monkeypatch):
+    path = tmp_path / 'ledger.sqlite3'
+    payload = {'api_request_id': 'legacy', 'started_at': 1}
+    with closing(sqlite3.connect(path)) as db, db:
+        db.executescript(core.SCHEMA.split('CREATE TABLE IF NOT EXISTS request_receipts')[0])
+        row = core.project(HOOK, payload)
+        db.execute(f"INSERT INTO requests VALUES ({','.join('?' for _ in row)})", row)
+    now = time.time()
+    monkeypatch.setattr(time, 'time', lambda: now)
+    monkeypatch.setenv('TOKENSCOPE_RETENTION_SECONDS', '100')
+    assert Observer(path).close()
+    now += 100
+    assert Observer(path).close()
+    assert core.summary(path)['requests'] == 1
+    assert not core.record(path, HOOK, payload)
+    now += 1
+    assert Observer(path).close()
+    assert core.summary(path)['requests'] == 0
+
+
+def test_shorter_runtime_window_does_not_expire_existing_replay_keys(tmp_path, monkeypatch):
+    path = tmp_path / 'ledger.sqlite3'
+    now = time.time()
+    monkeypatch.setattr(time, 'time', lambda: now)
+    monkeypatch.setenv('TOKENSCOPE_RETENTION_SECONDS', '100')
+    old = {'api_request_id': 'old'}
+    assert core.record(path, HOOK, old)
+    monkeypatch.setenv('TOKENSCOPE_RETENTION_SECONDS', '1')
+    assert core.record(path, HOOK, {'api_request_id': 'new'})
+    now += 2
+    assert Observer(path).close()
+    assert core.summary(path)['requests'] == 1
+    assert not core.record(path, HOOK, old)

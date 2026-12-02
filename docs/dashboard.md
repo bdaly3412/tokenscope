@@ -33,8 +33,8 @@ Not verified: steps 1–4 against the real production install. Only a disposable
 
 ## What the page shows, and why
 
-Available metrics: `requests`, `input_tokens`, `output_tokens`, `cached_input_tokens`, a `tasks` list, plus (from the real
-core) `cache_write_tokens`, `reasoning_tokens` and `coverage`. There is no time series, cost, plan or quota, so there
+Available metrics: `requests`, the token sums `input_tokens`, `output_tokens`, `cached_input_tokens`, `cache_write_tokens`,
+`reasoning_tokens`, a `tasks` list, `coverage` and `field_coverage`. There is no time series, cost, plan or quota, so there
 are no time/cost views, and no tabs: one page, with sections that exist only when their data does.
 
 | Section | Source | Shown when |
@@ -47,6 +47,24 @@ are no time/cost views, and no tabs: one page, with sections that exist only whe
 The bar encodes the four kinds by tone and texture (solid, diagonal hatch, dotted, bright solid), not hue, because
 host themes are tints of one colour (Mono is grey); every segment is also labelled with its count and share.
 
+## Zero, unknown, partial
+
+Token sums are nullable `SUM`s. `field_coverage` (top-level in the summary, and per task) maps each token field to the number
+of requests that reported it; `requests` is the denominator. The page classifies each figure:
+
+| coverage of the field | meaning | shown as |
+|---|---|---|
+| = requests | complete; 0 is a real zero | `0` |
+| 0 < n < requests | partial: a lower bound (failed attempts with no usage count in the denominator) | `≥ N`, spoken "at least N (n of r requests reported)" |
+| 0 (sum null) | unknown: nobody reported it | `—`, spoken "not reported" |
+| absent / invalid | unverified (API warns, status `partial`) | `—`, spoken "coverage unknown" |
+
+Derived values are withheld unless coverage supports them: the focal total is a lower bound (`≥`) when input or output is
+partial and `—` when either is unknown; the composition bar needs input, output and cache-read complete (cache write is
+split out only when complete); per-request averages and the cache-read share need complete coverage of every field they use,
+and say why when withheld. The API also nulls a sum its coverage cannot support (coverage 0 with a sum, coverage > requests,
+cached + write > input).
+
 ## States (the API's `status`)
 
 | status | meaning | page |
@@ -55,7 +73,7 @@ host themes are tints of one colour (Mono is grey); every segment is also labell
 | `unavailable` | `tokenscope.core` not importable in the dashboard process | explains that |
 | `error` | `summary()` raised or returned a non-object | generic message; only the exception *class name* is sent |
 | `empty` | ledger exists, zero requests, no tasks | "Ledger is empty" |
-| `partial` | a counter or `tasks` is absent/invalid, task rows were skipped/capped, or cached+write > input | banner listing each issue; invalid values become `null` and render `—`; dependent totals are withheld |
+| `partial` | a counter, `tasks` or `field_coverage` is absent/invalid or contradicts its sum, task rows were skipped/capped, or cached+write > input | banner listing each issue; invalid values become `null` and render `—`; dependent totals are withheld |
 | `ok` | everything present and consistent | full page |
 
 ## Backend contract and safety
@@ -65,8 +83,9 @@ host themes are tints of one colour (Mono is grey); every segment is also labell
 - The path is `get_hermes_home() / "tokenscope" / "ledger.sqlite3"`, resolved per request (profile-local). No request value
   (id, path, profile, task) reaches the filesystem or SQL. A symlinked ledger is treated as missing.
 - The route checks the file exists **before** calling `summary()`, so a GET never creates the ledger or its directory.
-- Payload: only the contract counters, `cache_write_tokens`, `reasoning_tokens`, a whitelisted `coverage`, and tasks
-  flattened to scalars (strings cut to 200 chars, nested values/NaN dropped, at most 200 tasks). Never the plan/quota/cost
+- Payload: only `requests`, the five token fields, a whitelisted `coverage`, `field_coverage` (only the five token keys, each a
+  non-negative integer ≤ requests, global and per task), and tasks flattened to scalars (strings cut to 200 chars, nested
+  values/NaN dropped, at most 200 tasks; the page renders exactly what the API sends and the cap is announced in the banner). Never the plan/quota/cost
   placeholders, never absolute paths. Task ids are rendered as React text (escaped); nothing is injected as HTML.
 - `input_tokens` is treated as the whole prompt, with cache read/write as parts of it (matches `core._usage`).
 
@@ -79,7 +98,9 @@ TOKENSCOPE_EVIDENCE=1 python -m pytest tests/test_dashboard_render.py   # keep s
 
 - `backend`: status taxonomy with the real `tokenscope.core` against a ledger built from invented hook payloads
   (synthetic ids, no prompts/paths); contract violations via injected fakes; no creation on missing; hostile tasks; cap; symlink.
-- `integration`: starts the **real host app** (`hermes_cli.web_server.app` under uvicorn, v0.23.3 checkout) as a subprocess
+- `integration` (also two simultaneous hosts: separate `HERMES_HOME`, token and port; each answers only from its own ledger,
+  the other's token is a 401, and `?profile=`/`?home=`/`?db=` aimed at the other profile change nothing and leave both ledger
+  files byte-identical; and a measurement of the sidecars a GET leaves): starts the **real host app** (`hermes_cli.web_server.app` under uvicorn, v0.23.3 checkout) as a subprocess
   with a throwaway `HERMES_HOME`, a scrubbed environment (no inherited keys), a fixture session token, a free loopback port,
   and the host's own `HERMES_DISABLE_LAZY_INSTALLS=1`. Checks manifest discovery, asset serving, 401 without/with a wrong
   token, authenticated payload, parameter injection, write methods, missing-ledger-not-created.
@@ -90,7 +111,11 @@ TOKENSCOPE_EVIDENCE=1 python -m pytest tests/test_dashboard_render.py   # keep s
 - Skips cleanly when no Hermes checkout/interpreter is found (`HERMES_AGENT_DIR`, `HERMES_PYTHON`, `HERMES_SITE_PACKAGES`).
 - Evidence: `tests/test_dashboard_evidence/*.png` (fixture data only; `-viewport` files include the host chrome).
 
-Last run: 38 tests passing (19 backend, 6 integration, 13 render).
+Run with the system Python that has pytest + playwright, the host's managed Python as the server:
+`HERMES_PYTHON="$(python -c 'import sys;print(sys.executable)')" python3 -B -m pytest tests/test_dashboard_*.py`
+(set `TMP`/`TEMP` to a scratch dir; no packages were installed).
+
+Last run: 54 dashboard tests passing (26 backend, 8 integration, 20 render); full suite 83 passed, 3 skipped. Evidence: `tests/test_dashboard_evidence/` (`complete-*`, `lower-bound-*`, `edge-*`).
 
 ## Design direction (record)
 
@@ -102,16 +127,17 @@ the host's own pages and data semantics; no external reference products were ins
 
 ## Known limits and risks
 
-- **Reads leave SQLite sidecars.** `core.reader` opens the ledger `mode=ro`; on a WAL database SQLite then creates
-  `ledger.sqlite3-shm` / `-wal` next to it on the first read (observed). The ledger file itself is unchanged and nothing is
-  created when it is absent, but a GET is not strictly side-effect-free on disk. Fixing it belongs in `core.reader`.
-- **Unreported shows as 0 in tasks.** The core sums with `coalesce(..., 0)`, so a task whose requests reported no usage shows
-  zeros in the table; only the global coverage line ("N of M requests reported usage") reveals it. The page cannot tell them apart.
+- **Reads leave SQLite sidecars.** `core.reader` opens the ledger `mode=ro`; on a WAL database SQLite creates
+  `ledger.sqlite3-shm` on the first read. Measured through the host: `ledger.sqlite3` 45,056 B (unchanged), `-shm` 32,768 B,
+  `-wal` 0 B, identical after repeated GETs. Consistency is deliberately not traded for it: a row committed to the WAL but not
+  checkpointed is visible to the read (test), which `immutable=1` would break. A GET is not strictly side-effect-free on disk.
 - **Host CSS.** `--color-foreground`, `--color-background` and `--radius-lg` are not real custom properties in the host
   (empty at runtime); the stylesheet uses `--midground`, `--color-primary/card/border/ring` and `--radius`. A host
   redesign of those tokens would need a CSS update.
 - Task columns are discovered from row keys: a new numeric key from the core appears automatically, up to six columns.
 - The host shows a telemetry-consent banner that wraps badly at 390px; the render tests dismiss it in the throwaway home. Not ours to fix.
-- Not tested: `plugins.isolation: host` mode, secondary profiles via `?profile=`, a ledger with more than 200 tasks in a real browser,
+- Isolation is proved for two disposable `HERMES_HOME`s and ignored selectors, not for the host's real multi-profile switching
+  or `plugins.isolation: host` mode. The 200-task cap is rendered from an injected payload, not a real 200+ task ledger.
+- Not tested: `plugins.isolation: host` mode,
   keyboard walk-through by a human (sort buttons and the scroll region are native/focusable; focus styles are set but only the
   render-level checks above were run), and axe.

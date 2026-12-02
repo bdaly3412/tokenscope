@@ -34,11 +34,23 @@ FIXTURE = [
 ]
 
 
+# Every request reports usage: the composition bar may be drawn.
+FIXTURE_COMPLETE = [r for r in FIXTURE if r[3] is not None]
+
+# Zero vs unknown vs partial, per task (optional 5th item is the hook; a failed attempt carries no usage).
+FIXTURE_EDGE = [
+    ("all-zero", "s-z", 2, _usage(0, 0, 0, 0, 0)),                      # complete: a real zero
+    ("never-reported", "s-u", 2, None),                                 # unknown
+    ("with-failed-attempt", "s-p", 3, _usage(1_000, 100, 500, 0, 0)),
+    ("with-failed-attempt", "s-p", 1, None, "api_request_error"),       # partial: 3 of 4 reported
+]
+
+
 def make_ledger(home: Path, fixture=FIXTURE) -> Path:
     db = home / "tokenscope" / "ledger.sqlite3"
     core.connect_writer(db).close()  # a ledger file exists even with no rows
     n = 0
-    for task, session, count, usage in fixture:
+    for task, session, count, usage, *hook in fixture:
         for _ in range(count):
             n += 1
             payload = {"api_request_id": f"req-{n}", "started_at": 1_700_000_000 + n, "ended_at": 1_700_000_001 + n,
@@ -49,7 +61,7 @@ def make_ledger(home: Path, fixture=FIXTURE) -> Path:
                 payload["task_id"] = f"h-{task}"
             if usage:
                 payload["usage"] = usage
-            core.record(db, "post_api_request", payload)
+            core.record(db, hook[0] if hook else "post_api_request", payload)
         if task:
             core.bind_task(db, f"h-{task}", task)
     return db

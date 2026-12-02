@@ -1,31 +1,116 @@
 # TokenScope
 
-Local-first, observe-only accounting for Hermes agent requests. This is a working observability MVP and offline optimisation laboratory, not a production optimizer. No telemetry service, model call, provider proxy or paid API is required. Tested host: Hermes 0.23.3 on Windows.
+An observe-only token and usage ledger for [Hermes Agent](https://hermes-agent.nousresearch.com/docs), with a read-only reporting CLI, a dashboard tab, an offline reconciliation check and an offline experiment library. It records what Hermes reports about each model request, locally, and does nothing else to the request path.
 
-## Run from this checkout
+**Status: working local Observe MVP, not a production optimizer and not yet run against live subscription traffic.** Observe is the only live mode. No licence has been chosen yet, so nothing here is licensed for reuse until one is added.
 
-```sh
-python -m tokenscope.cli --help
-python -m tokenscope.cli --db PATH/TO/ledger.sqlite3 stats
-python -m benchmarks.offline
-python -m benchmarks.observer
-python -m pytest -q tests
+## Why
+
+Hermes sessions can make many model calls, including retries and auxiliary calls, and the usage numbers are spread over provider-specific shapes. A single trustworthy local record of "what Hermes reported, per request, per profile" is a prerequisite for any later question about context size or cost. TokenScope builds that record first and is deliberately explicit about where it is partial: a missing usage field is stored as `NULL`, never as zero, and a missing ledger is never read as "no usage".
+
+It does not claim savings or efficiency gains. The docs disclaim both.
+
+## What is verified and what is not
+
+| Area | Evidence | Limit |
+| --- | --- | --- |
+| Observer records metadata via Hermes hooks (`post_api_request`, `api_request_error`, `post_auxiliary_call`) | [core.md](docs/core.md#verification-and-evidence): installed Hermes v0.23.3 on Windows, synthetic payloads and a loopback Chat Completions fixture | Not exercised against paid APIs, live Anthropic/Codex traffic or a gateway |
+| Per-profile ledger, retention, disk admission, loss counters | [ledger-pilot.md](docs/ledger-pilot.md) | Not a filesystem quota; crash-loss counts are unknown |
+| Named-profile selection, dashboard routing, disable/rollback | [ledger-pilot.md](docs/ledger-pilot.md#named-profile-selection-and-rollback-evidence), `tests/offline_install_gate.py` | Disposable offline install only; no production profile |
+| Latency overhead | [implementation-plan.md](docs/implementation-plan.md#latency-gate-record); reports in [benchmarks/reports](benchmarks/reports) | See below |
+| Fixture-only context attribution | [context-attribution.md](docs/context-attribution.md) | One plain user message across two loopback requests; no CCE, skill or tool provenance |
+| Pilot reconciliation check | [pilot-check.md](docs/pilot-check.md), `tests/test_pilot_check.py` | Offline against fixtures; it has not been run on a live pilot |
+| DirectSDK route | [directsdk-route.md](docs/directsdk-route.md) | Offline replay only |
+| Per-turn attempt ceiling and operator stop rule for a pinned pilot profile | [pilot-check.md](docs/pilot-check.md#volume-limit-analysis), `tests/test_attempt_bound.py` (11 offline cases; the loopback upstream's own request count is the truth) | An arithmetic upper bound, not an attempt count; it holds only while the profile keeps the pins; read from one Hermes revision |
+| Subscription pilot | [subscription-pilot.md](docs/subscription-pilot.md) | Designed, not run, not approved |
+
+Latency results come from a synthetic loopback fixture timing two real `run_conversation` calls, alternating Observe off/on, 240 paired trials after one warm-up. The repeat run ([report](benchmarks/reports/observe-loopback-idle-240-repeat.json)) gave a median paired change of +0.33% (95% bootstrap interval -0.53% to +1.29%). That host was not idle (85 of 192 CPU windows at or above 15%), so the predeclared idle-host condition is **still open**. The earlier 240-pair run gave +0.69% (-0.73% to +1.77%), also on a non-idle host. Runs are recorded separately and not pooled. These figures do not describe live provider-path latency.
+
+Not established: account quota or spend, provider billing accuracy, completeness of failed-attempt records, auxiliary-call coverage, multi-writer or gateway behaviour, CCE provenance, non-Chat transports.
+
+## Quick start
+
+Requirements: Python 3.10 or newer for the CLI (no runtime dependencies); an installed Hermes Agent for the plugin (tested with v0.23.3 on Windows). Use a disposable or named profile first. Full instructions and uninstall: [docs/core.md](docs/core.md#install-and-remove).
+
+```bash
+# from a checkout of this repository, Git Bash syntax
+export HERMES_HOME="$LOCALAPPDATA/hermes/profiles/<your-test-profile>"
+plugin="$HERMES_HOME/plugins/tokenscope"
+mkdir -p "$plugin/tokenscope"
+cp plugins/hermes/{__init__.py,plugin.yaml} "$plugin/"
+cp tokenscope/*.py "$plugin/tokenscope/"
+hermes -p <your-test-profile> plugins enable tokenscope
+# restart that profile's Hermes process so plugin discovery runs
 ```
 
-`stats` reads an existing ledger. Do not interpret an empty or missing ledger as zero account usage. `doctor` checks database integrity and journal mode. Set the two `TOKENSCOPE_HERMES_*` variables in [the integration instructions](docs/core.md#verification-and-evidence) to run the installed-host tests; dashboard browser checks additionally require the host environment, Playwright and Chromium. No network provider is needed.
+Read the ledger (read-only; `--db` goes before the command; outside Hermes set `HERMES_HOME` or pass `--db`):
 
-## Install and remove
+```bash
+python -m tokenscope.cli stats        # or: tokenscope stats, after `pip install .`
+python -m tokenscope.cli status       # ledger presence, writer counters, last completion
+python -m tokenscope.cli doctor       # also checks WAL mode and SQLite integrity
+python -m tokenscope.cli task inspect 'hermes:<task id>'
+python -m tokenscope.cli task export --unallocated > unallocated.json
+python -m tokenscope.cli context inspect   # fixture-only attribution
+```
 
-Follow [observer and CLI installation / uninstallation](docs/core.md#install-and-remove) in a disposable profile first. For the dashboard, add the [dashboard extension](docs/dashboard.md#install-user-plugin) to **that same isolated profile** and make this checkout importable to its dashboard process. Use the supported plugin enable/disable CLI, not a replacement production allowlist. The authenticated, read-only local API is `GET /api/plugins/tokenscope/summary`. The API has no cross-profile query parameter. Disable the plugin and restart the isolated host to return to normal execution. Retaining or erasing the separate ledger is a distinct decision.
+Day-to-day usage and rollback: [docs/everyday-use.md](docs/everyday-use.md).
 
-## What is implemented
+## Dashboard
 
-- `tokenscope/`, `plugins/hermes/`: bounded asynchronous observer, versioned WAL ledger, deduplicated request attempts, cache/reasoning subset accounting, explicit task bindings and labelled fallbacks. CLI reports and export; dashboard shows task rows, composition and coverage.
-- `lab/`: standalone deterministic libraries for estimated context exposure/debt, prefix change detection, opt-in scoped artifact storage and recovery, advisory routing, cost allocation, soft budgets and repeated failures. They use caller-supplied inputs; **not connected to live enforcement or live prompt provenance**.
-- `benchmarks/`: reproducible local fixtures. [Captured host telemetry](benchmarks/reports/hermes-loopback.json) comes from an actual isolated Hermes turn against a deterministic fixture. [Error-anchor benchmark](benchmarks/reports/log-error-anchor.json) measures representation bytes and diagnostic recovery. [Callback benchmark](benchmarks/reports/callback.json) measures enqueue latency, not total workload latency. No production or monetary savings claim.
+A tab in `hermes dashboard` that shows `tokenscope.core.summary()` for the current profile's ledger, through one authenticated read-only route (`GET /api/plugins/tokenscope/summary`) with no cross-profile query parameter. It labels reported zero, unreported fields and partial sums differently. Install steps: [docs/dashboard.md](docs/dashboard.md#install-user-plugin). Verified only on a disposable isolated dashboard, not a production install.
 
-## Limits and release gates
+## Pilot check
 
-Active profiles, real subscription quotas, SKU prices and account spend are not collected. Standalone Claude Code, Codex and OpenCode adapters, live context attribution, tool spans, lifecycle/outcome tracking, bounded ledger retention, approved enforcement/rollback and eight-workflow live benchmarking are not delivered. Repeated writes after storage failure, shutdown loss, per-field partial usage, the effect of host profile switching and long-term disk growth require additional work. No production deployment or public-release approval. Production rollout is gated on measured success-adjusted outcomes, capture rate, reconciliation, latency and independent review.
+`tokenscope pilot-check` compares Hermes-accounted successful main calls (`state.db` `sessions.api_call_count`) with the ledger for closed sessions, opening both databases read-only. Exit code 0 is pass, 1 fail, 2 no evidence or input error. Details and verdict rules: [docs/pilot-check.md](docs/pilot-check.md).
 
-[Architecture](docs/architecture.md) · [Environment audit](docs/environment-audit.md) · [Integration matrix](docs/integration-capabilities.md) · [Source audit](docs/research.md) · [Competitive analysis](docs/competitive-analysis.md) · [Security boundaries](docs/threat-model.md) · [Implementation and rollout gates](docs/implementation-plan.md)
+```bash
+python -m tokenscope.cli pilot-check --state-db <state.db> --ledger <ledger.sqlite3> --day YYYY-MM-DD
+python -m tokenscope.cli pilot-check --state-db <state.db> --ledger <ledger.sqlite3> --day YYYY-MM-DD --stop-rule
+```
+
+`--stop-rule` adds an informational operator stop-rule section. It contains an upper bound on upstream requests for a profile that pins `agent.max_turns`, `agent.api_max_retries`, `agent.auto_recovery_cycles: 0` and an empty fallback chain. The section never changes the verdict.
+
+## Architecture
+
+- `plugins/hermes/`: the Hermes plugin entry point; registers the hooks.
+- `tokenscope/core.py`: SQLite ledger schema, projection of usage into canonical fields, summary, admission and retention.
+- `tokenscope/observer.py`: nonblocking queue and a single writer worker per process.
+- `tokenscope/cli.py`: read-only JSON CLI. `tokenscope/pilot_check.py`: reconciliation check. `tokenscope/context.py`: fixture-only attribution.
+- `dashboard/`: Hermes dashboard extension (manifest, API route, plain JS page).
+- `lab/`: offline context-exposure, prefix, artifact and advisory-policy library. It has no runtime enforcement and is not connected to Hermes.
+- `benchmarks/`: loopback and callback benchmarks with committed reports in `benchmarks/reports/`.
+
+More: [architecture](docs/architecture.md), [integration matrix](docs/integration-capabilities.md). Full list: [docs/README.md](docs/README.md).
+
+## Safety model
+
+- Observe only. TokenScope does not change prompts, responses, routing, retries, cache settings or tools, and makes no provider calls.
+- It reads hook metadata, never request or response bodies, and does not read credentials.
+- Data stays local in `<profile>/tokenscope/ledger.sqlite3`. Nothing is sent anywhere. IDs, model names and timings are metadata, not anonymous data; treat exports accordingly.
+- The callback never waits on SQLite. When the queue is full the incoming row is dropped and counted. Defaults: 64 MiB disk admission budget and a seven-day replay window (`TOKENSCOPE_MAX_BYTES`, `TOKENSCOPE_RETENTION_SECONDS`; see [ledger-pilot.md](docs/ledger-pilot.md)). Pruning is not secure erasure.
+- Rollback is `plugins disable`, then removing the profile's `plugins/tokenscope/` directory. The ledger is kept or deleted separately.
+- Threat model and its open items: [docs/threat-model.md](docs/threat-model.md). The regression tests are not a penetration test.
+
+## Limitations
+
+- Idle-host latency gate open; no live provider-path overhead measurement.
+- Totals cover retained, successfully observed events only. They are not billing records or lifetime totals.
+- Cannot see a start with no terminal event, retries hidden inside a transport, or surfaces that bypass the hooks.
+- Hermes may report canonical zero for an omitted detail; TokenScope cannot repair that.
+- Tested on one host (Windows, Hermes v0.23.3). Other versions and platforms are untested.
+- The subscription pilot is designed but has not been run; live subscription use needs separate written approval.
+
+## Tests
+
+```bash
+# fast, no Hermes needed
+UV_OFFLINE=1 uv run --no-project --with pytest --with fastapi --with httpx \
+  python -m pytest -q -p no:cacheprovider tests/test_core.py tests/test_lab.py tests/test_lab_policy.py
+```
+
+Installed-host tests skip unless `TOKENSCOPE_HERMES_SOURCE` and `TOKENSCOPE_HERMES_PYTHON` are set; dashboard browser checks also need Playwright and Chromium. See [core verification](docs/core.md#verification-and-evidence). Benchmarks: `python -m benchmarks.offline`, `python -m benchmarks.observer`.
+
+## Project status and licence
+
+Observe is live-capable and verified only as above. The idle-host latency gate and the subscription pilot are open. No licence has been chosen; until one is added, all rights are reserved by default.

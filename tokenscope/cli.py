@@ -45,16 +45,40 @@ def main(argv=None):
     commands = parser.add_subparsers(dest='command', required=True)
     for name in ('stats', 'status', 'doctor'):
         commands.add_parser(name)
+    commands.add_parser('context').add_subparsers(dest='action', required=True).add_parser('inspect')
     task_commands = commands.add_parser('task').add_subparsers(dest='action', required=True)
     for action in ('inspect', 'export'):
         select = task_commands.add_parser(action).add_mutually_exclusive_group(required=True)
         select.add_argument('task_id', nargs='?')
         select.add_argument('--unallocated', action='store_true')
+    pc = commands.add_parser('pilot-check')
+    pc.add_argument('--state-db', type=Path, required=True)
+    pc.add_argument('--ledger', type=Path, required=True)
+    pc.add_argument('--session', action='append', default=[])
+    pc.add_argument('--day', help='UTC day YYYY-MM-DD, selected by sessions.ended_at')
+    pc.add_argument('--stop-rule', action='store_true',
+                    help='append the OPERATOR STOP RULE input (S, T, k, attempt_upper_bound); never affects the verdict')
+    for flag, default in (('max-turns', 60), ('api-max-retries', 2), ('auto-recovery-cycles', 0), ('stream-retries', 2),
+                          ('compression-max-attempts', 3)):
+        pc.add_argument(f'--{flag}', type=int, default=default, help='pinned Hermes value (default %(default)s)')
     args = parser.parse_args(argv)
+    if args.command == 'pilot-check':
+        from .pilot_check import EXIT_CODES, check
+
+        params = dict(max_turns=args.max_turns, api_max_retries=args.api_max_retries,
+                      auto_recovery_cycles=args.auto_recovery_cycles, stream_retries=args.stream_retries,
+                      compression_max_attempts=args.compression_max_attempts) if args.stop_rule else None
+        report = check(args.state_db, args.ledger, args.session, args.day, params)
+        print(json.dumps(report, indent=2))
+        return EXIT_CODES[report['verdict']]
     try:
         db = args.db or _default_db()
         if args.command == 'stats':
             data = summary(db)
+        elif args.command == 'context':
+            from .context import inspect_fixture
+
+            data = inspect_fixture(db)
         elif args.command == 'task':
             rows = inspect_task(db, args.task_id)
             data = rows if args.action == 'export' else {'task_id': args.task_id, 'requests': rows}

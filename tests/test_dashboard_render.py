@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from test_dashboard_integration import HOST, dashboard  # noqa: F401  (fixture re-export)
+from test_dashboard_integration import HOST, complete_dashboard, dashboard, edge_dashboard  # noqa: F401  (fixture re-export)
 from test_dashboard_support import DASHBOARD, core
 
 sync_api = pytest.importorskip("playwright.sync_api")
@@ -170,4 +170,70 @@ def test_other_host_themes(dashboard, browser, theme):
     page.wait_for_timeout(400)
     shot(page, f"ok-theme-{theme.lower()}", "1440")
     assert_sane(page, problems, "1440")
+    ctx.close()
+
+
+def row_cells(page, name):
+    """{column header: cell text} for the task row whose label is ``name`` (screen-reader text included)."""
+    return page.evaluate("""(name) => {
+        const heads = [...document.querySelectorAll('.ts-table thead th')].map(t => t.innerText.replace(/[\\u2191\\u2193]/g, '').trim());
+        const tr = [...document.querySelectorAll('.ts-table tbody tr')].find(r => r.querySelector('.ts-name').textContent === name);
+        return Object.fromEntries([...tr.children].map((c, i) => [heads[i], c.textContent.replace(/\\s+/g, ' ').trim()]));
+    }""", name)
+
+
+@pytest.mark.parametrize("width", ["1440", "390"])
+def test_complete_coverage_draws_the_composition(complete_dashboard, browser, width):
+    ctx, page, problems = open_page(browser, complete_dashboard["base"], SIZES[width])
+    assert page.locator(".ts-bar").count() == 1 and page.locator(".ts-legend .ts-leg").count() >= 3
+    assert "\u2265" not in page.inner_text(".ts-hero") and page.locator(".ts-focal [data-coverage=withheld]").count() == 0
+    shot(page, "complete", width)
+    assert_sane(page, problems, width)
+    ctx.close()
+
+
+@pytest.mark.parametrize("width", ["1440", "390"])
+def test_partial_coverage_is_a_lower_bound_and_withholds_composition(dashboard, browser, width):
+    # default fixture: 2 of 18 requests reported no usage at all
+    ctx, page, problems = open_page(browser, dashboard["base"], SIZES[width])
+    focal = page.inner_text(".ts-focal")
+    assert "at least" in focal.lower() and page.locator(".ts-focal .ts-big [aria-hidden]").inner_text().startswith("\u2265")
+    assert page.locator(".ts-bar").count() == 0 and page.locator("[data-coverage=withheld]").count() == 1
+    facts = page.inner_text(".ts-facts")
+    assert "withheld" in facts and "16 of 18" in facts  # per-request averages and cache share are not computed from a subset
+    assert page.locator(".ts-facts dd .ts-na").count() >= 2
+    shot(page, "lower-bound", width)
+    assert_sane(page, problems, width)
+    ctx.close()
+
+
+@pytest.mark.parametrize("width", ["1440", "390"])
+def test_zero_unknown_and_partial_cells_differ(edge_dashboard, browser, width):
+    ctx, page, problems = open_page(browser, edge_dashboard["base"], SIZES[width])
+    zero, unk, part = (row_cells(page, n) for n in ("all-zero", "never-reported", "with-failed-attempt"))
+    assert zero["Input tokens"] == "0"                                            # complete: a real zero
+    assert unk["Input tokens"].startswith("\u2014") and "not reported" in unk["Input tokens"]  # unknown, not 0
+    assert "0" not in unk["Input tokens"].replace("not reported", "")
+    assert part["Input tokens"].startswith("\u2265") and "at least" in part["Input tokens"] and "4,500" in part["Input tokens"]
+    assert "3 of 4 requests reported" in part["Input tokens"]
+    assert page.locator(".ts-foot").count() == 1
+    shot(page, "edge", width)
+    assert_sane(page, problems, width)
+    ctx.close()
+
+
+def test_task_render_is_capped_at_the_api_cap(dashboard, browser):
+    spec = importlib.util.spec_from_file_location("ts_api_cap", DASHBOARD / "plugin_api.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    n = mod.MAX_TASKS + 50
+    fc = {k: 1 for k in mod.TOKEN_FIELDS}
+    raw = {"requests": n, "input_tokens": n, "output_tokens": n, "cached_input_tokens": n, "cache_write_tokens": n, "reasoning_tokens": n,
+           "field_coverage": {k: n for k in mod.TOKEN_FIELDS},
+           "tasks": [{"task_id": f"t{i}", "requests": 1, "input_tokens": 1, "output_tokens": 1, "field_coverage": fc} for i in range(n)]}
+    out, issues = mod.normalize(raw)
+    ctx, page, problems = open_page(browser, dashboard["base"], SIZES["1024"], mock={"status": "partial", "summary": out, "issues": issues, "ledger": mod.LEDGER_REL})
+    assert page.locator(".ts-table tbody tr").count() == mod.MAX_TASKS
+    assert f"showing the first {mod.MAX_TASKS} of {n} tasks" in page.inner_text(".ts-page")
+    assert_sane(page, problems, "1024")
     ctx.close()

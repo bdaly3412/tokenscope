@@ -1,9 +1,13 @@
 import json
 import sqlite3
+import subprocess
+import sys
 import threading
+import time
+from contextlib import closing
 
 from tokenscope.cli import main
-from tokenscope.core import bind_task, inspect_task, record, summary
+from tokenscope.core import bind_task, inspect_task, reader, record, summary
 from tokenscope.observer import Observer
 
 
@@ -35,7 +39,7 @@ def test_explicit_binding_and_turnless_auxiliary_remain_distinct(tmp_path, capsy
     assert json.loads(capsys.readouterr().out)['integrity'] == 'ok'
 
 
-def test_observer_drops_overflow_and_drains_cleanly(tmp_path):
+def test_observer_drops_overflow_and_drains_cleanly(tmp_path, monkeypatch):
     db = tmp_path / 'ledger.sqlite3'
     release = threading.Event()
     entered = threading.Event()
@@ -46,7 +50,8 @@ def test_observer_drops_overflow_and_drains_cleanly(tmp_path):
             assert release.wait(5)
             super()._write(row)
 
-    observer = PausedObserver(db, capacity=1)
+    monkeypatch.setenv('TOKENSCOPE_QUEUE_CAPACITY', '1')
+    observer = PausedObserver(db)
     try:
         enqueue = observer.callback('post_api_request')
         assert enqueue(api_request_id='one', response={'content': 'PRIVATE'}) is None
@@ -59,8 +64,7 @@ def test_observer_drops_overflow_and_drains_cleanly(tmp_path):
         assert observer.close()
     assert summary(db)['requests'] == 2
     assert 'PRIVATE' not in json.dumps(inspect_task(db, None))
-    with sqlite3.connect(db) as conn:
-        health = dict(conn.execute('SELECT * FROM observer_health'))
+    health = _health(db)
     assert health['dropped'] == health['invalid'] == 1
 
 
@@ -71,16 +75,139 @@ def test_storage_failure_is_fail_open_and_recovers(tmp_path, caplog):
     try:
         enqueue = observer.callback('post_api_request')
         enqueue(api_request_id='lost')
-        assert observer.queue.all_tasks_done.acquire(timeout=2)
-        try:
-            assert observer.queue.all_tasks_done.wait_for(lambda: not observer.queue.unfinished_tasks, timeout=5)
-        finally:
-            observer.queue.all_tasks_done.release()
+        _drained(observer)
         db.parent.unlink()
         enqueue(api_request_id='saved')
     finally:
         assert observer.close()
     assert summary(db)['requests'] == 1
     assert 'PRIVATE' not in caplog.text
-    with sqlite3.connect(db) as conn:
-        assert dict(conn.execute('SELECT * FROM observer_health'))['write_errors'] >= 1
+    health = _health(db)
+    assert health['permanent'] == health['dropped'] == 1
+    assert health['write_errors'] >= 1
+    assert 'retried' not in health
+
+
+def _health(path):
+    with reader(path) as db:
+        assert db is not None
+        return dict(db.execute('SELECT * FROM observer_health'))
+
+
+def _drained(observer):
+    with observer.queue.all_tasks_done:
+        assert observer.queue.all_tasks_done.wait_for(lambda: not observer.queue.unfinished_tasks, timeout=5)
+
+
+def test_real_sqlite_lock_retries_then_saves_once(tmp_path):
+    path = tmp_path / 'ledger.sqlite3'
+    assert record(path, 'post_api_request', {'api_request_id': 'seed'})
+    first_busy = threading.Event()
+
+    class SignalsLock(Observer):
+        def _write(self, row):
+            try:
+                super()._write(row)
+            except sqlite3.OperationalError:
+                first_busy.set()
+                raise
+
+    with closing(sqlite3.connect(path)) as lock:
+        lock.execute('BEGIN IMMEDIATE')
+        observer = SignalsLock(path)
+        try:
+            callback = observer.callback('post_api_request')
+            callback(api_request_id='retried')
+            assert first_busy.wait(3)
+            lock.rollback()
+            callback(api_request_id='retried')
+        finally:
+            lock.rollback()
+            assert observer.close()
+    health = _health(path)
+    assert health['retried'] >= 1
+    assert health['duplicates'] == 1
+    assert 'dropped' not in health
+    assert summary(path)['requests'] == 2
+
+
+def test_sqlite_lock_retries_are_bounded(tmp_path, monkeypatch):
+    path = tmp_path / 'ledger.sqlite3'
+    assert record(path, 'post_api_request', {'api_request_id': 'seed'})
+    monkeypatch.setenv('TOKENSCOPE_WRITE_RETRIES', '2')
+    with closing(sqlite3.connect(path)) as lock:
+        lock.execute('BEGIN IMMEDIATE')
+        observer = Observer(path)
+        try:
+            observer.callback('post_api_request')(api_request_id='lost')
+            _drained(observer)
+        finally:
+            lock.rollback()
+            assert observer.close()
+    health = _health(path)
+    assert health['retried'] == 2
+    assert health['retry_exhausted'] == health['dropped'] == 1
+    assert 'permanent' not in health
+    assert summary(path)['requests'] == 1
+
+
+def test_abrupt_process_death_recovers_committed_wal_but_not_queue(tmp_path):
+    path = tmp_path / 'ledger.sqlite3'
+    ready = tmp_path / 'ready'
+    assert record(path, 'post_api_request', {'api_request_id': 'seed'})
+    worker = '''
+import sys
+import threading
+from pathlib import Path
+from tokenscope.observer import Observer
+
+class Paused(Observer):
+    def _write(self, row):
+        if row and row[1] == 'lost':
+            Path(sys.argv[2]).touch()
+            threading.Event().wait(30)
+        super()._write(row)
+
+observer = Paused(sys.argv[1])
+callback = observer.callback('post_api_request')
+callback(api_request_id='committed')
+callback(api_request_id='lost')
+threading.Event().wait(30)
+'''
+    with reader(path) as snapshot:
+        assert snapshot is not None
+        assert snapshot.execute('SELECT count(*) FROM requests').fetchone()[0] == 1
+        child = subprocess.Popen([sys.executable, '-c', worker, str(path), str(ready)])
+        try:
+            deadline = time.monotonic() + 5
+            while not ready.exists() and child.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert ready.exists()
+            assert path.with_name(path.name + '-wal').stat().st_size > 0
+        finally:
+            child.kill()
+            child.wait(timeout=5)
+    assert child.returncode != 0
+    # On Windows, stale WAL/SHM after killing a writer can require read-write recovery.
+    assert Observer(path).close()
+    assert summary(path)['requests'] == 2
+    observer = Observer(path)
+    try:
+        callback = observer.callback('post_api_request')
+        callback(api_request_id='committed')
+        callback(api_request_id='lost')
+    finally:
+        assert observer.close()
+    assert summary(path)['requests'] == 3
+    assert _health(path)['duplicates'] == 1
+
+
+def test_invalid_profile_limit_disables_observation_without_touching_ledger(tmp_path, monkeypatch, caplog):
+    path = tmp_path / 'ledger.sqlite3'
+    monkeypatch.setenv('TOKENSCOPE_RETENTION_SECONDS', 'PRIVATE')
+    observer = Observer(path)
+    observer.callback('post_api_request')(api_request_id='ignored')
+    assert observer.close()
+    assert not path.exists()
+    assert 'observer disabled' in caplog.text
+    assert 'PRIVATE' not in caplog.text

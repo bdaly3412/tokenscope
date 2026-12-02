@@ -3,8 +3,10 @@
 import hashlib
 import json
 import math
+import os
 import re
 import sqlite3
+import time
 from contextlib import closing, contextmanager
 from pathlib import Path
 
@@ -20,7 +22,11 @@ CREATE TABLE IF NOT EXISTS requests (
 );
 CREATE TABLE IF NOT EXISTS task_bindings (hermes_task_id TEXT PRIMARY KEY, task_id TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS observer_health (name TEXT PRIMARY KEY, count INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS request_receipts (event_id TEXT PRIMARY KEY, retain_until REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS request_receipts_expiry ON request_receipts(retain_until);
+CREATE TABLE IF NOT EXISTS ledger_retention (legacy_retain_until REAL);
 '''
+HEALTH_RESERVE = 32 * 1024
 TOKEN_FIELDS = ('input_tokens', 'output_tokens', 'cached_input_tokens', 'cache_write_tokens', 'reasoning_tokens')
 COVERAGE_FIELDS = ('with_usage', 'failed', 'auxiliary', 'stream_handoffs')
 IDENTIFIER = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.:/@+\-]{0,255}', re.ASCII)
@@ -94,29 +100,142 @@ def project(hook, payload):
             error_type, status, *_usage(payload.get('usage')))
 
 
-def connect_writer(db_path):
-    path = Path(db_path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(path, timeout=1)
+def runtime_setting(name, default, minimum, maximum):
     try:
-        db.execute('PRAGMA journal_mode=WAL')
-        db.executescript(SCHEMA)
+        value = int(os.environ.get(name, str(default)))
+    except ValueError:
+        value = None
+    if value is None or not minimum <= value <= maximum:
+        raise ValueError(f'{name} must be an integer between {minimum} and {maximum}')
+    return value
+
+
+def max_ledger_bytes():
+    return runtime_setting('TOKENSCOPE_MAX_BYTES', 64 * 1024**2, 256 * 1024, 1024**4)
+
+
+def retention_window():
+    return runtime_setting('TOKENSCOPE_RETENTION_SECONDS', 7 * 86400, 1, 3650 * 86400)
+
+
+class LedgerFull(sqlite3.DatabaseError):
+    """A write was refused by the ledger's disk admission policy."""
+
+
+def ledger_bytes(db_path):
+    path = Path(db_path)
+    total = 0
+    for sibling in path.parent.iterdir():
+        if sibling.name == path.name or sibling.name.startswith((path.name + '-', path.name + '.')):
+            try:
+                total += sibling.stat().st_size
+            except FileNotFoundError:
+                pass  # SQLite can unlink a sidecar when its last connection closes.
+    return total
+
+
+def admit(db, path, max_bytes, *, reserve=0):
+    # With cache spill disabled, no dirty pages have reached the WAL. Budget for
+    # every page being dirty, plus checkpoint growth, commit padding and WAL index.
+    pages = db.execute('PRAGMA page_count').fetchone()[0]
+    page_size = db.execute('PRAGMA page_size').fetchone()[0]
+    growth = max(0, pages * page_size - Path(path).stat().st_size)
+    overhead = 96 * 1024 + (pages // 4096) * 32768
+    if ledger_bytes(path) + growth + pages * (page_size + 24) + overhead + reserve > max_bytes:
+        raise LedgerFull('TokenScope ledger disk budget exhausted')
+
+
+@contextmanager
+def writer_transaction(db):
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        yield
+
+
+def _has_retention_schema(db):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE name='ledger_retention'").fetchone() is not None
+
+
+def connect_writer(db_path, *, max_bytes=None, retention_seconds=None):
+    max_bytes = max_ledger_bytes() if max_bytes is None else max_bytes
+    retention_seconds = retention_window() if retention_seconds is None else retention_seconds
+    path = Path(db_path).resolve()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.exists() and ledger_bytes(path) + 256 * 1024 > max_bytes:
+        raise LedgerFull('TokenScope ledger disk budget exhausted')
+    db = sqlite3.connect(path, timeout=0.05)
+    try:
+        mode = db.execute('PRAGMA journal_mode').fetchone()[0]
+        if mode != 'wal':
+            if ledger_bytes(path) + 256 * 1024 > max_bytes:
+                raise LedgerFull('TokenScope ledger disk budget exhausted')
+            if db.execute('PRAGMA journal_mode=WAL').fetchone()[0] != 'wal':
+                raise sqlite3.OperationalError('TokenScope ledger requires WAL')
+        db.execute('PRAGMA synchronous=FULL')
+        db.execute('PRAGMA wal_autocheckpoint=0')
+        db.execute('PRAGMA cache_spill=OFF')
+        db.execute('PRAGMA temp_store=MEMORY')
+        if not _has_retention_schema(db):
+            with writer_transaction(db):
+                if not _has_retention_schema(db):
+                    for statement in SCHEMA.strip().split(';')[:-1]:
+                        db.execute(statement)
+                    db.execute('''INSERT INTO ledger_retention
+                        SELECT CASE WHEN EXISTS (SELECT 1 FROM requests) THEN ? END''',
+                               (time.time() + retention_seconds,))
+                    admit(db, path, max_bytes)
         return db
     except BaseException:
         db.close()
         raise
 
 
-def insert(db, row):
+def insert(db, row, retention_seconds):
     placeholders = ','.join('?' for _ in row)
-    return db.execute(f'INSERT INTO requests VALUES ({placeholders}) ON CONFLICT(event_id) DO NOTHING', row).rowcount == 1
+    if not db.execute(f'INSERT INTO requests VALUES ({placeholders}) ON CONFLICT(event_id) DO NOTHING', row).rowcount:
+        return False
+    db.execute('INSERT INTO request_receipts VALUES (?, ?)', (row[0], time.time() + retention_seconds))
+    return True
+
+
+def add_health(db, counts):
+    db.executemany('''INSERT INTO observer_health VALUES (?, ?)
+        ON CONFLICT(name) DO UPDATE SET count = count + excluded.count''', counts.items())
+
+
+def maintain(db, path, max_bytes):
+    db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()
+    now = time.time()
+    with writer_transaction(db):
+        ids = db.execute('''SELECT event_id FROM request_receipts WHERE retain_until < ?
+                            ORDER BY retain_until LIMIT 32''', (now,)).fetchall()
+        legacy, = db.execute('SELECT legacy_retain_until FROM ledger_retention').fetchone()
+        if not ids and legacy is not None and legacy < now:
+            ids = db.execute('''SELECT r.event_id FROM requests r WHERE NOT EXISTS
+                (SELECT 1 FROM request_receipts a WHERE a.event_id = r.event_id) LIMIT 32''').fetchall()
+            if not ids:
+                db.execute('UPDATE ledger_retention SET legacy_retain_until = NULL')
+                admit(db, path, max_bytes)
+        if ids:
+            db.executemany('DELETE FROM requests WHERE event_id = ?', ids)
+            db.executemany('DELETE FROM request_receipts WHERE event_id = ?', ids)
+            add_health(db, {'pruned': len(ids)})
+            admit(db, path, max_bytes)
+    if ids:
+        db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()
 
 
 def record(db_path, hook, payload):
     """Synchronously insert one Hermes completion (mainly for import/tests)."""
     row = project(hook, payload)
-    with closing(connect_writer(db_path)) as db, db:
-        return insert(db, row)
+    path = Path(db_path).resolve()
+    max_bytes = max_ledger_bytes()
+    retention_seconds = retention_window()
+    with closing(connect_writer(path, max_bytes=max_bytes, retention_seconds=retention_seconds)) as db, writer_transaction(db):
+        saved = insert(db, row, retention_seconds)
+        if saved:
+            admit(db, path, max_bytes, reserve=HEALTH_RESERVE)
+        return saved
 
 
 def bind_task(db_path, hermes_task_id, task_id):
@@ -124,10 +243,13 @@ def bind_task(db_path, hermes_task_id, task_id):
     if (identifier(hermes_task_id) is None or identifier(task_id) is None
             or task_id.startswith(('hermes:', 'turn:', 'session:'))):
         raise ValueError('invalid task identifier')
-    with closing(connect_writer(db_path)) as db, db:
+    path = Path(db_path).resolve()
+    max_bytes = max_ledger_bytes()
+    with closing(connect_writer(path, max_bytes=max_bytes)) as db, writer_transaction(db):
         db.execute('''INSERT INTO task_bindings VALUES (?, ?)
                       ON CONFLICT(hermes_task_id) DO UPDATE SET task_id = excluded.task_id''',
                    (hermes_task_id, task_id))
+        admit(db, path, max_bytes, reserve=HEALTH_RESERVE)
 
 
 @contextmanager
@@ -155,22 +277,30 @@ WITH attributed AS (
 )
 '''
 USAGE_PRESENT = ' OR '.join(f'{field} IS NOT NULL' for field in TOKEN_FIELDS)
-TOTALS = ', '.join(['count(*) AS requests', *(f'CASE WHEN count(*)=0 THEN 0 ELSE sum({k}) END AS {k}' for k in TOKEN_FIELDS),
+TOTALS = ', '.join(['count(*) AS requests', *(f'sum({k}) AS {k}' for k in TOKEN_FIELDS),
+                    *(f'count({k}) AS {k}_reported' for k in TOKEN_FIELDS),
                     f'count(CASE WHEN {USAGE_PRESENT} THEN 1 END) AS with_usage',
                     'count(CASE WHEN outcome = \'failed\' THEN 1 END) AS failed',
                     'count(CASE WHEN kind = \'auxiliary\' THEN 1 END) AS auxiliary',
                     'count(CASE WHEN outcome = \'stream_handoff\' THEN 1 END) AS stream_handoffs'])
 
 
+def _with_field_coverage(row):
+    data = dict(row)
+    data['field_coverage'] = {key: data.pop(f'{key}_reported') for key in TOKEN_FIELDS}
+    return data
+
+
 def summary(db_path):
     """Return observed totals, attributed task totals and partial-coverage diagnostics."""
     with reader(db_path) as db:
         if db is None:
-            totals = dict.fromkeys(('requests', *TOKEN_FIELDS, *COVERAGE_FIELDS), 0)
+            totals = {**dict.fromkeys(('requests', *COVERAGE_FIELDS), 0), **dict.fromkeys(TOKEN_FIELDS),
+                      'field_coverage': dict.fromkeys(TOKEN_FIELDS, 0)}
             tasks = []
         else:
-            totals = dict(db.execute(f'SELECT {TOTALS} FROM requests').fetchone())
-            tasks = [dict(row) for row in db.execute(ATTRIBUTED + f'''
+            totals = _with_field_coverage(db.execute(f'SELECT {TOTALS} FROM requests').fetchone())
+            tasks = [_with_field_coverage(row) for row in db.execute(ATTRIBUTED + f'''
                 SELECT task_id, attribution, {TOTALS} FROM attributed
                 GROUP BY attribution, task_id ORDER BY attribution, task_id''')]
     coverage = {key: totals.pop(key) for key in COVERAGE_FIELDS}
