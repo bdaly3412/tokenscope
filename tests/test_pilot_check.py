@@ -307,3 +307,87 @@ def test_real_user_turns_are_countable_from_state_db(real):
             turns = db.execute("SELECT count(*) FROM messages WHERE session_id=? AND role='user'", (sid,)).fetchone()[0]
         assert turns == 1, case
         assert len(requests) - TRUTH[case][2] <= 3, case  # attempts per turn here stay under api_max_retries (3)
+
+
+# ---- OPERATOR STOP RULE section: informational only, never part of the verdict ----
+PINNED = dict(max_turns=60, api_max_retries=2, auto_recovery_cycles=0, stream_retries=2, compression_max_attempts=3)
+
+
+def _with_messages(state, rows):
+    with closing(sqlite3.connect(state)) as db:
+        db.execute('CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, role TEXT NOT NULL,'
+                   ' timestamp REAL NOT NULL)')
+        db.executemany('INSERT INTO messages (session_id, role, timestamp) VALUES (?, ?, ?)', rows)
+        db.commit()
+
+
+def test_stop_rule_is_informational_and_arithmetic_is_exact(tmp_path):
+    state, ledger = _unit_dbs(tmp_path, [_good('a', calls=2), _good('b', 10.0)], [_ok('a', 'a1'), _ok('a', 'a2'), _ok('b', 'b1')])
+    _with_messages(state, [('a', 'user', 1.0), ('a', 'assistant', 2.0), ('a', 'assistant', 3.0), ('b', 'user', 1000.0),
+                           ('b', 'assistant', 1001.0)])
+    plain = check(state, ledger, ['a', 'b'])
+    report = check(state, ledger, ['a', 'b'], stop_rule=PINNED)
+    assert {k: v for k, v in report.items() if k != 'stop_rule'} == plain and 'stop_rule' not in plain
+    rule = report['stop_rule']
+    assert 'OPERATOR STOP RULE' in rule['label'] and 'not enforced' in rule['label']
+    assert (rule['k'], rule['S'], rule['T'], rule['sessions_n']) == (12, 3, 2, 2)  # k = 2 attempts x 3 requests x 2 relay POSTs
+    assert rule['attempt_upper_bound'] == 12 * (3 + 2) + 2
+    assert [s['attempt_upper_bound'] for s in rule['per_session']] == [12 * 3 + 1, 12 * 2 + 1]
+    assert rule['daily'] == {'limit': 240, 'stop': False}
+    assert rule['rolling_window']['max_user_and_assistant_rows'] == 3 and rule['rolling_window']['window_bound'] == 36
+    assert rule['rolling_window']['stop'] is False
+    assert rule['per_turn_bound'] == 12 * 60 + 4
+
+
+def test_stop_rule_thresholds_and_parameters(tmp_path):
+    sessions = [_good(f's{i}', float(i), calls=4) for i in range(5)]
+    rows = [_ok(f's{i}', f'r{i}{j}') for i in range(5) for j in range(4)]
+    state, ledger = _unit_dbs(tmp_path, sessions, rows)
+    _with_messages(state, [(f's{i}', 'user', 10.0 + i) for i in range(5)] + [(f's{i}', 'assistant', 20.0 + i + j / 10) for i in range(5) for j in range(4)])
+    rule = check(state, ledger, [f's{i}' for i in range(5)], stop_rule=PINNED)['stop_rule']
+    assert rule['attempt_upper_bound'] == 12 * 25 + 5 >= 240 and rule['daily']['stop'] is True
+    assert rule['rolling_window']['stop'] is True  # 25 rows inside 5 minutes: 12 x 25 > 60
+    looser = check(state, ledger, [f's{i}' for i in range(5)], stop_rule={**PINNED, 'api_max_retries': 1})['stop_rule']
+    assert looser['k'] == 6 and looser['attempt_upper_bound'] == 6 * 25 + 5
+    assert 'error' in check(state, ledger, ['s0'], stop_rule={**PINNED, 'auto_recovery_cycles': 5})['stop_rule']
+
+
+def test_stop_rule_counts_open_sessions_and_lagging_counters(tmp_path):
+    # Applied during the day: an open session still in progress counts, and its assistant rows are
+    # used when Hermes' counter lags (NULL or behind), so the bound can only grow.
+    state, ledger = _unit_dbs(tmp_path, [_good('a', calls=1), ('o', 50.0, None, None, None, None, None, None)],
+                              [_ok('a', 'a1')])
+    _with_messages(state, [('a', 'user', 1.0), ('a', 'assistant', 2.0), ('a', 'assistant', 3.0),
+                           ('o', 'user', 50.0), ('o', 'assistant', 51.0), ('o', 'assistant', 52.0), ('o', 'assistant', 53.0)])
+    report = check(state, ledger, ['a', 'o'], stop_rule=PINNED)
+    assert report['selection']['open_sessions_not_eligible'] == 1  # the verdict still ignores open sessions
+    rule = report['stop_rule']
+    assert rule['open_sessions_included'] == 1
+    assert [(s['S'], s['T']) for s in rule['per_session']] == [(2, 1), (3, 1)]
+    assert rule['attempt_upper_bound'] == 12 * (5 + 2) + 2
+
+
+def test_stop_rule_without_messages_table_reports_and_keeps_verdict(tmp_path):
+    state, ledger = _unit_dbs(tmp_path, [_good('a')], [_ok('a', 'a1')])
+    report = check(state, ledger, ['a'], stop_rule=PINNED)
+    assert report['verdict'] == 'pass' and report['stop_rule']['error'] == 'schema_state_messages_missing'
+
+
+def test_cli_stop_rule_defaults_equal_pins(tmp_path, capsys):
+    state, ledger = _unit_dbs(tmp_path, [_good('a')], [_ok('a', 'a1')])
+    _with_messages(state, [('a', 'user', 1.0), ('a', 'assistant', 2.0)])
+    assert main(['pilot-check', '--state-db', str(state), '--ledger', str(ledger), '--session', 'a']) == 0
+    assert 'stop_rule' not in json.loads(capsys.readouterr().out)
+    assert main(['pilot-check', '--state-db', str(state), '--ledger', str(ledger), '--session', 'a', '--stop-rule']) == 0
+    rule = json.loads(capsys.readouterr().out)['stop_rule']
+    assert rule['parameters'] == PINNED and rule['attempt_upper_bound'] == 12 * 2 + 1
+    assert main(['pilot-check', '--state-db', str(state), '--ledger', str(ledger), '--session', 'a', '--stop-rule',
+                 '--api-max-retries', '3']) == 0
+    assert json.loads(capsys.readouterr().out)['stop_rule']['k'] == 18
+
+
+@pytest.mark.parametrize('case', ['plain', 'retry'])
+def test_real_stop_rule_counts_from_real_state_db(real, case):
+    state, ledger, sid, _ = real[case]
+    rule = check(state, ledger, [sid], stop_rule=PINNED)['stop_rule']
+    assert (rule['S'], rule['T']) == ({'plain': 2, 'retry': 1}[case], 1)  # scripted: 2 successful calls / 1 after a 503

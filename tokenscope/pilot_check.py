@@ -46,8 +46,8 @@ def _error(ledger, state):
     return abs(ledger - state) / state
 
 
-def _select(state, session_ids, day):
-    """Return (selected rows, open count, unknown ids)."""
+def _select(state, session_ids, day, include_open=False):
+    """Return (selected closed rows, open count, unknown ids); with include_open, closed and open rows."""
     cols = 'id, started_at, ended_at, api_call_count, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens'
     found = {}
     for sid in session_ids:
@@ -64,12 +64,22 @@ def _select(state, session_ids, day):
                                  (low, high)):
             found[row[0]] = row
     rows = sorted(found.values(), key=lambda r: (r[1], r[0]))
-    eligible = [r for r in rows if r[2] is not None]
+    eligible = rows if include_open else [r for r in rows if r[2] is not None]
     return eligible, len(rows) - len(eligible), unknown
 
 
-def check(state_db, ledger, session_ids=(), day=None):
-    """Return the sanitized report dict; `verdict` is pass|fail|no_evidence|error."""
+def check(state_db, ledger, session_ids=(), day=None, stop_rule=None):
+    """Return the sanitized report dict; `verdict` is pass|fail|no_evidence|error.
+
+    `stop_rule` (dict of pinned Hermes values) only appends an informational section; it never touches the verdict.
+    """
+    report = _check(state_db, ledger, session_ids, day)
+    if stop_rule is not None and report['verdict'] != 'error':
+        report['stop_rule'] = _stop_rule(state_db, session_ids, day, stop_rule)
+    return report
+
+
+def _check(state_db, ledger, session_ids=(), day=None):
     report = {'scope': 'hermes_accounted_successful_main_calls_only', 'verdict': 'error', 'reasons': []}
     try:
         with closing(_open(state_db)) as state, closing(_open(ledger)) as led:
@@ -178,6 +188,95 @@ def check(state_db, ledger, session_ids=(), day=None):
             reasons.append(f'token_{c}_error_at_least_{ERROR_MAX}')
     report['verdict'] = 'fail' if reasons else 'pass'
     return report
+
+
+# ---- attempt-bound arithmetic: OPERATOR STOP RULE input; nothing here is enforced, counted or part of the verdict ----
+# Constants read from installed Hermes (rev caafe5389a) and the DirectSDK plugin; file:line evidence in docs/pilot-check.md.
+RELAY_UPSTREAM_PER_REQUEST = 2  # admitted POST + one 401 auth retry (admission.py:887-927); gzip resend is once per process
+SUMMARY_REQUESTS = 2            # toolless summary after the iteration cap: one try + one empty retry (chat_completion_helpers.py:2243)
+TOOL_TRUNCATION_RETRIES = 4     # same-request re-issues per tool round (turn_truncation.py:413)
+DAILY_LIMIT, WINDOW_SECONDS, WINDOW_LIMIT = 240, 300, 60  # the old design's caps, now operator-checked
+
+
+def attempt_bounds(*, sessions, successes, user_turns, max_turns, api_max_retries, auto_recovery_cycles=0,
+                   stream_retries=2, compression_max_attempts=3):
+    """Upper bounds on upstream HTTP requests for the pinned profile (DirectSDK route, empty fallback chain).
+
+    k: requests per main-call iteration = Hermes attempts (api_max_retries; nothing resets retry_count under the
+    pins) x requests per attempt (one stream request, or `stream_retries + 1` in-stream reconnects, or one stream
+    request plus one 5xx unmask re-issue: exclusive branches) x upstream POSTs per request (the relay).
+    attempt_upper_bound = k (S + T) + sessions: every iteration beyond S is covered by a persisted role='user' row
+    (the turn's own row, a length-continuation nudge, the iteration-summary nudge) or ends the turn; `sessions`
+    covers the once-per-process gzip resend. The worst case adds the paths no row covers: same-request tool-call
+    truncation re-issues (<= 4 per tool round) and context-overflow compression restarts (<= compression_max_attempts
+    per overflow episode, one attempt each). Hermes' max_turns caps iterations per turn, so T x per-turn bound also holds.
+    """
+    if auto_recovery_cycles != 0:
+        raise ValueError('bound only holds with agent.auto_recovery_cycles=0')
+    per_attempt = max(stream_retries + 1, 2) * RELAY_UPSTREAM_PER_REQUEST
+    k = api_max_retries * per_attempt
+    events = successes + user_turns
+    per_turn = k * max_turns + SUMMARY_REQUESTS * RELAY_UPSTREAM_PER_REQUEST
+    per_turn_overflow = per_turn + per_attempt * compression_max_attempts * (max_turns + 1)
+    worst = k * (1 + TOOL_TRUNCATION_RETRIES) * events + per_attempt * compression_max_attempts * events + sessions
+    return {'k': k, 'per_turn_bound': per_turn, 'per_turn_bound_with_overflow_restarts': per_turn_overflow,
+            'attempt_upper_bound': k * events + sessions,
+            'attempt_upper_bound_worst_case': min(worst, user_turns * per_turn_overflow + sessions)}
+
+
+def _stop_rule(state_db, session_ids, day, params):
+    """Operator stop-rule input from state.db alone: S, T, k and the rolling 5-minute event bound. Never enforced."""
+    section = {'label': 'OPERATOR STOP RULE input: the operator applies it; not enforced by code, not an attempt count',
+               'parameters': dict(params)}
+    try:
+        with closing(_open(state_db)) as state:
+            # The stop rule is applied during the day, so open sessions count too. S is the larger of Hermes'
+            # counter and the session's assistant rows, so a counter that lags in an open session cannot shrink it.
+            selected, _, _ = _select(state, list(session_ids), day, include_open=True)
+            if _schema_problems(state, {'messages': {'session_id', 'role', 'timestamp'}}, 'state'):
+                section['error'] = 'schema_state_messages_missing'
+                return section
+            per_session, stamps = [], []
+            section['open_sessions_included'] = sum(row[2] is None for row in selected)
+            for ordinal, row in enumerate(selected, 1):
+                sid, calls = row[0], row[3]
+                assistant = state.execute("SELECT count(*) FROM messages WHERE session_id=? AND role='assistant'",
+                                          (sid,)).fetchone()[0]
+                if calls is not None or row[2] is None:
+                    calls = max(calls or 0, assistant)
+                turns = state.execute("SELECT count(*) FROM messages WHERE session_id=? AND role='user'", (sid,)).fetchone()[0]
+                stamps += [t for t, in state.execute("SELECT timestamp FROM messages WHERE session_id=? AND role IN ('user','assistant')", (sid,))]
+                per_session.append((f'session-{ordinal}', calls, turns))
+    except (OSError, sqlite3.Error) as error:
+        section['error'] = f'input_error_{type(error).__name__}'
+        return section
+    if any(calls is None for _, calls, _ in per_session):
+        section['error'] = 'api_call_count_missing'
+        return section
+    try:
+        bounds = [attempt_bounds(sessions=1, successes=c, user_turns=t, **params) for _, c, t in per_session]
+        total = attempt_bounds(sessions=len(per_session), successes=sum(c for _, c, _ in per_session),
+                               user_turns=sum(t for _, _, t in per_session), **params)
+    except (ValueError, TypeError) as error:
+        section['error'] = f'unpinned_parameters: {error}'
+        return section
+    stamps.sort()
+    low = widest = 0
+    for high, stamp in enumerate(stamps):  # most message rows inside any 300 s window
+        while stamp - stamps[low] > WINDOW_SECONDS:
+            low += 1
+        widest = max(widest, high - low + 1)
+    section.update(
+        k=total['k'], per_turn_bound=total['per_turn_bound'], sessions_n=len(per_session),
+        S=sum(c for _, c, _ in per_session), T=sum(t for _, _, t in per_session),
+        per_session=[{'session': label, 'S': c, 'T': t, 'attempt_upper_bound': b['attempt_upper_bound']}
+                     for (label, c, t), b in zip(per_session, bounds)],
+        attempt_upper_bound=total['attempt_upper_bound'],
+        attempt_upper_bound_worst_case=total['attempt_upper_bound_worst_case'],
+        daily={'limit': DAILY_LIMIT, 'stop': total['attempt_upper_bound'] >= DAILY_LIMIT},
+        rolling_window={'seconds': WINDOW_SECONDS, 'limit': WINDOW_LIMIT, 'max_user_and_assistant_rows': widest,
+                        'window_bound': total['k'] * widest, 'stop': total['k'] * widest > WINDOW_LIMIT})
+    return section
 
 
 EXIT_CODES = {'pass': 0, 'fail': 1, 'no_evidence': 2, 'error': 2}
