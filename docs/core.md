@@ -33,7 +33,7 @@ tokenscope task export --unallocated > unallocated.json
 
 To uninstall, run `hermes plugins disable tokenscope` for the same profile, stop its Hermes processes, and remove only its `plugins/tokenscope/` directory. Remove the separate dashboard drop-in from that profile if installed, unset any TokenScope environment overrides for the profile, then restart and verify neither plugin loads. Retain `$HERMES_HOME/tokenscope/` for reporting or delete it separately after stopping all readers and writers; SQLite sidecars belong with the ledger. Uninstall the CLI with `python -m pip uninstall tokenscope` in its separate environment, if installed.
 
-See the [named-profile rollback evidence](ledger-pilot.md#named-profile-selection-and-rollback-evidence): the isolated test verifies removal and restart but cannot complete the package-manager subprocess used by `plugins disable` on this host.
+See the [named-profile rollback evidence](ledger-pilot.md#named-profile-selection-and-rollback-evidence): the pytest named-profile test verifies removal and restart; the self-contained offline install (`tests/offline_install_gate.py rollback`) completes the real `plugins disable` transaction, file removal and replay. The [subscription pilot](subscription-pilot.md#rollback) lists the exact rollback commands for the isolated pilot profile.
 
 ## Accounting contract
 
