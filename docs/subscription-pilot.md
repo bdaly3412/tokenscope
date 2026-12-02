@@ -1,6 +1,10 @@
 # Isolated Observe-only subscription pilot (design, not started)
 
-Status: **no-go for approval. Not approved, not started, no quota spent.** The idle-host latency gate remains open, and Hermes session counts cannot verify attempt coverage. This document records the proposed scope, pass/fail criteria, stop conditions, rollback and data handling. Nothing here changes a production profile, permission or collector.
+Status: **no-go for approval. Not approved, not started, no quota spent.** As of 2026-12-02 the MVP claim is narrowed to **coverage of Hermes-accounted successful main calls** (failed attempts are diagnostic only; see [Scope decision](#scope-decision-2026-12-02)). The offline [pilot check](pilot-check.md) for that claim is built and verified, and the DirectSDK route was replayed offline ([route evidence](directsdk-route.md)). Two prerequisites remain open: the idle-host latency gate, and a volume policy that can be counted independently of TokenScope (the old attempt caps cannot be). This document records the proposed scope, pass/fail criteria, stop conditions, rollback and data handling. Nothing here changes a production profile, permission or collector.
+
+## Scope decision (2026-12-02)
+
+The pilot measures whether the ledger contains every **successful main call that Hermes itself accounted for** (`sessions.api_call_count`), once each, with matching token totals per class. It does **not** claim all-attempt coverage, completeness of failed records, provider billing accuracy, or auxiliary-call coverage. Failed attempts recorded in the ledger are reported as diagnostics only. Where older text below (definitions, criteria, the approval draft) implied attempt coverage, it is superseded by this section and by [pilot-check.md](pilot-check.md).
 
 ## Scope
 
@@ -10,10 +14,10 @@ Status: **no-go for approval. Not approved, not started, no quota spent.** The i
 | Route claimed | Main-loop model API calls of `ts-pilot` on provider `claude-subscription-directsdk-experimental`, model `claude-sonnet-5-5`. Auxiliary calls are recorded but **not** part of the coverage claim. |
 | Mode | TokenScope normal Observe. `TOKENSCOPE_CONTEXT_FIXTURE_PORT` unset (fixture attribution off). CCE semantic provenance stays unsupported. No enforcement, no transforms. |
 | Writers | One. Only one `hermes -p ts-pilot` process at a time (interactive `chat`); no gateway, cron or kanban worker for this profile. |
-| Volume caps | ≤240 main requests per calendar day and ≤60 in any rolling 5-minute window. |
+| Volume caps | **Blocked.** The old caps (≤240 main requests per day, ≤60 in any rolling 5-minute window) count attempts, and no independent attempt count exists on this route: `state.db` counts only successful main calls, the ledger is not independent, and the DirectSDK replay showed a streamed 5xx re-issued by Hermes without any hook. Successful-call counts must not stand in for attempts. See the [volume limit analysis](pilot-check.md#volume-limit-analysis). |
 | Quota guard | Stop for the window if Claude `/usage` shows the current 5-hour window at ≥75% used (≥25% stays free for normal work) or the weekly limit at ≥75%. Requests counts are not converted to a quota percentage: subscription limits are token-weighted and not published per request. |
 | Storage | `TOKENSCOPE_MAX_BYTES=67108864` (64 MiB), `TOKENSCOPE_RETENTION_SECONDS=604800`, queue 512, retries 3 — the [single-writer envelope](ledger-pilot.md#proposed-single-writer-storage-envelope) that peaked at 7.0 MB for 240/day. |
-| Duration | Three consecutive working days, 09:00–18:00 GMT, beginning only after approval and an idle-host latency pass. Maximum 720 main requests in total. |
+| Duration | Three consecutive working days, 09:00–18:00 GMT, beginning only after approval and an idle-host latency pass. Total volume limit: blocked (see Volume caps). |
 
 The workload is Ben's ordinary low-risk interactive use typed into `hermes -p ts-pilot chat`. There is no scripted load and no quota spent purely to generate traffic.
 
@@ -25,29 +29,35 @@ Claude Code transcripts (`~/.claude/projects/**/*.jsonl`) are **not usable** on 
 
 What the session store cannot do: it comes from the same in-process usage object Hermes receives. Reconciling against it verifies TokenScope's capture, projection, storage and deduplication. It does **not** check Anthropic's metering. No per-request provider-side record is available on this route without modifying the provider plugin, which is out of scope. Claude `/usage` window percentages are logged before and after each session as a coarse sanity record only, with no pass/fail role.
 
-## Definitions (proposed, not validated)
+## Definitions (narrowed 2026-12-02; implemented by `tokenscope pilot-check`)
 
-- **Claimed request:** one main-loop model API call on `ts-pilot`, counted by `state.db` `sessions.api_call_count`.
-- **Captured request:** a ledger row with `kind='main'` and that session's `session_id`.
-- **Complete record (session):** a session with `ended_at` set where captured rows = `api_call_count`, none has an error outcome, and all four token columns are non-null in the ledger. Reconciliation runs only on complete sessions.
-- **Coverage** = Σ captured main rows ÷ Σ `api_call_count`, over all pilot sessions (complete or not).
-- **Reconciliation error**, for each token class: |Σ ledger − Σ `state.db`| ÷ Σ `state.db`, over complete sessions.
-- **Duplicate:** two ledger rows with the same `(session_id, request_id)`, **or** a session where captured rows exceed `api_call_count`.
+- **Eligible session:** a `ts-pilot` session with `ended_at` set. Open sessions are counted and reported, never passed.
+- **Expected calls:** `sessions.api_call_count` (Hermes-accounted successful main calls). NULL is missing evidence, never 0.
+- **Captured call:** a ledger row with `kind='main'`, `outcome='success'` and that session's `session_id`. Failed rows are diagnostic only.
+- **Coverage** = Σ min(captured, expected) ÷ Σ expected over eligible sessions, so an overcount in one session cannot hide a gap in another. Any overcount fails separately.
+- **Reconciliation error**, per class (input = ledger inclusive vs state `input + cache_read + cache_write`; output; cache read; cache write): |ledger − state| ÷ state, judged per session **and** over the sum. NULL on either side is missing and fails.
+- **Duplicate:** two or more success main rows with the same `(session_id, request_id)`. A failed row followed by a successful retry with the same logical request id is **not** a duplicate.
+
+Superseded (2026-12-02): "claimed request" as every main-loop attempt, coverage over all attempts, and "a session where captured rows exceed `api_call_count`" as a duplicate (which misflags legitimate retries if failed rows are counted). The pre-flight blocker 2 table below shows why.
 
 ## Pass/fail (fixed before start; missing evidence = fail)
 
 | # | Criterion | Pass |
 | --- | --- | --- |
-| 1 | Request coverage on the claimed route | ≥95% |
-| 2 | Reconciliation error on complete records, for each of input/output/cache-read/cache-write | <1% |
-| 3 | Duplicates (both definitions above) | 0 |
+| 1 | Coverage of Hermes-accounted successful main calls (not attempts) | ≥95%, with zero overcounts and ≥1 expected call (an empty day is `no_evidence`, not a pass) |
+| 2 | Reconciliation error for each of input/output/cache-read/cache-write, in every eligible session and in the sum | <1%; any missing value fails |
+| 3 | Duplicates (definition above) | 0 |
 | 4 | Latency overhead | 95% CI upper bound < +2% in the fixed 240-pair loopback gate run on an idle host **before** the pilot. The pilot has no off arm, so it **makes no live overhead claim**. In the pilot itself: 0 `dropped` (queue overflow would indicate the nonblocking path saturated). |
 | 5 | Unchanged workload outputs | Payloads pass through unchanged. TokenScope only observes hooks and never edits requests or responses. Evidence: loopback on/off arms returned identical outputs (480/480 per arm), and `replay-off` produced identical outputs after rollback. In-pilot: zero TokenScope tracebacks or warnings in `ts-pilot` logs and zero `invalid`/`write_errors`/`maintenance_errors`. Live outputs are not compared, because LLM responses are not deterministic. |
 
 ## Pre-flight blockers (offline, before approval is acted on)
 
-1. **Idle-host latency gate: open.** The fixed 240-pair repeat met the statistical threshold (+1.29% upper bound), but CPU exceeded the limit during the run. See the [latency gate record](implementation-plan.md#latency-gate-record).
-2. **Counter equivalence failed.** The installed-Hermes loopback regression test (`test_installed_hermes_session_counter_mapping`, Hermes `caafe5389a`) reads both SQLite stores after closing each disposable session. No requests left the fixture. Token tuples below are `(input, output, cache read, cache write)`; the state input column is **uncached**, while ledger input is **inclusive**.
+1. **Idle-host latency gate: open.** The fixed 240-pair repeat met the statistical threshold (+1.29% upper bound), but CPU exceeded the limit during the run. The 2026-12-02 afternoon preflight did not qualify and was stopped; no benchmark ran. See the [latency gate record](implementation-plan.md#latency-gate-record).
+2. **Counter equivalence: resolved for the narrowed claim (2026-12-02); still failed for all-attempt coverage.** The [pilot check](pilot-check.md) reconciles Hermes-accounted successful main calls. On the real installed-Hermes fixture databases it returns, from scripted fixture truth, 2/2 (two-request turn), 1/1 with one diagnostic 503 row that is not a duplicate (recovered retry), 0 expected with one diagnostic 400 row (terminal failure, contributes no evidence), and 2/2 with the auxiliary row excluded; all four token classes reconcile. Tamper tests on copies (deleted, duplicated, altered and NULL-ed rows; an overcount in one session beside a gap in another; open sessions; empty selection) fail as specified. The original finding, kept for the record:
+3. **DirectSDK route: offline replay done; live behaviour unverified.** [directsdk-route.md](directsdk-route.md) drives the real installed adapter, relay and Hermes persistence with a synthetic `claude` and a loopback upstream. Successes and multi-call turns reach `state.db` and the ledger with the expected fields; a 429 and a 400 reach the ledger as failed rows; a streamed 503 is re-issued by Hermes without any hook, so that attempt is invisible to the ledger and `state.db` (consistent with the narrowed claim, fatal to an attempt claim). The DirectSDK `req_…` id never reaches the ledger. Real Claude Code and Anthropic responses are not exercised.
+4. **Volume policy: blocked.** See the Scope table and the [volume limit analysis](pilot-check.md#volume-limit-analysis).
+
+Original counter-equivalence finding (2026-12-02 morning): The installed-Hermes loopback regression test (`test_installed_hermes_session_counter_mapping`, Hermes `caafe5389a`) reads both SQLite stores after closing each disposable session. No requests left the fixture. Token tuples below are `(input, output, cache read, cache write)`; the state input column is **uncached**, while ledger input is **inclusive**.
 
 | Case | Fixture HTTP calls (all kinds) | `sessions.api_call_count` | Ledger main rows (success + error) | Session token totals | Ledger main token sums |
 | --- | ---: | ---: | ---: | --- | --- |
@@ -58,21 +68,21 @@ What the session store cannot do: it comes from the same in-process usage object
 
 On this path, `api_call_count` tracks successful main calls, not attempts. The 503 and its successful retry share a logical `request_id`; the terminal 400 is visible only in the ledger. Both error rows have no usage in all four fields. For sessions with reported main usage, compare ledger input to `sessions.input_tokens + cache_read_tokens + cache_write_tokens`; output and both cache columns match as-is. The explicitly invoked auxiliary call contributes neither to the count nor to token totals in `sessions`: its separate `session_model_usage` task row is `(27, 12, 11, 5)` for one call; the auxiliary ledger row has inclusive input `43`.
 
-**Criteria 1–2 are unverifiable as defined.** Filtering to success would hide missed failed attempts, and a missing error row can make an incomplete session look complete. The existing duplicate rule also misidentifies a legitimate retry. The fixture proves the token conversion, not a sound independent all-attempt denominator or a way to identify complete sessions. Do not change the claim or count failed rows using the ledger as its own denominator. Next: identify an independent, offline-verifiable attempt record that includes retries and terminal errors.
+**Criteria 1–2 were unverifiable as originally defined (all attempts); the narrowed definitions above replace them.** Filtering to success would hide missed failed attempts, and a missing error row can make an incomplete session look complete. The existing duplicate rule also misidentifies a legitimate retry. The fixture proves the token conversion, not a sound independent all-attempt denominator or a way to identify complete sessions. Do not change the claim or count failed rows using the ledger as its own denominator. Next: identify an independent, offline-verifiable attempt record that includes retries and terminal errors.
 
 ### Existing evidence sources checked
 
 - **Hermes `agent.log`: not an attempt denominator.** The disposable fixtures log both the recovered 503 and terminal 400. But `agent/turn_api_error.py` can return from recovery after firing the error hook and before `log_api_error_attempt`; counting warning lines would miss those failures. The logs can also contain conversation text and raw error details. Do not copy them into the pilot report.
 - **Hermes Relay shared metrics: not independent for this claim.** `hermes_cli/observability/relay_shared_metrics.py` builds model-call metrics from the Hermes API request hooks and groups them by logical request. An exporter would add collection and still not prove that a request missing from the hook stream was counted. No exporter was enabled.
 
-There are two paths forward. **Keep all-attempt coverage:** separately approve a pilot-only, metadata-only reference at the Hermes/provider dispatch boundary, with explicit attempt IDs and guarded DirectSDK replay before any live use. **Keep the no-collector boundary (recommended for the MVP):** separately approve a narrower pilot that measures *accounted successful main calls* against `state.db`. Label failed-attempt rows as diagnostic only; do not claim attempt completeness, provider billing, or failure coverage, and do not use successful-call counts to enforce the existing attempt caps. A narrower design still needs offline DirectSDK-path validation and an explicit, verifiable counting policy for its volume caps. Neither path waives the idle-host latency gate.
+There are two paths forward. **Keep all-attempt coverage:** separately approve a pilot-only, metadata-only reference at the Hermes/provider dispatch boundary, with explicit attempt IDs and guarded DirectSDK replay before any live use. **Keep the no-collector boundary (recommended for the MVP):** separately approve a narrower pilot that measures *accounted successful main calls* against `state.db`. Label failed-attempt rows as diagnostic only; do not claim attempt completeness, provider billing, or failure coverage, and do not use successful-call counts to enforce the existing attempt caps. A narrower design still needs offline DirectSDK-path validation and an explicit, verifiable counting policy for its volume caps. Neither path waives the idle-host latency gate. **The narrower path was adopted on 2026-12-02**; its offline check and DirectSDK replay are done, and its volume policy remains blocked.
 
 ## Stop conditions (any one ends the pilot for the day; items marked † end it entirely)
 
 - †Any TokenScope traceback, `invalid`, `write_errors` or `maintenance_errors` > 0.
-- †`dropped` > 0, or any duplicate by either definition at a daily check.
+- †`dropped` > 0, or a `pilot-check` daily verdict of `fail` (duplicates, overcounts, coverage <95%, token mismatch or missing values) for the previous day's closed sessions.
 - †`doctor` integrity not `ok`.
-- The daily cap (240) or the burst cap (60 in 5 minutes) is reached.
+- Volume cap: **not defined (blocked)**. The old 240/day and 60-per-5-minute attempt caps cannot be counted independently; no replacement is proposed until one is verified offline (see [volume limit analysis](pilot-check.md#volume-limit-analysis)).
 - Claude `/usage` reaches ≥75% for the 5-hour window (resume in the next window) or ≥75% weekly (†).
 - Free disk on the profile volume falls below 1 GiB, or the ledger plus sidecars exceed 64 MiB (†).
 - A second `ts-pilot` process starts (single-writer violated) (†).
@@ -112,35 +122,41 @@ File deletion is not secure erasure. Pruning inside the ledger is not erasure ei
 
 The pilot does not claim live provider-path latency overhead, Anthropic billing accuracy, auxiliary-call coverage, multi-writer or gateway behaviour, production ACLs, disk-full or power-loss safety, CCE provenance, savings or efficiency. It also does not claim behaviour for any profile, provider or model other than `ts-pilot` / DirectSDK / `claude-sonnet-5-5`.
 
-## Approval request (blocked draft for Ben; do not send)
+## Approval request (draft for Ben) — NOT SENDABLE
 
-The wording below preserves the original scope, but it is not sendable: the `state.db` denominator was disproved for all attempts. Replace the measurement language and fill in the exact dates and measured latency result only after the selected offline gates pass.
+**Decisive blocker:** no independently countable volume limit exists for this route. The old attempt caps (240/day, 60 per 5 minutes, 720 total) cannot be counted from `state.db` or verified offline, and successful-call counts must not stand in for them ([volume limit analysis](pilot-check.md#volume-limit-analysis)). The idle-host latency gate is also still open (the 2026-12-02 preflight did not qualify; no benchmark ran). No start date is proposed: none can be until both prerequisites pass.
+
+**Single highest-value next action:** Ben decides whether the pilot profile may pin `agent.max_turns`, `api_max_retries`, `auto_recovery_cycles` and an empty fallback chain. If so, verify the resulting per-turn attempt formula offline against every retry-reset path and the DirectSDK unmask/401 paths, then express the cap as *user turns per day × verified per-turn bound*, as an operator stop rule. If not, accept that the pilot has no volume cap other than the 75% `/usage` stops, and record that as an explicit risk decision.
+
+Draft wording (measurement language updated for the narrowed claim; caps, dates and latency result left blank until the prerequisites pass):
 
 > **Request: three-day isolated TokenScope Observe-only pilot**
 >
 > **Profile:** new `ts-pilot` (`hermes profile create ts-pilot --no-skills`). Provider `claude-subscription-directsdk-experimental`, model `claude-sonnet-5-5`, shared Claude Max 5x login. No gateway, MCP, channels, cron or kanban. No production profile or permission changes.
 >
-> **Quota and window:** three consecutive working days, 09:00–18:00 GMT, starting the first working day after this approval and after the idle-host latency gate passes. At most 240 main requests per day, 60 in any 5 minutes, 720 in total. Usage pauses in any 5-hour window where `/usage` reaches 75%, and the pilot ends if the weekly limit reaches 75%. All traffic is my own normal interactive use; no synthetic load.
+> **Quota and window:** three consecutive working days, 09:00–18:00 GMT, starting on ___ if approved that day; a later approval moves the start to the first working day after approval. Volume limit: ___ (not yet defined; see blocker). Usage pauses in any 5-hour window where `/usage` reaches 75%, and the pilot ends if the weekly limit reaches 75%. All traffic is my own normal interactive use; no synthetic load.
 >
-> **What is measured:** request coverage against Hermes' own `state.db` call counts (pass ≥95%); token reconciliation on complete sessions (pass <1% per class); duplicates (pass 0); TokenScope drops and errors (pass 0). Latency is not measured live. It is gated beforehand by the idle-host loopback run (95% CI upper bound < +2%).
+> **What is measured:** coverage of Hermes-accounted successful main calls against `state.db` `sessions.api_call_count` (pass ≥95%, zero overcounts); per-class token reconciliation in every closed session and in total (pass <1%; missing values fail); duplicate successful rows (pass 0); TokenScope drops and errors (pass 0). Failed attempts are recorded as diagnostics only. Checked daily with `tokenscope pilot-check`. Latency is not measured live; it is gated beforehand by the idle-host loopback run (95% CI upper bound < +2%; result: ___).
 >
-> **Risks:** shares the Max 5x quota with normal work (mitigated by the caps and the 75% stop). A TokenScope fault could add errors to `ts-pilot` sessions; it cannot change requests or responses. The ledger stores request metadata (IDs, timings, token counts) for up to 7 days after the pilot. `ts-pilot`'s `state.db` holds conversation content until the profile is deleted. The independent source shares Hermes' usage parsing, so a Hermes-side parsing error would go undetected.
+> **Risks:** shares the Max 5x quota with normal work (mitigated by the 75% stop; no attempt cap). A TokenScope fault could add errors to `ts-pilot` sessions; it cannot change requests or responses. The ledger stores request metadata (IDs, timings, token counts) for up to 7 days after the pilot. `ts-pilot`'s `state.db` holds conversation content until the profile is deleted. The independent source shares Hermes' usage parsing, so a Hermes-side parsing error would go undetected.
 >
-> **Not claimed:** live latency overhead, billing accuracy, auxiliary-call coverage, savings, or anything outside `ts-pilot`.
+> **Not claimed:** all-attempt coverage, completeness of failed records, live latency overhead, billing accuracy, auxiliary-call coverage, savings, or anything outside `ts-pilot`.
 >
 > **Rollback:** the commands above, rehearsed before the first request. **Retention:** aggregate report kept; ledger deleted ≤7 days after; profile deleted after the report.
 >
-> Approve: yes / no / change caps to ___.
+> Approve: yes / no / change limits to ___.
 
 ## Pre-flight checklist
 
-- [ ] Idle-host latency gate passed (95% CI upper bound < +2%, host load low throughout, no pooling).
-- [ ] Counter-equivalence loopback test passed (pre-flight blocker 2).
-- [ ] Written approval received for the exact profile, caps and window above.
+- [ ] Idle-host latency gate passed (95% CI upper bound < +2%, host load low throughout, no pooling). *2026-12-02 preflight: not qualified.*
+- [x] Narrowed counter check verified offline: `tokenscope pilot-check` on real installed-Hermes fixture databases matches scripted fixture truth (two-request turn, recovered retry, terminal failure, auxiliary call) and fails every tamper case (`tests/test_pilot_check.py`). All-attempt counter equivalence remains unverified and is no longer claimed.
+- [x] DirectSDK route replayed offline with the real adapter, relay and Hermes persistence, plus a synthetic `claude` and loopback upstream (`tests/test_directsdk_route.py`). Live Claude Code and Anthropic behaviour are unverified.
+- [ ] Independently countable volume limit defined and verified offline. *Blocked.*
+- [ ] Written approval received for the exact profile, limits and window above.
 - [ ] Host idle at start: no benchmark, power run or other heavy job; CPU under 15% for 5 minutes, sampled every 10 s.
 - [ ] `ts-pilot` created; `config.yaml` reviewed (provider/model, no MCP/channels/gateway); TokenScope installed per [core install](core.md#install-and-remove); `TOKENSCOPE_CONTEXT_FIXTURE_PORT` unset; storage variables exported.
 - [ ] Rollback rehearsed on `ts-pilot` (disable, read back, remove, `stats` unchanged, `doctor` ok), then reinstalled.
 - [ ] Ledger backup: a SQLite-aware copy (`sqlite3 "$DB" ".backup '$DB.bak'"`) taken before day 1 and after each day.
 - [ ] Disk budget: at least 1 GiB free on the profile volume; 64 MiB admission cap set.
 - [ ] Baseline `/usage` recorded; 5-hour window below 50% at start.
-- [ ] Daily check script ready: coverage, duplicates and reconciliation queries against `state.db` (read-only) and the ledger.
+- [x] Daily check script ready: `python -m tokenscope.cli pilot-check --state-db … --ledger … --day YYYY-MM-DD` ([pilot-check.md](pilot-check.md)); read-only, sanitized JSON, exit 0/1/2.

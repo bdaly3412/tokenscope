@@ -5,7 +5,7 @@
 3. **Attribution:** one two-request loopback replay of a Chat user message is verified. CCE provenance and multimodal/other transport attribution remain unavailable. No stable fingerprint across unrelated scopes; no efficiency KPIs without trustworthy outcomes.
 4. **Shadow:** offline artifact library/diagnostic fixture available. Extend critical-line preservation and add policy exclusions, retention/ACL checks, quality outcomes and retrieval-cost estimates before connecting to a runtime transform. No automatic cache for mutable commands.
 5. **Performance gate: criterion met on a non-idle host.** The independent fixed 240-pair [`--observe-idle` report](../benchmarks/reports/observe-loopback-idle-240.json) gives a median paired change of +0.69% (95% interval −0.73% to +1.77%); the upper bound is below +2%. The predeclared idle-host precondition was **not** met: an unrelated user workload ran on the host throughout, so this is not an idle-host pass. The earlier 80-pair run (+0.64%, interval −1.22% to +2.91%) is not pooled. Neither run measures real-provider or production overhead.
-6. **Isolated subscription pilot: no-go; approval not requested.** The [pilot design](subscription-pilot.md) fixes scope (one isolated `ts-pilot` profile, fixture attribution off, one writer, ≤240 main requests/day and ≤60 in any 5 minutes, 75% quota-window stop), pass/fail criteria, independent sources, stop conditions, rollback, retention and the draft approval request. The [idle-host latency gate](#latency-gate-record) remains open: the first preflight timed out, and the later 240-pair repeat completed with an upper bound of +1.29% but exceeded the CPU threshold during measurement. The [counter mapping test](subscription-pilot.md#pre-flight-blockers-offline-before-approval-is-acted-on) found that `sessions.api_call_count` omits failed attempts, leaving criteria 1–2 unverifiable. The Windows suite passed **90 tests, 0 failed, 0 skipped**. Missing evidence fails the gate. Production changes or behaviour-changing policies require separate approval.
+6. **Isolated subscription pilot: no-go; approval draft NOT SENDABLE.** The MVP claim is narrowed (2026-12-02) to coverage of **Hermes-accounted successful main calls**; failed attempts are diagnostic only, and all-attempt coverage, failed-record completeness and billing accuracy are not claimed. The read-only [pilot check](pilot-check.md) (`tokenscope pilot-check`) reconciles closed sessions in `state.db` against the ledger and is verified against scripted fixture truth on real installed-Hermes databases plus tamper cases. The [DirectSDK route](directsdk-route.md) was replayed offline with the real adapter, relay and Hermes persistence, a synthetic `claude`, and a loopback upstream; live Claude Code/Anthropic behaviour is unverified. Two prerequisites remain open. First, no independently countable [volume limit](pilot-check.md#volume-limit-analysis) exists, so the old 240/day and 60-per-5-minute attempt caps are withdrawn and not replaced (decisive blocker). Second, the [idle-host latency gate](#latency-gate-record) is open; the 2026-12-02 afternoon preflight did not qualify. The [pilot design](subscription-pilot.md) keeps one isolated `ts-pilot` profile, fixture attribution off, one writer and the 75% quota-window stops. Windows suite on 2026-12-02 afternoon: **114 passed, 0 failed, 0 skipped** ([verification](#verification-2026-12-02-afternoon)). Missing evidence fails the gate. Production changes or behaviour-changing policies require separate approval.
 
 ## Normal-Observe benchmark protocol
 
@@ -56,6 +56,8 @@ Runs are recorded separately and never pooled.
 | 80-pair `--observe` | 80 | +0.64% | −1.22% to +2.91% | not idle | upper bound ≥ +2% |
 | 240-pair `--observe-idle` (2026-12-01) | 240 | +0.69% | −0.73% to +1.77% | not idle (concurrent unrelated task; no load log) | bound met, idle precondition unmet |
 | 240-pair `--observe-idle` repeat (2026-12-02, launched 07:53:17 GMT) | **0** | — | — | **not idle** (see below) | **no result** |
+| 240-pair `--observe-idle` repeat (2026-12-02, 10:52:49–11:29:35 GMT; [report](../benchmarks/reports/observe-loopback-idle-240-repeat.json)) | 240 | +0.33% | −0.53% to +1.29% | not idle (85 of 192 CPU windows ≥15%) | bound met, idle precondition unmet |
+| 240-pair `--observe-idle` attempt (2026-12-02, preflight 12:19:26–12:28:07 GMT) | **0** | — | — | not qualified | **no run** |
 
 **Repeat attempt, 2026-12-02.** The launching shell started the `typeperf` CPU logger (`\Processor(_Total)\% Processor Time`, 10 s samples) but no `benchmarks.context` process ever appeared. Its stdout (`.partial`) and stderr files stayed at 0 bytes, and by 08:39 the shell had only the logger as a child. No pairs ran, so there is no report, no interval and nothing to cite or pool. Over the logged window 07:53:27–08:39:49 GMT (279 samples, no gaps over 15 s), total CPU had mean 14.1%, p95 31.2% and max 38.2%. From 07:53 to about 08:13 the host carried unrelated work (an Axiom power run and a Hermes one-shot), with 5-minute means of 21–31%. Load only stayed below 15% from 08:25:29 onwards. **The host was not idle for the attempted run window**, and that run would not have satisfied the precondition even if it had executed.
 
@@ -70,3 +72,29 @@ The scratch runner qualified at **14.83%** in preflight, launched at **10:52:49 
 CPU during the measured process: **16.29% mean, 24.95% p95, 34.62% max**, 221 valid readings, no gaps >15 s between valid readings. **85 of 192** rolling 30-reading windows met or exceeded 15%; the worst averaged **23.15%**. Every over-threshold window is listed in the report. The logger emitted a blank baseline before process start and its first numeric sample after start, so the pre-start numeric boundary check also did not pass. Raw CPU CSV is not committed.
 
 **Gate status: open.** The latency interval met the numerical threshold, but the host did not remain below the CPU threshold. Reserve a host for the entire benchmark, and wait for a valid numeric CPU sample before launching the next run.
+
+### Preflight, 2026-12-02 afternoon (12:19:26–12:28:07 GMT)
+
+This was the session's single attempt. It used a scratch runner that logged `typeperf` at 10 s from the start of preflight, and it reserved the host: no agents, tests or builds ran during it. The CPU logger produced 53 numeric readings with no gaps over 15 s: mean **17.07%**, max 28.59%. **None of the 24** rolling 30-reading windows fell below 15%; they ranged from 16.26% to 17.71%. Throughout, an orphaned `find.exe / -maxdepth 6 -name playwright-core` (PID 23368, started 11:11:58, parent gone, roughly one logical core busy) was flagged as a competing heavy job. It was not killed, because its origin was not established. At 12:28, Ben authorised using the full CPU for other work. Because the host could not qualify, the preflight was stopped before its 30-minute deadline, rather than holding the host idle for the remainder. **The benchmark did not launch** (0 pairs), so there is no report, interval or benchmark-window CPU log. Nothing was pooled, and no rerun was attempted this session.
+
+**Gate status: still open.** Next: end or identify the orphaned `find.exe`, reserve the host, and rerun the same runner (`bench_runner.py` + `bench_analyze.py`). The analyzer was validated by reproducing the committed repeat's figures exactly. Its pass rule: exit 0, numeric CPU readings within 15 s before launch and after exit, no gap over 15 s, every rolling 5-minute mean below 15%, and an interval upper bound strictly below +2%.
+
+## Verification, 2026-12-02 afternoon
+
+The full Windows suite ran from the repo root with `TOKENSCOPE_HERMES_SOURCE` set to the installed `hermes-agent` (rev `caafe5389a`), `TOKENSCOPE_HERMES_PYTHON` set to the installed Hermes venv interpreter, and `PLAYWRIGHT_BROWSERS_PATH` set to the scratch `pw-shim` (Chromium 1248 aliased as 1255). Command: `UV_OFFLINE=1 uv run --no-project --with pytest --with fastapi --with httpx --with playwright python -m pytest -q -p no:cacheprovider -rs tests`. Result: **114 passed, 0 failed, 0 skipped**, in 172.70 s. The installed-host tests and the browser tests all ran.
+
+New suites:
+
+- `tests/test_pilot_check.py`: unit tests plus installed-Hermes fixture and tamper tests.
+- `tests/test_directsdk_route.py`: DirectSDK replay.
+
+A separate QA pass ran the pilot-check, DirectSDK and Hermes integration files:
+
+- 27 passed with the installed-Hermes variables set.
+- 9 passed and 18 skipped without them; the skipped tests are the opt-in installed-host tests, not a verified pass.
+- 26 adversarial probes passed, including byte-identical input databases and no ID leakage in the output.
+
+The QA review led to two follow-up corrections, both covered by tests in the suite above:
+
+- A NULL `api_call_count` is now reported as missing evidence.
+- Token faults are now judged per session as well as in total.
