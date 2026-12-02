@@ -61,13 +61,16 @@ def main(argv=None):
     for flag, default in (('max-turns', 60), ('api-max-retries', 2), ('auto-recovery-cycles', 0), ('stream-retries', 2),
                           ('compression-max-attempts', 3)):
         pc.add_argument(f'--{flag}', type=int, default=default, help='pinned Hermes value (default %(default)s)')
+    pc.add_argument('--daily-limit', type=int, default=720, help='operator daily stop on attempt_upper_bound (default %(default)s)')
+    pc.add_argument('--window-limit', type=int, default=180, help='operator 5-minute stop on k x message rows (default %(default)s)')
     args = parser.parse_args(argv)
     if args.command == 'pilot-check':
         from .pilot_check import EXIT_CODES, check
 
         params = dict(max_turns=args.max_turns, api_max_retries=args.api_max_retries,
                       auto_recovery_cycles=args.auto_recovery_cycles, stream_retries=args.stream_retries,
-                      compression_max_attempts=args.compression_max_attempts) if args.stop_rule else None
+                      compression_max_attempts=args.compression_max_attempts, daily_limit=args.daily_limit,
+                      window_limit=args.window_limit) if args.stop_rule else None
         report = check(args.state_db, args.ledger, args.session, args.day, params)
         print(json.dumps(report, indent=2))
         return EXIT_CODES[report['verdict']]

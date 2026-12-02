@@ -333,7 +333,7 @@ def test_stop_rule_is_informational_and_arithmetic_is_exact(tmp_path):
     assert (rule['k'], rule['S'], rule['T'], rule['sessions_n']) == (12, 3, 2, 2)  # k = 2 attempts x 3 requests x 2 relay POSTs
     assert rule['attempt_upper_bound'] == 12 * (3 + 2) + 2
     assert [s['attempt_upper_bound'] for s in rule['per_session']] == [12 * 3 + 1, 12 * 2 + 1]
-    assert rule['daily'] == {'limit': 240, 'stop': False}
+    assert rule['daily'] == {'limit': 720, 'stop': False} and rule['rolling_window']['limit'] == 180
     assert rule['rolling_window']['max_user_and_assistant_rows'] == 3 and rule['rolling_window']['window_bound'] == 36
     assert rule['rolling_window']['stop'] is False
     assert rule['per_turn_bound'] == 12 * 60 + 4
@@ -345,8 +345,10 @@ def test_stop_rule_thresholds_and_parameters(tmp_path):
     state, ledger = _unit_dbs(tmp_path, sessions, rows)
     _with_messages(state, [(f's{i}', 'user', 10.0 + i) for i in range(5)] + [(f's{i}', 'assistant', 20.0 + i + j / 10) for i in range(5) for j in range(4)])
     rule = check(state, ledger, [f's{i}' for i in range(5)], stop_rule=PINNED)['stop_rule']
-    assert rule['attempt_upper_bound'] == 12 * 25 + 5 >= 240 and rule['daily']['stop'] is True
-    assert rule['rolling_window']['stop'] is True  # 25 rows inside 5 minutes: 12 x 25 > 60
+    assert rule['attempt_upper_bound'] == 12 * 25 + 5 < 720 and rule['daily']['stop'] is False  # approved large cap
+    assert rule['rolling_window']['stop'] is True  # 25 rows inside 5 minutes: 12 x 25 > 180
+    small = check(state, ledger, [f's{i}' for i in range(5)], stop_rule={**PINNED, 'daily_limit': 240, 'window_limit': 60})
+    assert small['stop_rule']['daily'] == {'limit': 240, 'stop': True} and small['stop_rule']['rolling_window']['stop'] is True
     looser = check(state, ledger, [f's{i}' for i in range(5)], stop_rule={**PINNED, 'api_max_retries': 1})['stop_rule']
     assert looser['k'] == 6 and looser['attempt_upper_bound'] == 6 * 25 + 5
     assert 'error' in check(state, ledger, ['s0'], stop_rule={**PINNED, 'auto_recovery_cycles': 5})['stop_rule']
@@ -380,7 +382,7 @@ def test_cli_stop_rule_defaults_equal_pins(tmp_path, capsys):
     assert 'stop_rule' not in json.loads(capsys.readouterr().out)
     assert main(['pilot-check', '--state-db', str(state), '--ledger', str(ledger), '--session', 'a', '--stop-rule']) == 0
     rule = json.loads(capsys.readouterr().out)['stop_rule']
-    assert rule['parameters'] == PINNED and rule['attempt_upper_bound'] == 12 * 2 + 1
+    assert rule['parameters'] == {**PINNED, 'daily_limit': 720, 'window_limit': 180} and rule['attempt_upper_bound'] == 12 * 2 + 1
     assert main(['pilot-check', '--state-db', str(state), '--ledger', str(ledger), '--session', 'a', '--stop-rule',
                  '--api-max-retries', '3']) == 0
     assert json.loads(capsys.readouterr().out)['stop_rule']['k'] == 18
