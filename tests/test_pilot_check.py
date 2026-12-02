@@ -140,11 +140,23 @@ def test_selection_open_empty_and_unknown(tmp_path):
     assert check(state, ledger)['verdict'] == 'no_evidence'
     mixed = check(state, ledger, ['open', 'a', 'missing'])
     assert (mixed['verdict'], mixed['selection']) == ('fail', {
-        'eligible_sessions': 1, 'open_sessions_not_eligible': 1, 'selected_ids_not_found': 1})
+        'eligible_sessions': 1, 'open_sessions_not_eligible': 1, 'selected_ids_not_found': 1, 'started_before_since': 0})
     # Session times are 1970-01-01 UTC; the open session is reported for the day it started.
     assert check(state, ledger, day='1970-01-01')['selection'] == {
-        'eligible_sessions': 1, 'open_sessions_not_eligible': 1, 'selected_ids_not_found': 0}
+        'eligible_sessions': 1, 'open_sessions_not_eligible': 1, 'selected_ids_not_found': 0, 'started_before_since': 0}
     assert check(state, ledger, day='1999-01-01')['verdict'] == 'no_evidence'
+
+
+def test_since_skips_day_sessions_started_before_observation(tmp_path):
+    # Session 'a' started at t=1 (before observation began at t=3) and has an unobserved call: without
+    # --since it shows as a gap; with it, 'a' is skipped and counted, never silently passed.
+    state, ledger = _unit_dbs(tmp_path, [_good('a', 1.0, calls=2), _good('b', 5.0)], [_ok('a', 'a1'), _ok('b', 'b1')])
+    assert check(state, ledger, day='1970-01-01')['verdict'] == 'fail'
+    report = check(state, ledger, day='1970-01-01', since=3.0)
+    assert report['verdict'] == 'pass' and report['selection']['started_before_since'] == 1
+    assert report['selection']['eligible_sessions'] == 1
+    assert check(state, ledger, ['a'], since=3.0)['verdict'] == 'fail'  # explicit ids are never filtered
+    assert check(state, ledger, day='1970-01-01', since=99.0)['verdict'] == 'no_evidence'
 
 
 def test_auxiliary_orphans_and_ledgerless_sessions_are_reported(tmp_path):

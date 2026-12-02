@@ -1,0 +1,86 @@
+"""The unattended pilot automation (scripts/tokenscope_pilot.py) against a disposable Hermes home."""
+import json
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import subprocess
+import sys
+from datetime import datetime, timezone
+
+from test_pilot_check import _good, _ok, _unit_dbs
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / 'scripts' / 'tokenscope_pilot.py'
+DAY = '2026-12-02'
+T0 = datetime(2026, 12, 2, 16, 0, tzinfo=timezone.utc).timestamp()
+
+
+def _home(tmp_path):
+    home = tmp_path / 'hermes'
+    shutil.copytree(ROOT / 'tokenscope', home / 'plugins' / 'tokenscope' / 'tokenscope',
+                    ignore=shutil.ignore_patterns('__pycache__'))
+    fake = tmp_path / 'fake_hermes.py'
+    fake.write_text('import sys, pathlib; pathlib.Path(sys.argv[0]).with_suffix(".calls").open("a").write(" ".join(sys.argv[1:]) + "\\n")')
+    return home, fake
+
+
+def _run(home, fake, *args):
+    env = dict(os.environ, HERMES_HOME=str(home), TOKENSCOPE_PILOT_HERMES=f'{sys.executable} {fake}')
+    out = subprocess.run([sys.executable, str(SCRIPT), *args], env=env, capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr
+    return out.stdout.strip()
+
+
+def _seed(home, sessions, rows):
+    state, ledger = _unit_dbs(home / 'seed', sessions, rows)
+    (home / 'tokenscope').mkdir(parents=True, exist_ok=True)
+    shutil.copy(state, home / 'state.db')
+    shutil.copy(ledger, home / 'tokenscope' / 'ledger.sqlite3')
+    with sqlite3.connect(home / 'tokenscope' / 'ledger.sqlite3') as db:
+        db.execute('PRAGMA journal_mode=WAL')
+        db.execute('UPDATE requests SET started_at=?', (T0,))  # TokenScope's first observed call at T0
+
+
+def test_waiting_started_daily_and_final_pass(tmp_path):
+    home, fake = _home(tmp_path)
+    assert 'waiting for the gateway to load it' in _run(home, fake, 'watch')
+    assert _run(home, fake, 'watch') == ''  # notices fire once
+    # 'old' started before TokenScope's first observed call and has an unobserved call: skipped, not a gap.
+    _seed(home, [_good('old', T0 - 600, calls=2), _good('new', T0 + 30)], [_ok('old', 'o1'), _ok('new', 'n1')])
+    assert 'pilot started' in _run(home, fake, 'watch')
+    assert _run(home, fake, 'watch') == ''
+    daily = _run(home, fake, 'daily', DAY)
+    assert 'verdict PASS' in daily and 'pre-pilot skipped 1' in daily and '1/1 captured' in daily
+    assert list((home / 'tokenscope' / 'pilot').glob('ledger-*.sqlite3'))
+    final = _run(home, fake, 'final')
+    assert final.startswith('TokenScope pilot final report: PASS.') and 'stays installed' in final
+    assert _run(home, fake, 'final') == '' and _run(home, fake, 'watch') == ''
+    assert not fake.with_suffix('.calls').exists()  # nothing was rolled back
+
+
+def test_health_problem_rolls_back_once(tmp_path):
+    home, fake = _home(tmp_path)
+    _seed(home, [_good('new', T0 + 30)], [_ok('new', 'n1')])
+    _run(home, fake, 'watch')
+    with sqlite3.connect(home / 'tokenscope' / 'ledger.sqlite3') as db:
+        db.execute("INSERT OR REPLACE INTO observer_health VALUES ('dropped', 2)")
+    out = _run(home, fake, 'watch')
+    assert 'STOPPED and rolled back' in out and 'dropped=2' in out
+    assert fake.with_suffix('.calls').read_text().split() == ['-p', 'default', 'plugins', 'disable', 'tokenscope']
+    assert _run(home, fake, 'watch') == ''
+    assert _run(home, fake, 'final').startswith('TokenScope pilot final report: FAIL.')
+
+
+def test_failed_daily_check_rolls_back(tmp_path):
+    home, fake = _home(tmp_path)
+    _seed(home, [_good('new', T0 + 30, calls=2)], [_ok('new', 'n1')])  # Hermes counted 2, ledger has 1
+    _run(home, fake, 'watch')
+    out = _run(home, fake, 'daily', DAY)
+    assert 'verdict FAIL' in out and 'STOPPED and rolled back' in out
+    assert json.loads((home / 'tokenscope' / 'pilot' / 'state.json').read_text())['rolled_back']
+
+
+def test_never_loaded_is_no_evidence(tmp_path):
+    home, fake = _home(tmp_path)
+    assert 'NO EVIDENCE' in _run(home, fake, 'final')

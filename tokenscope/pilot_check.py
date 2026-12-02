@@ -46,8 +46,12 @@ def _error(ledger, state):
     return abs(ledger - state) / state
 
 
-def _select(state, session_ids, day, include_open=False):
-    """Return (selected closed rows, open count, unknown ids); with include_open, closed and open rows."""
+def _select(state, session_ids, day, include_open=False, since=None):
+    """Return (selected closed rows, open count, unknown ids, day-selected sessions started before `since`).
+
+    With include_open, closed and open rows. `since` (epoch seconds) drops day-selected sessions that started
+    before observation began (for example before the gateway loaded TokenScope): their early calls were never
+    observable, so counting them would report a gap that is not a capture fault. Explicit ids are kept."""
     cols = 'id, started_at, ended_at, api_call_count, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens'
     found = {}
     for sid in session_ids:
@@ -55,6 +59,7 @@ def _select(state, session_ids, day, include_open=False):
         if row:
             found[sid] = row
     unknown = len(set(session_ids)) - len(found)
+    before = 0
     if day:
         start = datetime.strptime(day, '%Y-%m-%d').replace(tzinfo=timezone.utc)
         low, high = start.timestamp(), (start + timedelta(days=1)).timestamp()
@@ -63,23 +68,26 @@ def _select(state, session_ids, day, include_open=False):
         for row in state.execute(f'SELECT {cols} FROM sessions WHERE ended_at IS NULL AND started_at>=? AND started_at<?',
                                  (low, high)):
             found[row[0]] = row
+        if since is not None:
+            late = {sid: row for sid, row in found.items() if sid in session_ids or (row[1] or 0) >= since}
+            before, found = len(found) - len(late), late
     rows = sorted(found.values(), key=lambda r: (r[1], r[0]))
     eligible = rows if include_open else [r for r in rows if r[2] is not None]
-    return eligible, len(rows) - len(eligible), unknown
+    return eligible, len(rows) - len(eligible), unknown, before
 
 
-def check(state_db, ledger, session_ids=(), day=None, stop_rule=None):
+def check(state_db, ledger, session_ids=(), day=None, stop_rule=None, since=None):
     """Return the sanitized report dict; `verdict` is pass|fail|no_evidence|error.
 
     `stop_rule` (dict of pinned Hermes values) only appends an informational section; it never touches the verdict.
     """
-    report = _check(state_db, ledger, session_ids, day)
+    report = _check(state_db, ledger, session_ids, day, since)
     if stop_rule is not None and report['verdict'] != 'error':
-        report['stop_rule'] = _stop_rule(state_db, session_ids, day, stop_rule)
+        report['stop_rule'] = _stop_rule(state_db, session_ids, day, stop_rule, since)
     return report
 
 
-def _check(state_db, ledger, session_ids=(), day=None):
+def _check(state_db, ledger, session_ids=(), day=None, since=None):
     report = {'scope': 'hermes_accounted_successful_main_calls_only', 'verdict': 'error', 'reasons': []}
     try:
         with closing(_open(state_db)) as state, closing(_open(ledger)) as led:
@@ -87,7 +95,7 @@ def _check(state_db, ledger, session_ids=(), day=None):
             if problems:
                 report['reasons'] = problems
                 return report
-            eligible, open_count, unknown = _select(state, list(session_ids), day)
+            eligible, open_count, unknown, before = _select(state, list(session_ids), day, since=since)
             ids = {r[0] for r in eligible}
             by_session = {sid: [] for sid in ids}
             excluded = 0
@@ -154,7 +162,7 @@ def _check(state_db, ledger, session_ids=(), day=None):
     coverage = covered / expected_total if expected_total else None
     report.update(
         selection={'eligible_sessions': len(eligible), 'open_sessions_not_eligible': open_count,
-                   'selected_ids_not_found': unknown},
+                   'selected_ids_not_found': unknown, 'started_before_since': before},
         sessions=sessions,
         aggregate={'expected': expected_total, 'captured': captured_total, 'covered': covered, 'coverage': coverage,
                    'gap': gaps, 'overcount': overcounts, 'duplicates': duplicates, 'tokens': aggregate_tokens},
@@ -226,7 +234,7 @@ def attempt_bounds(*, sessions, successes, user_turns, max_turns, api_max_retrie
             'attempt_upper_bound_worst_case': min(worst, user_turns * per_turn_overflow + sessions)}
 
 
-def _stop_rule(state_db, session_ids, day, params):
+def _stop_rule(state_db, session_ids, day, params, since=None):
     """Operator stop-rule input from state.db alone: S, T, k and the rolling 5-minute event bound. Never enforced."""
     section = {'label': 'OPERATOR STOP RULE input: the operator applies it; not enforced by code, not an attempt count',
                'parameters': dict(params)}
@@ -236,7 +244,7 @@ def _stop_rule(state_db, session_ids, day, params):
         with closing(_open(state_db)) as state:
             # The stop rule is applied during the day, so open sessions count too. S is the larger of Hermes'
             # counter and the session's assistant rows, so a counter that lags in an open session cannot shrink it.
-            selected, _, _ = _select(state, list(session_ids), day, include_open=True)
+            selected, _, _, _ = _select(state, list(session_ids), day, include_open=True, since=since)
             if _schema_problems(state, {'messages': {'session_id', 'role', 'timestamp'}}, 'state'):
                 section['error'] = 'schema_state_messages_missing'
                 return section
