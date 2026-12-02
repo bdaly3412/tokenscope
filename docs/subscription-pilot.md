@@ -46,7 +46,7 @@ What the session store cannot do: it comes from the same in-process usage object
 
 ## Pre-flight blockers (offline, before approval is acted on)
 
-1. **Idle-host latency gate.** See the [latency gate record](implementation-plan.md#latency-gate-record).
+1. **Idle-host latency gate: open.** The fixed 240-pair repeat met the statistical threshold (+1.29% upper bound), but CPU exceeded the limit during the run. See the [latency gate record](implementation-plan.md#latency-gate-record).
 2. **Counter equivalence failed.** The installed-Hermes loopback regression test (`test_installed_hermes_session_counter_mapping`, Hermes `caafe5389a`) reads both SQLite stores after closing each disposable session. No requests left the fixture. Token tuples below are `(input, output, cache read, cache write)`; the state input column is **uncached**, while ledger input is **inclusive**.
 
 | Case | Fixture HTTP calls (all kinds) | `sessions.api_call_count` | Ledger main rows (success + error) | Session token totals | Ledger main token sums |
