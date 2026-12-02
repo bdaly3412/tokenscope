@@ -48,7 +48,7 @@ Old design: ≤240 main requests/day, ≤60 per rolling 5 minutes (attempts). Su
 
 **Result: VERIFIED offline as an OPERATOR STOP RULE input under the pinned pilot profile; there is no countable attempt counter and no enforced daily/5-minute limit.** What Hermes enforces is a per-turn ceiling; everything else is operator-checked.
 
-### Pins (ts-pilot profile `config.yaml`; approved by Ben)
+### Pins (ts-pilot profile `config.yaml`; approved by the owner)
 
 ```yaml
 agent:
@@ -115,14 +115,14 @@ Disposable home with exactly the pins, installed Hermes, installed DirectSDK plu
 | max_tokens continuation x2 | 3 | 1 | 3 | 49 | 2172 |
 | context-overflow 400 then success | 2 | 1 | 1 | 25 | 724 |
 
-### OPERATOR STOP RULE (Ben runs the check; nothing enforces it)
+### OPERATOR STOP RULE (the operator runs the check; nothing enforces it)
 
 `pilot-check --stop-rule` reports S, T, k, per-session and daily `attempt_upper_bound` (labelled as an operator stop-rule input, **not an attempt count**), and the rolling-window figure. Stop the pilot day when:
 
 1. the day's `attempt_upper_bound` ≥ 240 (the old daily cap; selected with `--day` or all `--session`s of the day). Because the rule is applied during the day, the stop-rule section also counts **open** sessions (`open_sessions_included`), and for every session uses S = max(`api_call_count`, assistant rows) so a counter that lags in a running session cannot shrink the bound. The pass/fail verdict still uses closed sessions only. Or
 2. in any rolling 5 minutes, k × (user + assistant message rows) > 60. This is the closest countable form: the requested "user-turn timestamps × B ≤ 60" cannot work because B = 724 ≫ 60 (a single legitimate turn would already trip it). Message timestamps come from `state.db`; assistant rows over-count successes slightly (continuation fragments), which errs on the side of stopping.
 
-With k = 12 the daily rule trips at S + T ≈ 20 and the 5-minute rule at 5 message rows; both are deliberately conservative and Ben may judge them too tight. Lower `api_max_retries`/`HERMES_STREAM_RETRIES` shrinks k.
+With k = 12 the daily rule trips at S + T ≈ 20 and the 5-minute rule at 5 message rows; both are deliberately conservative and the owner may judge them too tight. Lower `api_max_retries`/`HERMES_STREAM_RETRIES` shrinks k.
 
 ### Enforced by code vs operator-checked
 

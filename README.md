@@ -2,7 +2,7 @@
 
 An observe-only token and usage ledger for [Hermes Agent](https://hermes-agent.nousresearch.com/docs), with a read-only reporting CLI, a dashboard tab, an offline reconciliation check and an offline experiment library. It records what Hermes reports about each model request, locally, and does nothing else to the request path.
 
-**Status: working local Observe MVP, not a production optimizer and not yet run against live subscription traffic.** Observe is the only live mode. No licence has been chosen yet, so nothing here is licensed for reuse until one is added.
+**Status: working local Observe MVP, not a production optimizer and not yet run against live subscription traffic.** Observe is the only live mode. Licensed under Apache-2.0.
 
 ## Why
 
@@ -113,4 +113,6 @@ Installed-host tests skip unless `TOKENSCOPE_HERMES_SOURCE` and `TOKENSCOPE_HERM
 
 ## Project status and licence
 
-Observe is live-capable and verified only as above. The idle-host latency gate and the subscription pilot are open. No licence has been chosen; until one is added, all rights are reserved by default.
+Observe is live-capable and verified only as above. The idle-host latency gate and the subscription pilot are open.
+
+Licensed under the [Apache License, Version 2.0](LICENSE).

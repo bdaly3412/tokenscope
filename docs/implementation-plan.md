@@ -8,7 +8,7 @@
 6. **Isolated subscription pilot: approval draft NOT SENDABLE; the only open offline prerequisite is the idle-host latency gate.** The MVP claim is narrowed to coverage of **Hermes-accounted successful main calls**. Failed attempts are diagnostic only, and all-attempt coverage, failed-record completeness and billing accuracy are not claimed. These parts are verified offline:
    - The read-only [pilot check](pilot-check.md) (`tokenscope pilot-check`), on real installed-Hermes databases with scripted fixture truth and tamper cases.
    - The [DirectSDK route](directsdk-route.md), with the real adapter, relay and Hermes persistence, a synthetic `claude` and a loopback upstream. Live Claude Code and Anthropic behaviour are unverified.
-   - The [per-turn attempt ceiling and operator stop rule](pilot-check.md#volume-limit-analysis) for the pinned `ts-pilot` profile (`max_turns 60`, `api_max_retries 2`, `auto_recovery_cycles 0`, empty fallback chain; approved by Ben 2026-12-02). Eleven cases stay within the bound when it is checked against the loopback upstream's own request count.
+   - The [per-turn attempt ceiling and operator stop rule](pilot-check.md#volume-limit-analysis) for the pinned `ts-pilot` profile (`max_turns 60`, `api_max_retries 2`, `auto_recovery_cycles 0`, empty fallback chain; approved by the owner 2026-12-02). Eleven cases stay within the bound when it is checked against the loopback upstream's own request count.
 
    `ts-pilot` now exists locally with those pins, the DirectSDK plugin copied byte-for-byte from the tested install, TokenScope enabled and its gateway parked. No live traffic has been sent.
 
@@ -83,13 +83,13 @@ CPU during the measured process: **16.29% mean, 24.95% p95, 34.62% max**, 221 va
 
 ### Preflight, 2026-12-02 afternoon (12:19:26–12:28:07 GMT)
 
-This was the session's single attempt. It used a scratch runner that logged `typeperf` at 10 s from the start of preflight, and it reserved the host: no agents, tests or builds ran during it. The CPU logger produced 53 numeric readings with no gaps over 15 s: mean **17.07%**, max 28.59%. **None of the 24** rolling 30-reading windows fell below 15%; they ranged from 16.26% to 17.71%. Throughout, an orphaned `find.exe / -maxdepth 6 -name playwright-core` (PID 23368, started 11:11:58, parent gone, roughly one logical core busy) was flagged as a competing heavy job. It was not killed, because its origin was not established. At 12:28, Ben authorised using the full CPU for other work. Because the host could not qualify, the preflight was stopped before its 30-minute deadline, rather than holding the host idle for the remainder. **The benchmark did not launch** (0 pairs), so there is no report, interval or benchmark-window CPU log. Nothing was pooled, and no rerun was attempted this session.
+This was the session's single attempt. It used a scratch runner that logged `typeperf` at 10 s from the start of preflight, and it reserved the host: no agents, tests or builds ran during it. The CPU logger produced 53 numeric readings with no gaps over 15 s: mean **17.07%**, max 28.59%. **None of the 24** rolling 30-reading windows fell below 15%; they ranged from 16.26% to 17.71%. Throughout, an orphaned `find.exe / -maxdepth 6 -name playwright-core` (PID 23368, started 11:11:58, parent gone, roughly one logical core busy) was flagged as a competing heavy job. It was not killed, because its origin was not established. At 12:28, the owner authorised using the full CPU for other work. Because the host could not qualify, the preflight was stopped before its 30-minute deadline, rather than holding the host idle for the remainder. **The benchmark did not launch** (0 pairs), so there is no report, interval or benchmark-window CPU log. Nothing was pooled, and no rerun was attempted this session.
 
 **Gate status: still open.** Next: end or identify the orphaned `find.exe`, reserve the host, and rerun the same runner (`bench_runner.py` + `bench_analyze.py`). The analyzer was validated by reproducing the committed repeat's figures exactly. Its pass rule: exit 0, numeric CPU readings within 15 s before launch and after exit, no gap over 15 s, every rolling 5-minute mean below 15%, and an interval upper bound strictly below +2%.
 
 ### Second preflight, 2026-12-02 (13:09:44–13:39:22 GMT)
 
-This attempt used the same runner, after the orphaned `find.exe` had been stopped with Ben's approval. It ran 30 minutes and did not qualify.
+This attempt used the same runner, after the orphaned `find.exe` had been stopped with the owner's approval. It ran 30 minutes and did not qualify.
 
 - 174 numeric readings. Total CPU mean **41.49%**, max 98.47%.
 - **0 of 145** rolling 30-reading windows were below 15%; the lowest was 15.80%.
