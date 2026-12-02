@@ -1,6 +1,6 @@
 # Isolated Observe-only subscription pilot (design, not started)
 
-Status: **no-go for approval. Not approved, not started, no quota spent.** As of 2026-12-02 the MVP claim is narrowed to **coverage of Hermes-accounted successful main calls** (failed attempts are diagnostic only; see [Scope decision](#scope-decision-2026-12-02)). The offline [pilot check](pilot-check.md) for that claim is built and verified, and the DirectSDK route was replayed offline ([route evidence](directsdk-route.md)). The volume policy was resolved later the same day: the owner approved pinning the `ts-pilot` limits, and the resulting per-turn attempt ceiling and operator stop rule were verified offline ([volume limit analysis](pilot-check.md#volume-limit-analysis)). The idle-host latency gate is the remaining offline prerequisite; neither afternoon preflight on 2026-12-02 qualified. This document records the proposed scope, pass/fail criteria, stop conditions, rollback and data handling. Nothing here changes a production profile, permission or collector.
+Status: **all offline prerequisites verified; approval draft ready, unsent. Not approved, not started, no quota spent.** As of 2026-12-02 the MVP claim is narrowed to **coverage of Hermes-accounted successful main calls** (failed attempts are diagnostic only; see [Scope decision](#scope-decision-2026-12-02)). The offline [pilot check](pilot-check.md) for that claim is built and verified, and the DirectSDK route was replayed offline ([route evidence](directsdk-route.md)). The volume policy was resolved later the same day: the owner approved pinning the `ts-pilot` limits, and the resulting per-turn attempt ceiling and operator stop rule were verified offline ([volume limit analysis](pilot-check.md#volume-limit-analysis)). The idle-host latency gate passed on 2026-12-02 (+0.28%, 95% interval −0.30% to +1.57%, host idle throughout). This document records the proposed scope, pass/fail criteria, stop conditions, rollback and data handling. Nothing here changes a production profile, permission or collector.
 
 ## Scope decision (2026-12-02)
 
@@ -14,10 +14,10 @@ The pilot measures whether the ledger contains every **successful main call that
 | Route claimed | Main-loop model API calls of `ts-pilot` on provider `claude-subscription-directsdk-experimental`, model `claude-sonnet-5-5`. Auxiliary calls are recorded but **not** part of the coverage claim. |
 | Mode | TokenScope normal Observe. `TOKENSCOPE_CONTEXT_FIXTURE_PORT` unset (fixture attribution off). CCE semantic provenance stays unsupported. No enforcement, no transforms. |
 | Writers | One. Only one `hermes -p ts-pilot` process at a time (interactive `chat`); no gateway, cron or kanban worker for this profile. |
-| Volume caps | **Operator stop rule (verified offline; not an attempt count, not enforced by TokenScope).** `ts-pilot` pins `agent.max_turns: 60`, `agent.api_max_retries: 2`, `agent.auto_recovery_cycles: 0` and `fallback_providers: []` (approved by the owner 2026-12-02). Hermes enforces these per turn, which caps upstream requests at 724 per user turn. Each day the operator runs `tokenscope pilot-check --stop-rule --day <today>` against `ts-pilot` and stops when the day's `attempt_upper_bound` = 12 × (successful calls + user turns) + sessions reaches **240**, or when 12 × (message rows in any 5 minutes) exceeds **60**. Successful-call counts are never used as an attempt count. In practice this allows about 19 calls-plus-turns per day. See [volume limit analysis](pilot-check.md#volume-limit-analysis). |
+| Volume caps | **Operator stop rule (verified offline; not an attempt count, not enforced by TokenScope).** `ts-pilot` pins `agent.max_turns: 60`, `agent.api_max_retries: 2`, `agent.auto_recovery_cycles: 0` and `fallback_providers: []` (approved by the owner 2026-12-02). Hermes enforces these per turn, which caps upstream requests at 724 per user turn. Each day the operator runs `tokenscope pilot-check --stop-rule --day <today>` against `ts-pilot` and stops when the day's `attempt_upper_bound` = 12 × (successful calls + user turns) + sessions reaches **720**, or when 12 × (message rows in any 5 minutes) exceeds **180** (the large cap the owner chose on 2026-12-02; three times the old 240/60). Successful-call counts are never used as an attempt count. In practice this allows about 60 calls-plus-turns per day; most calls succeed first time, so real upstream requests are typically far fewer. See [volume limit analysis](pilot-check.md#volume-limit-analysis). |
 | Quota guard | Stop for the window if Claude `/usage` shows the current 5-hour window at ≥75% used (≥25% stays free for normal work) or the weekly limit at ≥75%. Requests counts are not converted to a quota percentage: subscription limits are token-weighted and not published per request. |
 | Storage | `TOKENSCOPE_MAX_BYTES=67108864` (64 MiB), `TOKENSCOPE_RETENTION_SECONDS=604800`, queue 512, retries 3 — the [single-writer envelope](ledger-pilot.md#proposed-single-writer-storage-envelope) that peaked at 7.0 MB for 240/day. |
-| Duration | Three consecutive working days, 09:00–18:00 GMT, beginning only after approval and an idle-host latency pass. Total: at most 720 `attempt_upper_bound` over the three days (3 × 240). |
+| Duration | Three consecutive working days, 09:00–18:00 GMT, beginning only after approval and an idle-host latency pass. Total: at most 2,160 `attempt_upper_bound` over the three days (3 × 720). |
 
 The workload is the owner's ordinary low-risk interactive use typed into `hermes -p ts-pilot chat`. There is no scripted load and no quota spent purely to generate traffic.
 
@@ -52,7 +52,7 @@ Superseded (2026-12-02): "claimed request" as every main-loop attempt, coverage 
 
 ## Pre-flight blockers (offline, before approval is acted on)
 
-1. **Idle-host latency gate: open.** The fixed 240-pair repeat met the statistical threshold (+1.29% upper bound), but CPU exceeded the limit during the run. Two 2026-12-02 afternoon preflights did not qualify (other workloads on the host); no benchmark ran. See the [latency gate record](implementation-plan.md#latency-gate-record).
+1. **Idle-host latency gate: passed (2026-12-02, 15:15–15:50 GMT; [report](../benchmarks/reports/observe-loopback-idle-240-repeat2.json)).** Earlier history: The fixed 240-pair repeat met the statistical threshold (+1.29% upper bound), but CPU exceeded the limit during the run. Two 2026-12-02 afternoon preflights did not qualify (other workloads on the host); no benchmark ran. See the [latency gate record](implementation-plan.md#latency-gate-record).
 2. **Counter equivalence: resolved for the narrowed claim (2026-12-02); still failed for all-attempt coverage.** The [pilot check](pilot-check.md) reconciles Hermes-accounted successful main calls. On the real installed-Hermes fixture databases it returns, from scripted fixture truth, 2/2 (two-request turn), 1/1 with one diagnostic 503 row that is not a duplicate (recovered retry), 0 expected with one diagnostic 400 row (terminal failure, contributes no evidence), and 2/2 with the auxiliary row excluded; all four token classes reconcile. Tamper tests on copies (deleted, duplicated, altered and NULL-ed rows; an overcount in one session beside a gap in another; open sessions; empty selection) fail as specified. The original finding, kept for the record:
 3. **DirectSDK route: offline replay done; live behaviour unverified.** [directsdk-route.md](directsdk-route.md) drives the real installed adapter, relay and Hermes persistence with a synthetic `claude` and a loopback upstream. Successes and multi-call turns reach `state.db` and the ledger with the expected fields; a 429 and a 400 reach the ledger as failed rows; a streamed 503 is re-issued by Hermes without any hook, so that attempt is invisible to the ledger and `state.db` (consistent with the narrowed claim, fatal to an attempt claim). The DirectSDK `req_…` id never reaches the ledger. Real Claude Code and Anthropic responses are not exercised.
 4. **Volume policy: resolved (2026-12-02, after the owner approved the pins).** It is a verified per-turn ceiling enforced by Hermes, plus an operator stop rule computed from `state.db`. 11 offline cases at the pinned values stayed within both bounds: tool turns, a recovered 429, a streamed-503 unmask, 503 and 529 retry exhaustion, a terminal 400, a 401 relay retry, endless tool calls capped at 60, length continuations and a context overflow. Details are in `tests/test_attempt_bound.py` and the [volume limit analysis](pilot-check.md#volume-limit-analysis).
@@ -82,7 +82,7 @@ There are two paths forward. **Keep all-attempt coverage:** separately approve a
 - †Any TokenScope traceback, `invalid`, `write_errors` or `maintenance_errors` > 0.
 - †`dropped` > 0, or a `pilot-check` daily verdict of `fail` (duplicates, overcounts, coverage <95%, token mismatch or missing values) for the previous day's closed sessions.
 - †`doctor` integrity not `ok`.
-- Operator stop rule: `pilot-check --stop-rule --day <today>` shows the day's `attempt_upper_bound` ≥ 240 or `rolling_window.stop` true (check before each new session and at least hourly while a session is open). The pinned `ts-pilot` limits (`max_turns 60`, `api_max_retries 2`, `auto_recovery_cycles 0`, empty fallback chain) are changed or overridden, or `HERMES_STREAM_RETRIES` is set above 2 (†).
+- Operator stop rule: `pilot-check --stop-rule --day <today>` shows the day's `attempt_upper_bound` ≥ 720 or `rolling_window.stop` true (check before each new session and at least hourly while a session is open). The pinned `ts-pilot` limits (`max_turns 60`, `api_max_retries 2`, `auto_recovery_cycles 0`, empty fallback chain) are changed or overridden, or `HERMES_STREAM_RETRIES` is set above 2 (†).
 - Claude `/usage` reaches ≥75% for the 5-hour window (resume in the next window) or ≥75% weekly (†).
 - Free disk on the profile volume falls below 1 GiB, or the ledger plus sidecars exceed 64 MiB (†).
 - A second `ts-pilot` process starts (single-writer violated) (†).
@@ -122,20 +122,19 @@ File deletion is not secure erasure. Pruning inside the ledger is not erasure ei
 
 The pilot does not claim live provider-path latency overhead, Anthropic billing accuracy, auxiliary-call coverage, multi-writer or gateway behaviour, production ACLs, disk-full or power-loss safety, CCE provenance, savings or efficiency. It also does not claim behaviour for any profile, provider or model other than `ts-pilot` / DirectSDK / `claude-sonnet-5-5`.
 
-## Approval request (draft for the owner) — NOT SENDABLE
+## Approval request (draft for the owner) — READY, NOT SENT
 
-**Decisive blocker:** the idle-host latency gate is still open. Neither 2026-12-02 afternoon preflight found a 30-minute window below 15% CPU, so the fixed 240-pair run did not launch. Every other offline prerequisite listed below is verified. No start date is proposed until the gate passes.
-
-**Single highest-value next action:** reserve the host. Pause scheduled agent work (gateway one-shots, cron, other benchmark runs) for about 75 minutes, then run the scratch runner once. The pass rule is fixed in advance: exit 0; numeric CPU readings within 15 s before launch and after exit; no gap over 15 s; every rolling 5-minute mean below 15%; 95% CI upper bound strictly below +2%. If it passes, fill in the blanks below. The proposed start is the next working day after approval, if approval is given on the day the draft is sent; a later approval moves the start to the first working day after that approval.
+All offline prerequisites are verified (checklist below). This draft has not been sent or approved, and no live traffic has run. **Proposed start:** Thursday 2026-12-03, if approved on Wednesday 2026-12-02. Pilot days would then be Thu 3, Fri 4 and Mon 7 December 2026. A later approval moves the start to the first working day after approval.
 
 > **Request: three-day isolated TokenScope Observe-only pilot**
 >
-> **Profile:** `ts-pilot` (already created and parked; no live traffic yet). Provider `claude-subscription-directsdk-experimental`, model `claude-sonnet-5-5`, shared Claude Max 5x login, `max_concurrent: 1`, `extra_usage: stop`. Pinned: `agent.max_turns: 60`, `agent.api_max_retries: 2`, `agent.auto_recovery_cycles: 0`, `fallback_providers: []`. No gateway, MCP, channels, cron or kanban. No production profile or permission changes.
+> **Profile:** `ts-pilot` (created; gateway parked; no live traffic yet). Provider `claude-subscription-directsdk-experimental`, model `claude-sonnet-5-5`, shared Claude Max 5x login, `max_concurrent: 1`, `extra_usage: stop`. Pinned: `agent.max_turns: 60`, `agent.api_max_retries: 2`, `agent.auto_recovery_cycles: 0`, `fallback_providers: []`. No gateway, MCP, channels, cron or kanban. No production profile or permission changes.
 >
-> **Quota and window:** three consecutive working days, 09:00–18:00 GMT, starting on ___.
-> - Volume is limited by the operator stop rule from `tokenscope pilot-check --stop-rule --day <today>`. Stop for the day when 12 × (successful calls + user turns) + sessions reaches 240, or when 12 × message rows in any 5 minutes exceeds 60. That allows about 19 calls-plus-turns per day, and at most 720 bounded attempts in total.
+> **Quota and window:** three consecutive working days, 09:00–18:00 GMT, starting Thursday 2026-12-03 if approved on 2026-12-02 (otherwise the first working day after approval).
+> - **Large cap.** Stop for the day when `tokenscope pilot-check --stop-rule --day <today>` reports `attempt_upper_bound` = 12 × (successful calls + user turns) + sessions ≥ **720**, or when 12 × (message rows in any 5 minutes) > **180**.
+> - That allows about 60 calls-plus-messages per day, and at most 2,160 bounded attempts in total.
 > - Hermes enforces the per-turn ceiling (724 upstream requests per turn, given the pins). The daily and 5-minute rules are operator-checked.
-> - Usage also pauses in any 5-hour window where `/usage` reaches 75%, and the pilot ends if the weekly limit reaches 75%.
+> - Usage pauses in any 5-hour window where `/usage` reaches 75%, and the pilot ends if the weekly limit reaches 75%.
 > - All traffic is my own normal interactive use; there is no synthetic load.
 >
 > **What is measured:**
@@ -144,10 +143,10 @@ The pilot does not claim live provider-path latency overhead, Anthropic billing 
 > - Duplicate successful rows (pass 0).
 > - TokenScope drops and errors (pass 0).
 >
-> Failed attempts are diagnostics only. Everything is checked daily with `tokenscope pilot-check`. Latency is not measured live; it is gated beforehand by the idle-host loopback run (95% CI upper bound < +2%; result: ___).
+> Failed attempts are diagnostics only. Everything is checked daily with `tokenscope pilot-check`. Latency is not measured live. The idle-host loopback gate passed beforehand: +0.28%, 95% interval −0.30% to +1.57% (limit +2%).
 >
 > **Risks:**
-> - Shares the Max 5x quota with normal work. Mitigated by the 75% stop and the stop rule.
+> - Shares the Max 5x quota with normal work. Mitigated by the 75% stops and the stop rule.
 > - A TokenScope fault could add errors to `ts-pilot` sessions; it cannot change requests or responses.
 > - The ledger stores request metadata (IDs, timings, token counts) for up to 7 days after the pilot.
 > - `ts-pilot`'s `state.db` holds conversation content until the profile is deleted.
@@ -155,7 +154,7 @@ The pilot does not claim live provider-path latency overhead, Anthropic billing 
 >
 > **Not claimed:** all-attempt coverage, completeness of failed records, live latency overhead, billing accuracy, auxiliary-call coverage, savings, or anything outside `ts-pilot`.
 >
-> **Rollback:** the commands above. Disable, remove and read-back were rehearsed on `ts-pilot` on 2026-12-02. The replay step needs one live turn and runs before day 1.
+> **Rollback:** the commands above. Disable, remove and read-back were rehearsed on 2026-12-02. The replay/`stats`/`doctor` step runs after the first live turn on day 1.
 >
 > **Retention:** the aggregate report is kept; the ledger is deleted ≤7 days after the pilot; the profile is deleted after the report.
 >
@@ -163,15 +162,13 @@ The pilot does not claim live provider-path latency overhead, Anthropic billing 
 
 ## Pre-flight checklist
 
-- [ ] Idle-host latency gate passed (95% CI upper bound < +2%, host load low throughout, no pooling). *2026-12-02: two afternoon preflights did not qualify.*
-- [x] Narrowed counter check verified offline: on real installed-Hermes fixture databases, `tokenscope pilot-check` matches scripted fixture truth (two-request turn, recovered retry, terminal failure, auxiliary call) and fails every tamper case (`tests/test_pilot_check.py`). All-attempt counter equivalence remains unverified and is no longer claimed.
+- [x] Idle-host latency gate passed (95% CI upper bound < +2%, host load low throughout, no pooling): +0.28%, −0.30% to +1.57%, 0 of 179 windows ≥15% ([report](../benchmarks/reports/observe-loopback-idle-240-repeat2.json)).
+- [x] Narrowed counter check verified offline: on real installed-Hermes fixture databases, `tokenscope pilot-check` matches scripted fixture truth (two-request turn, recovered retry, terminal failure, auxiliary call) and fails every tamper case (`tests/test_pilot_check.py`). All-attempt counter equivalence is not claimed.
 - [x] DirectSDK route replayed offline with the real adapter, relay and Hermes persistence, a synthetic `claude` and a loopback upstream (`tests/test_directsdk_route.py`). Live Claude Code and Anthropic behaviour are unverified.
-- [x] Volume policy: pins approved and set in `ts-pilot`. The per-turn ceiling and operator stop rule were verified offline in 11 cases (`tests/test_attempt_bound.py`).
+- [x] Volume policy: pins approved and set in `ts-pilot`. The per-turn ceiling and operator stop rule were verified offline in 11 cases (`tests/test_attempt_bound.py`). Large cap chosen (720/day, 180 per 5 minutes).
 - [ ] Written approval received for the exact profile, limits and window above.
-- [ ] Host idle at start: no benchmark, power run or other heavy job; CPU under 15% for 5 minutes, sampled every 10 s.
-- [x] `ts-pilot` created (`--no-skills --no-alias --no-credentials`; logins shared with default). `config.yaml` read back: provider and model, pins, `max_concurrent: 1`, `extra_usage: stop`, no MCP servers, no cron, gateway parked (`gateway.parked`). DirectSDK plugin copied byte-identical from the tested install. TokenScope installed per [core install](core.md#install-and-remove) and byte-identical to `7bc8c96`. `TOKENSCOPE_CONTEXT_FIXTURE_PORT` unset; storage defaults (64 MiB, 7 days).
-- [ ] Rollback rehearsed on `ts-pilot`. *Partly done 2026-12-02: disable, read back (`tokenscope` under `disabled`), plugin directory removed, `plugins list` without TokenScope, and the default profile's `config.yaml` byte-identical; then reinstalled and re-enabled. The replay/`stats`/`doctor` step needs one live turn (quota) and is still owed before day 1.*
-- [ ] Ledger backup: a SQLite-aware copy (`sqlite3 "$DB" ".backup '$DB.bak'"`) taken before day 1 and after each day.
-- [ ] Disk budget: at least 1 GiB free on the profile volume; 64 MiB admission cap set.
-- [ ] Baseline `/usage` recorded; 5-hour window below 50% at start.
-- [x] Daily check script ready: `python -m tokenscope.cli pilot-check --state-db … --ledger … --day YYYY-MM-DD [--stop-rule]` ([pilot-check.md](pilot-check.md)); read-only, sanitized JSON, exit 0/1/2.
+- [ ] Day 1, before the first turn: host check (no benchmark or heavy job), `/usage` baseline recorded with the 5-hour window below 50%, ledger backup.
+- [x] `ts-pilot` created (`--no-skills --no-alias --no-credentials`; logins shared with default). `config.yaml` read back: provider and model, pins, `max_concurrent: 1`, `extra_usage: stop`, no MCP servers, no cron, gateway parked. DirectSDK plugin byte-identical to the tested install. TokenScope enabled and byte-identical to the merged release. `TOKENSCOPE_CONTEXT_FIXTURE_PORT` unset; storage defaults (64 MiB, 7 days).
+- [ ] Rollback fully rehearsed. *Disable, read-back, removal, `plugins list` and default-config byte-identity were done 2026-12-02. The replay/`stats`/`doctor` step needs one live turn and runs on day 1 before normal use.*
+- [x] Disk budget: 235 GB free on the profile volume (≥1 GiB); 64 MiB admission cap (default).
+- [x] Daily check ready: `python -m tokenscope.cli pilot-check --state-db … --ledger … --day YYYY-MM-DD --stop-rule` ([pilot-check.md](pilot-check.md)); read-only, sanitized JSON, exit 0/1/2.

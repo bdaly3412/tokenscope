@@ -22,9 +22,9 @@ It does not claim savings or efficiency gains. The docs disclaim both.
 | Pilot reconciliation check | [pilot-check.md](docs/pilot-check.md), `tests/test_pilot_check.py` | Offline against fixtures; it has not been run on a live pilot |
 | DirectSDK route | [directsdk-route.md](docs/directsdk-route.md) | Offline replay only |
 | Per-turn attempt ceiling and operator stop rule for a pinned pilot profile | [pilot-check.md](docs/pilot-check.md#volume-limit-analysis), `tests/test_attempt_bound.py` (11 offline cases; the loopback upstream's own request count is the truth) | An arithmetic upper bound, not an attempt count; it holds only while the profile keeps the pins; read from one Hermes revision |
-| Subscription pilot | [subscription-pilot.md](docs/subscription-pilot.md) | Designed, not run, not approved |
+| Subscription pilot | [subscription-pilot.md](docs/subscription-pilot.md) | Ready and awaiting approval; not run |
 
-Latency results come from a synthetic loopback fixture timing two real `run_conversation` calls, alternating Observe off/on, 240 paired trials after one warm-up. The repeat run ([report](benchmarks/reports/observe-loopback-idle-240-repeat.json)) gave a median paired change of +0.33% (95% bootstrap interval -0.53% to +1.29%). That host was not idle (85 of 192 CPU windows at or above 15%), so the predeclared idle-host condition is **still open**. The earlier 240-pair run gave +0.69% (-0.73% to +1.77%), also on a non-idle host. Runs are recorded separately and not pooled. These figures do not describe live provider-path latency.
+Latency results come from a synthetic loopback fixture timing two real `run_conversation` calls, alternating Observe off/on, 240 paired trials after one warm-up. The repeat run ([report](benchmarks/reports/observe-loopback-idle-240-repeat.json)) gave a median paired change of +0.33% (95% bootstrap interval -0.53% to +1.29%). That host was not idle (85 of 192 CPU windows at or above 15%). A second repeat on an idle host ([report](benchmarks/reports/observe-loopback-idle-240-repeat2.json)) **passed the predeclared gate**: +0.28% (95% interval -0.30% to +1.57%), with CPU mean 9.5% and 0 of 179 five-minute windows at or above 15%. The earlier 240-pair run gave +0.69% (-0.73% to +1.77%) on a non-idle host. Runs are recorded separately and not pooled. These figures do not describe live provider-path latency.
 
 Not established: account quota or spend, provider billing accuracy, completeness of failed-attempt records, auxiliary-call coverage, multi-writer or gateway behaviour, CCE provenance, non-Chat transports.
 
@@ -94,7 +94,7 @@ More: [architecture](docs/architecture.md), [integration matrix](docs/integratio
 
 ## Limitations
 
-- Idle-host latency gate open; no live provider-path overhead measurement.
+- Latency is measured on a loopback fixture only; there is no live provider-path overhead measurement.
 - Totals cover retained, successfully observed events only. They are not billing records or lifetime totals.
 - Cannot see a start with no terminal event, retries hidden inside a transport, or surfaces that bypass the hooks.
 - Hermes may report canonical zero for an omitted detail; TokenScope cannot repair that.
@@ -113,6 +113,6 @@ Installed-host tests skip unless `TOKENSCOPE_HERMES_SOURCE` and `TOKENSCOPE_HERM
 
 ## Project status and licence
 
-Observe is live-capable and verified only as above. The idle-host latency gate and the subscription pilot are open.
+Observe is live-capable and verified only as above. The idle-host latency gate has passed. The subscription pilot is ready, but it has not been approved or run.
 
 Licensed under the [Apache License, Version 2.0](LICENSE).

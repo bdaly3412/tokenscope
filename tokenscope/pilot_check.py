@@ -195,7 +195,9 @@ def _check(state_db, ledger, session_ids=(), day=None):
 RELAY_UPSTREAM_PER_REQUEST = 2  # admitted POST + one 401 auth retry (admission.py:887-927); gzip resend is once per process
 SUMMARY_REQUESTS = 2            # toolless summary after the iteration cap: one try + one empty retry (chat_completion_helpers.py:2243)
 TOOL_TRUNCATION_RETRIES = 4     # same-request re-issues per tool round (turn_truncation.py:413)
-DAILY_LIMIT, WINDOW_SECONDS, WINDOW_LIMIT = 240, 300, 60  # the old design's caps, now operator-checked
+# Approved pilot limits (large cap, 2026-12-02): 3x the old 240/day and 60-per-5-minute caps. Operator-checked only;
+# override per run with daily_limit / window_limit in the stop-rule parameters (CLI --daily-limit / --window-limit).
+DAILY_LIMIT, WINDOW_SECONDS, WINDOW_LIMIT = 720, 300, 180
 
 
 def attempt_bounds(*, sessions, successes, user_turns, max_turns, api_max_retries, auto_recovery_cycles=0,
@@ -228,6 +230,8 @@ def _stop_rule(state_db, session_ids, day, params):
     """Operator stop-rule input from state.db alone: S, T, k and the rolling 5-minute event bound. Never enforced."""
     section = {'label': 'OPERATOR STOP RULE input: the operator applies it; not enforced by code, not an attempt count',
                'parameters': dict(params)}
+    params = dict(params)
+    daily_limit, window_limit = params.pop('daily_limit', DAILY_LIMIT), params.pop('window_limit', WINDOW_LIMIT)
     try:
         with closing(_open(state_db)) as state:
             # The stop rule is applied during the day, so open sessions count too. S is the larger of Hermes'
@@ -273,9 +277,9 @@ def _stop_rule(state_db, session_ids, day, params):
                      for (label, c, t), b in zip(per_session, bounds)],
         attempt_upper_bound=total['attempt_upper_bound'],
         attempt_upper_bound_worst_case=total['attempt_upper_bound_worst_case'],
-        daily={'limit': DAILY_LIMIT, 'stop': total['attempt_upper_bound'] >= DAILY_LIMIT},
-        rolling_window={'seconds': WINDOW_SECONDS, 'limit': WINDOW_LIMIT, 'max_user_and_assistant_rows': widest,
-                        'window_bound': total['k'] * widest, 'stop': total['k'] * widest > WINDOW_LIMIT})
+        daily={'limit': daily_limit, 'stop': total['attempt_upper_bound'] >= daily_limit},
+        rolling_window={'seconds': WINDOW_SECONDS, 'limit': window_limit, 'max_user_and_assistant_rows': widest,
+                        'window_bound': total['k'] * widest, 'stop': total['k'] * widest > window_limit})
     return section
 
 

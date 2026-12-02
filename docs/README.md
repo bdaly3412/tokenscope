@@ -8,5 +8,6 @@
 - [directsdk-route.md](directsdk-route.md): offline DirectSDK route replay.
 - [context-attribution.md](context-attribution.md): fixture-only attribution.
 - [everyday-use.md](everyday-use.md): day-to-day use and rollback.
+- [pilot-runbook.md](pilot-runbook.md): operator steps for the three pilot days.
 - [implementation-plan.md](implementation-plan.md): release gates, latency gate record.
 - [architecture.md](architecture.md), [integration-capabilities.md](integration-capabilities.md), [environment-audit.md](environment-audit.md), [threat-model.md](threat-model.md), [research.md](research.md), [competitive-analysis.md](competitive-analysis.md).

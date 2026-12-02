@@ -4,15 +4,15 @@
 2. **Observe validation:** per-field coverage, lock/crash recovery and replay retention exercised. [Named-profile evidence](ledger-pilot.md#named-profile-selection-and-rollback-evidence) verifies `-p`, sticky selection, authenticated secondary-profile API routing, fail-closed invalid/stale selectors, and — in a self-contained offline install — the supported launcher with real browser profile selection in both directions, the documented `plugins disable tokenscope` transaction, file removal and replay. The [proposed single-writer storage envelope](ledger-pilot.md#proposed-single-writer-storage-envelope) passed at 240 requests/day, 60 per burst. Production ACLs and physical disk-full/power-loss behaviour remain unverified.
 3. **Attribution:** one two-request loopback replay of a Chat user message is verified. CCE provenance and multimodal/other transport attribution remain unavailable. No stable fingerprint across unrelated scopes; no efficiency KPIs without trustworthy outcomes.
 4. **Shadow:** offline artifact library/diagnostic fixture available. Extend critical-line preservation and add policy exclusions, retention/ACL checks, quality outcomes and retrieval-cost estimates before connecting to a runtime transform. No automatic cache for mutable commands.
-5. **Performance gate: criterion met on a non-idle host.** The independent fixed 240-pair [`--observe-idle` report](../benchmarks/reports/observe-loopback-idle-240.json) gives a median paired change of +0.69% (95% interval −0.73% to +1.77%); the upper bound is below +2%. The predeclared idle-host precondition was **not** met: an unrelated user workload ran on the host throughout, so this is not an idle-host pass. The earlier 80-pair run (+0.64%, interval −1.22% to +2.91%) is not pooled. Neither run measures real-provider or production overhead.
-6. **Isolated subscription pilot: approval draft NOT SENDABLE; the only open offline prerequisite is the idle-host latency gate.** The MVP claim is narrowed to coverage of **Hermes-accounted successful main calls**. Failed attempts are diagnostic only, and all-attempt coverage, failed-record completeness and billing accuracy are not claimed. These parts are verified offline:
+5. **Performance gate: passed on an idle host (2026-12-02).** The [idle-host repeat](../benchmarks/reports/observe-loopback-idle-240-repeat2.json) of 2026-12-02 (15:15:33–15:49:56 GMT) passed every predeclared condition: 240 pairs after one warm-up, 480 requests and 480 outputs verified per arm, median paired change **+0.28%**, 95% bootstrap interval **−0.30% to +1.57%** (upper bound < +2%); CPU mean 9.53%, p95 14.98%, max 20.88%, 208 readings, numeric readings 2.0 s before launch and 7.3 s after exit, no gap > 15 s, **0 of 179** rolling five-minute windows ≥ 15%. Not pooled with earlier runs. It measures loopback overhead, not live provider-path latency. Earlier non-idle runs (+0.69%, +0.33%) and the 80-pair run stay recorded separately.
+6. **Isolated subscription pilot: all offline prerequisites verified; approval draft ready (unsent, awaiting the owner).** The MVP claim is narrowed to coverage of **Hermes-accounted successful main calls**. Failed attempts are diagnostic only, and all-attempt coverage, failed-record completeness and billing accuracy are not claimed. These parts are verified offline:
    - The read-only [pilot check](pilot-check.md) (`tokenscope pilot-check`), on real installed-Hermes databases with scripted fixture truth and tamper cases.
    - The [DirectSDK route](directsdk-route.md), with the real adapter, relay and Hermes persistence, a synthetic `claude` and a loopback upstream. Live Claude Code and Anthropic behaviour are unverified.
    - The [per-turn attempt ceiling and operator stop rule](pilot-check.md#volume-limit-analysis) for the pinned `ts-pilot` profile (`max_turns 60`, `api_max_retries 2`, `auto_recovery_cycles 0`, empty fallback chain; approved by the owner 2026-12-02). Eleven cases stay within the bound when it is checked against the loopback upstream's own request count.
 
    `ts-pilot` now exists locally with those pins, the DirectSDK plugin copied byte-for-byte from the tested install, TokenScope enabled and its gateway parked. No live traffic has been sent.
 
-   The [idle-host latency gate](#latency-gate-record) is still open: neither 2026-12-02 afternoon preflight qualified. Windows suite at `7bc8c96`: **124 passed, 0 failed, 0 skipped**. Missing evidence fails the gate. Production changes or behaviour-changing policies require separate approval.
+   The [idle-host latency gate](#latency-gate-record) passed on the third 2026-12-02 attempt. The owner chose the large cap: 720/day, 180 per 5 minutes. Windows suite after the cap change: **124 passed, 0 failed, 0 skipped**. Missing evidence fails the gate. Production changes or behaviour-changing policies require separate approval.
 
 ## Normal-Observe benchmark protocol
 
@@ -66,6 +66,7 @@ Runs are recorded separately and never pooled.
 | 240-pair `--observe-idle` repeat (2026-12-02, 10:52:49–11:29:35 GMT; [report](../benchmarks/reports/observe-loopback-idle-240-repeat.json)) | 240 | +0.33% | −0.53% to +1.29% | not idle (85 of 192 CPU windows ≥15%) | bound met, idle precondition unmet |
 | 240-pair `--observe-idle` attempt (2026-12-02, preflight 12:19:26–12:28:07 GMT) | **0** | — | — | not qualified | **no run** |
 | 240-pair `--observe-idle` attempt (2026-12-02, preflight 13:09:44–13:39:22 GMT) | **0** | — | — | not qualified (other sessions' jobs) | **no run** |
+| 240-pair `--observe-idle` repeat 2 (2026-12-02, 15:15:33–15:49:56 GMT; [report](../benchmarks/reports/observe-loopback-idle-240-repeat2.json)) | 240 | **+0.28%** | **−0.30% to +1.57%** | **idle** (0 of 179 windows ≥15%) | **pass** |
 
 **Repeat attempt, 2026-12-02.** The launching shell started the `typeperf` CPU logger (`\Processor(_Total)\% Processor Time`, 10 s samples) but no `benchmarks.context` process ever appeared. Its stdout (`.partial`) and stderr files stayed at 0 bytes, and by 08:39 the shell had only the logger as a child. No pairs ran, so there is no report, no interval and nothing to cite or pool. Over the logged window 07:53:27–08:39:49 GMT (279 samples, no gaps over 15 s), total CPU had mean 14.1%, p95 31.2% and max 38.2%. From 07:53 to about 08:13 the host carried unrelated work (an Axiom power run and a Hermes one-shot), with 5-minute means of 21–31%. Load only stayed below 15% from 08:25:29 onwards. **The host was not idle for the attempted run window**, and that run would not have satisfied the precondition even if it had executed.
 
@@ -97,7 +98,16 @@ This attempt used the same runner, after the orphaned `find.exe` had been stoppe
 - One gap between readings was longer than 15 s (17.1 s).
 - **The benchmark did not launch** (0 pairs). There is no report, and nothing was pooled.
 
-**Gate status: still open.** The host has not been idle for a 30-minute window this afternoon. Next: pause other scheduled agent work, then run `bench_runner.py` once.
+**Gate status at the time:** still open.
+
+### Idle-host pass, 2026-12-02 (15:15:33–15:49:56 GMT)
+
+The owner paused other agent work on the host. The same runner qualified in preflight (last-30 mean about 6%, no competing jobs) and launched the benchmark at 15:15:33. It verified the warm-up and the start of measured pairs within 12 s. The benchmark exited 0 at 15:49:56, and a trailing CPU reading was captured. An analyzer, written separately from the benchmark, recomputed every figure from the samples and asserted that each one matches the benchmark's own report: medians, nearest-rank p95, paired median, a seeded 10,000-resample bootstrap interval, and request/output counts. Results:
+
+- Off median / p95: **858.69 / 989.84 ms**. Observe: **865.35 / 989.43 ms**. Median paired change **+0.28%**, 95% interval **−0.30% to +1.57%**.
+- CPU (typeperf, 10 s): mean **9.53%**, p95 14.98%, max 20.88%, 208 readings. The boundary readings were 2.0 s before launch and 7.3 s after exit. No gap was longer than 15 s, and **0 of 179** rolling five-minute windows reached 15%.
+
+**Gate status: passed.** Every predeclared condition held: completed run, valid CPU coverage, no gaps, every window below 15%, and an upper bound strictly below +2%. The report is standalone, contains no raw CPU CSV, and is not pooled with any earlier run. It is a loopback measurement; live provider-path overhead is not claimed.
 
 ## Verification, 2026-12-02 afternoon
 
