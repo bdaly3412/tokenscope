@@ -4,7 +4,7 @@ Status: **running since 2026-12-02 16:13 UTC on the owner's default profile, ful
 
 ## Pilot as run (started 2026-12-02 16:13 UTC; approved by the owner)
 
-The owner approved a fully automated pilot on **their default Hermes profile**, covering their normal work, all day whenever the computer is on, for 2026-12-02 to 2026-12-04 (UTC days). This replaces the `ts-pilot` design below. `ts-pilot` stays parked and unused.
+The owner approved a fully automated pilot covering **their normal work in every Hermes profile**, all day whenever the computer is on, for 2026-12-02 to 2026-12-04 (UTC days). The default profile started at 16:13 UTC. The other 23 profiles were added the same afternoon; each starts at its own first observed call. Every profile is judged separately and rolls back on its own. `ts-pilot` is excluded and stays parked. This replaces the `ts-pilot` design below.
 
 - **Install:** TokenScope (Observe only) is in `%LOCALAPPDATA%/hermes/plugins/tokenscope`, byte-identical to the release. `hermes plugins enable tokenscope` hot-loaded its hooks into the running gateway, so no restart was needed. Its first observed call was at 16:13 UTC. The only change to `config.yaml` is the one added `plugins.enabled` entry.
 - **No extra quota.** TokenScope only observes calls the owner was making anyway. The `ts-pilot` pins and stop-rule caps do not apply to the default profile, and they are not needed: the pilot generates no traffic. Claude's own `/usage` limits apply as usual.
@@ -18,8 +18,15 @@ The owner approved a fully automated pilot on **their default Hermes profile**, 
   - *Final, 2026-12-05 08:00 UTC:* gives the aggregate verdict across the three days.
   - The scripts are [`scripts/tokenscope_pilot.py`](../scripts/tokenscope_pilot.py), tested by `tests/test_pilot_automation.py`.
 - **`--since`:** sessions that began before TokenScope's first observed call (including long-lived desktop sessions) had unobserved calls. The check skips them and reports the count (`started_before_since`), so they never fail the pilot and never pass it silently.
+- **Finding: hot-reload race on install (coder profile, 2026-12-02 16:31:58 UTC).**
+  - Enabling TokenScope in a profile served by the running multiplexed gateway reloaded the plugin twice within about a second.
+  - For a moment, two observer instances held the same ledger. One logged "ledger busy" and counted one write error and one maintenance error. An old instance's shutdown also timed out.
+  - The watchdog caught it on its first pass and rolled back the coder profile only.
+  - The fault came before coder's first recorded call (16:32:56), which was captured correctly, and no other profile was affected.
+  - The faulty ledger was kept as evidence. Coder was re-enabled on a fresh ledger at 16:36 UTC, and its pilot window starts there.
+  - This is a real product issue for **installing into a live gateway**, recorded here rather than hidden. Fix candidates are a cross-instance lock on ledger open and a hand-off on reload; the next release should test reload under contention.
 - **Pass criteria are unchanged** (coverage ≥95% of Hermes-accounted successful main calls, per-class token error <1% in every session and in total, zero duplicates and overcounts, no TokenScope errors).
-- **Coverage gaps:** auxiliary calls, other profiles (including delegated specialist one-shots run as `hermes -p <profile>`) and failed attempts are outside the claim.
+- **Coverage gaps:** auxiliary calls and failed attempts are outside the claim. Specialist one-shots (`hermes -p <profile>`) are covered through their own profile's ledger and `state.db`. Profiles on non-Claude routes (growth and ops on OpenCode Go) are observed for the first time in this pilot and reported separately.
 
 ## Scope decision (2026-12-02)
 
