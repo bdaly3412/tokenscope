@@ -233,6 +233,14 @@ def test_installed_hermes_session_counter_mapping(tmp_path):
               f'ledger main totals={ledger_totals}, auxiliary task usage={usage}')
 
 
+def _counter_case(tmp_path, case):
+    """Run one scripted counter turn; return (state.db, ledger, session_id, HTTP requests answered)."""
+    _require_installed()
+    with _loopback(case) as (port, requests):
+        db, evidence = _launch(tmp_path / case, 'counter-' + case, port)
+    return db.parents[1] / 'state.db', db, evidence['session_id'], requests
+
+
 def _guard(root, port, *, allow_spawn=None):
     # Launch machinery can provision runtimes or recover a source update. The caller
     # already supplied an installed interpreter; exercise the agent, not its updater.

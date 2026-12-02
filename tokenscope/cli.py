@@ -51,7 +51,18 @@ def main(argv=None):
         select = task_commands.add_parser(action).add_mutually_exclusive_group(required=True)
         select.add_argument('task_id', nargs='?')
         select.add_argument('--unallocated', action='store_true')
+    pc = commands.add_parser('pilot-check')
+    pc.add_argument('--state-db', type=Path, required=True)
+    pc.add_argument('--ledger', type=Path, required=True)
+    pc.add_argument('--session', action='append', default=[])
+    pc.add_argument('--day', help='UTC day YYYY-MM-DD, selected by sessions.ended_at')
     args = parser.parse_args(argv)
+    if args.command == 'pilot-check':
+        from .pilot_check import EXIT_CODES, check
+
+        report = check(args.state_db, args.ledger, args.session, args.day)
+        print(json.dumps(report, indent=2))
+        return EXIT_CODES[report['verdict']]
     try:
         db = args.db or _default_db()
         if args.command == 'stats':
