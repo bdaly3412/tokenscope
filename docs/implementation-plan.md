@@ -5,7 +5,14 @@
 3. **Attribution:** one two-request loopback replay of a Chat user message is verified. CCE provenance and multimodal/other transport attribution remain unavailable. No stable fingerprint across unrelated scopes; no efficiency KPIs without trustworthy outcomes.
 4. **Shadow:** offline artifact library/diagnostic fixture available. Extend critical-line preservation and add policy exclusions, retention/ACL checks, quality outcomes and retrieval-cost estimates before connecting to a runtime transform. No automatic cache for mutable commands.
 5. **Performance gate: criterion met on a non-idle host.** The independent fixed 240-pair [`--observe-idle` report](../benchmarks/reports/observe-loopback-idle-240.json) gives a median paired change of +0.69% (95% interval −0.73% to +1.77%); the upper bound is below +2%. The predeclared idle-host precondition was **not** met: an unrelated user workload ran on the host throughout, so this is not an idle-host pass. The earlier 80-pair run (+0.64%, interval −1.22% to +2.91%) is not pooled. Neither run measures real-provider or production overhead.
-6. **Isolated subscription pilot: no-go; approval draft NOT SENDABLE.** The MVP claim is narrowed (2026-12-02) to coverage of **Hermes-accounted successful main calls**; failed attempts are diagnostic only, and all-attempt coverage, failed-record completeness and billing accuracy are not claimed. The read-only [pilot check](pilot-check.md) (`tokenscope pilot-check`) reconciles closed sessions in `state.db` against the ledger and is verified against scripted fixture truth on real installed-Hermes databases plus tamper cases. The [DirectSDK route](directsdk-route.md) was replayed offline with the real adapter, relay and Hermes persistence, a synthetic `claude`, and a loopback upstream; live Claude Code/Anthropic behaviour is unverified. Two prerequisites remain open. First, no independently countable [volume limit](pilot-check.md#volume-limit-analysis) exists, so the old 240/day and 60-per-5-minute attempt caps are withdrawn and not replaced (decisive blocker). Second, the [idle-host latency gate](#latency-gate-record) is open; the 2026-12-02 afternoon preflight did not qualify. The [pilot design](subscription-pilot.md) keeps one isolated `ts-pilot` profile, fixture attribution off, one writer and the 75% quota-window stops. Windows suite on 2026-12-02 afternoon: **114 passed, 0 failed, 0 skipped** ([verification](#verification-2026-12-02-afternoon)). Missing evidence fails the gate. Production changes or behaviour-changing policies require separate approval.
+6. **Isolated subscription pilot: approval draft NOT SENDABLE; the only open offline prerequisite is the idle-host latency gate.** The MVP claim is narrowed to coverage of **Hermes-accounted successful main calls**. Failed attempts are diagnostic only, and all-attempt coverage, failed-record completeness and billing accuracy are not claimed. These parts are verified offline:
+   - The read-only [pilot check](pilot-check.md) (`tokenscope pilot-check`), on real installed-Hermes databases with scripted fixture truth and tamper cases.
+   - The [DirectSDK route](directsdk-route.md), with the real adapter, relay and Hermes persistence, a synthetic `claude` and a loopback upstream. Live Claude Code and Anthropic behaviour are unverified.
+   - The [per-turn attempt ceiling and operator stop rule](pilot-check.md#volume-limit-analysis) for the pinned `ts-pilot` profile (`max_turns 60`, `api_max_retries 2`, `auto_recovery_cycles 0`, empty fallback chain; approved by Ben 2026-12-02). Eleven cases stay within the bound when it is checked against the loopback upstream's own request count.
+
+   `ts-pilot` now exists locally with those pins, the DirectSDK plugin copied byte-for-byte from the tested install, TokenScope enabled and its gateway parked. No live traffic has been sent.
+
+   The [idle-host latency gate](#latency-gate-record) is still open: neither 2026-12-02 afternoon preflight qualified. Windows suite at `7bc8c96`: **124 passed, 0 failed, 0 skipped**. Missing evidence fails the gate. Production changes or behaviour-changing policies require separate approval.
 
 ## Normal-Observe benchmark protocol
 
@@ -58,6 +65,7 @@ Runs are recorded separately and never pooled.
 | 240-pair `--observe-idle` repeat (2026-12-02, launched 07:53:17 GMT) | **0** | — | — | **not idle** (see below) | **no result** |
 | 240-pair `--observe-idle` repeat (2026-12-02, 10:52:49–11:29:35 GMT; [report](../benchmarks/reports/observe-loopback-idle-240-repeat.json)) | 240 | +0.33% | −0.53% to +1.29% | not idle (85 of 192 CPU windows ≥15%) | bound met, idle precondition unmet |
 | 240-pair `--observe-idle` attempt (2026-12-02, preflight 12:19:26–12:28:07 GMT) | **0** | — | — | not qualified | **no run** |
+| 240-pair `--observe-idle` attempt (2026-12-02, preflight 13:09:44–13:39:22 GMT) | **0** | — | — | not qualified (other sessions' jobs) | **no run** |
 
 **Repeat attempt, 2026-12-02.** The launching shell started the `typeperf` CPU logger (`\Processor(_Total)\% Processor Time`, 10 s samples) but no `benchmarks.context` process ever appeared. Its stdout (`.partial`) and stderr files stayed at 0 bytes, and by 08:39 the shell had only the logger as a child. No pairs ran, so there is no report, no interval and nothing to cite or pool. Over the logged window 07:53:27–08:39:49 GMT (279 samples, no gaps over 15 s), total CPU had mean 14.1%, p95 31.2% and max 38.2%. From 07:53 to about 08:13 the host carried unrelated work (an Axiom power run and a Hermes one-shot), with 5-minute means of 21–31%. Load only stayed below 15% from 08:25:29 onwards. **The host was not idle for the attempted run window**, and that run would not have satisfied the precondition even if it had executed.
 
@@ -79,9 +87,21 @@ This was the session's single attempt. It used a scratch runner that logged `typ
 
 **Gate status: still open.** Next: end or identify the orphaned `find.exe`, reserve the host, and rerun the same runner (`bench_runner.py` + `bench_analyze.py`). The analyzer was validated by reproducing the committed repeat's figures exactly. Its pass rule: exit 0, numeric CPU readings within 15 s before launch and after exit, no gap over 15 s, every rolling 5-minute mean below 15%, and an interval upper bound strictly below +2%.
 
+### Second preflight, 2026-12-02 (13:09:44–13:39:22 GMT)
+
+This attempt used the same runner, after the orphaned `find.exe` had been stopped with Ben's approval. It ran 30 minutes and did not qualify.
+
+- 174 numeric readings. Total CPU mean **41.49%**, max 98.47%.
+- **0 of 145** rolling 30-reading windows were below 15%; the lowest was 15.80%.
+- 148 readings coincided with known heavy jobs from another workstream on the same host (`hermes -p coder chat --oneshot` runs launched by the gateway). They were not killed: they were unrelated, and the brief forbids it.
+- One gap between readings was longer than 15 s (17.1 s).
+- **The benchmark did not launch** (0 pairs). There is no report, and nothing was pooled.
+
+**Gate status: still open.** The host has not been idle for a 30-minute window this afternoon. Next: pause other scheduled agent work, then run `bench_runner.py` once.
+
 ## Verification, 2026-12-02 afternoon
 
-The full Windows suite ran from the repo root with `TOKENSCOPE_HERMES_SOURCE` set to the installed `hermes-agent` (rev `caafe5389a`), `TOKENSCOPE_HERMES_PYTHON` set to the installed Hermes venv interpreter, and `PLAYWRIGHT_BROWSERS_PATH` set to the scratch `pw-shim` (Chromium 1248 aliased as 1255). Command: `UV_OFFLINE=1 uv run --no-project --with pytest --with fastapi --with httpx --with playwright python -m pytest -q -p no:cacheprovider -rs tests`. Result: **114 passed, 0 failed, 0 skipped**, in 172.70 s. The installed-host tests and the browser tests all ran.
+The full Windows suite ran from the repo root with `TOKENSCOPE_HERMES_SOURCE` set to the installed `hermes-agent` (rev `caafe5389a`), `TOKENSCOPE_HERMES_PYTHON` set to the installed Hermes venv interpreter, and `PLAYWRIGHT_BROWSERS_PATH` set to the scratch `pw-shim` (Chromium 1248 aliased as 1255). Command: `UV_OFFLINE=1 uv run --no-project --with pytest --with fastapi --with httpx --with playwright python -m pytest -q -p no:cacheprovider -rs tests`. Result: **114 passed, 0 failed, 0 skipped**, in 172.70 s. After the attempt-bound work (commit `7bc8c96`), the same command gave **124 passed, 0 failed, 0 skipped** in 277.74 s. The installed-host tests and the browser tests all ran.
 
 New suites:
 
