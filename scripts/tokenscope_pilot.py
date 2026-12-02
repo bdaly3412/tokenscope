@@ -1,12 +1,14 @@
-"""Unattended pilot automation for TokenScope in the default Hermes profile (Hermes cron, no LLM).
+"""Unattended pilot automation for TokenScope across every Hermes profile it is installed in (Hermes cron, no LLM).
 
-    python tokenscope_pilot.py watch    # hourly: health + rollback on failure; prints only on a change of state
-    python tokenscope_pilot.py daily    # nightly: ledger backup + the day's pilot-check (prints a summary)
-    python tokenscope_pilot.py final    # after the last day: aggregate verdict across the pilot days
+    python tokenscope_pilot.py watch    # hourly: health + per-profile rollback on failure; prints only on change
+    python tokenscope_pilot.py daily    # nightly: ledger backups + each profile's pilot-check (prints a summary)
+    python tokenscope_pilot.py final    # after the last day: per-profile and overall verdict
 
-Stdout is the message Hermes cron delivers; empty stdout sends nothing. Reads Hermes' state.db read-only, never
-sends model traffic. Rollback = `hermes plugins disable tokenscope`; the running gateway reloads plugins on
-enable/disable, so it normally takes effect at once.
+Profiles: the root (default) home plus every `profiles/<name>` with TokenScope installed, except `ts-pilot`.
+Each profile has its own ledger, state.db, observation start and verdict; a problem in one profile rolls back
+only that profile (`hermes -p <name> plugins disable tokenscope`, which the running gateway applies at once).
+Stdout is the message Hermes cron delivers; empty stdout sends nothing. Reads state.db read-only and never sends
+model traffic.
 """
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
@@ -18,32 +20,43 @@ import shutil
 import subprocess
 import sys
 
-HOME = Path(os.environ.get('HERMES_HOME') or Path(os.environ['LOCALAPPDATA']) / 'hermes')
-PLUGIN = HOME / 'plugins' / 'tokenscope'
-LEDGER = HOME / 'tokenscope' / 'ledger.sqlite3'
-STATE_DB = HOME / 'state.db'
-WORK = HOME / 'tokenscope' / 'pilot'
+ROOT = Path(os.environ.get('HERMES_HOME') or Path(os.environ['LOCALAPPDATA']) / 'hermes')
 DAYS = ('2026-12-02', '2026-12-03', '2026-12-04')  # UTC pilot days, all day; owner-approved 2026-12-02
 BAD_COUNTERS = ('dropped', 'invalid', 'write_errors', 'maintenance_errors')
+EXCLUDED = {'ts-pilot'}  # the unused isolated-pilot design profile
 
-sys.path.insert(0, str(PLUGIN))
+sys.path.insert(0, str(ROOT / 'plugins' / 'tokenscope'))
 from tokenscope import pilot_check  # noqa: E402  (the exact code the gateway loaded)
 
 
-def _state():
-    path = WORK / 'state.json'
-    return json.loads(path.read_text()) if path.exists() else {}
+class Profile:
+    def __init__(self, name, home):
+        self.name, self.home = name, home
+        self.ledger = home / 'tokenscope' / 'ledger.sqlite3'
+        self.work = home / 'tokenscope' / 'pilot'
+        self.state = json.loads((self.work / 'state.json').read_text()) if (self.work / 'state.json').exists() else {}
+
+    def save(self):
+        self.work.mkdir(parents=True, exist_ok=True)
+        (self.work / 'state.json').write_text(json.dumps(self.state, indent=1))
+
+    def read(self):
+        return closing(sqlite3.connect(f'{self.ledger.as_uri()}?mode=ro', uri=True))
+
+    def check(self, day):
+        return pilot_check.check(self.home / 'state.db', self.ledger, day=day, since=self.state['since'])
 
 
-def _save(state):
-    WORK.mkdir(parents=True, exist_ok=True)
-    (WORK / 'state.json').write_text(json.dumps(state, indent=1))
+def profiles():
+    found = [Profile('default', ROOT)]
+    for home in sorted((ROOT / 'profiles').glob('*/')):
+        if home.name not in EXCLUDED and (home / 'plugins' / 'tokenscope').is_dir():
+            found.append(Profile(home.name, home))
+    return found
 
 
-
-def _health():
-    """(problems, counters, doctor_ok) from the ledger, read-only."""
-    with closing(sqlite3.connect(f'{LEDGER.as_uri()}?mode=ro', uri=True)) as db:
+def _health(p):
+    with p.read() as db:
         counters = dict(db.execute('SELECT name, count FROM observer_health'))
         integrity = db.execute('PRAGMA quick_check').fetchone()[0]
         journal = db.execute('PRAGMA journal_mode').fetchone()[0]
@@ -52,63 +65,51 @@ def _health():
         problems.append(f'integrity={integrity}')
     if journal.lower() != 'wal':
         problems.append(f'journal_mode={journal}')
-    return problems, counters
+    return problems
 
 
-def _rollback(state, why):
-    if state.get('rolled_back'):
+def _rollback(p, why):
+    if p.state.get('rolled_back'):
         return ''
     hermes = os.environ.get('TOKENSCOPE_PILOT_HERMES', '').split() or [
-        shutil.which('hermes') or str(HOME / 'hermes-agent' / '.hermes' / 'bin' / 'hermes.exe')]
-    out = subprocess.run([*hermes, '-p', 'default', 'plugins', 'disable', 'tokenscope'], capture_output=True, text=True,
+        shutil.which('hermes') or str(ROOT / 'hermes-agent' / '.hermes' / 'bin' / 'hermes.exe')]
+    out = subprocess.run([*hermes, '-p', p.name, 'plugins', 'disable', 'tokenscope'], capture_output=True, text=True,
                          timeout=300)
-    state['rolled_back'] = {'at': datetime.now(timezone.utc).isoformat(timespec='seconds'), 'why': why,
-                            'disable_exit': out.returncode}
-    return (f'TokenScope pilot STOPPED and rolled back: {why}. `hermes plugins disable tokenscope` exited '
-            f'{out.returncode}; Hermes normally unloads the plugin at once (otherwise it stops at the next '
-            f'gateway start). Your requests and replies were never modified.')
+    p.state['rolled_back'] = {'at': datetime.now(timezone.utc).isoformat(timespec='seconds'), 'why': why,
+                              'disable_exit': out.returncode}
+    return (f'[{p.name}] TokenScope STOPPED and rolled back in this profile only: {why}. Disable exited '
+            f'{out.returncode}; Hermes normally unloads the plugin at once. Requests and replies were never modified.')
 
 
-def _check(day, since):
-    return pilot_check.check(STATE_DB, LEDGER, day=day, since=since)
+def _watch(p):
+    if p.state.get('rolled_back') or p.state.get('finished') or not p.ledger.exists():
+        return ''
+    message = ''
+    if 'since' not in p.state:
+        # Observation starts at the profile's first recorded call (the plugin hot-loads into a running gateway).
+        # Sessions that began earlier had unobserved calls and are skipped, not failed.
+        with p.read() as db:
+            first = db.execute('SELECT min(started_at) FROM requests').fetchone()[0]
+        if first is None:
+            return ''
+        p.state['since'] = first
+        message = f'[{p.name}] observing since {datetime.fromtimestamp(first, timezone.utc):%Y-%m-%d %H:%M} UTC.'
+    problems = _health(p)
+    if problems:
+        message = '\n'.join(m for m in (message, _rollback(p, 'ledger health: ' + ', '.join(problems))) if m)
+    p.save()
+    return message
 
 
 def watch():
-    state, messages = _state(), []
-    if state.get('rolled_back') or state.get('finished'):
-        return ''
-    if not LEDGER.exists():
-        if not state.get('waiting_notice'):
-            state['waiting_notice'] = True
-            messages.append('TokenScope pilot: installed and enabled, waiting for the gateway to load it '
-                            '(it usually hot-loads; otherwise it loads at the next gateway start).')
-        _save(state)
-        return '\n'.join(messages)
-    if 'since' not in state:
-        # Observation starts at the first call TokenScope recorded (the plugin can hot-load into a running
-        # gateway). Sessions that began earlier had unobserved calls and are skipped, not failed.
-        with closing(sqlite3.connect(f'{LEDGER.as_uri()}?mode=ro', uri=True)) as db:
-            first = db.execute('SELECT min(started_at) FROM requests').fetchone()[0]
-        if first is None:
-            _save(state)
-            return ''
-        state['since'] = first
-        messages.append(f'TokenScope pilot started: observing your normal work since '
-                        f'{datetime.fromtimestamp(first, timezone.utc):%Y-%m-%d %H:%M} UTC. Checks run '
-                        f'hourly; a summary arrives each night.')
-    problems, counters = _health()
-    if problems:
-        messages.append(_rollback(state, 'ledger health: ' + ', '.join(problems)))
-    _save(state)
-    return '\n'.join(m for m in messages if m)
+    return '\n'.join(m for m in (_watch(p) for p in profiles()) if m)
 
 
 def _summary(day, report):
     sel, agg = report.get('selection', {}), report.get('aggregate', {})
     cov = agg.get('coverage')
-    tok = agg.get('tokens', {})
     tokens = ', '.join(c + ' ' + (v['error'] if isinstance(v.get('error'), str) else '%.2f%%' % (100 * v['error']))
-                       for c, v in tok.items())
+                       for c, v in agg.get('tokens', {}).items())
     return (f"{day}: verdict {report['verdict'].upper()}"
             f"{' (' + '; '.join(report['reasons']) + ')' if report['reasons'] else ''}. "
             f"Closed sessions {sel.get('eligible_sessions', 0)} (open {sel.get('open_sessions_not_eligible', 0)}, "
@@ -119,55 +120,74 @@ def _summary(day, report):
 
 
 def daily(day=None):
-    state = _state()
-    if 'since' not in state or state.get('finished'):
-        return ''
-    WORK.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc)
-    backup = WORK / f'ledger-{stamp:%Y-%m-%d}.sqlite3'
-    with closing(sqlite3.connect(f'{LEDGER.as_uri()}?mode=ro', uri=True)) as src, closing(sqlite3.connect(backup)) as dst:
-        src.backup(dst)
-    for old in sorted(WORK.glob('ledger-*.sqlite3'))[:-7]:
-        old.unlink()
     day = day or (stamp - timedelta(minutes=10)).strftime('%Y-%m-%d')  # runs just before midnight UTC
-    report = _check(day, state['since'])
-    (WORK / f'pilot-{day}.json').write_text(json.dumps(report, indent=1))
-    lines = ['TokenScope pilot daily check — ' + _summary(day, report), f'Ledger backup: {backup.name}.']
-    if report['verdict'] == 'fail':
-        lines.append(_rollback(state, f'{day} pilot-check verdict fail'))
-    _save(state)
-    return '\n'.join(l for l in lines if l)
+    lines, quiet = [], []
+    for p in profiles():
+        if 'since' not in p.state or p.state.get('finished') or p.state.get('rolled_back') or not p.ledger.exists():
+            continue
+        p.work.mkdir(parents=True, exist_ok=True)
+        with p.read() as src, closing(sqlite3.connect(p.work / f'ledger-{stamp:%Y-%m-%d}.sqlite3')) as dst:
+            src.backup(dst)
+        for old in sorted(p.work.glob('ledger-*.sqlite3'))[:-7]:
+            old.unlink()
+        report = p.check(day)
+        (p.work / f'pilot-{day}.json').write_text(json.dumps(report, indent=1))
+        if report['verdict'] == 'no_evidence':
+            quiet.append(p.name)
+        else:
+            lines.append(f'[{p.name}] ' + _summary(day, report))
+        if report['verdict'] == 'fail':
+            lines.append(_rollback(p, f'{day} pilot-check verdict fail'))
+        p.save()
+    if not lines and not quiet:
+        return ''
+    head = f'TokenScope pilot daily check ({day}); ledgers backed up.'
+    tail = [f'No closed sessions yet: {", ".join(quiet)}.'] if quiet else []
+    return '\n'.join([head] + [l for l in lines if l] + tail)
 
 
 def final():
-    state = _state()
-    if state.get('finished'):
+    lines, overall = [], []
+    marker = ROOT / 'tokenscope' / 'pilot' / 'final.done'
+    if marker.exists():
         return ''
-    if 'since' not in state:
-        state['finished'] = True
-        _save(state)
-        return 'TokenScope pilot final report: NO EVIDENCE. The gateway never loaded TokenScope, so nothing was observed.'
-    reports = {d: _check(d, state['since']) for d in DAYS}
-    for d, rep in reports.items():
-        (WORK / f'pilot-{d}.json').write_text(json.dumps(rep, indent=1))
-    verdicts = [r['verdict'] for r in reports.values()]
-    if state.get('rolled_back') or 'fail' in verdicts:
-        overall = 'FAIL'
-    elif all(v == 'no_evidence' for v in verdicts):
-        overall = 'NO EVIDENCE'
-    elif 'error' in verdicts:
-        overall = 'ERROR'
-    else:
-        overall = 'PASS'
-    state['finished'] = True
-    _save(state)
-    lines = [f'TokenScope pilot final report: {overall}.'] + [_summary(d, r) for d, r in reports.items()]
-    if state.get('rolled_back'):
-        lines.append(f"Rolled back at {state['rolled_back']['at']}: {state['rolled_back']['why']}.")
-    if overall == 'PASS':
-        lines.append('TokenScope stays installed in your default profile (Observe only). Daily JSON: '
-                     f'{WORK}. Reply to make it permanent or to remove it.')
-    return '\n'.join(lines)
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(datetime.now(timezone.utc).isoformat(timespec='seconds'))
+    for p in profiles():
+        if p.state.get('finished'):
+            continue
+        if 'since' not in p.state:
+            p.state['finished'] = True
+            p.save()
+            continue  # never observed a call: not part of the evidence
+        reports = {d: p.check(d) for d in DAYS}
+        for d, rep in reports.items():
+            (p.work / f'pilot-{d}.json').write_text(json.dumps(rep, indent=1))
+        verdicts = [r['verdict'] for r in reports.values()]
+        if p.state.get('rolled_back') or 'fail' in verdicts:
+            verdict = 'FAIL'
+        elif all(v == 'no_evidence' for v in verdicts):
+            verdict = 'NO EVIDENCE'
+        elif 'error' in verdicts:
+            verdict = 'ERROR'
+        else:
+            verdict = 'PASS'
+        overall.append(verdict)
+        lines.append(f'[{p.name}] {verdict}.')
+        lines += [f'    {_summary(d, r)}' for d, r in reports.items() if r['verdict'] != 'no_evidence']
+        if p.state.get('rolled_back'):
+            lines.append(f"    Rolled back at {p.state['rolled_back']['at']}: {p.state['rolled_back']['why']}.")
+        p.state['finished'] = True
+        p.save()
+    if not overall:
+        return 'TokenScope pilot final report: NO EVIDENCE. No profile recorded any call.'
+    total = ('FAIL' if 'FAIL' in overall else 'ERROR' if 'ERROR' in overall else
+             'PASS' if 'PASS' in overall else 'NO EVIDENCE')
+    head = (f'TokenScope pilot final report: {total} ({overall.count("PASS")} pass, {overall.count("FAIL")} fail, '
+            f'{overall.count("NO EVIDENCE")} no evidence, {overall.count("ERROR")} error).')
+    foot = ['TokenScope stays installed (Observe only) wherever it passed. Reply to keep it or remove it.']
+    return '\n'.join([head] + lines + foot)
 
 
 if __name__ == '__main__':

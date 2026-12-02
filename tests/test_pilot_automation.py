@@ -1,4 +1,4 @@
-"""The unattended pilot automation (scripts/tokenscope_pilot.py) against a disposable Hermes home."""
+"""The unattended pilot automation (scripts/tokenscope_pilot.py) against a disposable multi-profile Hermes home."""
 import json
 import os
 from pathlib import Path
@@ -16,19 +16,29 @@ DAY = '2026-12-02'
 T0 = datetime(2026, 12, 2, 16, 0, tzinfo=timezone.utc).timestamp()
 
 
-def _home(tmp_path):
-    home = tmp_path / 'hermes'
+def _install(home):
     shutil.copytree(ROOT / 'tokenscope', home / 'plugins' / 'tokenscope' / 'tokenscope',
                     ignore=shutil.ignore_patterns('__pycache__'))
+    return home
+
+
+def _home(tmp_path):
+    home = _install(tmp_path / 'hermes')
     fake = tmp_path / 'fake_hermes.py'
     fake.write_text('import sys, pathlib; pathlib.Path(sys.argv[0]).with_suffix(".calls").open("a").write(" ".join(sys.argv[1:]) + "\\n")')
     return home, fake
+
+
+def _calls(fake):
+    path = fake.with_suffix('.calls')
+    return path.read_text().splitlines() if path.exists() else []
 
 
 def _run(home, fake, *args):
     env = dict(os.environ, HERMES_HOME=str(home), TOKENSCOPE_PILOT_HERMES=f'{sys.executable} {fake}')
     out = subprocess.run([sys.executable, str(SCRIPT), *args], env=env, capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stderr
+    assert 'automation error' not in out.stdout, out.stdout
     return out.stdout.strip()
 
 
@@ -44,19 +54,37 @@ def _seed(home, sessions, rows):
 
 def test_waiting_started_daily_and_final_pass(tmp_path):
     home, fake = _home(tmp_path)
-    assert 'waiting for the gateway to load it' in _run(home, fake, 'watch')
-    assert _run(home, fake, 'watch') == ''  # notices fire once
+    assert _run(home, fake, 'watch') == ''  # nothing loaded yet: quiet
     # 'old' started before TokenScope's first observed call and has an unobserved call: skipped, not a gap.
     _seed(home, [_good('old', T0 - 600, calls=2), _good('new', T0 + 30)], [_ok('old', 'o1'), _ok('new', 'n1')])
-    assert 'pilot started' in _run(home, fake, 'watch')
+    assert '[default] observing since 2026-12-02 16:00 UTC' in _run(home, fake, 'watch')
     assert _run(home, fake, 'watch') == ''
     daily = _run(home, fake, 'daily', DAY)
-    assert 'verdict PASS' in daily and 'pre-pilot skipped 1' in daily and '1/1 captured' in daily
+    assert '[default] 2026-12-02: verdict PASS' in daily and 'pre-pilot skipped 1' in daily and '1/1 captured' in daily
     assert list((home / 'tokenscope' / 'pilot').glob('ledger-*.sqlite3'))
     final = _run(home, fake, 'final')
-    assert final.startswith('TokenScope pilot final report: PASS.') and 'stays installed' in final
+    assert final.startswith('TokenScope pilot final report: PASS (1 pass, 0 fail') and '[default] PASS.' in final
     assert _run(home, fake, 'final') == '' and _run(home, fake, 'watch') == ''
-    assert not fake.with_suffix('.calls').exists()  # nothing was rolled back
+    assert _calls(fake) == []  # nothing was rolled back
+
+
+def test_profiles_are_judged_and_rolled_back_independently(tmp_path):
+    home, fake = _home(tmp_path)
+    _seed(home, [_good('d1', T0 + 30)], [_ok('d1', 'r1')])
+    coder = _install(home / 'profiles' / 'coder')
+    _seed(coder, [_good('c1', T0 + 30, calls=2)], [_ok('c1', 'r1')])  # Hermes counted 2, coder's ledger has 1
+    pilot = _install(home / 'profiles' / 'ts-pilot')  # excluded design profile
+    _seed(pilot, [_good('p1', T0 + 30, calls=5)], [])
+    (home / 'profiles' / 'bare').mkdir(parents=True)  # profile without TokenScope: ignored
+    watch = _run(home, fake, 'watch')
+    assert '[default] observing' in watch and '[coder] observing' in watch and 'ts-pilot' not in watch
+    daily = _run(home, fake, 'daily', DAY)
+    assert '[default] 2026-12-02: verdict PASS' in daily and '[coder] 2026-12-02: verdict FAIL' in daily
+    assert '[coder] TokenScope STOPPED and rolled back in this profile only' in daily
+    assert _calls(fake) == ['-p coder plugins disable tokenscope']
+    final = _run(home, fake, 'final')
+    assert final.startswith('TokenScope pilot final report: FAIL (1 pass, 1 fail')
+    assert '[default] PASS.' in final and '[coder] FAIL.' in final and 'ts-pilot' not in final
 
 
 def test_health_problem_rolls_back_once(tmp_path):
@@ -66,10 +94,10 @@ def test_health_problem_rolls_back_once(tmp_path):
     with sqlite3.connect(home / 'tokenscope' / 'ledger.sqlite3') as db:
         db.execute("INSERT OR REPLACE INTO observer_health VALUES ('dropped', 2)")
     out = _run(home, fake, 'watch')
-    assert 'STOPPED and rolled back' in out and 'dropped=2' in out
-    assert fake.with_suffix('.calls').read_text().split() == ['-p', 'default', 'plugins', 'disable', 'tokenscope']
+    assert '[default] TokenScope STOPPED and rolled back' in out and 'dropped=2' in out
+    assert _calls(fake) == ['-p default plugins disable tokenscope']
     assert _run(home, fake, 'watch') == ''
-    assert _run(home, fake, 'final').startswith('TokenScope pilot final report: FAIL.')
+    assert _run(home, fake, 'final').startswith('TokenScope pilot final report: FAIL')
 
 
 def test_failed_daily_check_rolls_back(tmp_path):
