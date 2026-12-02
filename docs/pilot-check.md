@@ -10,6 +10,7 @@ python -m tokenscope.cli pilot-check --state-db <state.db> --ledger <ledger.sqli
     --auto-recovery-cycles 0 --stream-retries 2 --compression-max-attempts 3]]
 ```
 
+- `--since EPOCH` (with `--day`) skips sessions that started before observation began; their count is reported as `selection.started_before_since`. Explicit `--session` ids are never filtered.
 - `--session` (repeatable) selects sessions by id; `--day` selects sessions whose `sessions.ended_at` falls in that UTC day. Both may be combined (union). No selection = `no_evidence`.
 - Both databases are opened with SQLite URI `mode=ro` plus `PRAGMA query_only=1`; the check never writes. Caveat: reading a WAL-mode database read-only can still create transient `-shm`/`-wal` files beside it, so point the check at a copy if the directory must stay untouched.
 - `--stop-rule` appends an informational `stop_rule` section (see Volume limit analysis). It reads `state.db` `messages` too, never changes `verdict`, reasons or the exit code, and its flags default to the pinned pilot values.

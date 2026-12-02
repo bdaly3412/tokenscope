@@ -1,6 +1,25 @@
 # Isolated Observe-only subscription pilot (design, not started)
 
-Status: **all offline prerequisites verified; approval draft ready, unsent. Not approved, not started, no quota spent.** As of 2026-12-02 the MVP claim is narrowed to **coverage of Hermes-accounted successful main calls** (failed attempts are diagnostic only; see [Scope decision](#scope-decision-2026-12-02)). The offline [pilot check](pilot-check.md) for that claim is built and verified, and the DirectSDK route was replayed offline ([route evidence](directsdk-route.md)). The volume policy was resolved later the same day: the owner approved pinning the `ts-pilot` limits, and the resulting per-turn attempt ceiling and operator stop rule were verified offline ([volume limit analysis](pilot-check.md#volume-limit-analysis)). The idle-host latency gate passed on 2026-12-02 (+0.28%, 95% interval −0.30% to +1.57%, host idle throughout). This document records the proposed scope, pass/fail criteria, stop conditions, rollback and data handling. Nothing here changes a production profile, permission or collector.
+Status: **running since 2026-12-02 16:13 UTC on the owner's default profile, fully automated (see [Pilot as run](#pilot-as-run-started-2026-12-02-1613-utc-approved-by-the-owner)).** The `ts-pilot` design below was not used. As of 2026-12-02 the MVP claim is narrowed to **coverage of Hermes-accounted successful main calls** (failed attempts are diagnostic only; see [Scope decision](#scope-decision-2026-12-02)). The offline [pilot check](pilot-check.md) for that claim is built and verified, and the DirectSDK route was replayed offline ([route evidence](directsdk-route.md)). The volume policy was resolved later the same day: the owner approved pinning the `ts-pilot` limits, and the resulting per-turn attempt ceiling and operator stop rule were verified offline ([volume limit analysis](pilot-check.md#volume-limit-analysis)). The idle-host latency gate passed on 2026-12-02 (+0.28%, 95% interval −0.30% to +1.57%, host idle throughout). This document records the proposed scope, pass/fail criteria, stop conditions, rollback and data handling. Nothing here changes a production profile, permission or collector.
+
+## Pilot as run (started 2026-12-02 16:13 UTC; approved by the owner)
+
+The owner approved a fully automated pilot on **their default Hermes profile**, covering their normal work, all day whenever the computer is on, for 2026-12-02 to 2026-12-04 (UTC days). This replaces the `ts-pilot` design below. `ts-pilot` stays parked and unused.
+
+- **Install:** TokenScope (Observe only) is in `%LOCALAPPDATA%/hermes/plugins/tokenscope`, byte-identical to the release. `hermes plugins enable tokenscope` hot-loaded its hooks into the running gateway, so no restart was needed. Its first observed call was at 16:13 UTC. The only change to `config.yaml` is the one added `plugins.enabled` entry.
+- **No extra quota.** TokenScope only observes calls the owner was making anyway. The `ts-pilot` pins and stop-rule caps do not apply to the default profile, and they are not needed: the pilot generates no traffic. Claude's own `/usage` limits apply as usual.
+- **Rollback, rehearsed live on 2026-12-02:**
+  - `hermes plugins disable tokenscope` stopped recording at once; no rows were written for about 25 s of live calls.
+  - Re-enabling resumed recording, and `config.yaml` was byte-identical to the enabled copy.
+  - The disposable offline-install rollback gate (`tests/offline_install_gate.py`) was also run.
+- **Automation (Hermes cron, script-only, no model calls):**
+  - *Watchdog, hourly:* checks ledger health (dropped, invalid, write or maintenance errors; integrity; WAL). On any problem it disables TokenScope and reports.
+  - *Daily, 23:55 UTC:* takes a SQLite backup of the ledger (7 kept), then runs that day's `pilot-check --day D --since <first observed call>` and saves the JSON. A `fail` verdict disables TokenScope and reports.
+  - *Final, 2026-12-05 08:00 UTC:* gives the aggregate verdict across the three days.
+  - The scripts are [`scripts/tokenscope_pilot.py`](../scripts/tokenscope_pilot.py), tested by `tests/test_pilot_automation.py`.
+- **`--since`:** sessions that began before TokenScope's first observed call (including long-lived desktop sessions) had unobserved calls. The check skips them and reports the count (`started_before_since`), so they never fail the pilot and never pass it silently.
+- **Pass criteria are unchanged** (coverage ≥95% of Hermes-accounted successful main calls, per-class token error <1% in every session and in total, zero duplicates and overcounts, no TokenScope errors).
+- **Coverage gaps:** auxiliary calls, other profiles (including delegated specialist one-shots run as `hermes -p <profile>`) and failed attempts are outside the claim.
 
 ## Scope decision (2026-12-02)
 

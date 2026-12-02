@@ -56,6 +56,7 @@ def main(argv=None):
     pc.add_argument('--ledger', type=Path, required=True)
     pc.add_argument('--session', action='append', default=[])
     pc.add_argument('--day', help='UTC day YYYY-MM-DD, selected by sessions.ended_at')
+    pc.add_argument('--since', type=float, help='with --day: skip sessions that started before this epoch time')
     pc.add_argument('--stop-rule', action='store_true',
                     help='append the OPERATOR STOP RULE input (S, T, k, attempt_upper_bound); never affects the verdict')
     for flag, default in (('max-turns', 60), ('api-max-retries', 2), ('auto-recovery-cycles', 0), ('stream-retries', 2),
@@ -71,7 +72,7 @@ def main(argv=None):
                       auto_recovery_cycles=args.auto_recovery_cycles, stream_retries=args.stream_retries,
                       compression_max_attempts=args.compression_max_attempts, daily_limit=args.daily_limit,
                       window_limit=args.window_limit) if args.stop_rule else None
-        report = check(args.state_db, args.ledger, args.session, args.day, params)
+        report = check(args.state_db, args.ledger, args.session, args.day, params, since=args.since)
         print(json.dumps(report, indent=2))
         return EXIT_CODES[report['verdict']]
     try:
