@@ -60,6 +60,13 @@ On this path, `api_call_count` tracks successful main calls, not attempts. The 5
 
 **Criteria 1–2 are unverifiable as defined.** Filtering to success would hide missed failed attempts, and a missing error row can make an incomplete session look complete. The existing duplicate rule also misidentifies a legitimate retry. The fixture proves the token conversion, not a sound independent all-attempt denominator or a way to identify complete sessions. Do not change the claim or count failed rows using the ledger as its own denominator. Next: identify an independent, offline-verifiable attempt record that includes retries and terminal errors.
 
+### Existing evidence sources checked
+
+- **Hermes `agent.log`: not an attempt denominator.** The disposable fixtures log both the recovered 503 and terminal 400. But `agent/turn_api_error.py` can return from recovery after firing the error hook and before `log_api_error_attempt`; counting warning lines would miss those failures. The logs can also contain conversation text and raw error details. Do not copy them into the pilot report.
+- **Hermes Relay shared metrics: not independent for this claim.** `hermes_cli/observability/relay_shared_metrics.py` builds model-call metrics from the Hermes API request hooks and groups them by logical request. An exporter would add collection and still not prove that a request missing from the hook stream was counted. No exporter was enabled.
+
+There are two paths forward. **Keep all-attempt coverage:** separately approve a pilot-only, metadata-only reference at the Hermes/provider dispatch boundary, with explicit attempt IDs and guarded DirectSDK replay before any live use. **Keep the no-collector boundary (recommended for the MVP):** separately approve a narrower pilot that measures *accounted successful main calls* against `state.db`. Label failed-attempt rows as diagnostic only; do not claim attempt completeness, provider billing, or failure coverage, and do not use successful-call counts to enforce the existing attempt caps. A narrower design still needs offline DirectSDK-path validation and an explicit, verifiable counting policy for its volume caps. Neither path waives the idle-host latency gate.
+
 ## Stop conditions (any one ends the pilot for the day; items marked † end it entirely)
 
 - †Any TokenScope traceback, `invalid`, `write_errors` or `maintenance_errors` > 0.
@@ -105,7 +112,9 @@ File deletion is not secure erasure. Pruning inside the ledger is not erasure ei
 
 The pilot does not claim live provider-path latency overhead, Anthropic billing accuracy, auxiliary-call coverage, multi-writer or gateway behaviour, production ACLs, disk-full or power-loss safety, CCE provenance, savings or efficiency. It also does not claim behaviour for any profile, provider or model other than `ts-pilot` / DirectSDK / `claude-sonnet-5-5`.
 
-## Approval request (draft for Ben; not sent)
+## Approval request (blocked draft for Ben; do not send)
+
+The wording below preserves the original scope, but it is not sendable: the `state.db` denominator was disproved for all attempts. Replace the measurement language and fill in the exact dates and measured latency result only after the selected offline gates pass.
 
 > **Request: three-day isolated TokenScope Observe-only pilot**
 >
