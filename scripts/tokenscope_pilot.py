@@ -3,6 +3,7 @@
     python tokenscope_pilot.py watch    # hourly: health + per-profile rollback on failure; prints only on change
     python tokenscope_pilot.py daily    # nightly: ledger backups + each profile's pilot-check (prints a summary)
     python tokenscope_pilot.py final    # after the last day: per-profile and overall verdict
+    python tokenscope_pilot.py resume NAME   # re-enable a rolled-back profile; its off period becomes a skipped gap
 
 Profiles: the root (default) home plus every `profiles/<name>` with TokenScope installed, except `ts-pilot`.
 Each profile has its own ledger, state.db, observation start and verdict; a problem in one profile rolls back
@@ -43,8 +44,12 @@ class Profile:
     def read(self):
         return closing(sqlite3.connect(f'{self.ledger.as_uri()}?mode=ro', uri=True))
 
-    def check(self, day):
-        return pilot_check.check(self.home / 'state.db', self.ledger, day=day, since=self.state['since'])
+    def check(self, day, ledgers=()):
+        # A delegated child running as another profile writes to that profile's ledger while its session lives
+        # in this profile's state.db, so every profile's ledger is searched (own ledger first).
+        others = [l for l in ledgers if l != self.ledger and l.exists()]
+        return pilot_check.check(self.home / 'state.db', [self.ledger, *others], day=day, since=self.state['since'],
+                                 gaps=[tuple(g) for g in self.state.get('gaps', [])])
 
 
 def profiles():
@@ -123,7 +128,9 @@ def daily(day=None):
     stamp = datetime.now(timezone.utc)
     day = day or (stamp - timedelta(minutes=10)).strftime('%Y-%m-%d')  # runs just before midnight UTC
     lines, quiet = [], []
-    for p in profiles():
+    everyone = profiles()
+    ledgers = [q.ledger for q in everyone]
+    for p in everyone:
         if 'since' not in p.state or p.state.get('finished') or p.state.get('rolled_back') or not p.ledger.exists():
             continue
         p.work.mkdir(parents=True, exist_ok=True)
@@ -131,7 +138,7 @@ def daily(day=None):
             src.backup(dst)
         for old in sorted(p.work.glob('ledger-*.sqlite3'))[:-7]:
             old.unlink()
-        report = p.check(day)
+        report = p.check(day, ledgers)
         (p.work / f'pilot-{day}.json').write_text(json.dumps(report, indent=1))
         if report['verdict'] == 'no_evidence':
             quiet.append(p.name)
@@ -154,14 +161,16 @@ def final():
         return ''
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_text(datetime.now(timezone.utc).isoformat(timespec='seconds'))
-    for p in profiles():
+    everyone = profiles()
+    ledgers = [q.ledger for q in everyone]
+    for p in everyone:
         if p.state.get('finished'):
             continue
         if 'since' not in p.state:
             p.state['finished'] = True
             p.save()
             continue  # never observed a call: not part of the evidence
-        reports = {d: p.check(d) for d in DAYS}
+        reports = {d: p.check(d, ledgers) for d in DAYS}
         for d, rep in reports.items():
             (p.work / f'pilot-{d}.json').write_text(json.dumps(rep, indent=1))
         verdicts = [r['verdict'] for r in reports.values()]
@@ -176,6 +185,9 @@ def final():
         overall.append(verdict)
         lines.append(f'[{p.name}] {verdict}.')
         lines += [f'    {_summary(d, r)}' for d, r in reports.items() if r['verdict'] != 'no_evidence']
+        for old in p.state.get('resumed', []):
+            lines.append(f"    Resumed after a rollback ({old['why']}); off {old['off'][0]} to {old['off'][1]} UTC, "
+                         f"sessions overlapping that window skipped.")
         if p.state.get('rolled_back'):
             lines.append(f"    Rolled back at {p.state['rolled_back']['at']}: {p.state['rolled_back']['why']}.")
         p.state['finished'] = True
@@ -190,8 +202,28 @@ def final():
     return '\n'.join([head] + lines + foot)
 
 
+def resume(name, why='reviewed by the operator'):
+    """Re-enable TokenScope in one rolled-back profile; the off period is recorded as a skipped gap."""
+    p = next((q for q in profiles() if q.name == name), None)
+    if p is None or not p.state.get('rolled_back'):
+        return f'[{name}] nothing to resume.'
+    hermes = os.environ.get('TOKENSCOPE_PILOT_HERMES', '').split() or [
+        shutil.which('hermes') or str(ROOT / 'hermes-agent' / '.hermes' / 'bin' / 'hermes.exe')]
+    out = subprocess.run([*hermes, '-p', p.name, 'plugins', 'enable', 'tokenscope'], capture_output=True, text=True,
+                         timeout=300)
+    if out.returncode:
+        return f'[{name}] re-enable failed (exit {out.returncode}); still rolled back.'
+    now = datetime.now(timezone.utc)
+    off = datetime.fromisoformat(p.state['rolled_back']['at'])
+    p.state.setdefault('gaps', []).append([off.timestamp(), now.timestamp()])
+    p.state.setdefault('resumed', []).append({**p.state.pop('rolled_back'), 'reason_for_resume': why,
+                                              'off': [f'{off:%Y-%m-%d %H:%M}', f'{now:%Y-%m-%d %H:%M}']})
+    p.save()
+    return f'[{name}] TokenScope re-enabled; {off:%H:%M}-{now:%H:%M} UTC recorded as unobserved.'
+
+
 if __name__ == '__main__':
     try:
-        print({'watch': watch, 'daily': daily, 'final': final}[sys.argv[1]](*sys.argv[2:]))
+        print({'watch': watch, 'daily': daily, 'final': final, 'resume': resume}[sys.argv[1]](*sys.argv[2:]))
     except Exception as error:  # a broken check must be loud, never silent
         print(f'TokenScope pilot automation error in {sys.argv[1:]}: {type(error).__name__}: {error}')
