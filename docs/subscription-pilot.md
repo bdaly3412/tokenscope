@@ -25,6 +25,13 @@ The owner approved a fully automated pilot covering **their normal work in every
   - The fault came before coder's first recorded call (16:32:56), which was captured correctly, and no other profile was affected.
   - The faulty ledger was kept as evidence. Coder was re-enabled on a fresh ledger at 16:36 UTC, and its pilot window starts there.
   - This is a real product issue for **installing into a live gateway**, recorded here rather than hidden. Fix candidates are a cross-instance lock on ledger open and a hand-off on reload; the next release should test reload under contention.
+- **Night 1 (2026-12-02): false rollback, corrected.**
+  - The nightly check failed the default profile at 74% coverage (37/50) and rolled it back at 23:55 UTC.
+  - Cause: a bug in the check, not in capture. A delegated child ran as the `coder` profile, so TokenScope recorded its 13 main calls (plus 1 auxiliary call) in coder's ledger. Hermes kept the child's session in the default profile's `state.db`, and the check only searched the profile's own ledger.
+  - Fix: `pilot-check` now accepts several `--ledger`s (own first). The automation searches every profile's ledger. Orphans are still judged on the own ledger only.
+  - Re-check of 2026-12-02 with the fix: **default PASS, 50/50 successful main calls, 0.00% error on all four token classes; reviewer PASS, 1/1.**
+  - The default profile was re-enabled at 09:46 UTC on 2026-12-03 (`tokenscope_pilot.py resume`). The off window, 23:55 to 09:46 UTC, is recorded, and sessions overlapping it are skipped (`overlapping_unobserved_window`), not counted as gaps.
+  - The rollback itself behaved as designed.
 - **Pass criteria are unchanged** (coverage ≥95% of Hermes-accounted successful main calls, per-class token error <1% in every session and in total, zero duplicates and overcounts, no TokenScope errors).
 - **Coverage gaps:** auxiliary calls and failed attempts are outside the claim. Specialist one-shots (`hermes -p <profile>`) are covered through their own profile's ledger and `state.db`. Profiles on non-Claude routes (growth and ops on OpenCode Go) are observed for the first time in this pilot and reported separately.
 

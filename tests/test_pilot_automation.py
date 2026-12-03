@@ -87,6 +87,27 @@ def test_profiles_are_judged_and_rolled_back_independently(tmp_path):
     assert '[default] PASS.' in final and '[coder] FAIL.' in final and 'ts-pilot' not in final
 
 
+def test_delegated_child_in_other_profile_ledger_counts_and_resume(tmp_path):
+    # The 2026-12-02 shape: the default profile's state.db holds a delegated child's session whose calls were
+    # recorded by the coder profile's TokenScope. Read correctly it is a pass, not a gap.
+    home, fake = _home(tmp_path)
+    _seed(home, [_good('parent', T0 + 30), _good('child', T0 + 40, calls=2)], [_ok('parent', 'p1')])
+    coder = _install(home / 'profiles' / 'coder')
+    _seed(coder, [], [_ok('child', 'c1'), _ok('child', 'c2')])
+    _run(home, fake, 'watch')
+    daily = _run(home, fake, 'daily', DAY)
+    assert '[default] 2026-12-02: verdict PASS' in daily and '3/3 captured' in daily and 'rolled back' not in daily
+    # resume: a rolled-back profile comes back with its off period recorded as an unobserved gap.
+    state = json.loads((home / 'tokenscope' / 'pilot' / 'state.json').read_text())
+    state['rolled_back'] = {'at': '2026-12-02T23:55:28+00:00', 'why': 'test', 'disable_exit': 0}
+    (home / 'tokenscope' / 'pilot' / 'state.json').write_text(json.dumps(state))
+    assert 'TokenScope re-enabled' in _run(home, fake, 'resume', 'default')
+    assert _calls(fake) == ['-p default plugins enable tokenscope']
+    state = json.loads((home / 'tokenscope' / 'pilot' / 'state.json').read_text())
+    assert 'rolled_back' not in state and len(state['gaps']) == 1 and state['resumed'][0]['why'] == 'test'
+    assert 'nothing to resume' in _run(home, fake, 'resume', 'default')
+
+
 def test_health_problem_rolls_back_once(tmp_path):
     home, fake = _home(tmp_path)
     _seed(home, [_good('new', T0 + 30)], [_ok('new', 'n1')])

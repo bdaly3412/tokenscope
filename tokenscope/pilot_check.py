@@ -5,9 +5,10 @@ attempts and auxiliary rows are diagnostic or excluded; nothing here claims all-
 coverage or provider billing accuracy. See docs/pilot-check.md.
 """
 
+from pathlib import Path
 import sqlite3
 from collections import Counter
-from contextlib import closing
+from contextlib import ExitStack, closing
 from datetime import datetime, timedelta, timezone
 
 COVERAGE_MIN = 0.95
@@ -46,12 +47,14 @@ def _error(ledger, state):
     return abs(ledger - state) / state
 
 
-def _select(state, session_ids, day, include_open=False, since=None):
+def _select(state, session_ids, day, include_open=False, since=None, gaps=()):
     """Return (selected closed rows, open count, unknown ids, day-selected sessions started before `since`).
 
     With include_open, closed and open rows. `since` (epoch seconds) drops day-selected sessions that started
     before observation began (for example before the gateway loaded TokenScope): their early calls were never
-    observable, so counting them would report a gap that is not a capture fault. Explicit ids are kept."""
+    observable, so counting them would report a gap that is not a capture fault. `gaps` [(start, end), ...] are
+    windows when observation was off (for example after a rollback); day-selected sessions overlapping one are
+    dropped the same way. Explicit ids are kept. Returns a fifth value: sessions dropped for overlapping a gap."""
     cols = 'id, started_at, ended_at, api_call_count, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens'
     found = {}
     for sid in session_ids:
@@ -59,7 +62,7 @@ def _select(state, session_ids, day, include_open=False, since=None):
         if row:
             found[sid] = row
     unknown = len(set(session_ids)) - len(found)
-    before = 0
+    before = overlapped = 0
     if day:
         start = datetime.strptime(day, '%Y-%m-%d').replace(tzinfo=timezone.utc)
         low, high = start.timestamp(), (start + timedelta(days=1)).timestamp()
@@ -71,45 +74,63 @@ def _select(state, session_ids, day, include_open=False, since=None):
         if since is not None:
             late = {sid: row for sid, row in found.items() if sid in session_ids or (row[1] or 0) >= since}
             before, found = len(found) - len(late), late
+        if gaps:
+            clear = {sid: row for sid, row in found.items() if sid in session_ids or not any(
+                (row[1] or 0) < hi and (row[2] if row[2] is not None else float('inf')) > lo for lo, hi in gaps)}
+            overlapped, found = len(found) - len(clear), clear
     rows = sorted(found.values(), key=lambda r: (r[1], r[0]))
     eligible = rows if include_open else [r for r in rows if r[2] is not None]
-    return eligible, len(rows) - len(eligible), unknown, before
+    return eligible, len(rows) - len(eligible), unknown, before, overlapped
 
 
-def check(state_db, ledger, session_ids=(), day=None, stop_rule=None, since=None):
+def check(state_db, ledger, session_ids=(), day=None, stop_rule=None, since=None, gaps=()):
     """Return the sanitized report dict; `verdict` is pass|fail|no_evidence|error.
+
+    `ledger` is one path or a list: the first is this profile's own ledger, the rest are the other profiles'
+    ledgers. A delegated child running as another profile records its calls in that profile's ledger while
+    Hermes keeps its session in the parent's state.db, so captured rows are gathered from every ledger given.
 
     `stop_rule` (dict of pinned Hermes values) only appends an informational section; it never touches the verdict.
     """
-    report = _check(state_db, ledger, session_ids, day, since)
+    ledgers = [ledger] if isinstance(ledger, (str, Path)) else list(ledger)
+    report = _check(state_db, ledgers, session_ids, day, since, gaps)
     if stop_rule is not None and report['verdict'] != 'error':
         report['stop_rule'] = _stop_rule(state_db, session_ids, day, stop_rule, since)
     return report
 
 
-def _check(state_db, ledger, session_ids=(), day=None, since=None):
+def _check(state_db, ledgers, session_ids=(), day=None, since=None, gaps=()):
     report = {'scope': 'hermes_accounted_successful_main_calls_only', 'verdict': 'error', 'reasons': []}
     try:
-        with closing(_open(state_db)) as state, closing(_open(ledger)) as led:
-            problems = _schema_problems(state, STATE_COLUMNS, 'state') + _schema_problems(led, LEDGER_COLUMNS, 'ledger')
+        with ExitStack() as stack:
+            state = stack.enter_context(closing(_open(state_db)))
+            leds = [stack.enter_context(closing(_open(path))) for path in ledgers]
+            problems = _schema_problems(state, STATE_COLUMNS, 'state')
+            for led in leds:
+                problems += [p for p in _schema_problems(led, LEDGER_COLUMNS, 'ledger') if p not in problems]
             if problems:
                 report['reasons'] = problems
                 return report
-            eligible, open_count, unknown, before = _select(state, list(session_ids), day, since=since)
+            eligible, open_count, unknown, before, overlapped = _select(state, list(session_ids), day, since=since,
+                                                                        gaps=gaps)
             ids = {r[0] for r in eligible}
             by_session = {sid: [] for sid in ids}
             excluded = 0
-            for row in led.execute('SELECT session_id, request_id, kind, outcome, status_code, input_tokens, output_tokens, '
-                                   'cached_input_tokens, cache_write_tokens FROM requests'):
-                if row[0] in by_session:
-                    if row[2] == 'main':
-                        by_session[row[0]].append(row)
-                    else:
-                        excluded += 1
+            ledger_rows = dict.fromkeys(ids, 0)
+            for led in leds:
+                for row in led.execute('SELECT session_id, request_id, kind, outcome, status_code, input_tokens, '
+                                       'output_tokens, cached_input_tokens, cache_write_tokens FROM requests'):
+                    if row[0] in by_session:
+                        ledger_rows[row[0]] += 1
+                        if row[2] == 'main':
+                            by_session[row[0]].append(row)
+                        else:
+                            excluded += 1
             known = {r[0] for r in state.execute('SELECT id FROM sessions')}
-            orphans = sum(1 for sid, in led.execute("SELECT session_id FROM requests WHERE kind='main'") if sid not in known)
-            ledger_rows = {sid: led.execute('SELECT count(*) FROM requests WHERE session_id=?', (sid,)).fetchone()[0]
-                           for sid in ids}
+            # Orphans are judged on this profile's own ledger only: rows in other profiles' ledgers belong to
+            # sessions in those profiles' state.db (or to this one's, as delegated children).
+            orphans = sum(1 for sid, in leds[0].execute("SELECT session_id FROM requests WHERE kind='main'")
+                          if sid not in known)
     except (OSError, sqlite3.Error) as error:
         report['reasons'] = [f'input_error_{type(error).__name__}']
         return report
@@ -162,7 +183,8 @@ def _check(state_db, ledger, session_ids=(), day=None, since=None):
     coverage = covered / expected_total if expected_total else None
     report.update(
         selection={'eligible_sessions': len(eligible), 'open_sessions_not_eligible': open_count,
-                   'selected_ids_not_found': unknown, 'started_before_since': before},
+                   'selected_ids_not_found': unknown, 'started_before_since': before,
+                   'overlapping_unobserved_window': overlapped},
         sessions=sessions,
         aggregate={'expected': expected_total, 'captured': captured_total, 'covered': covered, 'coverage': coverage,
                    'gap': gaps, 'overcount': overcounts, 'duplicates': duplicates, 'tokens': aggregate_tokens},
@@ -244,7 +266,7 @@ def _stop_rule(state_db, session_ids, day, params, since=None):
         with closing(_open(state_db)) as state:
             # The stop rule is applied during the day, so open sessions count too. S is the larger of Hermes'
             # counter and the session's assistant rows, so a counter that lags in an open session cannot shrink it.
-            selected, _, _, _ = _select(state, list(session_ids), day, include_open=True, since=since)
+            selected, *_ = _select(state, list(session_ids), day, include_open=True, since=since)
             if _schema_problems(state, {'messages': {'session_id', 'role', 'timestamp'}}, 'state'):
                 section['error'] = 'schema_state_messages_missing'
                 return section

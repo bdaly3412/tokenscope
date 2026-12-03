@@ -53,7 +53,8 @@ def main(argv=None):
         select.add_argument('--unallocated', action='store_true')
     pc = commands.add_parser('pilot-check')
     pc.add_argument('--state-db', type=Path, required=True)
-    pc.add_argument('--ledger', type=Path, required=True)
+    pc.add_argument('--ledger', type=Path, action='append', required=True,
+                    help="this profile's ledger first; repeat for other profiles' ledgers (delegated children)")
     pc.add_argument('--session', action='append', default=[])
     pc.add_argument('--day', help='UTC day YYYY-MM-DD, selected by sessions.ended_at')
     pc.add_argument('--since', type=float, help='with --day: skip sessions that started before this epoch time')

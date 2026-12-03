@@ -140,10 +140,12 @@ def test_selection_open_empty_and_unknown(tmp_path):
     assert check(state, ledger)['verdict'] == 'no_evidence'
     mixed = check(state, ledger, ['open', 'a', 'missing'])
     assert (mixed['verdict'], mixed['selection']) == ('fail', {
-        'eligible_sessions': 1, 'open_sessions_not_eligible': 1, 'selected_ids_not_found': 1, 'started_before_since': 0})
+        'eligible_sessions': 1, 'open_sessions_not_eligible': 1, 'selected_ids_not_found': 1, 'started_before_since': 0,
+        'overlapping_unobserved_window': 0})
     # Session times are 1970-01-01 UTC; the open session is reported for the day it started.
     assert check(state, ledger, day='1970-01-01')['selection'] == {
-        'eligible_sessions': 1, 'open_sessions_not_eligible': 1, 'selected_ids_not_found': 0, 'started_before_since': 0}
+        'eligible_sessions': 1, 'open_sessions_not_eligible': 1, 'selected_ids_not_found': 0, 'started_before_since': 0,
+        'overlapping_unobserved_window': 0}
     assert check(state, ledger, day='1999-01-01')['verdict'] == 'no_evidence'
 
 
@@ -157,6 +159,32 @@ def test_since_skips_day_sessions_started_before_observation(tmp_path):
     assert report['selection']['eligible_sessions'] == 1
     assert check(state, ledger, ['a'], since=3.0)['verdict'] == 'fail'  # explicit ids are never filtered
     assert check(state, ledger, day='1970-01-01', since=99.0)['verdict'] == 'no_evidence'
+
+
+def test_delegated_child_rows_in_another_profiles_ledger_are_captured(tmp_path):
+    # Hermes keeps a delegated child's session in the parent's state.db, but TokenScope records its calls in the
+    # child profile's ledger. Real 2026-12-02 shape: parent 'p' (1 call) + child 'c' (2 calls, 1 auxiliary).
+    state, own = _unit_dbs(tmp_path / 'parent', [_good('p'), _good('c', 2.0, calls=2)], [_ok('p', 'p1')])
+    _, child = _unit_dbs(tmp_path / 'coder', [], [_ok('c', 'c1'), _ok('c', 'c2'),
+                                                    ('c', 'x1', 'auxiliary', 'success', None, 50, 1, 0, 0)])
+    alone = check(state, own, ['p', 'c'])
+    assert alone['verdict'] == 'fail' and alone['aggregate']['gap'] == 2
+    report = check(state, [own, child], ['p', 'c'])
+    assert report['verdict'] == 'pass' and report['aggregate']['captured'] == 3
+    assert report['diagnostics']['auxiliary_rows_excluded'] == 1 and report['diagnostics']['orphan_main_rows'] == 0
+    # The child's rows are not orphans of the parent profile, and listing a ledger twice never double counts ids.
+    _, other = _unit_dbs(tmp_path / 'other', [], [_ok('zzz', 'z1')])
+    assert check(state, [own, child, other], ['p', 'c'])['diagnostics']['orphan_main_rows'] == 0
+
+
+def test_unobserved_window_skips_overlapping_sessions(tmp_path):
+    # Observation was off from t=4 to t=6 (a rollback): 'mid' (5..6) overlaps it and is skipped, 'late' is judged.
+    state, ledger = _unit_dbs(tmp_path, [_good('early', 1.0), _good('mid', 5.0, calls=2), _good('late', 9.0)],
+                              [_ok('early', 'e1'), _ok('late', 'l1')])
+    report = check(state, ledger, day='1970-01-01', gaps=[(4.0, 6.0)])
+    assert report['verdict'] == 'pass' and report['selection']['overlapping_unobserved_window'] == 1
+    assert report['aggregate']['expected'] == 2
+    assert check(state, ledger, ['mid'], gaps=[(4.0, 6.0)])['verdict'] == 'fail'  # explicit ids never filtered
 
 
 def test_auxiliary_orphans_and_ledgerless_sessions_are_reported(tmp_path):
