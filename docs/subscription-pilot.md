@@ -1,6 +1,6 @@
 # Isolated Observe-only subscription pilot (design, not started)
 
-Status: **running since 2026-12-02 16:13 UTC on the owner's default profile, fully automated (see [Pilot as run](#pilot-as-run-started-2026-12-02-1613-utc-approved-by-the-owner)).** The `ts-pilot` design below was not used. As of 2026-12-02 the MVP claim is narrowed to **coverage of Hermes-accounted successful main calls** (failed attempts are diagnostic only; see [Scope decision](#scope-decision-2026-12-02)). The offline [pilot check](pilot-check.md) for that claim is built and verified, and the DirectSDK route was replayed offline ([route evidence](directsdk-route.md)). The volume policy was resolved later the same day: the owner approved pinning the `ts-pilot` limits, and the resulting per-turn attempt ceiling and operator stop rule were verified offline ([volume limit analysis](pilot-check.md#volume-limit-analysis)). The idle-host latency gate passed on 2026-12-02 (+0.28%, 95% interval −0.30% to +1.57%, host idle throughout). This document records the proposed scope, pass/fail criteria, stop conditions, rollback and data handling. Nothing here changes a production profile, permission or collector.
+Status: **completed — PASS (see [pilot report](pilot-report.md)).** Ran 2026-12-02 to 04 on the owner's everyday work in every profile, fully automated. The `ts-pilot` design below was not used.
 
 ## Pilot as run (started 2026-12-02 16:13 UTC; approved by the owner)
 
