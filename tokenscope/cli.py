@@ -90,6 +90,17 @@ def _v2(args):
     return 0
 
 
+def _num_map(text):
+    try:
+        value = json.loads(text)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(f'invalid JSON: {e}')
+    if not isinstance(value, dict) or any(
+            not isinstance(v, (int, float)) or isinstance(v, bool) for v in value.values()):
+        raise argparse.ArgumentTypeError('expected a JSON object of string -> number')
+    return value
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog='tokenscope')
     parser.add_argument('--db', type=Path, help='override profile ledger path')
@@ -127,8 +138,8 @@ def main(argv=None):
         select.add_argument('--unallocated', action='store_true')
     dg = commands.add_parser('diagnose', help='weighted proxy, context growth and cache-rebuild diagnostics')
     dg.add_argument('--state-db', type=Path, help='Hermes state.db (read-only) to resolve missing model names')
-    dg.add_argument('--weights', type=json.loads, default={}, help='JSON overrides, e.g. {"output": 4}')
-    dg.add_argument('--multipliers', type=json.loads, default={}, help='JSON model-substring multipliers, e.g. {"opus": 1.67}')
+    dg.add_argument('--weights', type=_num_map, default={}, help='JSON overrides, e.g. {"output": 4}')
+    dg.add_argument('--multipliers', type=_num_map, default={}, help='JSON model-substring multipliers, e.g. {"opus": 1.67}')
     dg.add_argument('--cap', type=int, default=200_000, help='flag sessions above this context with no compression')
     dg.add_argument('--rebuild-min', type=int, default=30_000, help='cache-write tokens that count as a rebuild')
     pc = commands.add_parser('pilot-check')

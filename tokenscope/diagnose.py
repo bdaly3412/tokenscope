@@ -14,20 +14,48 @@ GAP_BUCKETS = (('<=5min', 300), ('5-60min', 3600), ('>1h', None))
 LABEL = 'proxy, not billing'
 
 
-def state_models(state_db):
-    """session_id -> model from Hermes state.db, read-only. Fails soft to {}."""
+def state_sessions(state_db):
+    """(session_id -> model, session_id -> parent_session_id) from Hermes state.db, read-only. Fails soft.
+
+    Hermes compression ends a session and continues in a child row linked by parent_session_id, so the
+    ledger's compression call and later main calls can carry different session ids.
+    """
+    models, parents = {}, {}
     try:
         path = Path(state_db).resolve()
         if not path.exists():
-            return {}
+            return models, parents
         with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
-            return {sid: model for sid, model in db.execute('SELECT id, model FROM sessions') if model}
+            try:
+                models = {sid: model for sid, model in db.execute('SELECT id, model FROM sessions') if model}
+            except sqlite3.Error:  # old schema without model
+                pass
+            try:
+                parents = {sid: p for sid, p in db.execute(
+                    'SELECT id, parent_session_id FROM sessions WHERE parent_session_id IS NOT NULL')}
+            except sqlite3.Error:
+                pass
     except (OSError, sqlite3.Error):
-        return {}
+        pass
+    return models, parents
+
+
+def state_models(state_db):
+    return state_sessions(state_db)[0]
+
+
+def _root(sid, parents):
+    seen = set()
+    while sid in parents and sid not in seen:
+        seen.add(sid)
+        sid = parents[sid]
+    return sid
 
 
 def _multiplier(model, multipliers):
-    return next((m for key, m in (multipliers or {}).items() if model and key in model), 1.0)
+    """Longest matching substring key wins, so 'opus-5' beats 'opus' regardless of dict order."""
+    hits = [(len(k), m) for k, m in (multipliers or {}).items() if model and k in model]
+    return max(hits, key=lambda h: h[0])[1] if hits else 1.0
 
 
 def weighted(row, weights, mult=1.0):
@@ -45,12 +73,13 @@ def _bucket(gap):
 
 
 def _sid(session_id):
+    """Pseudonymous label (8-char sha256 prefix): stable and low-collision, not anonymous."""
     return hashlib.sha256(session_id.encode()).hexdigest()[:8]
 
 
 def diagnose(db_path, state_db=None, weights=None, multipliers=None, cap=200_000, rebuild_min=30_000):
     weights = {**DEFAULT_WEIGHTS, **(weights or {})}
-    models = state_models(state_db) if state_db else {}
+    models, parents = state_sessions(state_db) if state_db else ({}, {})
     with reader(db_path) as db:
         if db is None:
             return {'ledger': 'not_initialized'}
@@ -69,6 +98,8 @@ def diagnose(db_path, state_db=None, weights=None, multipliers=None, cap=200_000
         by_model[name]['raw_input_tokens'] += r['input_tokens'] or 0
         by_model[name]['raw_output_tokens'] += r['output_tokens'] or 0
     grand = sum(total.values()) or 1
+    for r in rows:
+        r['session_id'] = _root(r['session_id'], parents) if r['session_id'] else None
     compressions = defaultdict(int)
     sessions = defaultdict(list)
     for r in rows:
@@ -87,7 +118,10 @@ def diagnose(db_path, state_db=None, weights=None, multipliers=None, cap=200_000
             calls_over[t] += over[t]
         for a, b in zip(calls, calls[1:]):
             if (b['cache_write_tokens'] or 0) >= rebuild_min:
-                gap = b['started_at'] - a['ended_at'] if a['ended_at'] and b['started_at'] else None
+                gap = None
+                if a['ended_at'] is not None and b['started_at'] is not None:
+                    gap = b['started_at'] - a['ended_at']  # ledger timestamps are epoch seconds
+                    gap = gap if gap >= 0 else None
                 bucket = rebuilds[_bucket(gap)]
                 bucket['calls'] += 1
                 bucket['write_tokens'] += b['cache_write_tokens']
