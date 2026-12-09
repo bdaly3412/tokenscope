@@ -91,9 +91,9 @@
 .ts-ctx-ost[data-status="handoff-soon"] { color: var(--ts-warn); font-weight: 650; }
 .ts-ctx-ost[data-status="handoff-now"] { color: color-mix(in srgb, var(--ts-bad) 40%, var(--ts-fg)); font-weight: 650; }
 .ts-ctx-oage { grid-column: 1 / -1; font-size: 0.8125rem; }
+.ts-ctx-others li[data-status="handoff-now"] .ts-meter-fill { background: var(--ts-bad); }
 .ts-ctx-others li[data-over="true"] .ts-ctx-opct { color: var(--ts-warn); font-weight: 700; }
 .ts-ctx-others li[data-over="true"] .ts-meter-fill { background: var(--ts-warn); }
-.ts-ctx-others li[data-status="handoff-now"] .ts-meter-fill { background: var(--ts-bad); }
 .ts-ctx-others li.ts-idle { opacity: 0.72; }
 .ts-ctx-others li.ts-idle .ts-ctx-opct { font-weight: 500; }
 .ts-ctx-others li.ts-idle .ts-meter-fill { background: var(--ts-fill); }
