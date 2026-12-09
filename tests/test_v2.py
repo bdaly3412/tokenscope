@@ -1,12 +1,19 @@
+import hashlib
 import json
 import sqlite3
+import subprocess
+import sys
 import time
+from pathlib import Path
+
+import pytest
 
 from tokenscope.cli import main
 from tokenscope.core import record
 from tokenscope.summary import build, context_meter, diff_metrics, digest_metrics
 
 NOW = time.time()
+ROOT = Path(__file__).resolve().parents[1]
 HOME_DIR = 'C:/Users/jpdal'
 
 
@@ -67,7 +74,7 @@ def test_tools_projects_waste(tmp_path, capsys):
 
 def test_summary_context_windows_privacy(tmp_path, capsys):
     home = make_home(tmp_path)
-    d = build(home, days=1, now=NOW)
+    d = build(home, days=1, now=NOW, home_dir=HOME_DIR)
     assert d['calls'] == 4 and d['label'] == 'proxy, not billing'
     m = context_meter(home)
     assert m['context_tokens'] == 100 and m['status'] == 'ok' and len(str(m['session'])) == 8
@@ -84,8 +91,9 @@ def test_summary_context_windows_privacy(tmp_path, capsys):
 
 def test_digest_diff_same_profiles(tmp_path):
     home = make_home(tmp_path)
-    base = digest_metrics(home, None, 1, NOW)
-    cur = digest_metrics(home, ['coder'], 1, NOW)
+    tomorrow = NOW + 86400  # digests cover full local days only, so look back from tomorrow
+    base = digest_metrics(home, None, 2, tomorrow)
+    cur = digest_metrics(home, ['coder'], 2, tomorrow)
     d = diff_metrics(base, cur)
     assert d['common_profiles'] == 1 and d['excluded'] == ['default']
     assert d['baseline_per_day'] == d['current_per_day']
@@ -102,8 +110,8 @@ def add_messages(home, rows, summary_col=False):
 def test_module_entry_point():
     import subprocess
     import sys
-    assert subprocess.run([sys.executable, '-m', 'tokenscope', '--help'], capture_output=True).returncode == 0
-    assert 'tokenscope.cli:main' in open('pyproject.toml').read()
+    assert subprocess.run([sys.executable, '-m', 'tokenscope', '--help'], capture_output=True, cwd=ROOT).returncode == 0
+    assert 'tokenscope.cli:main' in (ROOT / 'pyproject.toml').read_text()
 
 
 def test_unreferenced_large_results_heuristic(tmp_path, capsys):
@@ -166,3 +174,108 @@ def test_calendar_flag_and_unmatched_line(tmp_path, capsys):
     assert 'unmatched sessions: 1' in capsys.readouterr().out
     assert main(['today', '--calendar', '--home', str(home)]) == 0
     assert 'so far' in capsys.readouterr().out
+
+
+def test_meter_uses_total_prompt_with_cache_and_latest_profile(tmp_path, capsys):
+    home = tmp_path / 'hermes'
+    old, new = home / 'tokenscope' / 'ledger.sqlite3', home / 'profiles' / 'coder' / 'tokenscope' / 'ledger.sqlite3'
+    call(old, 1, 'a', NOW - 100, NOW - 99, 5000)
+    call(new, 2, 'b', NOW - 50, NOW - 49, 130_000, read=100_000, write=20_000)  # 10K uncached, 130K prompt
+    call(new, 3, 'c', NOW - 10, NOW - 9, 7)
+    m = context_meter(home)
+    assert m['profile'] == 'coder' and m['context_tokens'] == 7
+    assert context_meter(home, ['default'])['context_tokens'] == 5000
+    call(new, 5, 'b', NOW + 1, NOW + 2, 130_000, read=100_000, write=20_000)
+    m = context_meter(home)  # total prompt (uncached + cache read + cache write), not the 10K uncached part
+    assert m['context_tokens'] == 130_000 and m['status'] == 'handoff soon'
+    assert main(['context', '--home', str(home)]) == 0
+    assert 'profile coder' in capsys.readouterr().out
+
+
+def test_null_started_at_rows_ignored(tmp_path):
+    home = make_home(tmp_path)
+    with sqlite3.connect(home / 'tokenscope' / 'ledger.sqlite3') as c:
+        c.execute("UPDATE requests SET started_at = NULL WHERE request_id = 'r1'")
+    assert build(home, days=1, now=NOW)['calls'] == 3
+
+
+def test_projects_case_normalised_and_days_validated(tmp_path, capsys):
+    from tokenscope.attrib import project_key
+    assert project_key(dict(root='C:\\X\\Proj', cwd=None), HOME_DIR) == project_key(dict(root=None, cwd='c:/x/proj'), HOME_DIR)
+    home = make_home(tmp_path)
+    for bad in ('0', '-1', 'x'):
+        with pytest.raises(SystemExit):
+            main(['tools', '--home', str(home), '--days', bad])
+    capsys.readouterr()
+
+
+def test_text_output_bound_and_background_budget(tmp_path, capsys):
+    home = make_home(tmp_path)
+    assert main(['tools', '--home', str(home)]) == 0
+    assert 'upper bound for 3/3 results' in capsys.readouterr().out
+    (home / 'tokenscope').mkdir(exist_ok=True)
+    (home / 'tokenscope' / 'limits.json').write_text(json.dumps({'routes': {'p': {'5h': 1_000_000}}}))
+    assert main(['today', '--home', str(home)]) == 0
+    assert 'background budget used 5h' in capsys.readouterr().out
+
+
+def test_bad_config_types_dropped(tmp_path, capsys):
+    home = make_home(tmp_path)
+    bad = ({'routes': [1], 'multipliers': 'x'},
+           {'routes': {'p': 5, 'q': {'5h': 'big', 'week': True}}, 'multipliers': {'opus': 'x'}}, [1])
+    for cfg in bad:
+        (home / 'tokenscope').mkdir(exist_ok=True)
+        (home / 'tokenscope' / 'limits.json').write_text(json.dumps(cfg))
+        assert run(capsys, home, 'windows')['routes']['p']['5h']['limit'] == 'unknown'
+        assert main(['today', '--home', str(home)]) == 0
+        capsys.readouterr()
+
+
+def test_threshold_passthrough_and_word_boundary(tmp_path, capsys):
+    home = make_home(tmp_path)
+    t = NOW - 300
+    body = ' '.join(f'src/gamma_{i}.py build-7c1d{i:04d}' for i in range(40)) * 10  # ~ 4K tokens
+    add_messages(home, [
+        ('solo', 'assistant', '', None, None, None, t), ('solo', 'tool', body, 'w1', None, 'terminal', t + 1),
+        ('solo', 'assistant', 'edit data_gamma_7.py.bak and xgamma_8.py', None, None, None, t + 2)])
+    findings = lambda *a: {f['kind'] for f in run(capsys, home, 'waste', *a)['findings']}
+    assert 'unreferenced_large_results_heuristic' not in findings()  # below the default 20K
+    assert 'unreferenced_large_results_heuristic' in findings('--threshold', '1000')  # substring-only hits do not count
+
+
+def test_state_db_untouched_and_corrupt_or_old_schema(tmp_path, capsys):
+    home = make_home(tmp_path)
+    state = home / 'state.db'
+    before = hashlib.sha256(state.read_bytes()).hexdigest()
+    for cmd in ('tools', 'projects', 'waste', 'today'):
+        run(capsys, home, cmd)
+    assert hashlib.sha256(state.read_bytes()).hexdigest() == before
+    (home / 'profiles' / 'coder' / 'state.db').write_bytes(b'not a database' * 100)  # corrupt
+    with sqlite3.connect(state) as c:  # messages without active/_compressed_summary
+        c.execute('DROP TABLE messages')
+        c.execute('CREATE TABLE messages (session_id, role, content, tool_call_id, tool_calls, tool_name, timestamp, id INTEGER)')
+    for cmd in ('tools', 'projects', 'waste', 'today', 'context'):
+        run(capsys, home, cmd)  # fails soft, exit 0
+
+
+def digest(*args):
+    return subprocess.run([sys.executable, str(ROOT / 'scripts' / 'tokenscope_digest.py'), *args],
+                          capture_output=True, text=True)
+
+
+def test_digest_script_paths_atomic_and_bad_baseline(tmp_path):
+    home, out = make_home(tmp_path), tmp_path / 'reports'
+    r = digest('--home', str(home), '--out', str(out), '--pin')
+    assert r.returncode == 0, r.stderr
+    report = Path(r.stdout.strip())
+    assert report.parent == out and report.exists() and (out / 'baseline.json').exists()
+    assert not list(out.glob('*.tmp')) and 'No baseline pinned' in report.read_text(encoding='utf-8')
+    for junk in ('{not json', '[1]', '{"days": 0, "profiles": {}}', '{"days": 7}'):
+        (out / 'baseline.json').write_text(junk)
+        r = digest('--home', str(home), '--out', str(out))
+        assert r.returncode == 0, r.stderr
+        assert 'baseline unreadable' in Path(r.stdout.strip()).read_text(encoding='utf-8')
+    (out / 'baseline.json').write_text(json.dumps(digest_metrics(home, None, 7, NOW)))
+    r = digest('--home', str(home), '--out', str(out))
+    assert 'no multipliers' in Path(r.stdout.strip()).read_text(encoding='utf-8')
+    assert digest('--days', '0').returncode == 2

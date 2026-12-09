@@ -8,10 +8,10 @@ Every command aggregates all profile ledgers (`<home>/tokenscope` plus `<home>/p
 |---|---|
 | `tokenscope tools [--days N]` | Per tool / MCP server (`mcp:<server>`): calls, result tokens, re-read tokens, ranked by re-read |
 | `tokenscope projects` | Raw and weighted cost per project (git root, else cwd) and per delegation tree (hub + children, across profiles). Sessions started in the home folder are `no project (home folder)`. A one-line `unmatched sessions: N` appears only when N>0 (ledger rows whose session is in no `state.db`) |
-| `tokenscope waste [--threshold 20000]` | Repeated `read_file` of one path in a session; results over the threshold; **heuristic** large results never referenced again; idle-gap (>5 min) cache rebuilds |
-| `tokenscope windows [--limit-5h U --limit-week U]` | Weighted units in the rolling 5h / 7d window per route (ledger `provider`). Limits come from `--limit-*` flags (all routes) or `limits.json` (per route); otherwise `unknown`, never guessed. The 25% interactive reserve is applied to the limit |
+| `tokenscope waste [--threshold 20000]` | (threshold applies to both the large-result finding and the unreferenced heuristic, `>=`) Repeated `read_file` of one path in a session; results over the threshold; **heuristic** large results never referenced again; idle-gap (>5 min) cache rebuilds |
+| `tokenscope windows [--limit-5h U --limit-week U]` | Weighted units in the rolling 5h / 7d window per route (ledger `provider`). Limits come from `--limit-*` flags (all routes) or `limits.json` (per route); otherwise `unknown`, never guessed. The 25% interactive reserve is applied to the limit; `today`/`week` print it as `background budget used` |
 | `tokenscope today` / `week [--calendar]` | Last 24h / 7d (rolling), or with `--calendar` the local calendar day / Monday-start week so far, compared with the same elapsed span of the previous day/week: top model, profile, project, tool, waste, change vs the previous period, windows, one `FIRST:` line |
-| `tokenscope context [--profile P]` | One line: last main-call context vs the 160K cap. `ok`, `handoff soon` (>=120K), `handoff now` (>=150K) |
+| `tokenscope context [--profile P]` | One line: context of the most recent main call across profiles (or `--profile`), with its profile name, vs the 160K cap. Context = total prompt (the ledger's `input_tokens` is already uncached + cache read + cache write; verified on real data, cache read never exceeds it). `ok`, `handoff soon` (>=120K), `handoff now` (>=150K) |
 
 ## Data actually available
 - `state.db` `messages` holds `tool_name`, `tool_call_id`, `content` (we only take `length(content)`) and `tool_calls` (only `read_file` path arguments are read). So tool/MCP attribution **is** supported.
@@ -22,6 +22,8 @@ Every command aggregates all profile ledgers (`<home>/tokenscope` plus `<home>/p
 - Weighted views (`today`, `week`, `projects`, `windows`) apply per-model multipliers (model from the ledger row, else the session in `state.db`; substring match, as in `diagnose`) on top of the default weights. Multipliers come from `limits.json` and/or `--multipliers '{"opus": 1.67}'` (flag wins). With none configured the multiplier is 1.0 and the output says so.
 - `windows` reports usage against a limit you supply; Hermes quota percentages are not stored locally.
 
+- Text output of `tools` states `upper bound for X/Y results` (results with no detectable compression boundary). Project names are case-normalised. Flags/config with wrong types (`--days` < 1, non-numeric multipliers, non-dict `routes`) are rejected or dropped (limit `unknown`). Rows with no `started_at` are ignored. The unreferenced heuristic matches whole tokens only (`a.py` does not match `data.py`).
+
 ## Optional config: `limits.json`
 Read-only for TokenScope (never written; create it yourself). Location: `<hermes home>/tokenscope/limits.json`, i.e. `C:/Users/jpdal/AppData/Local/hermes/tokenscope/limits.json`. Route = ledger `provider`. Absent file, route or key => limit `unknown`.
 
@@ -29,7 +31,7 @@ Read-only for TokenScope (never written; create it yourself). Location: `<hermes
      "multipliers": {"opus": 1.67}}
 
 ## Weekly digest (not installed by this repo)
-`python scripts/tokenscope_digest.py [--pin]` writes `TokenScope-digest-YYYY-MM-DD.md` to `C:/Users/jpdal/Documents/TokenScope-Reports/` and diffs against `baseline.json` there (`--pin` writes it). The diff uses only profiles present in both runs, normalised per day, and shows the daily min-max range of each period as the interval.
+`python scripts/tokenscope_digest.py [--pin]` writes `TokenScope-digest-YYYY-MM-DD.md` to a folder (default `~/Documents/TokenScope-Reports/`, override with `--out`) and diffs against `baseline.json` there (`--pin` writes it). Files are written atomically; a malformed or old-schema baseline prints `baseline unreadable` and the report is still written. Digest metrics cover the last N **full local days** (today excluded), default weights, **no model multipliers** (stated in the diff header). The diff uses only profiles present in both runs, normalised per day, and shows the daily min-max range of each period as the interval.
 
 To schedule it (run once yourself; nothing here installs it):
 
