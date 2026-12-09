@@ -11,6 +11,7 @@ from .sources import latest_main, latest_main_by_profile, load_config, load_requ
 
 CAP = 160_000
 SOON, NOW = 120_000, 150_000
+STALE_S = 6 * 3600  # a chat whose last call is older than this is 'idle': shown dimmed, never hot, never recommended
 
 
 def _shares(d, top):
@@ -109,9 +110,11 @@ def ctx_status(tokens):
 def _chat(row, now=None):
     ctx = prompt_size(row)
     out = dict(status=ctx_status(ctx), context_tokens=ctx, cap=CAP, pct=round(100 * ctx / CAP), session=sid8(row['session_id']),
-               profile=row['profile'])
+               profile=row['profile'], started_at=row['started_at'])
     if now is not None:
         out['age_s'] = max(0, round(now - row['started_at']))
+        if out['age_s'] > STALE_S:
+            out['status'] = 'idle'
     return out
 
 
@@ -124,11 +127,13 @@ def context_meter(home, only=None):
 
 
 def context_chats(home, only=None, now=None, limit=3):
-    """Most recent main chat of each profile, newest first, at most `limit`. The `default` profile (the hub chat)
-    is pinned first when it has one and flagged main=True. Session ids are sid8 only."""
-    rows = sorted(latest_main_by_profile(home, only), key=lambda r: -r['started_at'])
-    rows.sort(key=lambda r: r['profile'] != 'default')  # stable: default first, the rest by recency
-    return [dict(_chat(r, now or time.time()), main=r['profile'] == 'default') for r in rows[:limit]]
+    """Most recent main chat of each profile, at most `limit`. Fresh chats come first (the `default` profile, the hub
+    chat, pinned first and flagged main=True, then by recency); idle chats (last call > STALE_S ago, status 'idle')
+    follow, so an old chat never leads. Session ids are sid8 only."""
+    now = now or time.time()
+    chats = [dict(_chat(r, now), main=r['profile'] == 'default') for r in latest_main_by_profile(home, only)]
+    chats.sort(key=lambda c: (c['status'] == 'idle', not c['main'], -c['started_at']))
+    return chats[:limit]
 
 
 def digest_metrics(home, only, days, now):

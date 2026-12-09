@@ -211,14 +211,15 @@ def _v2(name, profile, all_profiles, days, build):
             return {"status": "error", "issues": ["unknown profile"]}
         days = dashboard_data.clamp_days(days)
         key = (name, str(root), profile, days)
-        hit = _cache.get(key)
+        hit = _cache.get(key) if name != "context" else None  # context carries chat age: never cached
         if hit and time.monotonic() - hit[0] < CACHE_TTL:
             return hit[1]
         out = {"status": "ok", "scope": {"mode": "profile" if profile else "all", "profile": profile},
                **build(dashboard_data, root, [profile] if profile else None, days)}
     except Exception as exc:  # health: allow BLE001 -- class name only
         return {"status": "error", "issues": [f"{name} raised {type(exc).__name__}"]}
-    _cache[key] = (time.monotonic(), out)
+    if name != "context":
+        _cache[key] = (time.monotonic(), out)
     return out
 
 

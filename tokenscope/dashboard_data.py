@@ -18,13 +18,24 @@ def clamp_days(days):
     return max(1, min(int(days), 90))
 
 
+def to_100(rows):
+    """Top-N shares [[name, pct]] -> rows that total 100: the remainder becomes an 'other' row; when nothing was cut\n    off, rounding drift (+-1..2) is absorbed by the largest row. Empty stays empty."""
+    if not rows:
+        return rows
+    rest = 100 - sum(p for _, p in rows)
+    if rest >= 1:
+        return rows + [['other', rest]]
+    return [[rows[0][0], rows[0][1] + rest]] + rows[1:] if rest else rows
+
+
 def overview(home, only=None, days=7, now=None):
     now = now or time.time()
     keep = ('calls', 'weighted', 'prev_weighted', 'change_pct', 'by_model', 'by_profile', 'by_project')
 
     def pick(d):  # by_project -> [[name, pct of weighted]], the same shape as by_model / by_profile
         total = d['weighted'] or 1
-        return {k: [[n, round(100 * w / total)] for n, w in d[k]] if k == 'by_project' else d[k] for k in keep}
+        return {k: to_100([[n, round(100 * w / total)] for n, w in d[k]] if k == 'by_project' else [list(r) for r in d[k]])
+                if k.startswith('by_') else d[k] for k in keep}
 
     return dict(label=LABEL, week_days=days, today=pick(summary.build(home, _only(only), 1, now)),
                 week=pick(summary.build(home, _only(only), days, now)))
@@ -51,11 +62,12 @@ def waste(home, only=None, days=7, now=None):
 
 
 def context(home, only=None, now=None):
-    """Main chat of each profile (`default` pinned first = the hub chat; top 3). Top-level fields mirror chats[0].
-    The cap and hand-off thresholds come from summary, so the page never hard-codes them."""
+    """Latest chat of each profile (fresh first, `default` = the hub chat pinned first; idle chats last; top 3).
+    Top-level fields mirror chats[0]; an idle chat reports status 'idle'. The cap, hand-off thresholds and idle limit
+    come from summary, so the page never hard-codes them. Not cached by the route: age moves with the clock."""
     chats = summary.context_chats(home, _only(only), now)
     first = chats[0] if chats else dict(status='unknown', context_tokens=None, pct=None, session=None, profile=None)
-    return dict(cap=summary.CAP, handoff_soon=summary.SOON, handoff_now=summary.NOW, chats=chats,
+    return dict(cap=summary.CAP, handoff_soon=summary.SOON, handoff_now=summary.NOW, stale_s=summary.STALE_S, chats=chats,
                 **{k: first[k] for k in ('status', 'context_tokens', 'pct', 'session', 'profile')})
 
 
@@ -94,7 +106,7 @@ def recommendations(home, only=None, days=7, now=None):
             {'home_folder_share_pct': round(100 * home_w / total), 'weighted_units': home_w, 'label': LABEL},
             'Open chats inside the project folder so context and tools stay scoped to it.', 'measured')
     chat = (summary.context_chats(home, only, now) or [None])[0]  # the chat the meter leads with
-    if chat and chat['context_tokens'] >= summary.SOON:
+    if chat and chat['status'] != 'idle' and chat['context_tokens'] >= summary.SOON:  # an idle chat never drives it
         add('context', 'context', 'Your main chat has a very large context' if chat['main'] else 'A chat has a very large context',
             {'context_tokens': chat['context_tokens'], 'cap': chat['cap'], 'pct': chat['pct'], 'status': chat['status'],
              'profile': chat['profile']},

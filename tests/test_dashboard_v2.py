@@ -195,3 +195,29 @@ def test_summary_route_still_routed(api):
     assert api.get_summary()["status"] in {"ok", "partial", "empty"}  # the root ledger exists in the synthetic home
     assert {r.path for r in api.router.routes} >= {"/summary", "/overview", "/tools", "/waste", "/context", "/windows",
                                                     "/recommendations"}
+
+
+def test_idle_chat_never_leads_or_recommends(api):
+    from tokenscope import dashboard_data as dd, summary
+    late = NOW + 7 * 3600  # everything in make_home is now more than 6 hours old
+    r = dd.context(api.home, None, late)
+    assert r["status"] == "idle" and all(c["status"] == "idle" for c in r["chats"]) and r["stale_s"] == summary.STALE_S
+    assert "context" not in [x["kind"] for x in dd.recommendations(api.home, None, 7, late)["recommendations"]]
+    call(api.home / "profiles" / "coder" / "tokenscope" / "ledger.sqlite3", 30, "kid2", late - 60, late - 59, 170_000)
+    r = dd.context(api.home, None, late)  # a fresh chat leads even though the stale default would be pinned first
+    assert [c["profile"] for c in r["chats"]] == ["coder", "default"] and r["chats"][1]["status"] == "idle" and r["chats"][1]["main"]
+    rec = next(x for x in dd.recommendations(api.home, None, 7, late)["recommendations"] if x["kind"] == "context")
+    assert rec["evidence"]["profile"] == "coder" and rec["evidence"]["pct"] == 106  # >100%: the cap is not a hard limit
+
+
+def test_context_route_is_not_cached(api):
+    assert api.get_context()["chats"][0]["age_s"] is not None and "context" not in {k[0] for k in api._cache}
+
+
+def test_breakdowns_total_100_with_other_row(api):
+    from tokenscope.dashboard_data import to_100
+    assert to_100([["a", 50], ["b", 20], ["c", 10]]) == [["a", 50], ["b", 20], ["c", 10], ["other", 20]]
+    assert to_100([["a", 50], ["b", 49]]) == [["a", 50], ["b", 49], ["other", 1]] and to_100([["a", 51], ["b", 50]]) == [["a", 50], ["b", 50]] and to_100([["a", 60], ["b", 41]]) == [["a", 59], ["b", 41]] and to_100([]) == []
+    r = api.get_overview()["week"]
+    for key in ("by_model", "by_profile", "by_project"):
+        assert sum(p for _, p in r[key]) == 100, key

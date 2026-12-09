@@ -376,3 +376,10 @@ def test_terminal_families(tmp_path, capsys):
     assert data['cce_calls'] == 3 and data['cce_calls_mcp'] == 1  # 2 terminal + mcp:cce
     assert 'secret-arg' not in json.dumps(data)
     assert main(['tools', '--terminal', '--home', str(home)]) == 0 and 'terminal:cce' in capsys.readouterr().out
+
+
+def test_command_family_cmd_c_and_option_values():
+    from tokenscope.sources import command_family as f
+    assert f('cmd /c git status') == 'git' and f('cmd.exe /C "pytest -q"') == 'pytest' and f('cmd /k echo hi') == 'echo' and f('cmd') == 'cmd'
+    assert f('sudo -u deploy git pull') == 'git' and f('sudo -u deploy -g ops cat x') == 'cat' and f('env -u FOO python3 x.py') == 'python3'
+    assert f('sudo -E git log') == 'git' and f('sudo -u') == 'other' and f('nice -n 5 make') == 'make'
