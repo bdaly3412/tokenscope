@@ -118,6 +118,10 @@ FAMILIES = frozenset("""
 """.split()) | {'shell loop'}
 
 
+_CMD_RUN = re.compile(r'/[ck]$', re.I)  # cmd switches: stop scanning at anything else (a separator, a word, a secret)
+_CMD_SWITCH = re.compile(r'/(?:[qdsaux]|[ev](?::\w+)?|t:\w+|f:\w+)$', re.I)
+
+
 def _base(tok):
     name = tok.replace('\\', '/').rsplit('/', 1)[-1].lower()
     return name[:-4] if name.endswith('.exe') else name
@@ -144,11 +148,13 @@ def _family(toks, depth):
             i += 1
             while i < len(toks) and (toks[i].startswith('-') or _ENV.match(toks[i])):
                 i += 2 if toks[i] in _WRAP_VALUE.get(name, ()) else 1
-        elif name == 'cmd' and depth < 2 and any(t.lower() in ('/c', '/k') for t in toks[i + 1:]):
-            run = next(j for j in range(i + 1, len(toks)) if toks[j].lower() in ('/c', '/k'))
+        elif name == 'cmd' and depth < 2:
+            run = next((j for j in range(i + 1, len(toks)) if _CMD_RUN.match(toks[j]) or not _CMD_SWITCH.match(toks[j])), None)
+            if run is None or not _CMD_RUN.match(toks[run]):  # no /c or /k before a separator or a non-switch: plain cmd
+                return 'cmd'
             rest = toks[run + 1:]
             if not rest:
-                return name
+                return 'cmd'
             return command_family(rest[0], depth + 1) if len(rest) == 1 else _family(rest, depth + 1)
         elif name in _SHELLS | _POWERSHELL and depth < 2:
             flag = ('-command', '-c') if name in _POWERSHELL else None
@@ -156,7 +162,7 @@ def _family(toks, depth):
                        (j for j in range(i + 1, len(toks)) if toks[j][:1] == '-' and toks[j][1:2] != '-' and 'c' in toks[j]), None)
             if run is not None and run + 1 < len(toks):
                 return command_family(toks[run + 1], depth + 1)
-            return name
+            return name if name in FAMILIES else 'other'
         else:
             return name if name in FAMILIES else 'other'
     return 'shell loop' if kw else 'other'

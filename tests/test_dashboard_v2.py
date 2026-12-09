@@ -210,14 +210,27 @@ def test_idle_chat_never_leads_or_recommends(api):
     assert rec["evidence"]["profile"] == "coder" and rec["evidence"]["pct"] == 106  # >100%: the cap is not a hard limit
 
 
+def test_context_rec_is_never_served_from_the_recommendation_cache(api):
+    from tokenscope import dashboard_data as dd
+    late = NOW + 7 * 3600
+    cached = dd.recommendations(api.home, None, 7, late, context=False)  # what the route caches
+    assert "context" not in [r["kind"] for r in cached["recommendations"]]
+    call(api.home / "profiles" / "coder" / "tokenscope" / "ledger.sqlite3", 30, "kid3", late - 60, late - 59, 170_000)
+    fresh = dd.with_context(cached, api.home, None, late)  # the chat got hot after the cache was filled
+    assert fresh["recommendations"][0]["kind"] == "context" and [r["rank"] for r in fresh["recommendations"]] == list(range(1, len(fresh["recommendations"]) + 1))
+    assert "context" not in [r["kind"] for r in cached["recommendations"]]  # the cached payload is untouched
+
+
 def test_context_route_is_not_cached(api):
     assert api.get_context()["chats"][0]["age_s"] is not None and "context" not in {k[0] for k in api._cache}
 
 
 def test_breakdowns_total_100_with_other_row(api):
     from tokenscope.dashboard_data import to_100
-    assert to_100([["a", 50], ["b", 20], ["c", 10]]) == [["a", 50], ["b", 20], ["c", 10], ["other", 20]]
-    assert to_100([["a", 50], ["b", 49]]) == [["a", 50], ["b", 49], ["other", 1]] and to_100([["a", 51], ["b", 50]]) == [["a", 50], ["b", 50]] and to_100([["a", 60], ["b", 41]]) == [["a", 59], ["b", 41]] and to_100([]) == []
+    assert to_100([["a", 50], ["b", 20], ["c", 10]], True) == [["a", 50], ["b", 20], ["c", 10], ["other", 20]]
+    assert to_100([["a", 50], ["b", 49]], True) == [["a", 50], ["b", 49], ["other", 1]] and to_100([["a", 51], ["b", 50]], True) == [["a", 50], ["b", 50]] and to_100([["a", 60], ["b", 41]]) == [["a", 59], ["b", 41]] and to_100([]) == []
+    assert to_100([["a", 50], ["b", 49]]) == [["a", 51], ["b", 49]] and to_100([["a", 34], ["b", 33], ["c", 33]]) == [["a", 34], ["b", 33], ["c", 33]]  # no cut: drift, no 'other'
+    assert to_100([["a", 0], ["b", 0]], True) == [["a", 0], ["b", 0]] and to_100([["a", 0]]) == [["a", 0]]  # zero weight is never 'other 100%'
     r = api.get_overview()["week"]
     for key in ("by_model", "by_profile", "by_project"):
         assert sum(p for _, p in r[key]) == 100, key

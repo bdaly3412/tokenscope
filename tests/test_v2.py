@@ -383,3 +383,16 @@ def test_command_family_cmd_c_and_option_values():
     assert f('cmd /c git status') == 'git' and f('cmd.exe /C "pytest -q"') == 'pytest' and f('cmd /k echo hi') == 'echo' and f('cmd') == 'cmd'
     assert f('sudo -u deploy git pull') == 'git' and f('sudo -u deploy -g ops cat x') == 'cat' and f('env -u FOO python3 x.py') == 'python3'
     assert f('sudo -E git log') == 'git' and f('sudo -u') == 'other' and f('nice -n 5 make') == 'make'
+
+
+def test_cmd_scan_stops_at_separator_and_secrets_never_leak():
+    import json
+    from tokenscope.sources import FAMILIES, command_family as f
+    assert f('cmd && foo /C bar') == 'cmd' and f('cmd /q /d /c git status') == 'git' and f('cmd /v:on /c git x') == 'git' and f('cmd foo /c git') == 'cmd'
+    assert f('dash -x') == 'other'  # a shell outside the allow-list is never reported by name
+    for cmd in ['cmd /c sk-XXXX', 'cmd /c "sk-XXXX arg"', 'sudo -u sk-XXXX', 'env -S sk-XXXX', 'cmd /c sk-XXXX && sk-XXXX', 'bash -c sk-XXXX', 'sudo -u sk-XXXX git']:
+        got = f(cmd)
+        assert got in FAMILIES | {'other'} and 'sk-XXXX' not in json.dumps(got), cmd
+        if 'git' not in cmd:
+            assert got in ('other', 'sudo', 'env') or got in FAMILIES, cmd
+    assert f('cmd /c sk-XXXX') == 'other' and f('cmd /c "sk-XXXX arg"') == 'other' and f('sudo -u sk-XXXX') == 'other' and f('env -S sk-XXXX') == 'other'

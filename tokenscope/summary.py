@@ -52,7 +52,7 @@ def build(home, only=None, days=1, now=None, home_dir=None, calendar=False, mult
     meta = load_sessions(home)
     results = load_tool_results(home, only, since=start)
     by = _weigh(cur, meta, mult)
-    proj = projects_report(cur, meta, home_dir=home_dir, top=3, multipliers=mult)
+    proj = projects_report(cur, meta, home_dir=home_dir, top=4, multipliers=mult)  # one extra row only tells us the list was cut
     tools = tools_report(results, top=3)
     waste = waste_report(cur, results)
     total = sum(by['model'].values())
@@ -61,7 +61,8 @@ def build(home, only=None, days=1, now=None, home_dir=None, calendar=False, mult
                 prev_weighted=round(ptotal) if prev else None,
                 change_pct=round(100 * (total - ptotal) / ptotal) if ptotal else None,
                 by_model=_shares(by['model'], 3), by_profile=_shares(by['profile'], 3),
-                by_project=[(p['project'], p['weighted']) for p in proj['projects']],
+                by_project=[(p['project'], p['weighted']) for p in proj['projects'][:3]],
+                truncated=dict(by_model=len(by['model']) > 3, by_profile=len(by['profile']) > 3, by_project=len(proj['projects']) > 3),
                 tools=tools['tools'], waste=waste['findings'],
                 top_context=max((prompt_size(r) for r in cur if r['kind'] == 'main'), default=0),
                 windows=windows_report(load_requests(home, only, since=now - 7 * 86400), now,

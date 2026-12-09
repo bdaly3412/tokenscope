@@ -196,7 +196,7 @@ def _root():
     return h.parent.parent if h.parent.name == "profiles" else h
 
 
-def _v2(name, profile, all_profiles, days, build):
+def _v2(name, profile, all_profiles, days, build, fresh=None):
     """Scope: ``all=1`` wins over ``profile`` (a host may append its own ?profile=); with neither, all profiles.
     The scope actually used is returned as ``scope`` and is what the page shows."""
     try:
@@ -212,15 +212,19 @@ def _v2(name, profile, all_profiles, days, build):
         days = dashboard_data.clamp_days(days)
         key = (name, str(root), profile, days)
         hit = _cache.get(key) if name != "context" else None  # context carries chat age: never cached
+        only = [profile] if profile else None
         if hit and time.monotonic() - hit[0] < CACHE_TTL:
-            return hit[1]
+            return fresh(dashboard_data, root, only, hit[1]) if fresh else hit[1]
         out = {"status": "ok", "scope": {"mode": "profile" if profile else "all", "profile": profile},
-               **build(dashboard_data, root, [profile] if profile else None, days)}
+               **build(dashboard_data, root, only, days)}
     except Exception as exc:  # health: allow BLE001 -- class name only
         return {"status": "error", "issues": [f"{name} raised {type(exc).__name__}"]}
     if name != "context":
         _cache[key] = (time.monotonic(), out)
-    return out
+    try:
+        return fresh(dashboard_data, root, only, out) if fresh else out
+    except Exception as exc:  # health: allow BLE001 -- class name only
+        return {"status": "error", "issues": [f"{name} raised {type(exc).__name__}"]}
 
 
 # `all` is a query parameter name; the Python name avoids shadowing the builtin.
@@ -254,4 +258,5 @@ def get_windows(profile: str | None = None, all_profiles: AllProfiles = False):
 
 @router.get("/recommendations")
 def get_recommendations(profile: str | None = None, all_profiles: AllProfiles = False, days: int = 7):
-    return _v2("recommendations", profile, all_profiles, days, lambda d, h, o, n: d.recommendations(h, o, n))
+    return _v2("recommendations", profile, all_profiles, days, lambda d, h, o, n: d.recommendations(h, o, n, context=False),
+               fresh=lambda d, h, o, out: d.with_context(out, h, o))  # the context rec depends on chat age: never cached

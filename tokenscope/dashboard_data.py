@@ -18,14 +18,19 @@ def clamp_days(days):
     return max(1, min(int(days), 90))
 
 
-def to_100(rows):
-    """Top-N shares [[name, pct]] -> rows that total 100: the remainder becomes an 'other' row; when nothing was cut\n    off, rounding drift (+-1..2) is absorbed by the largest row. Empty stays empty."""
-    if not rows:
-        return rows
+def to_100(rows, truncated=False):
+    """Top-N shares [[name, pct]] -> rows that total 100. Only when rows were really cut off (`truncated`) is the
+    remainder an 'other' row; otherwise rounding drift (+-1..2) is absorbed by the largest row. No weight at all
+    (sum 0) or no rows stays as is, never 'other 100%'."""
+    rows = [list(r) for r in rows]
     rest = 100 - sum(p for _, p in rows)
-    if rest >= 1:
+    if not rows or not sum(p for _, p in rows):
+        return rows
+    if truncated and rest >= 1:
         return rows + [['other', rest]]
-    return [[rows[0][0], rows[0][1] + rest]] + rows[1:] if rest else rows
+    big = max(range(len(rows)), key=lambda k: rows[k][1])
+    rows[big][1] += rest
+    return rows
 
 
 def overview(home, only=None, days=7, now=None):
@@ -34,7 +39,7 @@ def overview(home, only=None, days=7, now=None):
 
     def pick(d):  # by_project -> [[name, pct of weighted]], the same shape as by_model / by_profile
         total = d['weighted'] or 1
-        return {k: to_100([[n, round(100 * w / total)] for n, w in d[k]] if k == 'by_project' else [list(r) for r in d[k]])
+        return {k: to_100([[n, round(100 * w / total)] for n, w in d[k]] if k == 'by_project' else d[k], d['truncated'][k])
                 if k.startswith('by_') else d[k] for k in keep}
 
     return dict(label=LABEL, week_days=days, today=pick(summary.build(home, _only(only), 1, now)),
@@ -87,7 +92,24 @@ def windows(home, only=None, now=None):
 PRIORITY = ('context', 'home_folder', 'idle_rebuilds', 'tool_reread', 'repeated_reads', 'large_results')
 
 
-def recommendations(home, only=None, days=7, now=None):
+def context_rec(home, only=None, now=None):
+    """The context recommendation, always computed from the live chat (its age moves with the clock), or None."""
+    chat = (summary.context_chats(home, _only(only), now) or [None])[0]  # the chat the meter leads with
+    if chat and chat['status'] != 'idle' and chat['context_tokens'] >= summary.SOON:  # an idle chat never drives it
+        return dict(kind='context', title='Your main chat has a very large context' if chat['main'] else 'A chat has a very large context',
+                    evidence={'context_tokens': chat['context_tokens'], 'cap': chat['cap'], 'pct': chat['pct'], 'status': chat['status'],
+                              'profile': chat['profile']},
+                    action='Write a handoff note and continue in a fresh session.', confidence='measured')
+
+
+def with_context(out, home, only=None, now=None):
+    """A (possibly cached) recommendations payload with a fresh context rec in front; `out` is not modified."""
+    rest = [{k: v for k, v in r.items() if k != 'rank'} for r in out['recommendations'] if r['kind'] != 'context']
+    c = context_rec(home, only, now)
+    return dict(out, recommendations=[dict(rank=i, **r) for i, r in enumerate(([c] if c else []) + rest, 1)][:MAX_RECS])
+
+
+def recommendations(home, only=None, days=7, now=None, context=True):
     now = now or time.time()
     only, since = _only(only), now - days * 86400
     rows = sources.load_requests(home, only, since)
@@ -105,12 +127,6 @@ def recommendations(home, only=None, days=7, now=None):
         add('home_folder', 'home_folder', 'Most usage comes from chats opened in the home folder',
             {'home_folder_share_pct': round(100 * home_w / total), 'weighted_units': home_w, 'label': LABEL},
             'Open chats inside the project folder so context and tools stay scoped to it.', 'measured')
-    chat = (summary.context_chats(home, only, now) or [None])[0]  # the chat the meter leads with
-    if chat and chat['status'] != 'idle' and chat['context_tokens'] >= summary.SOON:  # an idle chat never drives it
-        add('context', 'context', 'Your main chat has a very large context' if chat['main'] else 'A chat has a very large context',
-            {'context_tokens': chat['context_tokens'], 'cap': chat['cap'], 'pct': chat['pct'], 'status': chat['status'],
-             'profile': chat['profile']},
-            'Write a handoff note and continue in a fresh session.', 'measured')
     by_kind = {f['kind']: f for f in attrib.waste_report(rows, results)['findings']}
     f = by_kind.get('idle_gap_cache_rebuilds')
     if f:
@@ -135,5 +151,6 @@ def recommendations(home, only=None, days=7, now=None):
              'share_pct': round(100 * top['reread_tokens'] / all_reread), 'upper_bound': top['upper_bound_calls'] > 0},
             'Ask this tool for narrower results, or move its output out of the chat.', 'estimate')
     ordered = [recs[k] for k in PRIORITY if k in recs]
-    return dict(days=days, label=LABEL, note='rule-based from measured data; no savings are promised',
-                recommendations=[dict(rank=i, **r) for i, r in enumerate(ordered[:MAX_RECS], 1)])
+    out = dict(days=days, label=LABEL, note='rule-based from measured data; no savings are promised',
+               recommendations=[dict(rank=i, **r) for i, r in enumerate(ordered[:MAX_RECS], 1)])
+    return with_context(out, home, only, now) if context else out
