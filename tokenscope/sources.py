@@ -44,12 +44,30 @@ def load_requests(home, only=None, since=None):
             with reader(d / 'tokenscope' / 'ledger.sqlite3') as db:
                 if db is None:
                     continue
-                q = "SELECT * FROM requests WHERE outcome = 'success'" + (' AND started_at >= ?' if since else '')
-                rows += [dict(r, profile=name) for r in db.execute(q, (since,) if since else ())]
+                q = "SELECT * FROM requests WHERE outcome = 'success' AND started_at IS NOT NULL" + (
+                    ' AND started_at >= ?' if since is not None else '')
+                rows += [dict(r, profile=name) for r in db.execute(q, (since,) if since is not None else ())]
         except (OSError, sqlite3.Error):
             continue
     rows.sort(key=lambda r: r['started_at'] or 0)
     return rows
+
+
+def latest_main(home, only=None):
+    """Most recent successful main-call row across profiles (SQL ORDER BY/LIMIT per profile), or None."""
+    best = None
+    for name, d in profile_dirs(home, only):
+        try:
+            with reader(d / 'tokenscope' / 'ledger.sqlite3') as db:
+                if db is None:
+                    continue
+                r = db.execute("SELECT * FROM requests WHERE outcome = 'success' AND kind = 'main' AND session_id IS NOT NULL "
+                               'AND started_at IS NOT NULL ORDER BY started_at DESC LIMIT 1').fetchone()
+        except (OSError, sqlite3.Error):
+            continue
+        if r and (best is None or r['started_at'] > best['started_at']):
+            best = dict(r, profile=name)
+    return best
 
 
 def _each_state(home, only=None):
@@ -87,12 +105,20 @@ def distinctive(text, cap=5000):
     return sorted(found, key=len, reverse=True)[:cap]
 
 
-def _unreferenced(content, later_text):
-    """True/False/None. None = no distinctive identifiers, so no judgement (conservative)."""
+_WORD = re.compile(r'[\w-]+(?:\.[\w-]+)*')
+
+
+def _words(text):
+    return set(_WORD.findall(text))
+
+
+def _unreferenced(content, later_words):
+    """True/False/None. None = no distinctive identifiers, so no judgement (conservative). Whole-token match:
+    'a.py' does not match 'data.py'."""
     ids = distinctive(content or '')
     if len(ids) < 3:
         return None
-    return not any(i in later_text for i in ids)
+    return not any(i in later_words for i in ids)
 
 
 def load_tool_results(home, only=None, since=None, big_tokens=20_000):
@@ -127,7 +153,18 @@ def load_tool_results(home, only=None, since=None, big_tokens=20_000):
             for sid in big:
                 for mid, c, tc in db.execute("SELECT id, content, tool_calls FROM messages WHERE session_id=? AND role='assistant' "
                                              "AND active=1", (sid,)):
-                    atext[mid] = ((c or '') + ' ' + (tc or '')).replace('\\\\', '/').replace('\\', '/').lower()
+                    atext[mid] = _words(((c or '') + ' ' + (tc or '')).replace('\\\\', '/').replace('\\', '/').lower())
+            unref = {}  # (sid, index) -> bool|None; later words accumulate once per session, newest first
+            for sid in big:
+                later, seen = set(), False
+                for k in range(len(seq[sid]) - 1, -1, -1):
+                    role, _, _, n, _, mid = seq[sid][k]
+                    if role == 'assistant':
+                        later |= atext.get(mid, set())
+                        seen = True
+                    elif role == 'tool' and n // 4 >= big_tokens:
+                        content = db.execute('SELECT content FROM messages WHERE id=?', (mid,)).fetchone()[0]
+                        unref[sid, k] = _unreferenced(content, later) if seen else None
             for sid, items in seq.items():
                 for k, (role, name, cid, n, ts, mid) in enumerate(items):
                     if role != 'tool' or not name or (since is not None and (ts or 0) < since):
@@ -138,9 +175,7 @@ def load_tool_results(home, only=None, since=None, big_tokens=20_000):
                     row = dict(session=sid, tool=name, chars=n, ts=ts, later_calls=later, bounded=cut is not None,
                                path=args.get(cid))
                     if n // 4 >= big_tokens:
-                        content = db.execute('SELECT content FROM messages WHERE id=?', (mid,)).fetchone()[0]
-                        row['unreferenced'] = (_unreferenced(content, ' '.join(atext.get(it[5], '') for it in rest))
-                                               if any(it[0] == 'assistant' for it in rest) else None)
+                        row['unreferenced'] = unref.get((sid, k))
                     out.append(row)
         except sqlite3.Error:
             continue
@@ -152,6 +187,13 @@ def load_config(home):
     "multipliers": {model-substring: x}}. Missing/invalid => {} (limits stay 'unknown', never guessed)."""
     try:
         cfg = json.loads((Path(home) / 'tokenscope' / 'limits.json').read_text(encoding='utf-8'))
-        return cfg if isinstance(cfg, dict) else {}
     except (OSError, ValueError):
         return {}
+    if not isinstance(cfg, dict):
+        return {}
+    # wrongly typed entries are dropped, so their limit stays 'unknown'
+    num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0
+    mult, routes = cfg.get('multipliers'), cfg.get('routes')
+    return {'multipliers': {k: v for k, v in mult.items() if num(v)} if isinstance(mult, dict) else {},
+            'routes': ({r: {k: v for k, v in lim.items() if num(v)} for r, lim in routes.items() if isinstance(lim, dict)}
+                       if isinstance(routes, dict) else {})}

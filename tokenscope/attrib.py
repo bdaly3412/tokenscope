@@ -41,7 +41,7 @@ def project_key(meta, home_dir):
     if meta is None:
         return 'unmatched (session not in state.db)'
     if meta['root']:
-        return Path(meta['root'].replace('\\', '/')).name or meta['root']
+        return (Path(meta['root'].replace('\\', '/')).name or meta['root']).lower()
     cwd = (meta['cwd'] or '').replace('\\', '/').rstrip('/').lower()
     if not cwd or cwd == str(home_dir).replace('\\', '/').rstrip('/').lower():
         return NO_PROJECT
@@ -100,7 +100,7 @@ def waste_report(rows, results, threshold_tokens=20_000, rebuild_min=30_000):
         worst = max(rep, key=lambda x: x[2])
         findings.append(dict(kind='repeated_file_reads', count=len(rep), tokens=sum(x[2] for x in rep),
                              worst=f'{worst[0]} x{worst[1]}', fix='re-use earlier read / grep the needed lines instead of re-reading'))
-    big = [r for r in results if r['chars'] // 4 > threshold_tokens]
+    big = [r for r in results if r['chars'] // 4 >= threshold_tokens]  # same >= as the unreferenced heuristic
     if big:
         by = defaultdict(int)
         for r in big:
