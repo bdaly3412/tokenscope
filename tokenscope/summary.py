@@ -7,7 +7,7 @@ from collections import defaultdict
 from .attrib import _weighted_total, projects_report, tool_group, tools_report, waste_report, windows_report
 from .diagnose import DEFAULT_WEIGHTS, LABEL
 from .diagnose import weighted as _weighted
-from .sources import load_config, load_requests, load_sessions, load_tool_results, sid8
+from .sources import latest_main, load_config, load_requests, load_sessions, load_tool_results, sid8
 
 CAP = 160_000
 SOON, NOW = 120_000, 150_000
@@ -62,7 +62,7 @@ def build(home, only=None, days=1, now=None, home_dir=None, calendar=False):
                 by_model=_shares(by['model'], 3), by_profile=_shares(by['profile'], 3),
                 by_project=[(p['project'], p['weighted']) for p in proj['projects']],
                 tools=tools['tools'], waste=waste['findings'],
-                top_context=max((r['input_tokens'] or 0 for r in cur if r['kind'] == 'main'), default=0),
+                top_context=max((prompt_size(r) for r in cur if r['kind'] == 'main'), default=0),
                 windows=windows_report(load_requests(home, only, since=now - 7 * 86400), now,
                                        multipliers=mult, meta=meta, route_limits=cfg.get('routes'))['routes'])
 
@@ -90,17 +90,24 @@ def render(d, name):
     lines += [f"waste:   {w['kind']} x{w['count']} = {w['tokens']:,} tokens" for w in d['waste'][:3]] or ['waste:   none found']
     for route, w in d['windows'].items():
         lines.append(f"window:  {route}: 5h {w['5h']['used']:,} (limit {w['5h']['limit']}), "
-                     f"week {w['week']['used']:,} (limit {w['week']['limit']})")
+                     f"week {w['week']['used']:,} (limit {w['week']['limit']}); "
+                     f"background budget used 5h {w['5h']['background_budget_pct']}% week {w['week']['background_budget_pct']}%")
     lines.append('FIRST: ' + first_action(d))
     return '\n'.join(lines)
 
 
+def prompt_size(row):
+    """Total prompt tokens of one call. The ledger's input_tokens is already uncached + cache_read + cache_write
+    (core._usage), so this is NOT the uncached part; adding the cache columns again would double-count."""
+    return row['input_tokens'] or 0
+
+
 def context_meter(home, only=None):
-    mains = [r for r in load_requests(home, only) if r['kind'] == 'main' and r['session_id']]
-    if not mains:
+    """Latest main call across profiles (or only those named), newest by started_at."""
+    last = latest_main(home, only)
+    if not last:
         return dict(status='unknown', context_tokens=None, cap=CAP, pct=None, session=None)
-    last = mains[-1]
-    ctx = last['input_tokens'] or 0
+    ctx = prompt_size(last)
     status = 'handoff now' if ctx >= NOW else 'handoff soon' if ctx >= SOON else 'ok'
     return dict(status=status, context_tokens=ctx, cap=CAP, pct=round(100 * ctx / CAP), session=sid8(last['session_id']),
                 profile=last['profile'])
@@ -108,17 +115,21 @@ def context_meter(home, only=None):
 
 def digest_metrics(home, only, days, now):
     """Pinned-baseline metrics: same definitions every run so before/after diffs are comparable."""
-    span = days * 86400
-    rows = [r for r in load_requests(home, only, since=now - span) if r['started_at'] <= now]
+    # full local calendar days only: the last `days` days ending at local midnight today (today is partial, excluded)
+    end_day = datetime.datetime.fromtimestamp(now).date()
+    first = end_day - datetime.timedelta(days=days)
+    start = datetime.datetime.combine(first, datetime.time()).timestamp()
+    end = datetime.datetime.combine(end_day, datetime.time()).timestamp()
+    rows = [r for r in load_requests(home, only, since=start) if r['started_at'] < end]
     day = defaultdict(float)
     prof = defaultdict(lambda: dict(weighted=0.0, calls=0))
     for r in rows:
         w = sum(_weighted(r, DEFAULT_WEIGHTS).values())
-        day[int(r['started_at'] // 86400)] += w
+        day[datetime.datetime.fromtimestamp(r['started_at']).date()] += w
         prof[r['profile']]['weighted'] += w
         prof[r['profile']]['calls'] += 1
-    daily = [day.get(int(now // 86400) - i, 0.0) for i in range(days)]
-    return dict(label=LABEL, start=now - span, end=now, days=days, calls=len(rows),
+    daily = [day.get(first + datetime.timedelta(days=i), 0.0) for i in range(days)]
+    return dict(label=LABEL, multipliers='none (default weights only)', start=start, end=end, days=days, calls=len(rows),
                 weighted=round(sum(daily)), daily_min=round(min(daily)), daily_max=round(max(daily)),
                 profiles={k: dict(weighted=round(v['weighted']), calls=v['calls']) for k, v in sorted(prof.items())})
 

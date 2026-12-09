@@ -2,10 +2,13 @@
 
   python scripts/tokenscope_digest.py            # report + diff vs baseline.json (if pinned)
   python scripts/tokenscope_digest.py --pin      # also (re)pin this run as the baseline
+
+Metrics cover the last N *full local days* (today excluded) with default weights and no model multipliers.
 """
 import argparse
 import datetime
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -14,14 +17,24 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tokenscope import summary  # noqa: E402
 from tokenscope.sources import hermes_home  # noqa: E402
 
-REPORTS = Path('C:/Users/jpdal/Documents/TokenScope-Reports')
+
+def _days(text):
+    if not text.isdigit() or int(text) < 1:
+        raise argparse.ArgumentTypeError('must be an integer >= 1')
+    return int(text)
+
+
+def _write(path, text):
+    tmp = path.with_name(path.name + '.tmp')
+    tmp.write_text(text, encoding='utf-8')
+    os.replace(tmp, path)
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument('--home', type=Path)
-    ap.add_argument('--out', type=Path, default=REPORTS)
-    ap.add_argument('--days', type=int, default=7)
+    ap.add_argument('--out', type=Path, default=Path.home() / 'Documents' / 'TokenScope-Reports')
+    ap.add_argument('--days', type=_days, default=7)
     ap.add_argument('--profile', action='append')
     ap.add_argument('--pin', action='store_true', help='write this run as baseline.json')
     a = ap.parse_args(argv)
@@ -31,16 +44,20 @@ def main(argv=None):
     base_path = a.out / 'baseline.json'
     lines = ['# TokenScope digest ' + datetime.date.today().isoformat(), '', '```', text, '```', '']
     if base_path.exists():
-        base = json.loads(base_path.read_text())
-        lines += ['## vs pinned baseline (weighted units/day, proxy, not billing)', '', '```',
-                  json.dumps(summary.diff_metrics(base, cur), indent=1), '```']
+        header = '## vs pinned baseline (weighted units/day, proxy, not billing; full local days, no multipliers)'
+        try:
+            diff = json.dumps(summary.diff_metrics(json.loads(base_path.read_text(encoding='utf-8')), cur), indent=1)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, ZeroDivisionError):
+            lines += [header, '', 'baseline unreadable (old schema or corrupt); re-pin with --pin']
+        else:
+            lines += [header, '', '```', diff, '```']
     else:
         lines.append('No baseline pinned yet (run with --pin).')
     a.out.mkdir(parents=True, exist_ok=True)
     path = a.out / f'TokenScope-digest-{datetime.date.today().isoformat()}.md'
-    path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+    _write(path, '\n'.join(lines) + '\n')
     if a.pin:
-        base_path.write_text(json.dumps(cur, indent=1), encoding='utf-8')
+        _write(base_path, json.dumps(cur, indent=1))
     print(path)
     return 0
 
