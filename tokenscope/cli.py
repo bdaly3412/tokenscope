@@ -49,7 +49,9 @@ def _v2(args):
 
     home, only, now = sources.hermes_home(args.home), args.profile, time.time()
     cfg = sources.load_config(home)
-    mult = {**(cfg.get('multipliers') or {}), **(getattr(args, 'multipliers', None) or {})}
+    cfg_mult = cfg.get('multipliers') if isinstance(cfg.get('multipliers'), dict) else {}
+    cfg['routes'] = cfg.get('routes') if isinstance(cfg.get('routes'), dict) else {}
+    mult = {**cfg_mult, **(getattr(args, 'multipliers', None) or {})}
     cfg['multipliers'] = mult
     since = now - args.days * 86400 if getattr(args, 'days', None) else None
     if args.command in ('today', 'week'):
@@ -58,10 +60,12 @@ def _v2(args):
     elif args.command == 'context':
         data = summary.context_meter(home, only)
         text = ('context: unknown (no ledger rows)' if data['pct'] is None else
-                f"context {data['context_tokens']:,} / {data['cap']:,} ({data['pct']}%) {data['status']}")
+                f"context {data['context_tokens']:,} / {data['cap']:,} ({data['pct']}%) {data['status']} "
+                f"(profile {data['profile']}, session {data['session']})")
     elif args.command == 'tools':
         data = attrib.tools_report(sources.load_tool_results(home, only, since))
-        text = '\n'.join([f"tool results: {data['tool_results']:,}; {data['note']}"] +
+        text = '\n'.join([f"tool results: {data['tool_results']:,}; upper bound for "
+                          f"{data['tool_results'] - data['bounded_results']:,}/{data['tool_results']:,} results; {data['note']}"] +
                          [f"{t['tool']:<28} calls {t['calls']:>6,}  result~{t['result_tokens']:>10,}  "
                           f"reread~{t['reread_tokens']:>13,}  max~{t['max_result_tokens']:,}" for t in data['tools']])
     elif args.command == 'projects':
@@ -74,7 +78,7 @@ def _v2(args):
                            'state.db, so no project)'] if data['unmatched_sessions'] else []) + ['delegation trees (hub + children):'] +
                          [f"  tree {t['tree']}  sessions {t['sessions']}  weighted {t['weighted']:,}" for t in data['delegation_trees']])
     elif args.command == 'waste':
-        data = attrib.waste_report(sources.load_requests(home, only, since), sources.load_tool_results(home, only, since),
+        data = attrib.waste_report(sources.load_requests(home, only, since), sources.load_tool_results(home, only, since, args.threshold),
                                    args.threshold)
         text = '\n'.join([f"{w['kind']}: {w['count']} x, {w['tokens']:,} tokens (est.), worst {w['worst']} -> {w['fix']}"
                           for w in data['findings']] + [data['heuristic_note']])
@@ -88,6 +92,16 @@ def _v2(args):
                           for route, ws in data['routes'].items() for n, w in ws.items()])
     print(json.dumps(data, indent=2) if args.json else text)
     return 0
+
+
+def _positive(text):
+    try:
+        value = float(text)
+    except ValueError:
+        value = 0
+    if not value >= 1:
+        raise argparse.ArgumentTypeError('must be a number >= 1')
+    return value
 
 
 def _num_map(text):
@@ -123,9 +137,9 @@ def main(argv=None):
         if name in ('today', 'week'):
             sub.add_argument('--calendar', action='store_true', help='local calendar day / Mon-start week so far (default: rolling)')
         if name in ('projects', 'windows', 'today', 'week'):
-            sub.add_argument('--multipliers', type=json.loads, default={}, help='JSON model-substring multipliers, e.g. {"opus": 1.67}')
+            sub.add_argument('--multipliers', type=_num_map, default={}, help='JSON model-substring multipliers, e.g. {"opus": 1.67}')
         if name in ('tools', 'projects', 'waste'):
-            sub.add_argument('--days', type=float, help='only the last N days (default: all time)')
+            sub.add_argument('--days', type=_positive, help='only the last N days (default: all time)')
         if name == 'waste':
             sub.add_argument('--threshold', type=int, default=20_000, help='large-result threshold in tokens')
         if name == 'windows':
