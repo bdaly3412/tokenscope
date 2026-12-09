@@ -2,11 +2,13 @@
 
 import argparse
 import json
+import math
 import os
 import sqlite3
 from pathlib import Path
 
 from .core import inspect_task, reader, summary
+from .diagnose import DEFAULT_WEIGHTS
 
 
 def _default_db():
@@ -39,15 +41,22 @@ def _health(db_path, doctor=False):
     return result
 
 
-def _num_map(text):
+def _num_map(text, allowed=None):
     try:
         value = json.loads(text)
     except ValueError as e:
         raise argparse.ArgumentTypeError(f'invalid JSON: {e}')
     if not isinstance(value, dict) or any(
-            not isinstance(v, (int, float)) or isinstance(v, bool) for v in value.values()):
-        raise argparse.ArgumentTypeError('expected a JSON object of string -> number')
+            not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(v) or v < 0
+            for v in value.values()):
+        raise argparse.ArgumentTypeError('expected a JSON object of string -> finite number >= 0')
+    if allowed is not None and set(value) - set(allowed):
+        raise argparse.ArgumentTypeError(f'unknown keys: {sorted(set(value) - set(allowed))}')
     return value
+
+
+def _weights(text):
+    return _num_map(text, DEFAULT_WEIGHTS)
 
 
 def main(argv=None):
@@ -64,7 +73,7 @@ def main(argv=None):
         select.add_argument('--unallocated', action='store_true')
     dg = commands.add_parser('diagnose', help='weighted proxy, context growth and cache-rebuild diagnostics')
     dg.add_argument('--state-db', type=Path, help='Hermes state.db (read-only) to resolve missing model names')
-    dg.add_argument('--weights', type=_num_map, default={}, help='JSON overrides, e.g. {"output": 4}')
+    dg.add_argument('--weights', type=_weights, default={}, help='JSON overrides, e.g. {"output": 4}')
     dg.add_argument('--multipliers', type=_num_map, default={}, help='JSON model-substring multipliers, e.g. {"opus": 1.67}')
     dg.add_argument('--cap', type=int, default=200_000, help='flag sessions above this context with no compression')
     dg.add_argument('--rebuild-min', type=int, default=30_000, help='cache-write tokens that count as a rebuild')
