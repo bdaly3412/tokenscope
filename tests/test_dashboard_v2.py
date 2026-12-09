@@ -234,3 +234,11 @@ def test_breakdowns_total_100_with_other_row(api):
     r = api.get_overview()["week"]
     for key in ("by_model", "by_profile", "by_project"):
         assert sum(p for _, p in r[key]) == 100, key
+
+
+def test_unattributed_weight_becomes_other_row(api, monkeypatch):
+    from tokenscope import dashboard_data, summary
+    d = dict(calls=1, weighted=100, prev_weighted=None, change_pct=None, by_model=[['m', 100]], by_profile=[['p', 100]],
+             by_project=[['a', 50], ['b', 20]], truncated=dict(by_model=False, by_profile=False, by_project=False))
+    monkeypatch.setattr(summary, 'build', lambda *a, **k: d)
+    assert dashboard_data.overview('x')['week']['by_project'] == [['a', 50], ['b', 20], ['other', 30]]

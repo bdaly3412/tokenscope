@@ -39,7 +39,7 @@ def overview(home, only=None, days=7, now=None):
 
     def pick(d):  # by_project -> [[name, pct of weighted]], the same shape as by_model / by_profile
         total = d['weighted'] or 1
-        return {k: to_100([[n, round(100 * w / total)] for n, w in d[k]] if k == 'by_project' else d[k], d['truncated'][k])
+        return {k: to_100([[n, round(100 * w / total)] for n, w in d[k]] if k == 'by_project' else d[k], d['truncated'][k] or (k == 'by_project' and sum(w for _, w in d[k]) < d['weighted']))  # left-out weight = cut
                 if k.startswith('by_') else d[k] for k in keep}
 
     return dict(label=LABEL, week_days=days, today=pick(summary.build(home, _only(only), 1, now)),
