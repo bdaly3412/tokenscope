@@ -106,6 +106,7 @@ _PUNCT = set('();<>|&')
 _LOOPS = {'for', 'while', 'until', 'case', 'select', '[', '[['}  # head names a list/condition, not a command: skip to the next separator
 _KEYWORDS = {'if', 'then', 'else', 'elif', 'do', 'done', 'fi', 'esac', 'in', '!', '{', '}', 'function'}
 _WRAPPERS = {'sudo', 'env', 'nohup', 'command', 'exec', 'time', 'nice'}
+_WRAP_VALUE = {'sudo': {'-u', '-g', '-h', '-p', '-C', '-D', '-R', '-T', '-U', '-r', '-t'}, 'env': {'-u', '-C', '-S'}, 'nice': {'-n'}, 'time': {'-f', '-o'}}  # flags that take a separate value
 _SHELLS = {'bash', 'sh', 'zsh', 'dash'}
 _POWERSHELL = {'powershell', 'pwsh'}
 # Only these names are ever reported; any other first word (including a pasted secret) is 'other'.
@@ -142,7 +143,13 @@ def _family(toks, depth):
         elif name in _WRAPPERS:
             i += 1
             while i < len(toks) and (toks[i].startswith('-') or _ENV.match(toks[i])):
-                i += 1
+                i += 2 if toks[i] in _WRAP_VALUE.get(name, ()) else 1
+        elif name == 'cmd' and depth < 2 and any(t.lower() in ('/c', '/k') for t in toks[i + 1:]):
+            run = next(j for j in range(i + 1, len(toks)) if toks[j].lower() in ('/c', '/k'))
+            rest = toks[run + 1:]
+            if not rest:
+                return name
+            return command_family(rest[0], depth + 1) if len(rest) == 1 else _family(rest, depth + 1)
         elif name in _SHELLS | _POWERSHELL and depth < 2:
             flag = ('-command', '-c') if name in _POWERSHELL else None
             run = next((j for j in range(i + 1, len(toks)) if toks[j].lower() in flag) if flag else
