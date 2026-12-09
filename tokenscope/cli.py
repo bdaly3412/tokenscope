@@ -57,7 +57,8 @@ def _v2(args):
     cfg['multipliers'] = mult
     since = now - args.days * 86400 if getattr(args, 'days', None) else None
     if args.command in ('today', 'week'):
-        data = summary.build(home, only, 1 if args.command == 'today' else 7, now, calendar=args.calendar)
+        data = summary.build(home, only, 1 if args.command == 'today' else 7, now, calendar=args.calendar,
+                             multipliers=getattr(args, 'multipliers', None) or None)
         text = summary.render(data, args.command)
     elif args.command == 'context':
         data = summary.context_meter(home, only)
@@ -106,6 +107,13 @@ def _positive(text):
     return value
 
 
+def _positive_int(text):
+    value = _positive(text)
+    if not math.isfinite(value) or value != int(value):
+        raise argparse.ArgumentTypeError('must be an integer >= 1')
+    return int(value)
+
+
 def _num_map(text, allowed=None):
     try:
         value = json.loads(text)
@@ -150,10 +158,10 @@ def main(argv=None):
         if name in ('tools', 'projects', 'waste'):
             sub.add_argument('--days', type=_positive, help='only the last N days (default: all time)')
         if name == 'waste':
-            sub.add_argument('--threshold', type=int, default=20_000, help='large-result threshold in tokens')
+            sub.add_argument('--threshold', type=_positive_int, default=20_000, help='large-result threshold in tokens')
         if name == 'windows':
-            sub.add_argument('--limit-5h', type=int, help='weighted units allowed per 5h (unknown if omitted)')
-            sub.add_argument('--limit-week', type=int, help='weighted units allowed per week (unknown if omitted)')
+            sub.add_argument('--limit-5h', type=_positive_int, help='weighted units allowed per 5h (unknown if omitted)')
+            sub.add_argument('--limit-week', type=_positive_int, help='weighted units allowed per week (unknown if omitted)')
     task_commands = commands.add_parser('task').add_subparsers(dest='action', required=True)
     for action in ('inspect', 'export'):
         select = task_commands.add_parser(action).add_mutually_exclusive_group(required=True)

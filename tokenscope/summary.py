@@ -36,10 +36,10 @@ def calendar_bounds(days, now):
     return day.timestamp(), (day - datetime.timedelta(days=7 if days > 1 else 1)).timestamp()
 
 
-def build(home, only=None, days=1, now=None, home_dir=None, calendar=False):
+def build(home, only=None, days=1, now=None, home_dir=None, calendar=False, multipliers=None):
     now = now or time.time()
     cfg = load_config(home)
-    mult = cfg.get('multipliers') or {}
+    mult = {**(cfg.get('multipliers') or {}), **(multipliers or {})}  # explicit multipliers win over limits.json
     if calendar:  # local calendar day/week so far vs the same elapsed span of the previous one
         start, pstart = calendar_bounds(days, now)
         pend = pstart + (now - start)
@@ -79,7 +79,7 @@ def first_action(d):
 
 def render(d, name):
     f = lambda xs: ', '.join(f'{k} {v}%' for k, v in xs) or 'n/a'
-    span = ('this local day so far' if d['days'] == 1 else 'this local week so far (Mon start)') if d.get('calendar')         else f"last {d['days']}d"
+    span = ('this local day so far' if d['days'] == 1 else 'this local week so far (Mon start)') if d.get('calendar') else f"last {d['days']}d"
     chg = (f"{d['change_pct']:+d}% vs same span of previous period" if d.get('calendar') else
            f"{d['change_pct']:+d}% vs previous {d['days']}d") if d['change_pct'] is not None else 'no previous period'
     lines = [f"tokenscope {name}: {span}, {d['calls']:,} calls, {d['weighted']:,} weighted units "

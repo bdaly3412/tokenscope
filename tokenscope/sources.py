@@ -143,16 +143,17 @@ def load_tool_results(home, only=None, since=None, big_tokens=20_000):
                     continue
             cols = {r[1] for r in db.execute('PRAGMA table_info(messages)')}
             flag = '_compressed_summary' if '_compressed_summary' in cols else '0'
+            act = 'active = 1' if 'active' in cols else '1 = 1'  # older schemas have no active column
             seq = {}
             for sid, role, name, cid, n, ts, mid, summ in db.execute(
                     f"SELECT session_id, role, tool_name, tool_call_id, length(content), timestamp, id, {flag} FROM messages "
-                    f"WHERE active = 1 AND (role IN ('tool','assistant') OR {flag} = 1) ORDER BY session_id, timestamp, id"):
+                    f"WHERE {act} AND (role IN ('tool','assistant') OR {flag} = 1) ORDER BY session_id, timestamp, id"):
                 seq.setdefault(sid, []).append(('boundary' if summ else role, name, cid, n or 0, ts, mid))
             big = {sid for sid, items in seq.items() if any(r == 'tool' and n // 4 >= big_tokens for r, _, _, n, *_ in items)}
             atext = {}
             for sid in big:
-                for mid, c, tc in db.execute("SELECT id, content, tool_calls FROM messages WHERE session_id=? AND role='assistant' "
-                                             "AND active=1", (sid,)):
+                for mid, c, tc in db.execute(f"SELECT id, content, tool_calls FROM messages WHERE session_id=? AND role='assistant' "
+                                             f"AND {act}", (sid,)):
                     atext[mid] = _words(((c or '') + ' ' + (tc or '')).replace('\\\\', '/').replace('\\', '/').lower())
             unref = {}  # (sid, index) -> bool|None; later words accumulate once per session, newest first
             for sid in big:

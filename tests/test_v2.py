@@ -1,3 +1,4 @@
+import datetime
 import hashlib
 import json
 import sqlite3
@@ -8,9 +9,10 @@ from pathlib import Path
 
 import pytest
 
+from tokenscope.attrib import project_key
 from tokenscope.cli import main
 from tokenscope.core import record
-from tokenscope.summary import build, context_meter, diff_metrics, digest_metrics
+from tokenscope.summary import build, calendar_bounds, context_meter, diff_metrics, digest_metrics, render
 
 NOW = time.time()
 ROOT = Path(__file__).resolve().parents[1]
@@ -108,8 +110,6 @@ def add_messages(home, rows, summary_col=False):
 
 
 def test_module_entry_point():
-    import subprocess
-    import sys
     assert subprocess.run([sys.executable, '-m', 'tokenscope', '--help'], capture_output=True, cwd=ROOT).returncode == 0
     assert 'tokenscope.cli:main' in (ROOT / 'pyproject.toml').read_text()
 
@@ -157,8 +157,6 @@ def test_multipliers_and_route_limits_from_config(tmp_path, capsys):
 
 
 def test_calendar_windows():
-    import datetime
-    from tokenscope.summary import calendar_bounds, render
     now = datetime.datetime(2026, 12, 9, 15, 0).timestamp()  # a Wednesday
     d = lambda ts: datetime.datetime.fromtimestamp(ts)
     assert d(calendar_bounds(1, now)[0]) == datetime.datetime(2026, 12, 9) and d(calendar_bounds(1, now)[1]) == datetime.datetime(2026, 12, 8)
@@ -200,7 +198,6 @@ def test_null_started_at_rows_ignored(tmp_path):
 
 
 def test_projects_case_normalised_and_days_validated(tmp_path, capsys):
-    from tokenscope.attrib import project_key
     assert project_key(dict(root='C:\\X\\Proj', cwd=None), HOME_DIR) == project_key(dict(root=None, cwd='c:/x/proj'), HOME_DIR)
     home = make_home(tmp_path)
     for bad in ('0', '-1', 'x'):
@@ -279,3 +276,56 @@ def test_digest_script_paths_atomic_and_bad_baseline(tmp_path):
     r = digest('--home', str(home), '--out', str(out))
     assert 'no multipliers' in Path(r.stdout.strip()).read_text(encoding='utf-8')
     assert digest('--days', '0').returncode == 2
+
+
+def test_today_multipliers_flag_wins_over_config(tmp_path, capsys):
+    home = make_home(tmp_path)
+    base = run(capsys, home, 'today')['weighted']
+    (home / 'tokenscope' / 'limits.json').write_text(json.dumps({'multipliers': {'opus': 2}}))
+    cfg = run(capsys, home, 'today')['weighted']
+    flag = run(capsys, home, 'today', '--multipliers', '{"opus": 1}')['weighted']
+    assert cfg > base and flag == base
+
+
+def test_limit_and_threshold_validated(tmp_path):
+    for flag in ('--limit-5h', '--limit-week'):
+        for bad in ('0', '-5', 'x', '1.5', 'inf'):
+            with pytest.raises(SystemExit):
+                main(['windows', '--home', str(tmp_path), flag, bad])
+    for bad in ('0', '-1'):
+        with pytest.raises(SystemExit):
+            main(['waste', '--home', str(tmp_path), '--threshold', bad])
+
+
+def test_tool_results_without_active_column(tmp_path):
+    from tokenscope.sources import load_tool_results
+    home = make_home(tmp_path)
+    with sqlite3.connect(home / 'state.db') as c:
+        c.execute('ALTER TABLE messages DROP COLUMN active')
+    assert any(r['tool'] == 'read_file' for r in load_tool_results(home))
+
+
+def test_ledger_total_prompt_is_sum_and_mismatch_dropped(tmp_path):
+    db = tmp_path / 'l.sqlite3'
+    call(db, 1, 's', 1, 2, 130_000, read=100_000, write=20_000)
+    assert record(db, 'post_api_request', {'api_request_id': 'bad', 'session_id': 's', 'started_at': 3, 'ended_at': 4,
+                                           'usage': {'input_tokens': 1, 'cache_read_tokens': 1, 'cache_write_tokens': 1,
+                                                     'output_tokens': 1, 'prompt_tokens': 99}})
+    with sqlite3.connect(db) as c:
+        ok = c.execute("SELECT input_tokens FROM requests WHERE request_id = 'r1'").fetchone()[0]
+        bad = c.execute("SELECT input_tokens FROM requests WHERE request_id = 'bad'").fetchone()[0]
+    assert ok == 100_000 + 20_000 + 10_000 and bad is None
+
+
+def test_digest_write_unique_tmp_and_cleanup(tmp_path, monkeypatch):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('digest_script', ROOT / 'scripts' / 'tokenscope_digest.py')
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    target = tmp_path / 'r.md'
+    mod._write(target, 'x')
+    assert target.read_text() == 'x' and [p.name for p in tmp_path.iterdir()] == ['r.md']
+    monkeypatch.setattr(mod.os, 'replace', lambda *a: (_ for _ in ()).throw(OSError('boom')))
+    with pytest.raises(OSError):
+        mod._write(target, 'y')
+    assert [p.name for p in tmp_path.iterdir()] == ['r.md']

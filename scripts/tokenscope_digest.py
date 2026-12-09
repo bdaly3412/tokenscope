@@ -3,13 +3,14 @@
   python scripts/tokenscope_digest.py            # report + diff vs baseline.json (if pinned)
   python scripts/tokenscope_digest.py --pin      # also (re)pin this run as the baseline
 
-Metrics cover the last N *full local days* (today excluded) with default weights and no model multipliers.
+The summary body is a rolling window using limits.json multipliers; the baseline diff metrics cover the last N *full local days* (today excluded) with default weights and no model multipliers.
 """
 import argparse
 import datetime
 import json
 import os
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -25,9 +26,17 @@ def _days(text):
 
 
 def _write(path, text):
-    tmp = path.with_name(path.name + '.tmp')
-    tmp.write_text(text, encoding='utf-8')
-    os.replace(tmp, path)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + '.', suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def main(argv=None):
@@ -42,7 +51,8 @@ def main(argv=None):
     cur = summary.digest_metrics(home, a.profile, a.days, now)
     text = summary.render(summary.build(home, a.profile, a.days, now), 'digest')
     base_path = a.out / 'baseline.json'
-    lines = ['# TokenScope digest ' + datetime.date.today().isoformat(), '', '```', text, '```', '']
+    lines = ['# TokenScope digest ' + datetime.date.today().isoformat(), '',
+             f'## Summary (last {a.days}d rolling incl. today, config multipliers; not the baseline window)', '', '```', text, '```', '']
     if base_path.exists():
         header = '## vs pinned baseline (weighted units/day, proxy, not billing; full local days, no multipliers)'
         try:

@@ -31,7 +31,7 @@ Read-only for TokenScope (never written; create it yourself). Location: `<hermes
      "multipliers": {"opus": 1.67}}
 
 ## Weekly digest (not installed by this repo)
-`python scripts/tokenscope_digest.py [--pin]` writes `TokenScope-digest-YYYY-MM-DD.md` to a folder (default `~/Documents/TokenScope-Reports/`, override with `--out`) and diffs against `baseline.json` there (`--pin` writes it). Files are written atomically; a malformed or old-schema baseline prints `baseline unreadable` and the report is still written. Digest metrics cover the last N **full local days** (today excluded), default weights, **no model multipliers** (stated in the diff header). The diff uses only profiles present in both runs, normalised per day, and shows the daily min-max range of each period as the interval.
+`python scripts/tokenscope_digest.py [--pin]` writes `TokenScope-digest-YYYY-MM-DD.md` to a folder (default `~/Documents/TokenScope-Reports/`, override with `--out`) and diffs against `baseline.json` there (`--pin` writes it). Files are written atomically; a malformed or old-schema baseline prints `baseline unreadable` and the report is still written. The report body is a **rolling** last-N-days summary (includes today, applies `limits.json` multipliers) and is labelled so; the diff metrics cover the last N **full local days** (today excluded), default weights, **no model multipliers** (stated in the diff header). The diff uses only profiles present in both runs, normalised per day, and shows the daily min-max range of each period as the interval.
 
 To schedule it (run once yourself; nothing here installs it):
 
