@@ -138,6 +138,7 @@
   const STALE_S = 6 * 3600;  // fallback only; the payload's stale_s wins
   // Age is computed here from started_at, so a cached or slow payload cannot freeze it (age_s is only the fallback).
   const ageOf = (c) => (isNum(c.started_at) ? Math.max(0, Date.now() / 1000 - c.started_at) : isNum(c.age_s) ? c.age_s : null);
+  const span = (s) => { s = isNum(s) ? s : STALE_S; return s < 1800 ? Math.max(1, Math.round(s / 60)) + " minutes" : Math.round(s / 3600) + " hours"; };  // never "0 hours"
   const isIdle = (c, d) => { const a = ageOf(c); return c.status === "idle" || (a != null && a > (isNum(d.stale_s) ? d.stale_s : STALE_S)); };
   const stOf = (c, d) => (isIdle(c, d) ? "idle" : c.status);  // an idle chat never reports a hot state
   const measured = (c) => c && isNum(c.pct) && isNum(c.context_tokens);
@@ -178,7 +179,7 @@
         h("ul", null, others.map((c) => h(OtherChat, { key: c.profile, c, d })))) : null;
       if (!p) return h("div", { className: "ts-ctx", "data-status": others.length ? "idle" : "unknown" },
         h("div", { className: "ts-ctx-main" },
-          h("p", { className: "ts-ctx-status" }, others.length ? "No chat active in the last " + Math.round((isNum(d.stale_s) ? d.stale_s : STALE_S) / 3600) + " hours" : CTX.unknown),
+          h("p", { className: "ts-ctx-status" }, others.length ? "No chat active in the last " + span(d.stale_s) : CTX.unknown),
           h(Meter, { chat: null, d, label: "Context used in your main chat" }),
           h("p", { className: "ts-fine" }, others.length ? "Chats that have been idle that long are shown dimmed and never trigger a hand-off alert." : "Not measured yet. " + CTX_HELP.unknown)),
         list);
@@ -340,7 +341,7 @@
     const ctxOk = !!ctx.data && ctx.data.status !== "error" && ctx.data.status !== "unavailable";  // the live meter is the only source of the context rec  // a hand-off is the top-line signal: the meter leads, and its card replaces the duplicate recommendation
     const skip = new Set((rec.data && rec.data.recommendations || []).map((r) => r.kind));
 
-    const ctxSec = h(Section, { key: "ctx", id: "ctx", title: "Context used in your chats", aside: "Latest chat per profile; idle after " + Math.round((ctx.data && isNum(ctx.data.stale_s) ? ctx.data.stale_s : STALE_S) / 3600) + " hours", className: cls("ts-ctx-sec", hot && "ts-ctx-hot") }, h(ContextMeter, { res: ctx }));
+    const ctxSec = h(Section, { key: "ctx", id: "ctx", title: "Context used in your chats", aside: "Latest chat per profile; idle after " + span(ctx.data && ctx.data.stale_s), className: cls("ts-ctx-sec", hot && "ts-ctx-hot") }, h(ContextMeter, { res: ctx }));
     const firstSec = h(Section, { key: "first", id: "first", title: "What to do first", aside: "Last " + DAYS + " days", className: "ts-first-sec" }, h(Recommendations, { res: rec, hideContext: ctxOk }));
 
     return h("div", { className: "ts-page", "aria-busy": busy },
