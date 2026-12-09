@@ -1,6 +1,7 @@
 """TokenScope dashboard backend, mounted by Hermes at /api/plugins/tokenscope/.
 
-One read-only route: GET /summary. The host's auth middleware guards every
+Read-only routes: GET /summary, plus the v2 routes /overview /tools /waste /context /windows
+/recommendations (docs/dashboard-v2-api.md). The host's auth middleware guards every
 /api/plugins/* path; nothing here is public. The ledger is always
 ``<profile home>/tokenscope/ledger.sqlite3`` -- no id, path or query parameter
 from the request ever reaches the filesystem or the database.
@@ -14,6 +15,8 @@ The response ``status`` tells the page what it may claim:
   ok           every field present and consistent
 """
 from __future__ import annotations
+
+import time
 
 from fastapi import APIRouter
 
@@ -171,3 +174,65 @@ def get_summary():
     if out["requests"] == 0 and not out["tasks"] and not any(out[k] for k in TOKEN_FIELDS):
         return _reply("empty", out)
     return _reply("ok", out)
+
+# ---- v2 routes: aggregates over every profile; nothing from the request reaches a path or SQL ----
+CACHE_TTL = 30  # seconds; keeps repeated page loads cheap
+_cache: dict = {}
+
+
+def _root():
+    """Hermes root: the profile dir's grandparent when running inside profiles/<name>."""
+    h = get_hermes_home()
+    return h.parent.parent if h.parent.name == "profiles" else h
+
+
+def _v2(name, profile, days, build):
+    try:
+        from tokenscope import dashboard_data, sources
+    except Exception:  # health: allow BLE001
+        return {"status": "unavailable", "issues": ["tokenscope could not be imported by the dashboard process"]}
+    root = _root()
+    names = {n for n, _ in sources.profile_dirs(root)}
+    if profile and profile not in names:  # only a known profile *name* filters; it is never used as a path
+        return {"status": "error", "issues": ["unknown profile"], "profiles": sorted(names)}
+    days = max(1, min(int(days or 7), 90))
+    key = (name, str(root), profile, days)
+    hit = _cache.get(key)
+    if hit and time.monotonic() - hit[0] < CACHE_TTL:
+        return hit[1]
+    try:
+        out = {"status": "ok", **build(dashboard_data, root, [profile] if profile else None, days)}
+    except Exception as exc:  # health: allow BLE001 -- class name only
+        return {"status": "error", "issues": [f"{name} raised {type(exc).__name__}"]}
+    _cache[key] = (time.monotonic(), out)
+    return out
+
+
+@router.get("/overview")
+def get_overview(profile: str | None = None, days: int = 7):
+    return _v2("overview", profile, days, lambda d, h, o, n: d.overview(h, o, n))
+
+
+@router.get("/tools")
+def get_tools(profile: str | None = None, days: int = 7):
+    return _v2("tools", profile, days, lambda d, h, o, n: d.tools(h, o, n))
+
+
+@router.get("/waste")
+def get_waste(profile: str | None = None, days: int = 7):
+    return _v2("waste", profile, days, lambda d, h, o, n: d.waste(h, o, n))
+
+
+@router.get("/context")
+def get_context(profile: str | None = None):
+    return _v2("context", profile, 1, lambda d, h, o, n: d.context(h, o))
+
+
+@router.get("/windows")
+def get_windows(profile: str | None = None):
+    return _v2("windows", profile, 1, lambda d, h, o, n: d.windows(h, o))
+
+
+@router.get("/recommendations")
+def get_recommendations(profile: str | None = None, days: int = 7):
+    return _v2("recommendations", profile, days, lambda d, h, o, n: d.recommendations(h, o, n))

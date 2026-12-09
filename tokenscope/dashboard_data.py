@@ -1,0 +1,107 @@
+"""JSON payloads for the dashboard tab. Pure functions over the read-only loaders; aggregates only (no prompts,
+replies, arguments or raw session IDs). Weighted units are proxy, not billing; no savings or dollar claims."""
+
+import time
+
+from . import attrib, sources, summary
+from .diagnose import LABEL
+
+MAX_RECS = 5
+
+
+def _only(only):
+    return list(only) if only else None
+
+
+def overview(home, only=None, days=7, now=None):
+    now = now or time.time()
+    keep = ('calls', 'weighted', 'prev_weighted', 'change_pct', 'by_model', 'by_profile', 'by_project')
+    pick = lambda d: {k: d[k] for k in keep}
+    return dict(label=LABEL, week_days=days, today=pick(summary.build(home, _only(only), 1, now)),
+                week=pick(summary.build(home, _only(only), days, now)))
+
+
+def tools(home, only=None, days=7, now=None):
+    now = now or time.time()
+    d = attrib.tools_report(sources.load_tool_results(home, _only(only), now - days * 86400), top=15)
+    for t in d['tools'] + d['terminal_families']:
+        t['upper_bound'] = t['upper_bound_calls'] > 0
+    keys = ('note', 'terminal_note', 'tool_results', 'bounded_results', 'cce_calls', 'cce_calls_terminal',
+            'cce_calls_mcp', 'tools', 'terminal_families')
+    return dict({k: d[k] for k in keys}, days=days)
+
+
+def waste(home, only=None, days=7, now=None):
+    now = now or time.time()
+    since = now - days * 86400
+    d = attrib.waste_report(sources.load_requests(home, _only(only), since),
+                            sources.load_tool_results(home, _only(only), since))
+    return dict(days=days, heuristic_note=d['heuristic_note'], estimate_note='tokens are chars/4 or ledger counts: estimates',
+                findings=[dict(what=f['kind'].replace('_', ' '), kind=f['kind'], count=f['count'], tokens=f['tokens'],
+                               worst=f['worst'], heuristic=bool(f.get('heuristic')), fix=f['fix']) for f in d['findings']])
+
+
+def context(home, only=None):
+    return summary.context_meter(home, _only(only))
+
+
+def windows(home, only=None, now=None):
+    now = now or time.time()
+    cfg = sources.load_config(home)
+    d = attrib.windows_report(sources.load_requests(home, _only(only), now - 7 * 86400), now,
+                              multipliers=cfg.get('multipliers'), meta=sources.load_sessions(home),
+                              route_limits=cfg.get('routes'))
+    return dict(label=d['label'], interactive_reserve=d['interactive_reserve'], routes=d['routes'],
+                note='limit is "unknown" unless set in limits.json; account is not recorded, route = provider')
+
+
+def recommendations(home, only=None, days=7, now=None):
+    now = now or time.time()
+    only, since = _only(only), now - days * 86400
+    rows = sources.load_requests(home, only, since)
+    results = sources.load_tool_results(home, only, since)
+    cfg = sources.load_config(home)
+    recs = []  # (rank weight in evidence tokens, rec)
+
+    def add(weight, title, evidence, action, confidence):
+        recs.append((weight, dict(title=title, evidence=evidence, action=action, confidence=confidence)))
+
+    proj = attrib.projects_report(rows, sources.load_sessions(home), top=50, multipliers=cfg.get('multipliers'))
+    total = sum(p['weighted'] for p in proj['projects'])
+    home_w = next((p['weighted'] for p in proj['projects'] if p['project'] == attrib.NO_PROJECT), 0)
+    if total and home_w / total > 0.5:
+        add(home_w, 'Most usage comes from chats opened in the home folder',
+            {'home_folder_share_pct': round(100 * home_w / total), 'weighted_units': home_w, 'label': LABEL},
+            'Open chats inside the project folder so context and tools stay scoped to it.', 'measured')
+    ctx = summary.context_meter(home, only)
+    if ctx['context_tokens'] is not None and ctx['context_tokens'] >= summary.SOON:
+        add(ctx['context_tokens'], 'The latest chat has a very large context',
+            {'context_tokens': ctx['context_tokens'], 'cap': ctx['cap'], 'pct': ctx['pct'], 'status': ctx['status'],
+             'profile': ctx['profile']},
+            'Write a handoff note and continue in a fresh session.', 'measured')
+    by_kind = {f['kind']: f for f in attrib.waste_report(rows, results)['findings']}
+    f = by_kind.get('idle_gap_cache_rebuilds')
+    if f:
+        add(f['tokens'], 'Chats left idle had to rebuild their cache',
+            {'rebuilds': f['count'], 'cache_write_tokens': f['tokens'], 'worst_gap': f['worst']},
+            'Hand off or batch the work so a session is not left idle past the cache lifetime.', 'measured')
+    f = by_kind.get('repeated_file_reads')
+    if f:
+        add(f['tokens'], 'The same files are read more than once in a session',
+            {'files': f['count'], 'repeat_read_tokens': f['tokens'], 'worst': f['worst']},
+            'Re-use the earlier read or grep for the lines you need.', 'estimate')
+    f = next((v for k, v in by_kind.items() if k.startswith('results_over_')), None)
+    if f:
+        add(f['tokens'], 'Some tool results are very large',
+            {'results': f['count'], 'result_tokens': f['tokens'], 'worst_tool': f['worst'], 'threshold': f['kind']},
+            'Limit or paginate output (head, grep, offsets) before it enters context.', 'estimate')
+    top = (attrib.tools_report(results, top=1)['tools'] or [None])[0]
+    all_reread = sum(r['chars'] // 4 * r['later_calls'] for r in results)
+    if top and all_reread and top['reread_tokens'] / all_reread > 0.4 and top['reread_tokens'] >= 100_000:
+        add(top['reread_tokens'] // 10, 'One tool dominates re-read context',
+            {'tool': top['tool'], 'reread_tokens': top['reread_tokens'],
+             'share_pct': round(100 * top['reread_tokens'] / all_reread), 'upper_bound': top['upper_bound_calls'] > 0},
+            'Ask this tool for narrower results, or move its output out of the chat.', 'estimate')
+    recs.sort(key=lambda r: -r[0])
+    return dict(days=days, label=LABEL, note='rule-based from measured data; no savings are promised',
+                recommendations=[dict(rank=i, **r) for i, (_, r) in enumerate(recs[:MAX_RECS], 1)])
