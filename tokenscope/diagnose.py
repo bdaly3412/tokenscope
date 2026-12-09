@@ -15,17 +15,20 @@ LABEL = 'proxy, not billing'
 
 
 def state_sessions(state_db):
-    """(session_id -> model, session_id -> parent_session_id) from Hermes state.db, read-only. Fails soft.
+    """(models, parents, status) from Hermes state.db, read-only. Fails soft; status is ok/unavailable.
 
     Hermes compression ends a session and continues in a child row linked by parent_session_id, so the
     ledger's compression call and later main calls can carry different session ids.
     """
     models, parents = {}, {}
+    status = 'unavailable'
     try:
         path = Path(state_db).resolve()
         if not path.exists():
-            return models, parents
+            return models, parents, status
         with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
+            db.execute('SELECT 1 FROM sessions LIMIT 1')
+            status = 'ok'
             try:
                 models = {sid: model for sid, model in db.execute('SELECT id, model FROM sessions') if model}
             except sqlite3.Error:  # old schema without model
@@ -36,8 +39,8 @@ def state_sessions(state_db):
             except sqlite3.Error:
                 pass
     except (OSError, sqlite3.Error):
-        pass
-    return models, parents
+        status = 'unavailable'
+    return models, parents, status
 
 
 def state_models(state_db):
@@ -79,7 +82,7 @@ def _sid(session_id):
 
 def diagnose(db_path, state_db=None, weights=None, multipliers=None, cap=200_000, rebuild_min=30_000):
     weights = {**DEFAULT_WEIGHTS, **(weights or {})}
-    models, parents = state_sessions(state_db) if state_db else ({}, {})
+    models, parents, state_status = state_sessions(state_db) if state_db else ({}, {}, None)
     with reader(db_path) as db:
         if db is None:
             return {'ledger': 'not_initialized'}
@@ -107,6 +110,8 @@ def diagnose(db_path, state_db=None, weights=None, multipliers=None, cap=200_000
             compressions[r['session_id']] += 1
         elif r['kind'] == 'main' and r['session_id']:
             sessions[r['session_id']].append(r)
+    for calls in sessions.values():  # re-rooting interleaves parent/child calls
+        calls.sort(key=lambda c: (c['started_at'] or 0, c['ended_at'] or 0))
     report_sessions = []
     rebuilds = {name: {'calls': 0, 'write_tokens': 0} for name in [b[0] for b in GAP_BUCKETS] + ['unknown']}
     calls_over = dict.fromkeys(THRESHOLDS, 0)
@@ -138,6 +143,7 @@ def diagnose(db_path, state_db=None, weights=None, multipliers=None, cap=200_000
                            'share': {k: round(v / grand, 3) for k, v in total.items()},
                            'by_model': {m: {k: round(v) for k, v in d.items()} for m, d in by_model.items()}},
         'model_resolved_from_state_db': resolved,
+        **({'state_db': state_status} if state_db else {}),
         'context': {'cap': cap, 'sessions': len(report_sessions), 'compression_events': sum(compressions.values()),
                     'calls_over': {f'{t // 1000}k': n for t, n in calls_over.items()},
                     'flagged_sessions': sum(s['flag_no_compression_over_cap'] for s in report_sessions),

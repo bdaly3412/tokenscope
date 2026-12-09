@@ -1,6 +1,8 @@
 import json
 import sqlite3
 
+import pytest
+
 from tokenscope.cli import main
 from tokenscope.core import record
 from tokenscope.diagnose import diagnose
@@ -104,8 +106,31 @@ def test_gap_none_negative_and_null_started(tmp_path):
     call(db, 2, 's', 150, 151, 100, write=40_000)  # starts before previous ended: negative gap
     g = diagnose(db)['cache_rebuilds']['by_idle_gap']
     assert g['unknown']['calls'] == 1 and g['<=5min']['calls'] == 0
-    call(db, 3, 's', 0, 0, 100, write=40_000)  # ended_at 0 is a real timestamp, not missing
-    assert diagnose(db)['cache_rebuilds']['by_idle_gap']['unknown']['calls'] >= 1
+    db = tmp_path / 'z.sqlite3'
+    call(db, 1, 's', 0, 0, 100)  # ended_at 0 is a real timestamp, not missing
+    call(db, 2, 's', 100, 101, 100, write=40_000)
+    g = diagnose(db)['cache_rebuilds']['by_idle_gap']
+    assert g['<=5min']['calls'] == 1 and g['unknown']['calls'] == 0
+
+
+def test_interleaved_parent_child_sorted_before_gaps(tmp_path):
+    db, state = tmp_path / 'l.sqlite3', tmp_path / 'state.db'
+    call(db, 1, 'parent', 0, 10, 100)
+    call(db, 2, 'child', 20, 30, 100)
+    call(db, 3, 'parent', 40, 50, 100, write=40_000)  # predecessor is the child call, gap 10s
+    _state(state, [('parent', 'm', None), ('child', 'm', 'parent')])
+    g = diagnose(db, state)['cache_rebuilds']['by_idle_gap']
+    assert g['<=5min']['calls'] == 1 and g['unknown']['calls'] == 0
+
+
+def test_state_db_unavailable_status(tmp_path):
+    db = tmp_path / 'l.sqlite3'
+    call(db, 1, 's', 0, 1, 100)
+    bad = tmp_path / 'bad.db'
+    bad.write_bytes(b'not a database' * 100)
+    assert diagnose(db, bad)['state_db'] == 'unavailable'
+    assert diagnose(db, tmp_path / 'nope.db')['state_db'] == 'unavailable'
+    assert 'state_db' not in diagnose(db)
 
 
 def test_cli_args_and_privacy(tmp_path, capsys):
@@ -119,7 +144,7 @@ def test_cli_args_and_privacy(tmp_path, capsys):
     assert data['weighted_units']['weights']['output'] == 1 and data['weighted_units']['model_multipliers'] == {'m': 2}
     assert 'secret' not in out and 'session-id' not in out
     assert not {'prompt', 'content', 'messages'} & set(out.replace('"', ' ').replace(':', ' ').split())
-    import pytest
-    for bad in ('[1]', '{"a": "x"}', 'nope'):
+    for bad in ('[1]', '{"a": "x"}', 'nope', '{"output": -1}', '{"output": NaN}',
+                '{"output": Infinity}', '{"bogus": 1}'):
         with pytest.raises(SystemExit):
             main(['--db', str(db), 'diagnose', '--weights', bad])
