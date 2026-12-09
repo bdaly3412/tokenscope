@@ -393,6 +393,4 @@ def test_cmd_scan_stops_at_separator_and_secrets_never_leak():
     for cmd in ['cmd /c sk-XXXX', 'cmd /c "sk-XXXX arg"', 'sudo -u sk-XXXX', 'env -S sk-XXXX', 'cmd /c sk-XXXX && sk-XXXX', 'bash -c sk-XXXX', 'sudo -u sk-XXXX git']:
         got = f(cmd)
         assert got in FAMILIES | {'other'} and 'sk-XXXX' not in json.dumps(got), cmd
-        if 'git' not in cmd:
-            assert got in ('other', 'sudo', 'env') or got in FAMILIES, cmd
     assert f('cmd /c sk-XXXX') == 'other' and f('cmd /c "sk-XXXX arg"') == 'other' and f('sudo -u sk-XXXX') == 'other' and f('env -S sk-XXXX') == 'other'

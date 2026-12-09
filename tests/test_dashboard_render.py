@@ -323,3 +323,16 @@ def test_waste_collapses_to_one_line_when_everything_is_listed(dashboard, browse
     shot(page, "waste-listed", width)
     assert_sane(page, problems, width)
     ctx.close()
+
+
+def test_hidden_context_rec_renumbers_from_one(dashboard, browser):
+    main = {**OK["context"]["chats"][0], "status": "ok", "pct": 20, "context_tokens": 32_000}
+    recs = [{"rank": 1, "kind": "context", "title": "Hand off the chat", "confidence": "measured", "evidence": {}, "action": "x"},
+            *[{**r, "rank": r["rank"] + 1} for r in OK["recommendations"]["recommendations"]]]
+    data = payloads(context={**OK["context"], "status": "ok", "pct": 20, "context_tokens": 32_000, "chats": [main]},
+                    recommendations={**OK["recommendations"], "recommendations": recs})
+    ctx, page, problems = open_page(browser, dashboard["base"], SIZES["1440"], data)
+    assert page.locator(".ts-first .ts-rank").inner_text() == "1" and "Recommendation 1:" in page.locator(".ts-first-title").inner_text()
+    assert page.locator(".ts-first-title").inner_text().endswith("home folder") and "Hand off the chat" not in page.inner_text(".ts-page")
+    assert page.locator(".ts-rest .ts-rank").all_inner_texts() == ["2", "3"]
+    ctx.close()
