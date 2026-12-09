@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -53,9 +54,9 @@ def load_requests(home, only=None, since=None):
     return rows
 
 
-def latest_main(home, only=None):
-    """Most recent successful main-call row across profiles (SQL ORDER BY/LIMIT per profile), or None."""
-    best = None
+def latest_main_by_profile(home, only=None):
+    """[row]: the most recent successful main-call row of each profile (SQL ORDER BY/LIMIT), tagged with 'profile'."""
+    out = []
     for name, d in profile_dirs(home, only):
         try:
             with reader(d / 'tokenscope' / 'ledger.sqlite3') as db:
@@ -65,9 +66,14 @@ def latest_main(home, only=None):
                                'AND started_at IS NOT NULL ORDER BY started_at DESC LIMIT 1').fetchone()
         except (OSError, sqlite3.Error):
             continue
-        if r and (best is None or r['started_at'] > best['started_at']):
-            best = dict(r, profile=name)
-    return best
+        if r:
+            out.append(dict(r, profile=name))
+    return out
+
+
+def latest_main(home, only=None):
+    """Most recent successful main-call row across profiles (or only those named), or None."""
+    return max(latest_main_by_profile(home, only), key=lambda r: r['started_at'], default=None)
 
 
 def _each_state(home, only=None):
@@ -93,6 +99,89 @@ def load_sessions(home):
         except sqlite3.Error:
             continue
     return meta
+
+
+_ENV = re.compile(r'[A-Za-z_]\w*=\S*$')
+_PUNCT = set('();<>|&')
+_LOOPS = {'for', 'while', 'until', 'case', 'select', '[', '[['}  # head names a list/condition, not a command: skip to the next separator
+_KEYWORDS = {'if', 'then', 'else', 'elif', 'do', 'done', 'fi', 'esac', 'in', '!', '{', '}', 'function'}
+_WRAPPERS = {'sudo', 'env', 'nohup', 'command', 'exec', 'time', 'nice'}
+_WRAP_VALUE = {'sudo': {'-u', '-g', '-h', '-p', '-C', '-D', '-R', '-T', '-U', '-r', '-t'}, 'env': {'-u', '-C', '-S'}, 'nice': {'-n'}, 'time': {'-f', '-o'}}  # flags that take a separate value
+_SHELLS = {'bash', 'sh', 'zsh', 'dash'}
+_POWERSHELL = {'powershell', 'pwsh'}
+# Only these names are ever reported; any other first word (including a pasted secret) is 'other'.
+FAMILIES = frozenset("""
+    cce git gh python python3 py pip pip3 uv pytest ruff mypy node npm npx pnpm yarn bun deno tsc cargo rustc go make cmake
+    cat ls dir type head tail wc sort uniq tee echo printf pwd mkdir rm cp mv touch chmod rg grep find sed awk jq diff
+    curl wget ssh scp rsync tar unzip docker kubectl hermes tokenscope playwright sqlite3 code sleep test xargs which where
+    ps kill tasklist taskkill get-content get-childitem select-string set-content powershell pwsh bash sh zsh cmd winget
+""".split()) | {'shell loop'}
+
+
+_CMD_RUN = re.compile(r'/[ck]$', re.I)  # cmd switches: stop scanning at anything else (a separator, a word, a secret)
+_CMD_SWITCH = re.compile(r'/(?:[qdsaux]|[ev](?::\w+)?|t:\w+|f:\w+)$', re.I)
+
+
+def _base(tok):
+    name = tok.replace('\\', '/').rsplit('/', 1)[-1].lower()
+    return name[:-4] if name.endswith('.exe') else name
+
+
+def _is_sep(tok):
+    return all(c in _PUNCT for c in tok)
+
+
+def _family(toks, depth):
+    i, kw = 0, False
+    while i < len(toks):
+        t = toks[i]
+        name = _base(t)
+        if _is_sep(t) or _ENV.match(t):
+            i += 1
+        elif name in ('cd', 'pushd', 'popd') or name in _LOOPS:
+            kw = kw or name in _LOOPS
+            while i < len(toks) and not _is_sep(toks[i]):
+                i += 1
+        elif name in _KEYWORDS:
+            kw, i = True, i + 1
+        elif name in _WRAPPERS:
+            i += 1
+            while i < len(toks) and (toks[i].startswith('-') or _ENV.match(toks[i])):
+                i += 2 if toks[i] in _WRAP_VALUE.get(name, ()) else 1
+        elif name == 'cmd' and depth < 2:
+            run = next((j for j in range(i + 1, len(toks)) if _CMD_RUN.match(toks[j]) or not _CMD_SWITCH.match(toks[j])), None)
+            if run is None or not _CMD_RUN.match(toks[run]):  # no /c or /k before a separator or a non-switch: plain cmd
+                return 'cmd'
+            rest = toks[run + 1:]
+            if not rest:
+                return 'cmd'
+            return command_family(rest[0], depth + 1) if len(rest) == 1 else _family(rest, depth + 1)
+        elif name in _SHELLS | _POWERSHELL and depth < 2:
+            flag = ('-command', '-c') if name in _POWERSHELL else None
+            run = next((j for j in range(i + 1, len(toks)) if toks[j].lower() in flag) if flag else
+                       (j for j in range(i + 1, len(toks)) if toks[j][:1] == '-' and toks[j][1:2] != '-' and 'c' in toks[j]), None)
+            if run is not None and run + 1 < len(toks):
+                return command_family(toks[run + 1], depth + 1)
+            return name if name in FAMILIES else 'other'
+        else:
+            return name if name in FAMILIES else 'other'
+    return 'shell loop' if kw else 'other'
+
+
+def command_family(command, depth=0):
+    """Family of a shell command from a fixed allow-list (FAMILIES); every other first word is 'other', so a secret
+    pasted as a command can never become a label. Skips separators (&& || ; |), `cd X`, VAR=val, shell keywords and
+    sudo/env/nohup wrappers, unwraps `bash -c '...'` / `powershell -Command '...'`; a loop with no command is
+    'shell loop'. Only the family is ever kept."""
+    if not isinstance(command, str):
+        return 'other'
+    lex = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lex.escape = ''  # keep Windows backslashes
+    lex.wordchars += r':\$%@,+'  # drive letters, paths, $VARs
+    try:
+        return _family(list(lex), depth)
+    except ValueError:
+        return 'other'
 
 
 _PATHISH = re.compile(r'\b[\w-]{1,60}\.[A-Za-z]{1,6}\b')   # file-name-like tokens (basenames only)
@@ -129,15 +218,21 @@ def load_tool_results(home, only=None, since=None, big_tokens=20_000):
     out = []
     for _, db in _each_state(home, only):
         try:
-            args = {}  # tool_call id -> path argument (read_file only)
+            args, fams = {}, {}  # tool_call id -> path argument (read_file) / command family (terminal)
             for tc, in db.execute("SELECT tool_calls FROM messages WHERE role='assistant' AND tool_calls IS NOT NULL"):
                 try:
                     for call in json.loads(tc):
                         fn = call.get('function') or {}
+                        if fn.get('name') == 'terminal':
+                            a = fn.get('arguments')
+                            a = json.loads(a or '{}') if isinstance(a, str) else a
+                            fam = command_family((a or {}).get('command') if isinstance(a, dict) else None)
+                            for key in filter(None, (call.get('id'), call.get('call_id'))):
+                                fams[key] = fam
                         if fn.get('name') == 'read_file':
                             path = (json.loads(fn.get('arguments') or '{}') or {}).get('path')
                             if isinstance(path, str):
-                                for key in (call.get('id'), call.get('call_id')):
+                                for key in filter(None, (call.get('id'), call.get('call_id'))):
                                     args[key] = path.replace('\\', '/')
                 except (ValueError, TypeError, AttributeError):
                     continue
@@ -175,6 +270,8 @@ def load_tool_results(home, only=None, since=None, big_tokens=20_000):
                     later = sum(it[0] == 'assistant' for it in (rest if cut is None else rest[:cut]))
                     row = dict(session=sid, tool=name, chars=n, ts=ts, later_calls=later, bounded=cut is not None,
                                path=args.get(cid))
+                    if name == 'terminal':
+                        row['family'] = fams.get(cid, 'other')
                     if n // 4 >= big_tokens:
                         row['unreferenced'] = unref.get((sid, k))
                     out.append(row)

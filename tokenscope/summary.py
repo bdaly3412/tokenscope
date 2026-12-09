@@ -7,10 +7,11 @@ from collections import defaultdict
 from .attrib import _weighted_total, projects_report, tool_group, tools_report, waste_report, windows_report
 from .diagnose import DEFAULT_WEIGHTS, LABEL
 from .diagnose import weighted as _weighted
-from .sources import latest_main, load_config, load_requests, load_sessions, load_tool_results, sid8
+from .sources import latest_main, latest_main_by_profile, load_config, load_requests, load_sessions, load_tool_results, sid8
 
 CAP = 160_000
 SOON, NOW = 120_000, 150_000
+STALE_S = 6 * 3600  # a chat whose last call is older than this is 'idle': shown dimmed, never hot, never recommended
 
 
 def _shares(d, top):
@@ -51,7 +52,7 @@ def build(home, only=None, days=1, now=None, home_dir=None, calendar=False, mult
     meta = load_sessions(home)
     results = load_tool_results(home, only, since=start)
     by = _weigh(cur, meta, mult)
-    proj = projects_report(cur, meta, home_dir=home_dir, top=3, multipliers=mult)
+    proj = projects_report(cur, meta, home_dir=home_dir, top=4, multipliers=mult)  # one extra row only tells us the list was cut
     tools = tools_report(results, top=3)
     waste = waste_report(cur, results)
     total = sum(by['model'].values())
@@ -60,7 +61,8 @@ def build(home, only=None, days=1, now=None, home_dir=None, calendar=False, mult
                 prev_weighted=round(ptotal) if prev else None,
                 change_pct=round(100 * (total - ptotal) / ptotal) if ptotal else None,
                 by_model=_shares(by['model'], 3), by_profile=_shares(by['profile'], 3),
-                by_project=[(p['project'], p['weighted']) for p in proj['projects']],
+                by_project=[(p['project'], p['weighted']) for p in proj['projects'][:3]],
+                truncated=dict(by_model=len(by['model']) > 3, by_profile=len(by['profile']) > 3, by_project=len(proj['projects']) > 3),
                 tools=tools['tools'], waste=waste['findings'],
                 top_context=max((prompt_size(r) for r in cur if r['kind'] == 'main'), default=0),
                 windows=windows_report(load_requests(home, only, since=now - 7 * 86400), now,
@@ -102,15 +104,37 @@ def prompt_size(row):
     return row['input_tokens'] or 0
 
 
+def ctx_status(tokens):
+    return 'handoff now' if tokens >= NOW else 'handoff soon' if tokens >= SOON else 'ok'
+
+
+def _chat(row, now=None):
+    ctx = prompt_size(row)
+    out = dict(status=ctx_status(ctx), context_tokens=ctx, cap=CAP, pct=round(100 * ctx / CAP), session=sid8(row['session_id']),
+               profile=row['profile'], started_at=row['started_at'])
+    if now is not None:
+        out['age_s'] = max(0, round(now - row['started_at']))
+        if out['age_s'] > STALE_S:
+            out['status'] = 'idle'
+    return out
+
+
 def context_meter(home, only=None):
     """Latest main call across profiles (or only those named), newest by started_at."""
     last = latest_main(home, only)
     if not last:
         return dict(status='unknown', context_tokens=None, cap=CAP, pct=None, session=None)
-    ctx = prompt_size(last)
-    status = 'handoff now' if ctx >= NOW else 'handoff soon' if ctx >= SOON else 'ok'
-    return dict(status=status, context_tokens=ctx, cap=CAP, pct=round(100 * ctx / CAP), session=sid8(last['session_id']),
-                profile=last['profile'])
+    return _chat(last)
+
+
+def context_chats(home, only=None, now=None, limit=3):
+    """Most recent main chat of each profile, at most `limit`. Fresh chats come first (the `default` profile, the hub
+    chat, pinned first and flagged main=True, then by recency); idle chats (last call > STALE_S ago, status 'idle')
+    follow, so an old chat never leads. Session ids are sid8 only."""
+    now = now or time.time()
+    chats = [dict(_chat(r, now), main=r['profile'] == 'default') for r in latest_main_by_profile(home, only)]
+    chats.sort(key=lambda c: (c['status'] == 'idle', not c['main'], -c['started_at']))
+    return chats[:limit]
 
 
 def digest_metrics(home, only, days, now):

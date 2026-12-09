@@ -329,3 +329,68 @@ def test_digest_write_unique_tmp_and_cleanup(tmp_path, monkeypatch):
     with pytest.raises(OSError):
         mod._write(target, 'y')
     assert [p.name for p in tmp_path.iterdir()] == ['r.md']
+
+
+def test_command_family_wrappers_separators_keywords_and_allowlist():
+    from tokenscope.sources import FAMILIES, command_family as f
+    cases = [('sudo -E git log', 'git'), ('sudo cat /etc/x', 'cat'), ('env A=1 B=2 cce index', 'cce'), ('nohup python3 x.py &', 'python3'),
+             ('bash -lc "cd x && rg foo | head"', 'rg'), ("sh -c 'git status'", 'git'),
+             ('powershell -NoProfile -Command "git status"', 'git'), ('pwsh -c "gh pr list"', 'gh'),
+             ('for f in a b; do cce search $f; done', 'cce'), ('while true; do sleep 1; done', 'sleep'), ('for i in 1 2', 'shell loop'),
+             ('if [ -f a ]; then rg x; fi', 'rg'), ('ls || echo no', 'ls'), ('ls | grep x', 'ls'), ('cd /x; ls', 'ls'), ('git status;ls', 'git'),
+             ('ghp_ABCsecret123 --flag', 'other'), ('sk-live-9999 x', 'other'), ('for x in 1; do ghp_ABCsecret123 $x; done', 'other'),
+             ('bash script.sh', 'bash'), ('sudo', 'other'), ("echo 'unbalanced", 'other')]
+    for cmd, want in cases:
+        assert f(cmd) == want, cmd
+    assert all(f(c) in FAMILIES | {'other'} for c, _ in cases)
+
+
+def test_none_and_empty_call_ids_are_skipped(tmp_path):
+    home = make_home(tmp_path)
+    with sqlite3.connect(home / 'state.db') as c:
+        tc = json.dumps([{'id': None, 'call_id': '', 'function': {'name': 'terminal', 'arguments': json.dumps({'command': 'git log'})}},
+                         {'id': None, 'function': {'name': 'read_file', 'arguments': json.dumps({'path': 'C:\\a\\z.py'})}}])
+        c.execute("INSERT INTO messages (session_id, role, content, tool_call_id, tool_calls, tool_name, timestamp) VALUES ('hub','assistant','',NULL,?,NULL,?)", (tc, NOW - 400))
+        c.execute("INSERT INTO messages (session_id, role, content, tool_call_id, tool_calls, tool_name, timestamp) VALUES ('hub','tool',?,NULL,NULL,'terminal',?)", ('z' * 400, NOW - 399))
+    from tokenscope.sources import load_tool_results
+    term = [r for r in load_tool_results(home) if r['tool'] == 'terminal']
+    assert term and term[0]['family'] == 'other' and term[0]['path'] is None  # a NULL tool_call_id never matches a None key
+
+
+def test_terminal_families(tmp_path, capsys):
+    from tokenscope.sources import command_family
+    for cmd, want in [('cce search "x"', 'cce'), ('cd C:/a && git status', 'git'), ('FOO=1 python3 -m pytest', 'python3'),
+                      (r'C:\Py\python.EXE x', 'python'), ('', 'other'), ('"/usr/bin/gh" pr', 'gh'), (None, 'other'), ('$(x)', 'other')]:
+        assert command_family(cmd) == want, cmd
+    home = make_home(tmp_path)
+    with sqlite3.connect(home / 'state.db') as c:
+        for i, cmd in enumerate(['cce search secret-arg', 'git log', 'cce index']):
+            tc = json.dumps([{'id': f't{i}', 'function': {'name': 'terminal', 'arguments': json.dumps({'command': cmd})}}])
+            c.execute("INSERT INTO messages (session_id, role, content, tool_call_id, tool_calls, tool_name, timestamp) "
+                      "VALUES ('hub','assistant','',NULL,?,NULL,?)", (tc, NOW - 500 + i))
+            c.execute("INSERT INTO messages (session_id, role, content, tool_call_id, tool_calls, tool_name, timestamp) "
+                      "VALUES ('hub','tool',?,?,NULL,'terminal',?)", ('z' * 400, f't{i}', NOW - 500 + i + .5))
+    data = run(capsys, home, 'tools', '--terminal')
+    fam = {f['family']: f for f in data['terminal_families']}
+    assert fam['cce']['calls'] == 2 and fam['cce']['result_tokens'] == 200 and fam['git']['calls'] == 1
+    assert data['cce_calls'] == 3 and data['cce_calls_mcp'] == 1  # 2 terminal + mcp:cce
+    assert 'secret-arg' not in json.dumps(data)
+    assert main(['tools', '--terminal', '--home', str(home)]) == 0 and 'terminal:cce' in capsys.readouterr().out
+
+
+def test_command_family_cmd_c_and_option_values():
+    from tokenscope.sources import command_family as f
+    assert f('cmd /c git status') == 'git' and f('cmd.exe /C "pytest -q"') == 'pytest' and f('cmd /k echo hi') == 'echo' and f('cmd') == 'cmd'
+    assert f('sudo -u deploy git pull') == 'git' and f('sudo -u deploy -g ops cat x') == 'cat' and f('env -u FOO python3 x.py') == 'python3'
+    assert f('sudo -E git log') == 'git' and f('sudo -u') == 'other' and f('nice -n 5 make') == 'make'
+
+
+def test_cmd_scan_stops_at_separator_and_secrets_never_leak():
+    import json
+    from tokenscope.sources import FAMILIES, command_family as f
+    assert f('cmd && foo /C bar') == 'cmd' and f('cmd /q /d /c git status') == 'git' and f('cmd /v:on /c git x') == 'git' and f('cmd foo /c git') == 'cmd'
+    assert f('dash -x') == 'other'  # a shell outside the allow-list is never reported by name
+    for cmd in ['cmd /c sk-XXXX', 'cmd /c "sk-XXXX arg"', 'sudo -u sk-XXXX', 'env -S sk-XXXX', 'cmd /c sk-XXXX && sk-XXXX', 'bash -c sk-XXXX', 'sudo -u sk-XXXX git']:
+        got = f(cmd)
+        assert got in FAMILIES | {'other'} and 'sk-XXXX' not in json.dumps(got), cmd
+    assert f('cmd /c sk-XXXX') == 'other' and f('cmd /c "sk-XXXX arg"') == 'other' and f('sudo -u sk-XXXX') == 'other' and f('env -S sk-XXXX') == 'other'

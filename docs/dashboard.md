@@ -1,143 +1,76 @@
-# TokenScope dashboard plugin
+# TokenScope dashboard tab (v2)
 
-A tab in the Hermes web dashboard (`hermes dashboard`, verified against v0.23.3) that shows what
-`tokenscope.core.summary(db_path)` reports for the **current profile's** ledger:
-`<HERMES_HOME>/tokenscope/ledger.sqlite3`. Plain JS against the host's `window.__HERMES_PLUGIN_SDK__`
-(no build step, no bundled React), inheriting the host theme.
+A tab in the Hermes web dashboard (`hermes dashboard`, verified against v0.23.3) that answers two questions in a
+10-second read: **where is my Hermes usage going** (a proxy, not quota or billing), and **what should I change**. Plain JS against the host's
+`window.__HERMES_PLUGIN_SDK__` (no build step, no bundled React), inheriting the host theme. Data comes from the JSON
+routes in [`dashboard-v2-api.md`](dashboard-v2-api.md); all numbers are weighted units (`proxy, not billing`) or
+estimates. No dollar amounts, no savings claims.
 
 ```
 dashboard/
   manifest.json      tab /tokenscope, after Analytics; entry dist/index.js, css dist/style.css, api plugin_api.py
-  plugin_api.py      GET /api/plugins/tokenscope/summary  (the only route)
-  dist/index.js      page (SDK.React, SDK.components.Button/Badge, SDK.fetchJSON)
-  dist/style.css     layout; reads the host's --midground / --color-* / --radius tokens
+  plugin_api.py      /overview /tools /waste /context /windows /recommendations (+ legacy /summary, no UI)
+  dist/index.js      page (SDK.React, SDK.components.Button, SDK.fetchJSON)
+  dist/style.css     layout; reads the host's --midground / --background / --color-* / --radius tokens
 ```
+
+## Page, top to bottom
+
+| Section | Route | Notes |
+|---|---|---|
+| **Context left in your chats**: the `default` profile's main chat ("your main chat") large, then up to two other profiles' latest chats; % of the cap, OK / Hand off soon / Hand off now, age of the last call. When the main chat is at hand-off it leads the page (above What to do first) with a bold "Do this:" and its duplicate recommendation is dropped | `context` | cap, ticks and the 75% / 94% text come from the payload (`cap`, `handoff_soon`, `handoff_now`); unknown shows `—`, never 0% |
+| **What to do first**: ranked by a fixed priority; #1 large, others compact; each has a bold one-line **Do this:** and secondary numbers | `recommendations?days=7` | **✓ Measured** (filled) vs **≈ Estimate** (dashed, italic); an upper bound reads **up to N** with a one-line note that it can exceed total usage |
+| **Usage**, Last 24 hours / Last 7 days toggle (default 7 days, to match the sections around it): calls, weighted units, change with both numbers (neutral colour: no threshold is defined); by model, profile, project (all percent) | `overview?days=7` | home-folder sessions read "no project (home folder)"; no earlier period reads "no earlier data to compare" |
+| **Tools that get re-read**: top tools and terminal command families by re-read estimate; **CCE (code search) calls: N** | `tools?days=7` | re-read = result size × later turns, *up to* when no compression boundary capped it; "How these are estimated" holds the API's own notes |
+| **Other waste found** (kinds already in What to do first are not repeated): what, tokens (≈), count, worst, fix; `heuristic` tag where the API says so | `waste?days=7` | |
+| **Subscription windows** per route (5h, week) | `windows` | used and highest seen; one "Limit unknown for N windows" line with the `tokenscope/limits.json` hint instead of one per window; with a limit: used of limit, %, meter, and the reserve (a dash-style "not reported" when the payload has none) |
+
+The v1 token-summary UI (composition bar, per-task table) was folded away: it listed everything and answered neither
+question. `GET /summary` and its backend tests remain, unused by the page.
+
+## States
+
+Each section loads, fails and empties independently. Loading: "Loading …". HTTP/network failure: "Could not reach the
+dashboard". Payload `status: unavailable` (tokenscope not importable): "could not be loaded where the dashboard runs (<exception class>)" (plus one
+page-level notice when recommendations and usage both say so). `status: error`: "could not be computed". Empty: a plain sentence
+per section. Refresh re-requests everything.
+
+The page sends `all=1` on every call. The server lets `all` win over any `?profile=` the host appends from its switcher,
+and returns the scope it used (`scope`); the header shows that ("All profiles on this machine" / "Profile X only").
 
 ## Install (user plugin)
 
 1. Make the repo's `dashboard/` folder appear as `<hermes root>/plugins/tokenscope/dashboard/`
-   (copy it, or a junction: `mklink /J <root>\plugins\tokenscope\dashboard <repo>\dashboard`).
-   The host scans `<root>/plugins/*/dashboard/manifest.json`.
-2. Enable it, because the host refuses to import a user plugin's Python until it is allow-listed:
-   ```yaml
-   # config.yaml
-   plugins:
-     enabled:
-       - tokenscope
-   ```
-3. Make `tokenscope` importable by the **dashboard process** (e.g. install the package into the Python that runs the
-   dashboard, or add the repo to its `PYTHONPATH`). If it is not, the page says so (`unavailable`) instead of failing.
-4. Restart the dashboard (a newly enabled plugin is also hot-mounted on first request).
+   (copy, or junction: `New-Item -ItemType Junction -Path <root>\plugins\tokenscope\dashboard -Target <repo>\dashboard`).
+   The host scans `<root>/plugins/*/dashboard/manifest.json`. (`<root>/plugins/tokenscope/` may already hold the
+   ledger hook plugin; the `dashboard/` folder sits beside it.)
+2. `tokenscope` must be in `plugins.enabled` in `config.yaml`, because the host refuses to import a user plugin's Python until allow-listed.
+   The hook plugin of the same name normally put it there already.
+3. The **dashboard process must be able to import `tokenscope`**. Hermes runs its own managed Python (3.14 venv
+   under `<root>/installs/*/environments/*/venv`), not the system Python where `pip install -e` put the package.
+   `plugin_api.py` appends the repo root (`dashboard/..`, resolved through the junction) to `sys.path` when it is
+   a source checkout, so nothing needs installing into the host's venv. With a plain *copy* of `dashboard/` that fallback finds nothing: install tokenscope
+   into the host's Python, or use a junction.
+4. Restart the dashboard. Open it as the profile whose Hermes root holds your profiles (the default profile), or any profile: the API walks `<root>/profiles/*`.
 
-Not verified: steps 1–4 against the real production install. Only a disposable isolated dashboard was used (below).
-
-## What the page shows, and why
-
-Available metrics: `requests`, the token sums `input_tokens`, `output_tokens`, `cached_input_tokens`, `cache_write_tokens`,
-`reasoning_tokens`, a `tasks` list, `coverage` and `field_coverage`. There is no time series, cost, plan or quota, so there
-are no time/cost views, and no tabs: one page, with sections that exist only when their data does.
-
-| Section | Source | Shown when |
-|---|---|---|
-| Focal figure: input + output tokens, with a 4-way composition bar (uncached input, cache read, cache write, output) and legend with exact counts | `input/output/cached/cache_write` | input and output are valid; the cache split only if cached (+write) ≤ input |
-| Fact row: requests, input/output per request, cache-read share, reasoning tokens | derived from the above | each fact only when its inputs are valid; otherwise `—` |
-| Coverage note: "Not an account total", requests that reported usage, failed/auxiliary, attribution counts | `coverage` | present in the summary. The core marks its scope as observed Hermes completions only, so the page says so and that plan/quota/cost are not recorded |
-| By task: sortable table, per-row meter on the sort column, attribution (explicit/inferred/unallocated) | `tasks` | the list is non-empty. Columns are discovered from the rows (label key `task_id`/`task`/…; up to six numeric columns) |
-
-The bar encodes the four kinds by tone and texture (solid, diagonal hatch, dotted, bright solid), not hue, because
-host themes are tints of one colour (Mono is grey); every segment is also labelled with its count and share.
-
-## Zero, unknown, partial
-
-Token sums are nullable `SUM`s. `field_coverage` (top-level in the summary, and per task) maps each token field to the number
-of requests that reported it; `requests` is the denominator. The page classifies each figure:
-
-| coverage of the field | meaning | shown as |
-|---|---|---|
-| = requests | complete; 0 is a real zero | `0` |
-| 0 < n < requests | partial: a lower bound (failed attempts with no usage count in the denominator) | `≥ N`, spoken "at least N (n of r requests reported)" |
-| 0 (sum null) | unknown: nobody reported it | `—`, spoken "not reported" |
-| absent / invalid | unverified (API warns, status `partial`) | `—`, spoken "coverage unknown" |
-
-Derived values are withheld unless coverage supports them: the focal total is a lower bound (`≥`) when input or output is
-partial and `—` when either is unknown; the composition bar needs input, output and cache-read complete (cache write is
-split out only when complete); per-request averages and the cache-read share need complete coverage of every field they use,
-and say why when withheld. The API also nulls a sum its coverage cannot support (coverage 0 with a sum, coverage > requests,
-cached + write > input).
-
-## States (the API's `status`)
-
-| status | meaning | page |
-|---|---|---|
-| `missing` | no ledger file for this profile | "No ledger yet", expected relative path, **no zeros** |
-| `unavailable` | `tokenscope.core` not importable in the dashboard process | explains that |
-| `error` | `summary()` raised or returned a non-object | generic message; only the exception *class name* is sent |
-| `empty` | ledger exists, zero requests, no tasks | "Ledger is empty" |
-| `partial` | a counter, `tasks` or `field_coverage` is absent/invalid or contradicts its sum, task rows were skipped/capped, or cached+write > input | banner listing each issue; invalid values become `null` and render `—`; dependent totals are withheld |
-| `ok` | everything present and consistent | full page |
-
-## Backend contract and safety
-
-- `GET /api/plugins/tokenscope/summary` takes no parameters. Auth is the host's: every `/api/plugins/*` request needs the
-  session token (loopback header or gated cookie); the page uses `SDK.fetchJSON`. POST/PUT/DELETE are not routed.
-- The path is `get_hermes_home() / "tokenscope" / "ledger.sqlite3"`, resolved per request (profile-local). No request value
-  (id, path, profile, task) reaches the filesystem or SQL. A symlinked ledger is treated as missing.
-- The route checks the file exists **before** calling `summary()`, so a GET never creates the ledger or its directory.
-- Payload: only `requests`, the five token fields, a whitelisted `coverage`, `field_coverage` (only the five token keys, each a
-  non-negative integer ≤ requests, global and per task), and tasks flattened to scalars (strings cut to 200 chars, nested
-  values/NaN dropped, at most 200 tasks; the page renders exactly what the API sends and the cap is announced in the banner). Never the plan/quota/cost
-  placeholders, never absolute paths. Task ids are rendered as React text (escaped); nothing is injected as HTML.
-- `input_tokens` is treated as the whole prompt, with cache read/write as parts of it (matches `core._usage`).
-
-## Tests (`tests/test_dashboard_*.py`)
+## Tests
 
 ```
-python -m pytest tests/test_dashboard_backend.py tests/test_dashboard_integration.py tests/test_dashboard_render.py
-TOKENSCOPE_EVIDENCE=1 python -m pytest tests/test_dashboard_render.py   # keep screenshots
+python -m pytest tests/test_dashboard_backend.py tests/test_dashboard_integration.py tests/test_dashboard_v2.py tests/test_dashboard_render.py
+TOKENSCOPE_EVIDENCE=1 python -m pytest tests/test_dashboard_render.py   # keep element screenshots (git-ignored)
 ```
 
-- `backend`: status taxonomy with the real `tokenscope.core` against a ledger built from invented hook payloads
-  (synthetic ids, no prompts/paths); contract violations via injected fakes; no creation on missing; hostile tasks; cap; symlink.
-- `integration` (also two simultaneous hosts: separate `HERMES_HOME`, token and port; each answers only from its own ledger,
-  the other's token is a 401, and `?profile=`/`?home=`/`?db=` aimed at the other profile change nothing and leave both ledger
-  files byte-identical; and a measurement of the sidecars a GET leaves): starts the **real host app** (`hermes_cli.web_server.app` under uvicorn, v0.23.3 checkout) as a subprocess
-  with a throwaway `HERMES_HOME`, a scrubbed environment (no inherited keys), a fixture session token, a free loopback port,
-  and the host's own `HERMES_DISABLE_LAZY_INSTALLS=1`. Checks manifest discovery, asset serving, 401 without/with a wrong
-  token, authenticated payload, parameter injection, write methods, missing-ledger-not-created.
-- `render`: Playwright in that dashboard at 1440/1024/768/390, the missing/empty/ok states from the real backend and
-  partial/unavailable/error via a route intercept fed by the backend's own `normalize()`; the host's Rosé/Mono/Cyberpunk
-  themes; asserts no console errors, no sideways page scroll (only the table scrolls, inside its own region), and WCAG
-  text contrast ≥ 4.5 on every text node, measured from computed colours.
-- Skips cleanly when no Hermes checkout/interpreter is found (`HERMES_AGENT_DIR`, `HERMES_PYTHON`, `HERMES_SITE_PACKAGES`).
-- Evidence: `tests/test_dashboard_evidence/*.png` (fixture data only; `-viewport` files include the host chrome).
+- `render` (Playwright, real isolated host, `hermes_cli.web_server.app`): v2 routes are intercepted with invented
+  payloads in the API-doc shape; asserts content per section, the Today/This week toggle and keyboard reach, ok / empty /
+  unavailable / error / unreachable states, limit known vs unknown, context statuses, three host themes, no console errors,
+  no sideways scroll at 1440/1024/768/390, and WCAG contrast >= 4.5 on text elements (it caught raw red at 4.26 on the card). One test uses the real, unmocked routes.
+- `backend` / `integration` / `v2`: unchanged contracts: `/summary` taxonomy, host auth, no creation on GET, and the six v2 routes.
+- Element screenshots of the tab are cut at the viewport by the host's inner scroll container; use a tall viewport for full-page shots.
 
-Run with the system Python that has pytest + playwright, the host's managed Python as the server:
-`HERMES_PYTHON="$(python -c 'import sys;print(sys.executable)')" python3 -B -m pytest tests/test_dashboard_*.py`
-(set `TMP`/`TEMP` to a scratch dir; no packages were installed).
+## Known limits
 
-Last run: 54 dashboard tests passing (26 backend, 8 integration, 20 render); full suite 83 passed, 3 skipped. Evidence: `tests/test_dashboard_evidence/` (`complete-*`, `lower-bound-*`, `edge-*`).
-
-## Design direction (record)
-
-Operate-type page inside a host that already owns type, palette, radius and navigation, so those are inherited, not
-restyled. Directions weighed: (a) four KPI cards (rejected: equal weight, no focal point, card-in-card); (b) per-task ranked
-bars as the hero (rejected: the dataset is mostly about how input splits across cache, and tasks can be empty);
-(c) **chosen**: one dominant number, one composition bar that explains it, quiet facts, then a task table. Direction came from
-the host's own pages and data semantics; no external reference products were inspected for this surface.
-
-## Known limits and risks
-
-- **Reads leave SQLite sidecars.** `core.reader` opens the ledger `mode=ro`; on a WAL database SQLite creates
-  `ledger.sqlite3-shm` on the first read. Measured through the host: `ledger.sqlite3` 45,056 B (unchanged), `-shm` 32,768 B,
-  `-wal` 0 B, identical after repeated GETs. Consistency is deliberately not traded for it: a row committed to the WAL but not
-  checkpointed is visible to the read (test), which `immutable=1` would break. A GET is not strictly side-effect-free on disk.
-- **Host CSS.** `--color-foreground`, `--color-background` and `--radius-lg` are not real custom properties in the host
-  (empty at runtime); the stylesheet uses `--midground`, `--color-primary/card/border/ring` and `--radius`. A host
-  redesign of those tokens would need a CSS update.
-- Task columns are discovered from row keys: a new numeric key from the core appears automatically, up to six columns.
-- The host shows a telemetry-consent banner that wraps badly at 390px; the render tests dismiss it in the throwaway home. Not ours to fix.
-- Isolation is proved for two disposable `HERMES_HOME`s and ignored selectors, not for the host's real multi-profile switching
-  or `plugins.isolation: host` mode. The 200-task cap is rendered from an injected payload, not a real 200+ task ledger.
-- Not tested: `plugins.isolation: host` mode,
-  keyboard walk-through by a human (sort buttons and the scroll region are native/focusable; focus styles are set but only the
-  render-level checks above were run), and axe.
+- Context % reflects the newest main call across all profiles, which may be the session you are in right now.
+- Recommendations, tools and waste are fixed at 7 days; only the usage block follows the toggle.
+- Evidence labels for unknown keys are humanised from the key name; a new rule in the API shows up as raw numbers until a label is added to `EVID` in `index.js`.
+- Not tested: `plugins.isolation: host` mode, a screen reader, axe, and the host's real multi-profile switcher beyond ignoring it.
+- Reads leave SQLite `-shm` sidecars next to each ledger (WAL, `mode=ro`); a GET is not strictly side-effect-free on disk.
