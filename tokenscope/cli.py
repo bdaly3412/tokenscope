@@ -41,6 +41,79 @@ def _health(db_path, doctor=False):
     return result
 
 
+V2 = {'tools', 'projects', 'waste', 'windows', 'today', 'week', 'context'}
+
+
+def _v2(args):
+    import time
+
+    from . import attrib, sources, summary
+
+    home, only, now = sources.hermes_home(args.home), args.profile, time.time()
+    cfg = sources.load_config(home)
+    cfg_mult = cfg.get('multipliers') if isinstance(cfg.get('multipliers'), dict) else {}
+    cfg['routes'] = cfg.get('routes') if isinstance(cfg.get('routes'), dict) else {}
+    mult = {**cfg_mult, **(getattr(args, 'multipliers', None) or {})}
+    cfg['multipliers'] = mult
+    since = now - args.days * 86400 if getattr(args, 'days', None) else None
+    if args.command in ('today', 'week'):
+        data = summary.build(home, only, 1 if args.command == 'today' else 7, now, calendar=args.calendar,
+                             multipliers=getattr(args, 'multipliers', None) or None)
+        text = summary.render(data, args.command)
+    elif args.command == 'context':
+        data = summary.context_meter(home, only)
+        text = ('context: unknown (no ledger rows)' if data['pct'] is None else
+                f"context {data['context_tokens']:,} / {data['cap']:,} ({data['pct']}%) {data['status']} "
+                f"(profile {data['profile']}, session {data['session']})")
+    elif args.command == 'tools':
+        data = attrib.tools_report(sources.load_tool_results(home, only, since))
+        text = '\n'.join([f"tool results: {data['tool_results']:,}; upper bound for "
+                          f"{data['tool_results'] - data['bounded_results']:,}/{data['tool_results']:,} results; {data['note']}"] +
+                         [f"{t['tool']:<28} calls {t['calls']:>6,}  result~{t['result_tokens']:>10,}  "
+                          f"reread~{t['reread_tokens']:>13,}  max~{t['max_result_tokens']:,}" for t in data['tools']])
+    elif args.command == 'projects':
+        data = attrib.projects_report(sources.load_requests(home, only, since), sources.load_sessions(home),
+                                      multipliers=mult)
+        text = '\n'.join([f"weighted units ({data['label']}); model multipliers: {mult or 'none configured'}"] +
+                         [f"{p['project']:<34} sessions {p['sessions']:>4}  raw {p['raw_tokens']:>12,}  weighted {p['weighted']:>12,}"
+                          for p in data['projects']] +
+                         ([f"unmatched sessions: {data['unmatched_sessions']} (ledger rows whose session is not in any "
+                           'state.db, so no project)'] if data['unmatched_sessions'] else []) + ['delegation trees (hub + children):'] +
+                         [f"  tree {t['tree']}  sessions {t['sessions']}  weighted {t['weighted']:,}" for t in data['delegation_trees']])
+    elif args.command == 'waste':
+        data = attrib.waste_report(sources.load_requests(home, only, since), sources.load_tool_results(home, only, since, args.threshold),
+                                   args.threshold)
+        text = '\n'.join([f"{w['kind']}: {w['count']} x, {w['tokens']:,} tokens (est.), worst {w['worst']} -> {w['fix']}"
+                          for w in data['findings']] + [data['heuristic_note']])
+    else:
+        limits = {k: v for k, v in (('5h', args.limit_5h), ('week', args.limit_week)) if v}
+        data = attrib.windows_report(sources.load_requests(home, only, now - 7 * 86400), now, limits, multipliers=mult,
+                                     meta=sources.load_sessions(home), route_limits=cfg.get('routes'))
+        text = '\n'.join([f"weighted units ({data['label']}); reserve {data['interactive_reserve']:.0%} for interactive; "
+                          'account not in ledgers, route = provider is the finest grain; limits from flags or limits.json, else unknown'] +
+                         [f"{route}: {n} used {w['used']:,} limit {w['limit']} pct {w['pct_of_limit']} peak {w['peak_in_data']:,}"
+                          for route, ws in data['routes'].items() for n, w in ws.items()])
+    print(json.dumps(data, indent=2) if args.json else text)
+    return 0
+
+
+def _positive(text):
+    try:
+        value = float(text)
+    except ValueError:
+        value = 0
+    if not value >= 1:
+        raise argparse.ArgumentTypeError('must be a number >= 1')
+    return value
+
+
+def _positive_int(text):
+    value = _positive(text)
+    if not math.isfinite(value) or value != int(value):
+        raise argparse.ArgumentTypeError('must be an integer >= 1')
+    return int(value)
+
+
 def _num_map(text, allowed=None):
     try:
         value = json.loads(text)
@@ -65,7 +138,30 @@ def main(argv=None):
     commands = parser.add_subparsers(dest='command', required=True)
     for name in ('stats', 'status', 'doctor'):
         commands.add_parser(name)
-    commands.add_parser('context').add_subparsers(dest='action', required=True).add_parser('inspect')
+    ctx = commands.add_parser('context', help='last-call context size vs the 160K cap (or `context inspect`)')
+    ctx.add_argument('--json', action='store_true')
+    ctx.add_argument('--profile', action='append', help='only these profiles (default: all)')
+    ctx.add_argument('--home', type=Path, help='Hermes home (default %%LOCALAPPDATA%%/hermes)')
+    ctx.add_subparsers(dest='action').add_parser('inspect')
+    for name, help_ in (('tools', 'tool/MCP result size and re-read cost'), ('projects', 'cost per project and delegation tree'),
+                        ('waste', 'repeated reads, oversized results, idle cache rebuilds'),
+                        ('windows', 'weighted use in rolling 5h / weekly windows'),
+                        ('today', 'last-24h summary'), ('week', 'last-7d summary')):
+        sub = commands.add_parser(name, help=help_)
+        sub.add_argument('--json', action='store_true')
+        sub.add_argument('--profile', action='append', help='only these profiles (default: all)')
+        sub.add_argument('--home', type=Path, help='Hermes home (default %%LOCALAPPDATA%%/hermes)')
+        if name in ('today', 'week'):
+            sub.add_argument('--calendar', action='store_true', help='local calendar day / Mon-start week so far (default: rolling)')
+        if name in ('projects', 'windows', 'today', 'week'):
+            sub.add_argument('--multipliers', type=_num_map, default={}, help='JSON model-substring multipliers, e.g. {"opus": 1.67}')
+        if name in ('tools', 'projects', 'waste'):
+            sub.add_argument('--days', type=_positive, help='only the last N days (default: all time)')
+        if name == 'waste':
+            sub.add_argument('--threshold', type=_positive_int, default=20_000, help='large-result threshold in tokens')
+        if name == 'windows':
+            sub.add_argument('--limit-5h', type=_positive_int, help='weighted units allowed per 5h (unknown if omitted)')
+            sub.add_argument('--limit-week', type=_positive_int, help='weighted units allowed per week (unknown if omitted)')
     task_commands = commands.add_parser('task').add_subparsers(dest='action', required=True)
     for action in ('inspect', 'export'):
         select = task_commands.add_parser(action).add_mutually_exclusive_group(required=True)
@@ -102,6 +198,8 @@ def main(argv=None):
         report = check(args.state_db, args.ledger, args.session, args.day, params, since=args.since)
         print(json.dumps(report, indent=2))
         return EXIT_CODES[report['verdict']]
+    if args.command in V2 and getattr(args, 'action', None) != 'inspect':
+        return _v2(args)
     try:
         db = args.db or _default_db()
         if args.command == 'stats':
