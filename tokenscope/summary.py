@@ -1,0 +1,116 @@
+"""today / week summary, context meter and digest metrics. Report-only; weighted numbers are proxy, not billing."""
+
+import time
+from collections import defaultdict
+
+from .attrib import projects_report, tool_group, tools_report, waste_report, windows_report
+from .diagnose import DEFAULT_WEIGHTS, LABEL
+from .diagnose import weighted as _weighted
+from .sources import load_requests, load_sessions, load_tool_results, sid8
+
+CAP = 160_000
+SOON, NOW = 120_000, 150_000
+
+
+def _shares(d, top):
+    total = sum(d.values()) or 1
+    return [(k, round(100 * v / total)) for k, v in sorted(d.items(), key=lambda kv: -kv[1])[:top]]
+
+
+def _weigh(rows, meta, home_dir=None):
+    by = dict(model=defaultdict(float), profile=defaultdict(float))
+    for r in rows:
+        w = sum(_weighted(r, DEFAULT_WEIGHTS).values())
+        by['model'][r['model'] or (meta.get(r['session_id']) or {}).get('model') or 'unknown'] += w
+        by['profile'][r['profile']] += w
+    return by
+
+
+def build(home, only=None, days=1, now=None, home_dir=None):
+    now = now or time.time()
+    span = days * 86400
+    rows = load_requests(home, only, since=now - 2 * span)
+    cur = [r for r in rows if r['started_at'] > now - span]
+    prev = [r for r in rows if r['started_at'] <= now - span]
+    meta = load_sessions(home)
+    results = load_tool_results(home, only, since=now - span)
+    by = _weigh(cur, meta)
+    proj = projects_report(cur, meta, home_dir=home_dir, top=3)
+    tools = tools_report(results, top=3)
+    waste = waste_report(cur, results)
+    total = sum(by['model'].values())
+    ptotal = sum(sum(_weighted(r, DEFAULT_WEIGHTS).values()) for r in prev)
+    return dict(label=LABEL, days=days, calls=len(cur), weighted=round(total),
+                prev_weighted=round(ptotal) if prev else None,
+                change_pct=round(100 * (total - ptotal) / ptotal) if ptotal else None,
+                by_model=_shares(by['model'], 3), by_profile=_shares(by['profile'], 3),
+                by_project=[(p['project'], p['weighted']) for p in proj['projects']],
+                tools=tools['tools'], waste=waste['findings'],
+                top_context=max((r['input_tokens'] or 0 for r in cur if r['kind'] == 'main'), default=0),
+                windows=windows_report(rows, now)['routes'])
+
+
+def first_action(d):
+    """One rule-based line; ranks candidate fixes by token volume (not dollars)."""
+    best = max(d['waste'], key=lambda f: f['tokens'], default=None)
+    if best:
+        return f"{best['kind'].replace('_', ' ')} ({best['tokens']:,} tokens, worst: {best['worst']}): {best['fix']}"
+    if d['by_model'] and d['by_model'][0][1] >= 50:
+        return f"{d['by_model'][0][0]} is {d['by_model'][0][1]}% of weighted use: route routine work to a cheaper model"
+    return 'no waste finding in this period; nothing to change first'
+
+
+def render(d, name):
+    f = lambda xs: ', '.join(f'{k} {v}%' for k, v in xs) or 'n/a'
+    chg = f"{d['change_pct']:+d}% vs previous {d['days']}d" if d['change_pct'] is not None else 'no previous period'
+    lines = [f"tokenscope {name}: last {d['days']}d, {d['calls']:,} calls, {d['weighted']:,} weighted units "
+             f"({d['label']}), {chg}",
+             f"model:   {f(d['by_model'])}", f"profile: {f(d['by_profile'])}",
+             f"project: {f([(k, round(100 * v / (d['weighted'] or 1))) for k, v in d['by_project']])}",
+             'tool re-read (est. tokens): ' + (', '.join(f"{t['tool']} {t['reread_tokens']:,}" for t in d['tools']) or 'n/a')]
+    lines += [f"waste:   {w['kind']} x{w['count']} = {w['tokens']:,} tokens" for w in d['waste'][:3]] or ['waste:   none found']
+    for route, w in d['windows'].items():
+        lines.append(f"window:  {route}: 5h {w['5h']['used']:,} (limit {w['5h']['limit']}), "
+                     f"week {w['week']['used']:,} (limit {w['week']['limit']})")
+    lines.append('FIRST: ' + first_action(d))
+    return '\n'.join(lines)
+
+
+def context_meter(home, only=None):
+    mains = [r for r in load_requests(home, only) if r['kind'] == 'main' and r['session_id']]
+    if not mains:
+        return dict(status='unknown', context_tokens=None, cap=CAP, pct=None, session=None)
+    last = mains[-1]
+    ctx = last['input_tokens'] or 0
+    status = 'handoff now' if ctx >= NOW else 'handoff soon' if ctx >= SOON else 'ok'
+    return dict(status=status, context_tokens=ctx, cap=CAP, pct=round(100 * ctx / CAP), session=sid8(last['session_id']),
+                profile=last['profile'])
+
+
+def digest_metrics(home, only, days, now):
+    """Pinned-baseline metrics: same definitions every run so before/after diffs are comparable."""
+    span = days * 86400
+    rows = [r for r in load_requests(home, only, since=now - span) if r['started_at'] <= now]
+    day = defaultdict(float)
+    prof = defaultdict(lambda: dict(weighted=0.0, calls=0))
+    for r in rows:
+        w = sum(_weighted(r, DEFAULT_WEIGHTS).values())
+        day[int(r['started_at'] // 86400)] += w
+        prof[r['profile']]['weighted'] += w
+        prof[r['profile']]['calls'] += 1
+    daily = [day.get(int(now // 86400) - i, 0.0) for i in range(days)]
+    return dict(label=LABEL, start=now - span, end=now, days=days, calls=len(rows),
+                weighted=round(sum(daily)), daily_min=round(min(daily)), daily_max=round(max(daily)),
+                profiles={k: dict(weighted=round(v['weighted']), calls=v['calls']) for k, v in sorted(prof.items())})
+
+
+def diff_metrics(base, cur):
+    """Compare weighted units per day over the profile set present in both; report interval of the baseline days."""
+    common = sorted(set(base['profiles']) & set(cur['profiles']))
+    b = sum(base['profiles'][p]['weighted'] for p in common) / base['days']
+    c = sum(cur['profiles'][p]['weighted'] for p in common) / cur['days']
+    return dict(common_profiles=len(common), excluded=sorted(set(base['profiles']) ^ set(cur['profiles'])),
+                baseline_per_day=round(b), current_per_day=round(c),
+                change_pct=round(100 * (c - b) / b) if b else None,
+                baseline_daily_range=[base['daily_min'], base['daily_max']],
+                current_daily_range=[cur['daily_min'], cur['daily_max']])
