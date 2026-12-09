@@ -51,6 +51,12 @@ def main(argv=None):
         select = task_commands.add_parser(action).add_mutually_exclusive_group(required=True)
         select.add_argument('task_id', nargs='?')
         select.add_argument('--unallocated', action='store_true')
+    dg = commands.add_parser('diagnose', help='weighted proxy, context growth and cache-rebuild diagnostics')
+    dg.add_argument('--state-db', type=Path, help='Hermes state.db (read-only) to resolve missing model names')
+    dg.add_argument('--weights', type=json.loads, default={}, help='JSON overrides, e.g. {"output": 4}')
+    dg.add_argument('--multipliers', type=json.loads, default={}, help='JSON model-substring multipliers, e.g. {"opus": 1.67}')
+    dg.add_argument('--cap', type=int, default=200_000, help='flag sessions above this context with no compression')
+    dg.add_argument('--rebuild-min', type=int, default=30_000, help='cache-write tokens that count as a rebuild')
     pc = commands.add_parser('pilot-check')
     pc.add_argument('--state-db', type=Path, required=True)
     pc.add_argument('--ledger', type=Path, action='append', required=True,
@@ -80,6 +86,10 @@ def main(argv=None):
         db = args.db or _default_db()
         if args.command == 'stats':
             data = summary(db)
+        elif args.command == 'diagnose':
+            from .diagnose import diagnose
+
+            data = diagnose(db, args.state_db, args.weights, args.multipliers, args.cap, args.rebuild_min)
         elif args.command == 'context':
             from .context import inspect_fixture
 
