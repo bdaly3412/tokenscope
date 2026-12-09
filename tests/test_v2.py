@@ -334,7 +334,7 @@ def test_digest_write_unique_tmp_and_cleanup(tmp_path, monkeypatch):
 def test_terminal_families(tmp_path, capsys):
     from tokenscope.sources import command_family
     for cmd, want in [('cce search "x"', 'cce'), ('cd C:/a && git status', 'git'), ('FOO=1 python3 -m pytest', 'python3'),
-                      ('C:\Py\python.EXE x', 'python'), ('', 'other'), ('"/usr/bin/gh" pr', 'gh'), (None, 'other'), ('$(x)', 'other')]:
+                      (r'C:\Py\python.EXE x', 'python'), ('', 'other'), ('"/usr/bin/gh" pr', 'gh'), (None, 'other'), ('$(x)', 'other')]:
         assert command_family(cmd) == want, cmd
     home = make_home(tmp_path)
     with sqlite3.connect(home / 'state.db') as c:
