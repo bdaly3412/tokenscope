@@ -329,3 +329,24 @@ def test_digest_write_unique_tmp_and_cleanup(tmp_path, monkeypatch):
     with pytest.raises(OSError):
         mod._write(target, 'y')
     assert [p.name for p in tmp_path.iterdir()] == ['r.md']
+
+
+def test_terminal_families(tmp_path, capsys):
+    from tokenscope.sources import command_family
+    for cmd, want in [('cce search "x"', 'cce'), ('cd C:/a && git status', 'git'), ('FOO=1 python3 -m pytest', 'python3'),
+                      ('C:\Py\python.EXE x', 'python'), ('', 'other'), ('"/usr/bin/gh" pr', 'gh'), (None, 'other'), ('$(x)', 'other')]:
+        assert command_family(cmd) == want, cmd
+    home = make_home(tmp_path)
+    with sqlite3.connect(home / 'state.db') as c:
+        for i, cmd in enumerate(['cce search secret-arg', 'git log', 'cce index']):
+            tc = json.dumps([{'id': f't{i}', 'function': {'name': 'terminal', 'arguments': json.dumps({'command': cmd})}}])
+            c.execute("INSERT INTO messages (session_id, role, content, tool_call_id, tool_calls, tool_name, timestamp) "
+                      "VALUES ('hub','assistant','',NULL,?,NULL,?)", (tc, NOW - 500 + i))
+            c.execute("INSERT INTO messages (session_id, role, content, tool_call_id, tool_calls, tool_name, timestamp) "
+                      "VALUES ('hub','tool',?,?,NULL,'terminal',?)", ('z' * 400, f't{i}', NOW - 500 + i + .5))
+    data = run(capsys, home, 'tools', '--terminal')
+    fam = {f['family']: f for f in data['terminal_families']}
+    assert fam['cce']['calls'] == 2 and fam['cce']['result_tokens'] == 200 and fam['git']['calls'] == 1
+    assert data['cce_calls'] == 3 and data['cce_calls_mcp'] == 1  # 2 terminal + mcp:cce
+    assert 'secret-arg' not in json.dumps(data)
+    assert main(['tools', '--terminal', '--home', str(home)]) == 0 and 'terminal:cce' in capsys.readouterr().out

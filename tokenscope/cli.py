@@ -69,8 +69,12 @@ def _v2(args):
         data = attrib.tools_report(sources.load_tool_results(home, only, since))
         text = '\n'.join([f"tool results: {data['tool_results']:,}; upper bound for "
                           f"{data['tool_results'] - data['bounded_results']:,}/{data['tool_results']:,} results; {data['note']}"] +
+                         [f"cce calls: {data['cce_calls']:,} (terminal {data['cce_calls_terminal']:,}, mcp {data['cce_calls_mcp']:,})"] +
                          [f"{t['tool']:<28} calls {t['calls']:>6,}  result~{t['result_tokens']:>10,}  "
-                          f"reread~{t['reread_tokens']:>13,}  max~{t['max_result_tokens']:,}" for t in data['tools']])
+                          f"reread~{t['reread_tokens']:>13,}  max~{t['max_result_tokens']:,}" for t in data['tools']] +
+                         ([data['terminal_note']] + [f"terminal:{t['family']:<19} calls {t['calls']:>6,}  result~{t['result_tokens']:>10,}  "
+                                                      f"reread~{t['reread_tokens']:>13,}" for t in data['terminal_families']]
+                          if args.terminal else []))
     elif args.command == 'projects':
         data = attrib.projects_report(sources.load_requests(home, only, since), sources.load_sessions(home),
                                       multipliers=mult)
@@ -155,6 +159,8 @@ def main(argv=None):
             sub.add_argument('--calendar', action='store_true', help='local calendar day / Mon-start week so far (default: rolling)')
         if name in ('projects', 'windows', 'today', 'week'):
             sub.add_argument('--multipliers', type=_num_map, default={}, help='JSON model-substring multipliers, e.g. {"opus": 1.67}')
+        if name == 'tools':
+            sub.add_argument('--terminal', action='store_true', help='also list terminal calls by command family')
         if name in ('tools', 'projects', 'waste'):
             sub.add_argument('--days', type=_positive, help='only the last N days (default: all time)')
         if name == 'waste':

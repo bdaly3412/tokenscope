@@ -95,6 +95,33 @@ def load_sessions(home):
     return meta
 
 
+_ENV = re.compile(r'[A-Za-z_]\w*=\S*$')
+
+
+def command_family(command):
+    """First executable word of a shell command (basename, lower-case, no .exe), else 'other'. Skips leading
+    `cd X &&`/`;` and VAR=val prefixes so `cd repo && cce search` is 'cce'. Only the family is ever kept."""
+    if not isinstance(command, str):
+        return 'other'
+    toks = re.split(r'(\s+|&&|;)', command.strip())
+    toks = [t for t in toks if t and not t.isspace()]
+    i = 0
+    while i < len(toks):
+        if toks[i] == 'cd' :  # skip `cd <dir>` and its separator
+            while i < len(toks) and toks[i] not in ('&&', ';'):
+                i += 1
+            i += 1
+        elif toks[i] in ('&&', ';') or _ENV.match(toks[i]):
+            i += 1
+        else:
+            break
+    if i >= len(toks):
+        return 'other'
+    name = toks[i].strip('\'"').replace('\\', '/').rsplit('/', 1)[-1].lower()
+    name = name[:-4] if name.endswith('.exe') else name
+    return name if re.fullmatch(r'[a-z0-9][a-z0-9._+-]{0,30}', name) else 'other'
+
+
 _PATHISH = re.compile(r'\b[\w-]{1,60}\.[A-Za-z]{1,6}\b')   # file-name-like tokens (basenames only)
 _IDISH = re.compile(r'\b(?=[\w-]{0,80}\d)[\w-]{10,80}\b')  # id-like: long, has a digit (bounded: no backtracking blowup)
 
@@ -129,11 +156,17 @@ def load_tool_results(home, only=None, since=None, big_tokens=20_000):
     out = []
     for _, db in _each_state(home, only):
         try:
-            args = {}  # tool_call id -> path argument (read_file only)
+            args, fams = {}, {}  # tool_call id -> path argument (read_file) / command family (terminal)
             for tc, in db.execute("SELECT tool_calls FROM messages WHERE role='assistant' AND tool_calls IS NOT NULL"):
                 try:
                     for call in json.loads(tc):
                         fn = call.get('function') or {}
+                        if fn.get('name') == 'terminal':
+                            a = fn.get('arguments')
+                            a = json.loads(a or '{}') if isinstance(a, str) else a
+                            fam = command_family((a or {}).get('command') if isinstance(a, dict) else None)
+                            for key in (call.get('id'), call.get('call_id')):
+                                fams[key] = fam
                         if fn.get('name') == 'read_file':
                             path = (json.loads(fn.get('arguments') or '{}') or {}).get('path')
                             if isinstance(path, str):
@@ -175,6 +208,8 @@ def load_tool_results(home, only=None, since=None, big_tokens=20_000):
                     later = sum(it[0] == 'assistant' for it in (rest if cut is None else rest[:cut]))
                     row = dict(session=sid, tool=name, chars=n, ts=ts, later_calls=later, bounded=cut is not None,
                                path=args.get(cid))
+                    if name == 'terminal':
+                        row['family'] = fams.get(cid, 'other')
                     if n // 4 >= big_tokens:
                         row['unreferenced'] = unref.get((sid, k))
                     out.append(row)
