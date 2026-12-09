@@ -331,6 +331,32 @@ def test_digest_write_unique_tmp_and_cleanup(tmp_path, monkeypatch):
     assert [p.name for p in tmp_path.iterdir()] == ['r.md']
 
 
+def test_command_family_wrappers_separators_keywords_and_allowlist():
+    from tokenscope.sources import FAMILIES, command_family as f
+    cases = [('sudo -E git log', 'git'), ('sudo cat /etc/x', 'cat'), ('env A=1 B=2 cce index', 'cce'), ('nohup python3 x.py &', 'python3'),
+             ('bash -lc "cd x && rg foo | head"', 'rg'), ("sh -c 'git status'", 'git'),
+             ('powershell -NoProfile -Command "git status"', 'git'), ('pwsh -c "gh pr list"', 'gh'),
+             ('for f in a b; do cce search $f; done', 'cce'), ('while true; do sleep 1; done', 'sleep'), ('for i in 1 2', 'shell loop'),
+             ('if [ -f a ]; then rg x; fi', 'rg'), ('ls || echo no', 'ls'), ('ls | grep x', 'ls'), ('cd /x; ls', 'ls'), ('git status;ls', 'git'),
+             ('ghp_ABCsecret123 --flag', 'other'), ('sk-live-9999 x', 'other'), ('for x in 1; do ghp_ABCsecret123 $x; done', 'other'),
+             ('bash script.sh', 'bash'), ('sudo', 'other'), ("echo 'unbalanced", 'other')]
+    for cmd, want in cases:
+        assert f(cmd) == want, cmd
+    assert all(f(c) in FAMILIES | {'other'} for c, _ in cases)
+
+
+def test_none_and_empty_call_ids_are_skipped(tmp_path):
+    home = make_home(tmp_path)
+    with sqlite3.connect(home / 'state.db') as c:
+        tc = json.dumps([{'id': None, 'call_id': '', 'function': {'name': 'terminal', 'arguments': json.dumps({'command': 'git log'})}},
+                         {'id': None, 'function': {'name': 'read_file', 'arguments': json.dumps({'path': 'C:\\a\\z.py'})}}])
+        c.execute("INSERT INTO messages (session_id, role, content, tool_call_id, tool_calls, tool_name, timestamp) VALUES ('hub','assistant','',NULL,?,NULL,?)", (tc, NOW - 400))
+        c.execute("INSERT INTO messages (session_id, role, content, tool_call_id, tool_calls, tool_name, timestamp) VALUES ('hub','tool',?,NULL,NULL,'terminal',?)", ('z' * 400, NOW - 399))
+    from tokenscope.sources import load_tool_results
+    term = [r for r in load_tool_results(home) if r['tool'] == 'terminal']
+    assert term and term[0]['family'] == 'other' and term[0]['path'] is None  # a NULL tool_call_id never matches a None key
+
+
 def test_terminal_families(tmp_path, capsys):
     from tokenscope.sources import command_family
     for cmd, want in [('cce search "x"', 'cce'), ('cd C:/a && git status', 'git'), ('FOO=1 python3 -m pytest', 'python3'),

@@ -13,10 +13,19 @@ def _only(only):
     return list(only) if only else None
 
 
+def clamp_days(days):
+    """1..90; 0 and negatives are 1, never the default."""
+    return max(1, min(int(days), 90))
+
+
 def overview(home, only=None, days=7, now=None):
     now = now or time.time()
     keep = ('calls', 'weighted', 'prev_weighted', 'change_pct', 'by_model', 'by_profile', 'by_project')
-    pick = lambda d: {k: d[k] for k in keep}
+
+    def pick(d):  # by_project -> [[name, pct of weighted]], the same shape as by_model / by_profile
+        total = d['weighted'] or 1
+        return {k: [[n, round(100 * w / total)] for n, w in d[k]] if k == 'by_project' else d[k] for k in keep}
+
     return dict(label=LABEL, week_days=days, today=pick(summary.build(home, _only(only), 1, now)),
                 week=pick(summary.build(home, _only(only), days, now)))
 
@@ -41,8 +50,13 @@ def waste(home, only=None, days=7, now=None):
                                worst=f['worst'], heuristic=bool(f.get('heuristic')), fix=f['fix']) for f in d['findings']])
 
 
-def context(home, only=None):
-    return summary.context_meter(home, _only(only))
+def context(home, only=None, now=None):
+    """Main chat of each profile (`default` pinned first = the hub chat; top 3). Top-level fields mirror chats[0].
+    The cap and hand-off thresholds come from summary, so the page never hard-codes them."""
+    chats = summary.context_chats(home, _only(only), now)
+    first = chats[0] if chats else dict(status='unknown', context_tokens=None, pct=None, session=None, profile=None)
+    return dict(cap=summary.CAP, handoff_soon=summary.SOON, handoff_now=summary.NOW, chats=chats,
+                **{k: first[k] for k in ('status', 'context_tokens', 'pct', 'session', 'profile')})
 
 
 def windows(home, only=None, now=None):
@@ -55,53 +69,59 @@ def windows(home, only=None, now=None):
                 note='limit is "unknown" unless set in limits.json; account is not recorded, route = provider')
 
 
+# Fixed priority, highest first: a rule that fires takes its slot, so a hand-off-level context (>= summary.SOON) is
+# always first. Measured findings precede estimates; within a tier the order is by how directly the user can act.
+# Evidence sizes are never compared with each other (they mix weighted units, tokens and re-read upper bounds).
+PRIORITY = ('context', 'home_folder', 'idle_rebuilds', 'tool_reread', 'repeated_reads', 'large_results')
+
+
 def recommendations(home, only=None, days=7, now=None):
     now = now or time.time()
     only, since = _only(only), now - days * 86400
     rows = sources.load_requests(home, only, since)
     results = sources.load_tool_results(home, only, since)
     cfg = sources.load_config(home)
-    recs = []  # (rank weight in evidence tokens, rec)
+    recs = {}
 
-    def add(weight, title, evidence, action, confidence):
-        recs.append((weight, dict(title=title, evidence=evidence, action=action, confidence=confidence)))
+    def add(slot, kind, title, evidence, action, confidence):
+        recs[slot] = dict(kind=kind, title=title, evidence=evidence, action=action, confidence=confidence)
 
     proj = attrib.projects_report(rows, sources.load_sessions(home), top=50, multipliers=cfg.get('multipliers'))
     total = sum(p['weighted'] for p in proj['projects'])
     home_w = next((p['weighted'] for p in proj['projects'] if p['project'] == attrib.NO_PROJECT), 0)
     if total and home_w / total > 0.5:
-        add(home_w, 'Most usage comes from chats opened in the home folder',
+        add('home_folder', 'home_folder', 'Most usage comes from chats opened in the home folder',
             {'home_folder_share_pct': round(100 * home_w / total), 'weighted_units': home_w, 'label': LABEL},
             'Open chats inside the project folder so context and tools stay scoped to it.', 'measured')
-    ctx = summary.context_meter(home, only)
-    if ctx['context_tokens'] is not None and ctx['context_tokens'] >= summary.SOON:
-        add(ctx['context_tokens'], 'The latest chat has a very large context',
-            {'context_tokens': ctx['context_tokens'], 'cap': ctx['cap'], 'pct': ctx['pct'], 'status': ctx['status'],
-             'profile': ctx['profile']},
+    chat = (summary.context_chats(home, only, now) or [None])[0]  # the chat the meter leads with
+    if chat and chat['context_tokens'] >= summary.SOON:
+        add('context', 'context', 'Your main chat has a very large context' if chat['main'] else 'A chat has a very large context',
+            {'context_tokens': chat['context_tokens'], 'cap': chat['cap'], 'pct': chat['pct'], 'status': chat['status'],
+             'profile': chat['profile']},
             'Write a handoff note and continue in a fresh session.', 'measured')
     by_kind = {f['kind']: f for f in attrib.waste_report(rows, results)['findings']}
     f = by_kind.get('idle_gap_cache_rebuilds')
     if f:
-        add(f['tokens'], 'Chats left idle had to rebuild their cache',
+        add('idle_rebuilds', f['kind'], 'Chats left idle had to rebuild their cache',
             {'rebuilds': f['count'], 'cache_write_tokens': f['tokens'], 'worst_gap': f['worst']},
             'Hand off or batch the work so a session is not left idle past the cache lifetime.', 'measured')
     f = by_kind.get('repeated_file_reads')
     if f:
-        add(f['tokens'], 'The same files are read more than once in a session',
+        add('repeated_reads', f['kind'], 'The same files are read more than once in a session',
             {'files': f['count'], 'repeat_read_tokens': f['tokens'], 'worst': f['worst']},
             'Re-use the earlier read or grep for the lines you need.', 'estimate')
     f = next((v for k, v in by_kind.items() if k.startswith('results_over_')), None)
     if f:
-        add(f['tokens'], 'Some tool results are very large',
+        add('large_results', f['kind'], 'Some tool results are very large',
             {'results': f['count'], 'result_tokens': f['tokens'], 'worst_tool': f['worst'], 'threshold': f['kind']},
             'Limit or paginate output (head, grep, offsets) before it enters context.', 'estimate')
     top = (attrib.tools_report(results, top=1)['tools'] or [None])[0]
     all_reread = sum(r['chars'] // 4 * r['later_calls'] for r in results)
     if top and all_reread and top['reread_tokens'] / all_reread > 0.4 and top['reread_tokens'] >= 100_000:
-        add(top['reread_tokens'] // 10, 'One tool dominates re-read context',
+        add('tool_reread', 'tool_reread', 'One tool dominates re-read context',
             {'tool': top['tool'], 'reread_tokens': top['reread_tokens'],
              'share_pct': round(100 * top['reread_tokens'] / all_reread), 'upper_bound': top['upper_bound_calls'] > 0},
             'Ask this tool for narrower results, or move its output out of the chat.', 'estimate')
-    recs.sort(key=lambda r: -r[0])
+    ordered = [recs[k] for k in PRIORITY if k in recs]
     return dict(days=days, label=LABEL, note='rule-based from measured data; no savings are promised',
-                recommendations=[dict(rank=i, **r) for i, (_, r) in enumerate(recs[:MAX_RECS], 1)])
+                recommendations=[dict(rank=i, **r) for i, r in enumerate(ordered[:MAX_RECS], 1)])

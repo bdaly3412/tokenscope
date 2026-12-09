@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
+import sqlite3
 import sys
 import types
 
@@ -31,6 +33,8 @@ def test_overview(api):
     assert r["today"]["calls"] == 4 and r["week"]["calls"] == 4
     assert {"weighted", "change_pct", "by_model", "by_profile", "by_project"} <= set(r["today"])
     assert api.get_overview(profile="coder")["today"]["calls"] == 2
+    projects = r["today"]["by_project"]  # same [name, percent] shape as by_model / by_profile
+    assert projects and all(isinstance(n, str) and isinstance(v, int) and 0 <= v <= 100 for n, v in projects)
 
 
 def test_tools(api):
@@ -47,11 +51,98 @@ def test_waste(api):
     assert all({"what", "tokens", "fix"} <= set(f) for f in r["findings"])
 
 
-def test_context_and_profile_filter(api):
-    assert api.get_context()["status"] == "ok" and api.get_context()["profile"] == "coder"  # newest call: 100 tokens
+def test_context_per_profile_main_first_and_sid8_only(api):
+    call(api.home / "profiles" / "coder" / "tokenscope" / "ledger.sqlite3", 30, "kid", NOW - 5, NOW - 4, 130_000)  # newest call overall
+    r = api.get_context()
+    assert r["status"] == "ok" and r["profile"] == "default" and r["context_tokens"] == 50_000  # hub chat leads, not the newer coder call
+    assert [c["profile"] for c in r["chats"]] == ["default", "coder"] and r["chats"][0]["main"] and not r["chats"][1]["main"]
+    assert r["chats"][1]["status"] == "handoff soon" and r["chats"][1]["pct"] == 81
+    assert (r["cap"], r["handoff_soon"], r["handoff_now"]) == (160_000, 120_000, 150_000)
+    text = json.dumps(r)
+    assert all(re.fullmatch(r"[0-9a-f]{8}", c["session"]) for c in r["chats"])
+    assert not any(raw in text for raw in ('"hub"', '"kid"', '"solo"'))
     assert api.get_context(profile="default")["context_tokens"] == 50_000
+    assert [c["profile"] for c in api.get_context(profile="coder")["chats"]] == ["coder"]
+
+
+def test_context_top_three_by_recency(api):
+    for i, name in enumerate(("a", "b", "c")):
+        (api.home / "profiles" / name).mkdir()
+        call(api.home / "profiles" / name / "tokenscope" / "ledger.sqlite3", 20 + i, "s" + name, NOW - 50 + i, NOW - 49 + i, 1000)
+    api._cache.clear()
+    assert [c["profile"] for c in api.get_context()["chats"]] == ["default", "c", "b"]
+
+
+def test_scope_all_wins_and_is_reported(api):
+    assert api.get_overview()["scope"] == {"mode": "all", "profile": None}
+    assert api.get_overview(profile="coder")["scope"] == {"mode": "profile", "profile": "coder"}
+    r = api.get_overview(profile="coder", all_profiles=True)  # a host-appended ?profile= must not narrow an explicit all=1
+    assert r["scope"] == {"mode": "all", "profile": None} and r["today"]["calls"] == 4
+    assert api.get_overview(profile="not-a-profile", all_profiles=True)["status"] == "ok"
+
+
+def test_unknown_profile_does_not_list_names(api):
     bad = api.get_context(profile="../x")
-    assert bad["status"] == "error" and "coder" in bad["profiles"]
+    assert bad == {"status": "error", "issues": ["unknown profile"]} and "coder" not in json.dumps(bad)
+
+
+def test_duplicate_profile_param_and_all_param_over_http(api):
+    """Query-string handling through the real FastAPI routing (no httpx needed): the last duplicate wins, all=1 beats both."""
+    import asyncio
+    from fastapi import FastAPI
+    app = FastAPI()
+    app.include_router(api.router)
+
+    def get(qs):
+        out = {}
+
+        async def send(m):
+            out.setdefault("status", m.get("status"))
+            out["body"] = out.get("body", b"") + m.get("body", b"")
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        scope = {"type": "http", "method": "GET", "path": "/overview", "query_string": qs.encode(), "headers": [],
+                 "http_version": "1.1", "scheme": "http", "server": ("t", 80), "client": ("c", 1), "root_path": ""}
+        asyncio.run(app(scope, receive, send))
+        return out["status"], json.loads(out["body"])
+
+    assert get("profile=coder&profile=nope")[1]["status"] == "error"
+    assert get("profile=nope&profile=coder")[1]["scope"]["profile"] == "coder"
+    code, body = get("profile=nope&profile=nope2&all=1")
+    assert code == 200 and body["scope"]["mode"] == "all"
+    assert get("profile=coder&all=0")[1]["scope"]["mode"] == "profile"
+
+
+def test_profile_dirs_failure_is_status_error_not_500(api, monkeypatch):
+    from tokenscope import sources
+
+    def boom(*a, **k):
+        raise OSError("disk gone: C:/secret/path")
+
+    monkeypatch.setattr(sources, "profile_dirs", boom)
+    for r in (api.get_overview(profile="coder"), api.get_context(), api.get_recommendations(all_profiles=True)):
+        assert r["status"] == "error" and r["issues"][0].endswith("raised OSError") and "secret" not in json.dumps(r)
+
+
+def test_import_failure_names_the_exception_class(api, monkeypatch):
+    import tokenscope
+    monkeypatch.delattr(tokenscope, "dashboard_data", raising=False)
+    monkeypatch.setitem(sys.modules, "tokenscope.dashboard_data", None)  # `from tokenscope import dashboard_data` -> ImportError
+    r = api.get_waste()
+    assert r["status"] == "unavailable" and re.search(r"\(\w+Error\)$", r["issues"][0])
+
+
+def test_tools_payload_has_no_terminal_arguments(api):
+    with sqlite3.connect(api.home / "state.db") as c:
+        tc = json.dumps([{"id": "t1", "function": {"name": "terminal", "arguments": json.dumps({"command": "ghp_TOPSECRET123 --token hunter2"})}}])
+        c.execute("INSERT INTO messages (session_id, role, content, tool_call_id, tool_calls, tool_name, timestamp) VALUES ('hub','assistant','',NULL,?,NULL,?)", (tc, NOW - 300))
+        c.execute("INSERT INTO messages (session_id, role, content, tool_call_id, tool_calls, tool_name, timestamp) VALUES ('hub','tool',?,?,NULL,'terminal',?)", ("z" * 400, "t1", NOW - 299))
+    r = api.get_tools()
+    text = json.dumps(r)
+    assert "TOPSECRET" not in text and "hunter2" not in text and "ghp_" not in text
+    assert [f["family"] for f in r["terminal_families"]] == ["other"]  # an unseen first word is bucketed, never named
 
 
 def test_windows_unknown_without_limits(api):
@@ -61,15 +152,33 @@ def test_windows_unknown_without_limits(api):
 
 
 def test_recommendations(api):
-    call(api.home / "tokenscope" / "ledger.sqlite3", 9, "hub", NOW - 100, NOW - 99, 130_000)  # newest main call
+    call(api.home / "tokenscope" / "ledger.sqlite3", 9, "hub", NOW - 100, NOW - 99, 130_000)  # newest default call: 130K
     r = api.get_recommendations()
     recs = r["recommendations"]
     assert 1 <= len(recs) <= 5 and [x["rank"] for x in recs] == list(range(1, len(recs) + 1))
-    assert all({"title", "evidence", "action", "confidence"} <= set(x) for x in recs)
+    assert all({"kind", "title", "evidence", "action", "confidence"} <= set(x) for x in recs)
     assert {x["confidence"] for x in recs} <= {"measured", "estimate"}
-    assert any(x["title"].startswith("The latest chat") for x in recs)  # newest call is 130K >= 120K
+    assert recs[0]["kind"] == "context" and recs[0]["title"].startswith("Your main chat")  # >= 120K is always first
     text = json.dumps(recs).lower()
     assert "secret reply" not in text and "saving" not in text and "$" not in text
+
+
+def test_recommendation_order_is_the_fixed_priority(api, monkeypatch):
+    from tokenscope import attrib, dashboard_data as dd, summary
+    fake_waste = {"findings": [
+        {"kind": "results_over_20k_tokens", "count": 1, "tokens": 9_999_999_999, "worst": "x"},  # biggest number must not win
+        {"kind": "repeated_file_reads", "count": 1, "tokens": 5, "worst": "f.py x2"},
+        {"kind": "idle_gap_cache_rebuilds", "count": 1, "tokens": 1, "worst": ">1h"}]}
+    monkeypatch.setattr(attrib, "waste_report", lambda *a, **k: fake_waste)
+    monkeypatch.setattr(attrib, "tools_report", lambda *a, **k: {"tools": [dict(tool="terminal", reread_tokens=500_000, upper_bound_calls=1)]})
+    monkeypatch.setattr(dd.sources, "load_tool_results", lambda *a, **k: [dict(chars=4_000_000, later_calls=1)])
+    monkeypatch.setattr(attrib, "projects_report", lambda *a, **k: {"projects": [dict(project=attrib.NO_PROJECT, weighted=90), dict(project="p", weighted=10)]})
+    chat = lambda tokens, status: [dict(main=True, profile="default", context_tokens=tokens, cap=160_000, pct=76, status=status)]
+    monkeypatch.setattr(summary, "context_chats", lambda *a, **k: chat(121_000, "handoff soon"))
+    order = [x["kind"] for x in dd.recommendations(api.home, None, 7, NOW)["recommendations"]]
+    assert order == ["context", "home_folder", "idle_gap_cache_rebuilds", "tool_reread", "repeated_file_reads"]  # 5 shown; oversized results cut
+    monkeypatch.setattr(summary, "context_chats", lambda *a, **k: chat(119_999, "ok"))
+    assert "context" not in [x["kind"] for x in dd.recommendations(api.home, None, 7, NOW)["recommendations"]]
 
 
 def test_cache_and_days_clamp(api, monkeypatch):
@@ -78,6 +187,8 @@ def test_cache_and_days_clamp(api, monkeypatch):
     monkeypatch.setattr(api, "CACHE_TTL", 0)
     assert api.get_waste() is not first
     assert api.get_waste(days=10_000)["days"] == 90 and api.get_waste(days=-5)["days"] == 1
+    assert api.get_waste(days=0)["days"] == 1 and api.get_tools(days=0)["days"] == 1 and api.get_recommendations(days=0)["days"] == 1
+    assert api.get_overview(days=0)["week_days"] == 1
 
 
 def test_summary_route_still_routed(api):

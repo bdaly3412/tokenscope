@@ -1,7 +1,7 @@
 """TokenScope dashboard backend, mounted by Hermes at /api/plugins/tokenscope/.
 
 Read-only routes: GET /summary, plus the v2 routes /overview /tools /waste /context /windows
-/recommendations (docs/dashboard-v2-api.md). The host's auth middleware guards every
+/recommendations (docs/dashboard-v2-api.md; ?all=1 wins over ?profile=). The host's auth middleware guards every
 /api/plugins/* path; nothing here is public. The ledger is always
 ``<profile home>/tokenscope/ledger.sqlite3`` -- no id, path or query parameter
 from the request ever reaches the filesystem or the database.
@@ -19,8 +19,9 @@ from __future__ import annotations
 import sys
 import time
 from pathlib import Path
+from typing import Annotated
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
 
 from hermes_constants import get_hermes_home
 
@@ -169,8 +170,8 @@ def get_summary():
         return _reply("missing")
     try:
         from tokenscope.core import summary
-    except Exception:  # health: allow BLE001 -- any import failure means "not installed here"
-        return _reply("unavailable", issues=["tokenscope.core could not be imported by the dashboard process"])
+    except Exception as exc:  # health: allow BLE001 -- class name only
+        return _reply("unavailable", issues=[f"tokenscope.core could not be imported by the dashboard process ({type(exc).__name__})"])
     try:
         raw = summary(db)
     except Exception as exc:  # health: allow BLE001 -- message may hold paths; class name only
@@ -195,53 +196,61 @@ def _root():
     return h.parent.parent if h.parent.name == "profiles" else h
 
 
-def _v2(name, profile, days, build):
+def _v2(name, profile, all_profiles, days, build):
+    """Scope: ``all=1`` wins over ``profile`` (a host may append its own ?profile=); with neither, all profiles.
+    The scope actually used is returned as ``scope`` and is what the page shows."""
     try:
         from tokenscope import dashboard_data, sources
-    except Exception:  # health: allow BLE001
-        return {"status": "unavailable", "issues": ["tokenscope could not be imported by the dashboard process"]}
-    root = _root()
-    names = {n for n, _ in sources.profile_dirs(root)}
-    if profile and profile not in names:  # only a known profile *name* filters; it is never used as a path
-        return {"status": "error", "issues": ["unknown profile"], "profiles": sorted(names)}
-    days = max(1, min(int(days or 7), 90))
-    key = (name, str(root), profile, days)
-    hit = _cache.get(key)
-    if hit and time.monotonic() - hit[0] < CACHE_TTL:
-        return hit[1]
+    except Exception as exc:  # health: allow BLE001 -- class name only
+        return {"status": "unavailable", "issues": [f"tokenscope could not be imported by the dashboard process ({type(exc).__name__})"]}
     try:
-        out = {"status": "ok", **build(dashboard_data, root, [profile] if profile else None, days)}
+        root = _root()
+        if all_profiles:
+            profile = None
+        elif profile and profile not in {n for n, _ in sources.profile_dirs(root)}:  # a name only filters; never a path
+            return {"status": "error", "issues": ["unknown profile"]}
+        days = dashboard_data.clamp_days(days)
+        key = (name, str(root), profile, days)
+        hit = _cache.get(key)
+        if hit and time.monotonic() - hit[0] < CACHE_TTL:
+            return hit[1]
+        out = {"status": "ok", "scope": {"mode": "profile" if profile else "all", "profile": profile},
+               **build(dashboard_data, root, [profile] if profile else None, days)}
     except Exception as exc:  # health: allow BLE001 -- class name only
         return {"status": "error", "issues": [f"{name} raised {type(exc).__name__}"]}
     _cache[key] = (time.monotonic(), out)
     return out
 
 
+# `all` is a query parameter name; the Python name avoids shadowing the builtin.
+AllProfiles = Annotated[bool, Query(alias="all")]
+
+
 @router.get("/overview")
-def get_overview(profile: str | None = None, days: int = 7):
-    return _v2("overview", profile, days, lambda d, h, o, n: d.overview(h, o, n))
+def get_overview(profile: str | None = None, all_profiles: AllProfiles = False, days: int = 7):
+    return _v2("overview", profile, all_profiles, days, lambda d, h, o, n: d.overview(h, o, n))
 
 
 @router.get("/tools")
-def get_tools(profile: str | None = None, days: int = 7):
-    return _v2("tools", profile, days, lambda d, h, o, n: d.tools(h, o, n))
+def get_tools(profile: str | None = None, all_profiles: AllProfiles = False, days: int = 7):
+    return _v2("tools", profile, all_profiles, days, lambda d, h, o, n: d.tools(h, o, n))
 
 
 @router.get("/waste")
-def get_waste(profile: str | None = None, days: int = 7):
-    return _v2("waste", profile, days, lambda d, h, o, n: d.waste(h, o, n))
+def get_waste(profile: str | None = None, all_profiles: AllProfiles = False, days: int = 7):
+    return _v2("waste", profile, all_profiles, days, lambda d, h, o, n: d.waste(h, o, n))
 
 
 @router.get("/context")
-def get_context(profile: str | None = None):
-    return _v2("context", profile, 1, lambda d, h, o, n: d.context(h, o))
+def get_context(profile: str | None = None, all_profiles: AllProfiles = False):
+    return _v2("context", profile, all_profiles, 1, lambda d, h, o, n: d.context(h, o))
 
 
 @router.get("/windows")
-def get_windows(profile: str | None = None):
-    return _v2("windows", profile, 1, lambda d, h, o, n: d.windows(h, o))
+def get_windows(profile: str | None = None, all_profiles: AllProfiles = False):
+    return _v2("windows", profile, all_profiles, 1, lambda d, h, o, n: d.windows(h, o))
 
 
 @router.get("/recommendations")
-def get_recommendations(profile: str | None = None, days: int = 7):
-    return _v2("recommendations", profile, days, lambda d, h, o, n: d.recommendations(h, o, n))
+def get_recommendations(profile: str | None = None, all_profiles: AllProfiles = False, days: int = 7):
+    return _v2("recommendations", profile, all_profiles, days, lambda d, h, o, n: d.recommendations(h, o, n))

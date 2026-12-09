@@ -7,7 +7,7 @@ from collections import defaultdict
 from .attrib import _weighted_total, projects_report, tool_group, tools_report, waste_report, windows_report
 from .diagnose import DEFAULT_WEIGHTS, LABEL
 from .diagnose import weighted as _weighted
-from .sources import latest_main, load_config, load_requests, load_sessions, load_tool_results, sid8
+from .sources import latest_main, latest_main_by_profile, load_config, load_requests, load_sessions, load_tool_results, sid8
 
 CAP = 160_000
 SOON, NOW = 120_000, 150_000
@@ -102,15 +102,33 @@ def prompt_size(row):
     return row['input_tokens'] or 0
 
 
+def ctx_status(tokens):
+    return 'handoff now' if tokens >= NOW else 'handoff soon' if tokens >= SOON else 'ok'
+
+
+def _chat(row, now=None):
+    ctx = prompt_size(row)
+    out = dict(status=ctx_status(ctx), context_tokens=ctx, cap=CAP, pct=round(100 * ctx / CAP), session=sid8(row['session_id']),
+               profile=row['profile'])
+    if now is not None:
+        out['age_s'] = max(0, round(now - row['started_at']))
+    return out
+
+
 def context_meter(home, only=None):
     """Latest main call across profiles (or only those named), newest by started_at."""
     last = latest_main(home, only)
     if not last:
         return dict(status='unknown', context_tokens=None, cap=CAP, pct=None, session=None)
-    ctx = prompt_size(last)
-    status = 'handoff now' if ctx >= NOW else 'handoff soon' if ctx >= SOON else 'ok'
-    return dict(status=status, context_tokens=ctx, cap=CAP, pct=round(100 * ctx / CAP), session=sid8(last['session_id']),
-                profile=last['profile'])
+    return _chat(last)
+
+
+def context_chats(home, only=None, now=None, limit=3):
+    """Most recent main chat of each profile, newest first, at most `limit`. The `default` profile (the hub chat)
+    is pinned first when it has one and flagged main=True. Session ids are sid8 only."""
+    rows = sorted(latest_main_by_profile(home, only), key=lambda r: -r['started_at'])
+    rows.sort(key=lambda r: r['profile'] != 'default')  # stable: default first, the rest by recency
+    return [dict(_chat(r, now or time.time()), main=r['profile'] == 'default') for r in rows[:limit]]
 
 
 def digest_metrics(home, only, days, now):

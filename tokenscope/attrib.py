@@ -39,7 +39,7 @@ def tools_report(results, top=10):
     cce_terminal, cce_mcp = fam['cce']['calls'] if 'cce' in fam else 0, agg['mcp:cce']['calls'] if 'mcp:cce' in agg else 0
     return {'cce_calls': cce_terminal + cce_mcp, 'cce_calls_terminal': cce_terminal, 'cce_calls_mcp': cce_mcp,
             'terminal_families': [dict(family=k, **v) for k, v in sorted(fam.items(), key=lambda kv: -kv[1]['reread_tokens'])[:15]],
-            'terminal_note': 'family = first command word only (after any leading cd/VAR=); arguments are never stored',
+            'terminal_note': 'family = command word from a fixed allow-list, else other (after cd, VAR=, sudo/env, bash -c); arguments are never stored',
             'note': TOOL_NOTE, 'tool_results': len(results), 'bounded_results': sum(bool(r.get('bounded')) for r in results), 'tools': [dict(tool=k, **v) for k, v in ranked[:top]]}
 
 
