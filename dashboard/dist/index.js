@@ -129,59 +129,80 @@
 
   // ---- Context meter ---------------------------------------------------------------------------------------
   // Cap and the soon/now thresholds come from the /context payload; nothing here knows what they are.
-  const CTX = { ok: "OK", "handoff soon": "Hand off soon", "handoff now": "Hand off now", unknown: "Unknown" };
+  const CTX = { ok: "OK", "handoff soon": "Hand off soon", "handoff now": "Hand off now", idle: "Idle", unknown: "Unknown" };
   const CTX_HELP = {
     ok: "Plenty of room in this chat.",
     unknown: "No recent chat with a measured context size.",
   };
   const isHot = (st) => st === "handoff soon" || st === "handoff now";
-  const mainChat = (d) => { const c = d && d.chats && d.chats[0]; return c && isNum(c.pct) && isNum(c.context_tokens) ? c : null; };
+  const STALE_S = 6 * 3600;  // fallback only; the payload's stale_s wins
+  // Age is computed here from started_at, so a cached or slow payload cannot freeze it (age_s is only the fallback).
+  const ageOf = (c) => (isNum(c.started_at) ? Math.max(0, Date.now() / 1000 - c.started_at) : isNum(c.age_s) ? c.age_s : null);
+  const isIdle = (c, d) => { const a = ageOf(c); return c.status === "idle" || (a != null && a > (isNum(d.stale_s) ? d.stale_s : STALE_S)); };
+  const stOf = (c, d) => (isIdle(c, d) ? "idle" : c.status);  // an idle chat never reports a hot state
+  const measured = (c) => c && isNum(c.pct) && isNum(c.context_tokens);
+  const mainChat = (d) => { const c = d && (d.chats || []).find((x) => measured(x) && !isIdle(x, d)); return c || null; };
   const ago = (s) => (!isNum(s) ? "" : s < 90 ? "just now" : s < 5400 ? Math.round(s / 60) + " min ago" : s < 129600 ? Math.round(s / 3600) + " h ago" : Math.round(s / 86400) + " days ago");
   const who = (c) => (c.main ? "Your main chat" : "Profile " + c.profile);
 
+  // Over 100%: the 160K cap is Hermes' compression cap, not a hard limit, so 1M-context models can pass it.
+  const capText = (c, d) => c.pct + "%" + (c.pct > 100 ? " of the " + compact(d.cap) + " cap" : "");
+  const CAP_NOTE = "Hermes compresses a chat as it nears this cap. It is not a hard limit, so models with a larger window can run past it.";
+
   function Meter({ chat, d, label, small }) {
-    const known = !!chat;
+    const known = !!chat && isNum(chat.pct);
     const w = known ? Math.max(0, Math.min(100, chat.pct)) : 0;
     const marks = isNum(d.cap) && d.cap > 0 ? [d.handoff_soon, d.handoff_now].filter(isNum).map((t) => (100 * t) / d.cap) : [];
     return h("div", { className: cls("ts-meter", small && "ts-meter-s"), role: "meter", "aria-label": label, "aria-valuemin": 0, "aria-valuemax": 100,
-      "aria-valuenow": known ? w : undefined, "aria-valuetext": known ? chat.pct + "% of the " + full(d.cap) + " token cap. " + (CTX[chat.status] || chat.status) : "unknown" },
+      "aria-valuenow": known ? w : undefined, "aria-valuetext": known ? chat.pct + "% of the " + full(d.cap) + " token cap. " + (CTX[stOf(chat, d)] || stOf(chat, d)) : "unknown" },
     h("span", { className: "ts-meter-fill", style: { width: w + "%" } }),
     marks.map((m, i) => h("span", { key: i, className: "ts-tick", style: { left: m + "%" }, "aria-hidden": "true" })));
+  }
+
+  function OtherChat({ c, d }) {
+    const idle = isIdle(c, d), st = stOf(c, d), a = ageOf(c);
+    const when = a != null ? (idle ? "idle, last active " : "last call ") + ago(a) : idle ? "idle" : "";
+    return h("li", { key: c.profile, className: cls(idle && "ts-idle"), "data-idle": idle },
+      h("span", { className: "ts-ctx-oname", title: c.profile }, c.profile),
+      h("span", { className: "ts-ctx-opct" }, measured(c) ? capText(c, d) : DASH),
+      idle ? null : h("span", { className: "ts-ctx-ost", "data-status": String(st).replace(" ", "-") }, CTX[st] || st),
+      h(Meter, { chat: measured(c) ? c : null, d, label: "Context used in the " + c.profile + " chat" + (idle ? " (idle)" : ""), small: true }),
+      when ? h("span", { className: "ts-fine ts-ctx-oage" }, when) : null);
   }
 
   function ContextMeter({ res }) {
     return h(Async, { res, label: "context" }, (d) => {
       const p = mainChat(d);
-      if (!p) return h("div", { className: "ts-ctx", "data-status": "unknown" },
-        h("p", { className: "ts-ctx-pct" }, DASH), h("p", { className: "ts-ctx-status" }, CTX.unknown),
-        h(Meter, { chat: null, d, label: "Context used in your main chat" }),
-        h("p", { className: "ts-ctx-nums" }, "Not measured yet"), h("p", { className: "ts-fine" }, CTX_HELP.unknown));
-      const st = p.status, hot = isHot(st);
-      const others = (d.chats || []).slice(1);
+      const others = (d.chats || []).filter((c) => c !== p && c.profile);
+      const list = others.length ? h("div", { className: "ts-ctx-others" }, h("h3", { className: "ts-h3" }, p ? "Other profiles\u2019 latest chats" : "Latest chats"),
+        h("ul", null, others.map((c) => h(OtherChat, { key: c.profile, c, d })))) : null;
+      if (!p) return h("div", { className: "ts-ctx", "data-status": others.length ? "idle" : "unknown" },
+        h("div", { className: "ts-ctx-main" },
+          h("p", { className: "ts-ctx-status" }, others.length ? "No chat active in the last " + Math.round((isNum(d.stale_s) ? d.stale_s : STALE_S) / 3600) + " hours" : CTX.unknown),
+          h(Meter, { chat: null, d, label: "Context used in your main chat" }),
+          h("p", { className: "ts-fine" }, others.length ? "Chats that have been idle that long are shown dimmed and never trigger a hand-off alert." : "Not measured yet. " + CTX_HELP.unknown)),
+        list);
+      const st = stOf(p, d), hot = isHot(st);
       const pc = (t) => (isNum(t) && isNum(d.cap) && d.cap > 0 ? Math.round((100 * t) / d.cap) : null);
       return h("div", { className: "ts-ctx", "data-status": String(st).replace(" ", "-"), "data-hot": hot },
         h("div", { className: "ts-ctx-main" },
-          h("p", { className: "ts-ctx-who" }, h("strong", null, who(p)), p.main ? " (profile default)" : "", p.age_s != null ? " \u00b7 last call " + ago(p.age_s) : ""),
-          h("p", { className: "ts-ctx-pct" }, p.pct, h("span", { className: "ts-unit" }, "%")),
+          h("p", { className: "ts-ctx-who" }, h("strong", null, who(p)), p.main ? " (profile default)" : "", ageOf(p) != null ? " \u00b7 last call " + ago(ageOf(p)) : ""),
+          h("p", { className: "ts-ctx-pct" }, p.pct, h("span", { className: "ts-unit" }, "%"), p.pct > 100 ? h("span", { className: "ts-ctx-cap" }, "of the " + compact(d.cap) + " cap") : null),
           h("p", { className: "ts-ctx-status" }, CTX[st] || st),
           h(Meter, { chat: p, d, label: "Context used in " + (p.main ? "your main chat" : "the " + p.profile + " chat") }),
           h("p", { className: "ts-ctx-nums" }, full(p.context_tokens) + " of " + full(d.cap) + " tokens"),
+          p.pct > 100 ? h("p", { className: "ts-fine" }, CAP_NOTE) : null,
           hot ? h("p", { className: "ts-do" }, "Do this: ", st === "handoff now" ? "Start a fresh chat now; this one is nearly full." : "Write a handoff note, then continue in a fresh chat.")
             : h("p", { className: "ts-fine" }, CTX_HELP[st] || ""),
           pc(d.handoff_soon) != null ? h("p", { className: "ts-fine" }, "Hand off from " + pc(d.handoff_soon) + "% (" + compact(d.handoff_soon) + ")" +
             (pc(d.handoff_now) != null ? "; at once from " + pc(d.handoff_now) + "% (" + compact(d.handoff_now) + ")." : ".")) : null),
-        others.length ? h("div", { className: "ts-ctx-others" }, h("h3", { className: "ts-h3" }, "Other profiles\u2019 latest chats"),
-          h("ul", null, others.map((c) => h("li", { key: c.profile },
-            h("span", { className: "ts-ctx-oname", title: c.profile }, c.profile),
-            h("span", { className: "ts-ctx-opct" }, c.pct + "%"),
-            h("span", { className: "ts-ctx-ost", "data-status": String(c.status).replace(" ", "-") }, CTX[c.status] || c.status),
-            h(Meter, { chat: c, d, label: "Context used in the " + c.profile + " chat", small: true }),
-            c.age_s != null ? h("span", { className: "ts-fine ts-ctx-oage" }, "last call " + ago(c.age_s)) : null)))) : null);
+        list);
     });
   }
 
   // ---- Usage (24 hours / week) -----------------------------------------------------------------------------
   function Bars({ title, rows, fmt }) {
+    rows = rows.filter((r) => Array.isArray(r) && isNum(r[1]));
     return h("div", { className: "ts-bars" }, h("h3", { className: "ts-h3" }, title),
       rows.length ? h("ul", null, rows.map(([name, p], i) => h("li", { key: i },
         h("span", { className: "ts-bar-name", title: name }, name),
@@ -254,14 +275,18 @@
             h("span", { className: "ts-waste-tok" }, "\u2248\u2009" + compact(f.tokens) + " tokens"), f.heuristic ? h("span", { className: "ts-tag" }, "heuristic") : null),
           h("p", { className: "ts-fine" }, full(f.count) + (f.count === 1 ? " case" : " cases") + (f.worst ? ", worst: " + f.worst : "")),
           h("p", { className: "ts-do ts-do-s" }, "Fix: ", cap1(f.fix) + (/[.!]$/.test(f.fix) ? "" : ".")))))
-          : h(Note, { kind: "ok" }, "Everything found is already listed under What to do first."),
-        h("details", { className: "ts-how" }, h("summary", null, "How these are estimated"), h("p", null, d.estimate_note), h("p", null, d.heuristic_note)));
+          : null,
+        fs.length ? h("details", { className: "ts-how" }, h("summary", null, "How these are estimated"), h("p", null, d.estimate_note), h("p", null, d.heuristic_note)) : null);
     });
   }
+  // true when the waste card has nothing of its own to show: it collapses to one line instead of a half-empty column
+  const wasteListed = (res, skip) => !!(res.data && res.data.status !== "error" && res.data.status !== "unavailable" && (res.data.findings || []).length &&
+    (res.data.findings || []).every((f) => skip.has(f.kind)));
 
   // ---- Subscription windows --------------------------------------------------------------------------------
   const WIN = { "5h": "Last 5 hours", week: "Last 7 days" };
   function Win({ k, w, reserve }) {
+    if (!w || typeof w !== "object") return null;  // a null window is skipped, never read
     const lim = isNum(w.limit);
     const pc = isNum(w.pct_of_limit) ? w.pct_of_limit : null;
     return h("div", { className: "ts-win" },
@@ -278,12 +303,13 @@
     return h(Async, { res, label: "subscription windows" }, (d) => {
       const names = Object.keys(d.routes || {});
       if (!names.length) return h(Note, { kind: "empty" }, "No routes with recorded usage.");
-      const unknown = names.reduce((n, r) => n + Object.keys(d.routes[r]).filter((k) => !isNum(d.routes[r][k].limit)).length, 0);
+      const unknown = names.reduce((n, r) => n + Object.keys(d.routes[r] || {}).filter((k) => d.routes[r][k] && !isNum(d.routes[r][k].limit)).length, 0);
       return h(React.Fragment, null,
         h("ul", { className: "ts-routes" }, names.map((n) => h("li", { key: n }, h("h3", { className: "ts-h3 ts-route" }, h("span", { className: "ts-name", title: n }, n)),
-          Object.keys(d.routes[n]).map((k) => h(Win, { key: k, k, w: d.routes[n][k], reserve: d.interactive_reserve }))))),
+          Object.keys(d.routes[n] || {}).map((k) => h(Win, { key: k, k, w: d.routes[n][k], reserve: d.interactive_reserve }))))),
         unknown ? h("p", { className: "ts-fine" }, h("strong", null, "Limit unknown"), " for " + unknown + (unknown === 1 ? " window" : " windows") + ", so no percentage is shown. To set limits, add them to ",
-          h("code", null, "tokenscope/limits.json"), " in your Hermes folder: ", h("code", null, "{\"routes\": {\"<route>\": {\"5h\": <units>, \"week\": <units>}}}"), ".") : null,
+          h("code", null, "tokenscope/limits.json"), " in your Hermes folder:") : null,
+        unknown ? h("pre", { className: "ts-code", tabIndex: 0, "aria-label": "limits.json example" }, h("code", null, "{\"routes\": {\n  \"<route>\": {\"5h\": <units>, \"week\": <units>}\n}}")) : null,
         h("p", { className: "ts-fine" }, "Weighted units, " + (d.label || "proxy, not billing") + ". Used = what this machine recorded in the window."));
     });
   }
@@ -313,7 +339,7 @@
     const hot = !!main && isHot(main.status);  // a hand-off is the top-line signal: the meter leads, and its card replaces the duplicate recommendation
     const skip = new Set((rec.data && rec.data.recommendations || []).map((r) => r.kind));
 
-    const ctxSec = h(Section, { key: "ctx", id: "ctx", title: "Context left in your chats", aside: "Latest call per profile", className: cls("ts-ctx-sec", hot && "ts-ctx-hot") }, h(ContextMeter, { res: ctx }));
+    const ctxSec = h(Section, { key: "ctx", id: "ctx", title: "Context used in your chats", aside: "Latest chat per profile; idle after 6 hours", className: cls("ts-ctx-sec", hot && "ts-ctx-hot") }, h(ContextMeter, { res: ctx }));
     const firstSec = h(Section, { key: "first", id: "first", title: "What to do first", aside: "Last " + DAYS + " days", className: "ts-first-sec" }, h(Recommendations, { res: rec, hideContext: hot }));
 
     return h("div", { className: "ts-page", "aria-busy": busy },
@@ -323,10 +349,11 @@
         h("div", { className: "ts-actions" }, h(Button, { onClick: refresh, disabled: busy, "aria-label": "Refresh all sections" }, busy ? "Refreshing\u2026" : "Refresh"))),
       unavailable ? h(Note, { kind: "unavailable" }, "TokenScope could not be loaded by the dashboard process, so nothing below can be read. See docs/dashboard.md (install).") : null,
       h("div", { className: cls("ts-top", hot && "ts-top-hot") }, hot ? [ctxSec, firstSec] : [firstSec, ctxSec]),
-      h(Section, { id: "usage", title: "Usage", aside: h(Toggle, { value: period, onChange: setPeriod }) }, h(Usage, { res: ov, period })),
+      h(Section, { id: "usage", title: "Usage", aside: h("span", { className: "ts-aside-group" }, h("span", { className: "ts-aside-note" }, "Switches this section only. Tools, waste and windows below always cover the last " + DAYS + " days."), h(Toggle, { value: period, onChange: setPeriod })) }, h(Usage, { res: ov, period })),
       h(Section, { id: "tools", title: "Tools that get re-read", aside: "Last " + DAYS + " days" }, h(Tools, { res: tools })),
-      h("div", { className: "ts-bottom" },
-        h(Section, { id: "waste", title: "Other waste found", aside: "Last " + DAYS + " days" }, h(Waste, { res: waste, skip })),
+      wasteListed(waste, skip) ? h("p", { className: "ts-oneline" }, h("strong", null, "Other waste found: "), "none beyond what is listed under What to do first (last " + DAYS + " days).") : null,
+      h("div", { className: cls("ts-bottom", wasteListed(waste, skip) && "ts-bottom-one") },
+        wasteListed(waste, skip) ? null : h(Section, { id: "waste", title: "Other waste found", aside: "Last " + DAYS + " days" }, h(Waste, { res: waste, skip })),
         h(Section, { id: "win", title: "Subscription windows", aside: "Rolling 5 hours and 7 days" }, h(Windows, { res: win }))));
   }
 
