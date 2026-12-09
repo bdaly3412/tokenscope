@@ -16,13 +16,22 @@ The response ``status`` tells the page what it may claim:
 """
 from __future__ import annotations
 
+import sys
 import time
+from pathlib import Path
 
 from fastapi import APIRouter
 
 from hermes_constants import get_hermes_home
 
 router = APIRouter()
+
+# The host's Python (not the one tokenscope was pip-installed into) runs this file. When it is reached through a
+# junction/copy of the repo's dashboard/ folder, the package sits one level up; append (never prepend) so a real
+# installed copy still wins.
+_REPO = Path(__file__).resolve().parents[1]
+if (_REPO / "tokenscope" / "__init__.py").is_file() and str(_REPO) not in sys.path:
+    sys.path.append(str(_REPO))
 
 # Token sums are nullable: None means "no request reported this field" (unknown), never zero. Each is paired
 # with ``field_coverage[field]``, the number of requests that reported it; ``requests`` is the denominator.

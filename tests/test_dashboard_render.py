@@ -1,23 +1,21 @@
-"""Renders the plugin inside the real (isolated) Hermes dashboard with Playwright.
+"""Renders the v2 tab inside the real (isolated) Hermes dashboard with Playwright.
 
-ok / missing / empty come from the real backend + real tokenscope.core. partial / unavailable / error are
-produced by running the backend's own ``normalize`` and feeding the payload through a route intercept
-(those states cannot be produced by a real ledger). Set TOKENSCOPE_EVIDENCE=1 to keep full-resolution
-screenshots in tests/test_dashboard_evidence/. Needs `playwright` + a Chromium it can launch.
+The host, its auth, theme and the plugin assets are real. The v2 JSON routes are fed by a route intercept with invented
+payloads in the shape of docs/dashboard-v2-api.md (the backend itself is covered by test_dashboard_v2.py), so every
+state -- ok, empty, unavailable, error, unreachable, limit known/unknown -- can be produced on demand. One test hits
+the real routes unmocked. Set TOKENSCOPE_EVIDENCE=1 to keep screenshots in tests/test_dashboard_evidence/ (fixture data only).
+Needs `playwright` + a Chromium it can launch.
 """
 from __future__ import annotations
 
-import importlib.util
+import copy
 import json
 import os
-import sys
-import types
 from pathlib import Path
 
 import pytest
 
-from test_dashboard_integration import HOST, complete_dashboard, dashboard, edge_dashboard  # noqa: F401  (fixture re-export)
-from test_dashboard_support import DASHBOARD, core
+from test_dashboard_integration import HOST, dashboard  # noqa: F401  (fixture re-export)
 
 sync_api = pytest.importorskip("playwright.sync_api")
 pytestmark = pytest.mark.skipif(HOST is None, reason="no Hermes checkout / interpreter with host dependencies")
@@ -32,8 +30,8 @@ CONTRAST_JS = """() => {
   const lum = c => { const [r,g,b] = c.map(v => { v/=255; return v<=.03928 ? v/12.92 : ((v+.055)/1.055)**2.4; }); return .2126*r+.7152*g+.0722*b; };
   const bgOf = el => { for (let e = el; e; e = e.parentElement) { const c = rgba(getComputedStyle(e).backgroundColor); if (c[3] > .5) return c; } return [0,0,0,1]; };
   const out = [];
-  document.querySelectorAll('.ts-page :is(p, dt, dd, th, td, li, h1, h2, button, code, strong, span.ts-name)').forEach(el => {
-    if (!el.textContent.trim() || !el.offsetParent) return;
+  document.querySelectorAll('.ts-page :is(p, dt, dd, th, td, h1, h2, h3, button, summary, .ts-tag, .ts-conf)').forEach(el => {
+    if (!el.textContent.trim() || !el.offsetParent || el.closest('.ts-sr')) return;
     const bg = bgOf(el); let fg = rgba(getComputedStyle(el).color);
     fg = fg.slice(0,3).map((v,i) => v*fg[3] + bg[i]*(1-fg[3]));
     const a = lum(fg), b = lum(bg);
@@ -42,29 +40,55 @@ CONTRAST_JS = """() => {
   return out;
 }"""
 
+PERIOD = {"calls": 357, "weighted": 5_434_511, "prev_weighted": 2_439_363, "change_pct": 123,
+          "by_model": [["model-a", 61], ["model-b", 23], ["model-c", 15]],
+          "by_profile": [["default", 49], ["coder", 37], ["reviewer", 6]],
+          "by_project": [["no project (home folder)", 4_275_242], ["project-x", 726_671], ["project-y", 112_953]]}
+NO_LIMIT = {"limit": "unknown", "pct_of_limit": "unknown", "background_budget_pct": "unknown"}
+OK = {
+    "overview": {"status": "ok", "label": "proxy, not billing", "week_days": 7, "today": PERIOD,
+                 "week": {**PERIOD, "calls": 4776, "weighted": 112_664_445, "prev_weighted": None, "change_pct": None}},
+    "recommendations": {"status": "ok", "days": 7, "label": "proxy, not billing", "note": "rule-based from measured data; no savings are promised",
+                        "recommendations": [
+                            {"rank": 1, "title": "Most usage comes from chats opened in the home folder", "confidence": "measured",
+                             "evidence": {"home_folder_share_pct": 87, "weighted_units": 98_038_016, "label": "proxy, not billing"},
+                             "action": "Open chats inside the project folder so context and tools stay scoped to it."},
+                            {"rank": 2, "title": "One tool dominates re-read context", "confidence": "estimate",
+                             "evidence": {"tool": "terminal", "reread_tokens": 76_188_565, "share_pct": 59, "upper_bound": True},
+                             "action": "Ask this tool for narrower results, or move its output out of the chat."},
+                            {"rank": 3, "title": "Chats left idle had to rebuild their cache", "confidence": "measured",
+                             "evidence": {"rebuilds": 20, "cache_write_tokens": 4_910_451, "worst_gap": ">1h"},
+                             "action": "Hand off or batch the work so a session is not left idle past the cache lifetime."}]},
+    "context": {"status": "handoff soon", "context_tokens": 127_000, "cap": 160_000, "pct": 79, "session": "f90963eb", "profile": "coder"},
+    "tools": {"status": "ok", "days": 7, "note": "result tokens = chars/4 (estimate)", "terminal_note": "family = first command word only",
+              "tool_results": 4396, "bounded_results": 50, "cce_calls": 2, "cce_calls_terminal": 2, "cce_calls_mcp": 0,
+              "tools": [{"tool": "terminal", "calls": 2335, "result_tokens": 1_787_830, "reread_tokens": 76_188_565, "max_result_tokens": 13_204, "upper_bound_calls": 2309, "upper_bound": True},
+                        {"tool": "read_file", "calls": 291, "result_tokens": 672_700, "reread_tokens": 3_100_000, "max_result_tokens": 9000, "upper_bound_calls": 0, "upper_bound": False}],
+              "terminal_families": [{"family": "cat", "calls": 262, "result_tokens": 565_624, "reread_tokens": 26_702_217, "upper_bound_calls": 262, "upper_bound": True}]},
+    "waste": {"status": "ok", "days": 7, "heuristic_note": "unreferenced results are a heuristic", "estimate_note": "tokens are chars/4 or ledger counts: estimates",
+              "findings": [{"what": "idle gap cache rebuilds", "kind": "idle_gap_cache_rebuilds", "count": 20, "tokens": 4_910_451, "worst": ">1h", "heuristic": False,
+                            "fix": "hand off / batch work so the session does not sit idle past the cache lifetime"},
+                           {"what": "unreferenced large results", "kind": "unreferenced", "count": 3, "tokens": 90_000, "worst": "read_file", "heuristic": True,
+                            "fix": "limit output before it enters context"}]},
+    "windows": {"status": "ok", "label": "proxy, not billing", "interactive_reserve": 0.25, "note": "x",
+                "routes": {"route-with-limit": {"5h": {"used": 3_000_000, "peak_in_data": 9_000_000, "limit": 10_000_000, "pct_of_limit": 30, "background_budget_pct": 45},
+                                                "week": {"used": 60_000_000, "peak_in_data": 60_000_000, "limit": 100_000_000, "pct_of_limit": 60, "background_budget_pct": 15}},
+                           "route-no-limit": {"5h": {"used": 73_677, "peak_in_data": 374_008, **NO_LIMIT},
+                                              "week": {"used": 950_289, "peak_in_data": 950_289, **NO_LIMIT}}}},
+}
+ROUTES = list(OK)
 
-def partial_payload():
-    spec = importlib.util.spec_from_file_location("ts_api_render", DASHBOARD / "plugin_api.py")
-    hc = types.ModuleType("hermes_constants")
-    hc.get_hermes_home = lambda: Path(".")
-    sys.modules.setdefault("hermes_constants", hc)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    raw = {"requests": 12, "input_tokens": 90_000, "output_tokens": 7_500,  # cached_input_tokens deliberately absent
-           "coverage": {"with_usage": 9, "without_usage": 3, "failed": 1, "auxiliary": 2, "scope": "observed_hermes_completions",
-                        "account_complete": False, "attribution": {"explicit": 6, "inferred": 4, "unallocated": 2}},
-           "tasks": [{"task_id": "explicit-task", "attribution": "explicit", "requests": 6, "input_tokens": 60_000, "output_tokens": 5_000},
-                     {"task_id": "session:s-1", "attribution": "inferred", "requests": 4, "input_tokens": 30_000, "output_tokens": 2_500}]}
-    out, issues = mod.normalize(raw)
-    return {"status": "partial", "summary": out, "issues": issues, "ledger": mod.LEDGER_REL}
+
+def payloads(**over):
+    out = copy.deepcopy(OK)
+    out.update(over)
+    return out
 
 
 def shot(page, name, width):
     if KEEP:
         EVIDENCE.mkdir(exist_ok=True)
-        # The host scrolls an inner <main>, so full_page would only capture the viewport: shoot the page block.
-        page.locator(".ts-page").screenshot(path=str(EVIDENCE / f"{name}-{width}.png"))
-        page.screenshot(path=str(EVIDENCE / f"{name}-{width}-viewport.png"))
+        page.locator(".ts-page").screenshot(path=str(EVIDENCE / f"v2-{name}-{width}.png"))
 
 
 @pytest.fixture(scope="module")
@@ -75,165 +99,152 @@ def browser():
         b.close()
 
 
-def open_page(browser, base, size, mock=None):
+def _answer(payload):
+    body = json.dumps(payload)
+    return lambda route, _request=None: route.fulfill(status=200, content_type="application/json", body=body)
+
+
+def open_page(browser, base, size, data=None, fail=()):
+    """data: {route: payload} intercepts those routes (None = real backend). fail: routes answered with HTTP 500."""
     ctx = browser.new_context(viewport={"width": size[0], "height": size[1]})
     page = ctx.new_page()
     problems = []
     page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
     page.on("pageerror", lambda e: problems.append(str(e)))
-    if mock is not None:
-        page.route("**/api/plugins/tokenscope/summary*", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps(mock)))
+    for route in ROUTES:
+        if route in fail:
+            page.route(f"**/api/plugins/tokenscope/{route}*", lambda r: r.fulfill(status=500, body="{}"))
+        elif data is not None:
+            page.route(f"**/api/plugins/tokenscope/{route}*", _answer(data[route]))
     page.goto(base + "/tokenscope")
     page.wait_for_selector(".ts-page h1")
     page.wait_for_function("!document.querySelector('.ts-page').matches('[aria-busy=true]')")
-    # Host telemetry-consent banner (throwaway home only); it wraps badly at 390 and would cover the page.
-    if page.get_by_role("button", name="No thanks").count():
+    if page.get_by_role("button", name="No thanks").count():  # host telemetry banner (throwaway home only)
         page.get_by_role("button", name="No thanks").click()
     return ctx, page, problems
 
 
-def assert_sane(page, problems, width):
+def assert_sane(page, problems, width, ignore=()):
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), f"horizontal scroll at {width}"
-    # Only the task table may scroll sideways, and only inside its own region.
-    stray = page.evaluate("""() => [...document.querySelectorAll('.ts-page *')].filter(e => !e.closest('.ts-scroll') && !e.closest('.sr-only') &&
+    stray = page.evaluate("""() => [...document.querySelectorAll('.ts-page *')].filter(e => !e.closest('.ts-scroll') &&
         getComputedStyle(e).position !== 'absolute' && e.getBoundingClientRect().right > window.innerWidth + 1).map(e => e.className || e.tagName)""")
     assert stray == [], stray
     bad = [c for c in page.evaluate(CONTRAST_JS) if c["ratio"] < 4.5]
     assert not bad, bad[:5]
-    assert [p for p in problems if "favicon" not in p.lower()] == []
+    assert [p for p in problems if "favicon" not in p.lower() and not any(i in p for i in ignore)] == []
 
 
 @pytest.mark.parametrize("width", SIZES)
 def test_ok_state(dashboard, browser, width):
-    ctx, page, problems = open_page(browser, dashboard["base"], SIZES[width])
-    want = core.summary(dashboard["home"] / "tokenscope" / "ledger.sqlite3")
+    ctx, page, problems = open_page(browser, dashboard["base"], SIZES[width], OK)
     text = page.inner_text(".ts-page")
-    assert f"{want['input_tokens'] + want['output_tokens']:,}" in text  # focal figure is the real total
-    assert "Not an account total" in text and "billing-refactor" in text and "Unallocated requests" in text
-    assert page.locator("nav a[href='/tokenscope']").count() >= 1 or page.locator("a[href='/tokenscope']").count() >= 1
-    page.locator(".ts-sort", has_text="Output tokens").click()
-    assert page.locator("th[aria-sort='descending']").inner_text().startswith("Output")
+    # answer first: recommendation #1 title, its evidence, badges
+    assert page.locator(".ts-first-title").inner_text().endswith("opened in the home folder")
+    assert "87%" in text and "Measured" in text and "Estimate" in text and "Do this:" in text
+    assert page.locator(".ts-rest li").count() == 2  # ranks 2 and 3
+    assert "≤" in page.locator(".ts-rest").inner_text()  # upper-bound re-read is marked
+    # context meter: status word, profile, numbers, accessible meter
+    assert "79%" in text and "Hand off soon" in text and "coder" in text and "127,000 of 160,000 tokens" in text
+    assert page.locator("[role=meter][aria-label='Context used in the latest chat']").get_attribute("aria-valuenow") == "79"
+    # usage (today), proxy label, change vs previous
+    assert "357" in text and "5.4M" in text and "proxy, not billing" in text and "+123% vs yesterday" in text
+    assert "no project (home folder)" in text
+    # tools, terminal split, CCE stat; waste; windows
+    assert "CCE calls: 2" in text and "Terminal, by command" in text and "Re-read" in text
+    assert "Idle gap cache rebuilds" in text and "heuristic" in text and "Fix:" in text
+    assert "Limit unknown." in text and "25% is reserved for interactive use" in text
+    assert page.locator("[role=meter]").count() == 3  # context + the two windows that have a limit
+    assert "$" not in text and "saving" not in text.lower().replace("no savings are promised", "")
     shot(page, "ok", width)
     assert_sane(page, problems, width)
     ctx.close()
 
 
-@pytest.mark.parametrize("width", ["1440", "390"])
-def test_partial_state(dashboard, browser, width):
-    ctx, page, problems = open_page(browser, dashboard["base"], SIZES[width], mock=partial_payload())
+def test_week_toggle(dashboard, browser):
+    ctx, page, problems = open_page(browser, dashboard["base"], SIZES["1440"], OK)
+    assert page.get_by_role("button", name="Today").get_attribute("aria-pressed") == "true"
+    page.get_by_role("button", name="This week").click()
+    assert page.get_by_role("button", name="This week").get_attribute("aria-pressed") == "true"
     text = page.inner_text(".ts-page")
-    assert "Partial data" in text and "cached_input_tokens is missing" in text
-    assert page.locator(".ts-facts .ts-na").count() >= 1  # unreported value shown as a dash, not 0
-    shot(page, "partial", width)
-    assert_sane(page, problems, width)
-    ctx.close()
-
-
-@pytest.mark.parametrize("status,title", [("unavailable", "not importable"), ("error", "could not be summarised")])
-def test_unavailable_and_error_states(dashboard, browser, status, title):
-    mock = {"status": status, "summary": None, "issues": ["x"], "ledger": "tokenscope/ledger.sqlite3"}
-    ctx, page, problems = open_page(browser, dashboard["base"], SIZES["1024"], mock=mock)
-    assert title in page.inner_text(".ts-page")
-    shot(page, status, "1024")
-    assert_sane(page, problems, "1024")
-    ctx.close()
-
-
-@pytest.mark.parametrize("state", ["missing", "empty"])
-def test_missing_and_empty_states(dashboard, browser, state):
-    base, home = dashboard["base"], dashboard["home"]
-    live, hold = home / "tokenscope", home / "tokenscope.held"
-    live.rename(hold)
-    try:
-        if state == "empty":
-            core.connect_writer(live / "ledger.sqlite3").close()
-        ctx, page, problems = open_page(browser, base, SIZES["1024"])
-        text = page.inner_text(".ts-page")
-        assert ("No ledger yet" if state == "missing" else "Ledger is empty") in text
-        assert "0" not in page.inner_text(".ts-page h2") and page.locator(".ts-big").count() == 0  # no zero-filled totals
-        shot(page, state, "1024")
-        assert_sane(page, problems, "1024")
-        ctx.close()
-    finally:
-        if live.exists():
-            import shutil
-            shutil.rmtree(live)
-        hold.rename(live)
-
-
-@pytest.mark.parametrize("theme", ["Ros", "Mono", "Cyberpunk"])
-def test_other_host_themes(dashboard, browser, theme):
-    # Through the host's own theme switcher (this persists only to the throwaway home's config).
-    ctx, page, problems = open_page(browser, dashboard["base"], SIZES["1440"])
-    page.get_by_role("button", name="Switch theme").click()
-    page.get_by_text(theme, exact=False).first.click()
-    page.wait_for_timeout(400)
-    shot(page, f"ok-theme-{theme.lower()}", "1440")
+    assert "4,776" in text and "112.7M" in text and "No earlier data to compare" in text
+    page.get_by_role("button", name="Today").focus()
+    page.keyboard.press("Tab")
+    assert page.evaluate("document.activeElement.textContent") == "This week"  # native buttons: keyboard reachable
     assert_sane(page, problems, "1440")
     ctx.close()
 
 
-def row_cells(page, name):
-    """{column header: cell text} for the task row whose label is ``name`` (screen-reader text included)."""
-    return page.evaluate("""(name) => {
-        const heads = [...document.querySelectorAll('.ts-table thead th')].map(t => t.innerText.replace(/[\\u2191\\u2193]/g, '').trim());
-        const tr = [...document.querySelectorAll('.ts-table tbody tr')].find(r => r.querySelector('.ts-name').textContent === name);
-        return Object.fromEntries([...tr.children].map((c, i) => [heads[i], c.textContent.replace(/\\s+/g, ' ').trim()]));
-    }""", name)
-
-
+@pytest.mark.parametrize("status,words", [("unavailable", "not installed where the dashboard runs"), ("error", "could not be computed")])
 @pytest.mark.parametrize("width", ["1440", "390"])
-def test_complete_coverage_draws_the_composition(complete_dashboard, browser, width):
-    ctx, page, problems = open_page(browser, complete_dashboard["base"], SIZES[width])
-    assert page.locator(".ts-bar").count() == 1 and page.locator(".ts-legend .ts-leg").count() >= 3
-    assert "\u2265" not in page.inner_text(".ts-hero") and page.locator(".ts-focal [data-coverage=withheld]").count() == 0
-    shot(page, "complete", width)
+def test_unavailable_and_error_states(dashboard, browser, width, status, words):
+    data = {r: {"status": status, "issues": ["x raised ValueError"]} for r in ROUTES}
+    ctx, page, problems = open_page(browser, dashboard["base"], SIZES[width], data)
+    text = page.inner_text(".ts-page")
+    assert text.count(words) >= 6 and "What to do first" in text
+    assert page.locator("[role=meter]").count() == 0  # no invented figures
+    shot(page, status, width)
     assert_sane(page, problems, width)
     ctx.close()
 
 
-@pytest.mark.parametrize("width", ["1440", "390"])
-def test_partial_coverage_is_a_lower_bound_and_withholds_composition(dashboard, browser, width):
-    # default fixture: 2 of 18 requests reported no usage at all
-    ctx, page, problems = open_page(browser, dashboard["base"], SIZES[width])
-    focal = page.inner_text(".ts-focal")
-    assert "at least" in focal.lower() and page.locator(".ts-focal .ts-big [aria-hidden]").inner_text().startswith("\u2265")
-    assert page.locator(".ts-bar").count() == 0 and page.locator("[data-coverage=withheld]").count() == 1
-    facts = page.inner_text(".ts-facts")
-    assert "withheld" in facts and "16 of 18" in facts  # per-request averages and cache share are not computed from a subset
-    assert page.locator(".ts-facts dd .ts-na").count() >= 2
-    shot(page, "lower-bound", width)
-    assert_sane(page, problems, width)
+def test_unreachable_api(dashboard, browser):
+    ctx, page, problems = open_page(browser, dashboard["base"], SIZES["390"], OK, fail=ROUTES)
+    assert page.inner_text(".ts-page").count("Could not reach the dashboard") == 6
+    assert_sane(page, problems, "390", ignore=("500",))  # the failed requests are the point of the test
     ctx.close()
 
 
 @pytest.mark.parametrize("width", ["1440", "390"])
-def test_zero_unknown_and_partial_cells_differ(edge_dashboard, browser, width):
-    ctx, page, problems = open_page(browser, edge_dashboard["base"], SIZES[width])
-    zero, unk, part = (row_cells(page, n) for n in ("all-zero", "never-reported", "with-failed-attempt"))
-    assert zero["Input tokens"] == "0"                                            # complete: a real zero
-    assert unk["Input tokens"].startswith("\u2014") and "not reported" in unk["Input tokens"]  # unknown, not 0
-    assert "0" not in unk["Input tokens"].replace("not reported", "")
-    assert part["Input tokens"].startswith("\u2265") and "at least" in part["Input tokens"] and "4,500" in part["Input tokens"]
-    assert "3 of 4 requests reported" in part["Input tokens"]
-    assert page.locator(".ts-foot").count() == 1
-    shot(page, "edge", width)
+def test_empty_state(dashboard, browser, width):
+    empty = payloads(
+        overview={**OK["overview"], "today": {**PERIOD, "calls": 0}, "week": {**PERIOD, "calls": 0}},
+        recommendations={**OK["recommendations"], "recommendations": []},
+        context={"status": "unknown", "context_tokens": None, "cap": 160_000, "pct": None, "session": None, "profile": None},
+        tools={**OK["tools"], "tool_results": 0, "tools": [], "terminal_families": []},
+        waste={**OK["waste"], "findings": []}, windows={**OK["windows"], "routes": {}})
+    ctx, page, problems = open_page(browser, dashboard["base"], SIZES[width], empty)
+    text = page.inner_text(".ts-page")
+    for s in ("No change is suggested", "Not measured yet", "No model calls recorded today yet", "No tool results recorded",
+              "No waste patterns found", "No routes with recorded usage"):
+        assert s in text, s
+    assert "Unknown" in text and page.locator("[role=meter]").get_attribute("aria-valuenow") is None  # unknown is not 0%
+    shot(page, "empty", width)
     assert_sane(page, problems, width)
     ctx.close()
 
 
-def test_task_render_is_capped_at_the_api_cap(dashboard, browser):
-    spec = importlib.util.spec_from_file_location("ts_api_cap", DASHBOARD / "plugin_api.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    n = mod.MAX_TASKS + 50
-    fc = {k: 1 for k in mod.TOKEN_FIELDS}
-    raw = {"requests": n, "input_tokens": n, "output_tokens": n, "cached_input_tokens": n, "cache_write_tokens": n, "reasoning_tokens": n,
-           "field_coverage": {k: n for k in mod.TOKEN_FIELDS},
-           "tasks": [{"task_id": f"t{i}", "requests": 1, "input_tokens": 1, "output_tokens": 1, "field_coverage": fc} for i in range(n)]}
-    out, issues = mod.normalize(raw)
-    ctx, page, problems = open_page(browser, dashboard["base"], SIZES["1024"], mock={"status": "partial", "summary": out, "issues": issues, "ledger": mod.LEDGER_REL})
-    assert page.locator(".ts-table tbody tr").count() == mod.MAX_TASKS
-    assert f"showing the first {mod.MAX_TASKS} of {n} tasks" in page.inner_text(".ts-page")
-    assert_sane(page, problems, "1024")
+def test_limit_known_shows_percent_and_reserve(dashboard, browser):
+    ctx, page, problems = open_page(browser, dashboard["base"], SIZES["1024"], OK)
+    text = page.inner_text(".ts-page")
+    assert "3M of 10M (30%)" in text and "60M of 100M (60%)" in text and "background work may use up to 45%" in text
+    assert page.locator("[role=meter][aria-label='Last 5 hours used']").first.get_attribute("aria-valuenow") == "30"
+    ctx.close()
+
+
+@pytest.mark.parametrize("status,label,pct,tokens", [("handoff now", "Hand off now", 95, 152_000), ("ok", "OK", 20, 32_000)])
+def test_context_statuses(dashboard, browser, status, label, pct, tokens):
+    data = payloads(context={**OK["context"], "status": status, "pct": pct, "context_tokens": tokens})
+    ctx, page, problems = open_page(browser, dashboard["base"], SIZES["1440"], data)
+    assert label in page.locator(".ts-ctx-sec").inner_text()
+    assert_sane(page, problems, "1440")
+    ctx.close()
+
+
+def test_real_routes_unmocked(dashboard, browser):
+    """The isolated host's throwaway home has no v2 data; whatever the real backend answers must render without errors."""
+    ctx, page, problems = open_page(browser, dashboard["base"], SIZES["1440"])
+    text = page.inner_text(".ts-page")
+    assert "Could not reach the dashboard" not in text and "What to do first" in text
+    assert_sane(page, problems, "1440")
+    ctx.close()
+
+
+@pytest.mark.parametrize("theme", ["Ros", "Mono", "Cyberpunk"])
+def test_other_host_themes(dashboard, browser, theme):
+    ctx, page, problems = open_page(browser, dashboard["base"], SIZES["1440"], OK)
+    page.get_by_role("button", name="Switch theme").click()
+    page.get_by_text(theme, exact=False).first.click()
+    page.wait_for_timeout(400)
+    shot(page, f"theme-{theme.lower()}", "1440")
+    assert_sane(page, problems, "1440")
     ctx.close()
