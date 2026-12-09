@@ -89,3 +89,80 @@ def test_digest_diff_same_profiles(tmp_path):
     d = diff_metrics(base, cur)
     assert d['common_profiles'] == 1 and d['excluded'] == ['default']
     assert d['baseline_per_day'] == d['current_per_day']
+
+
+def add_messages(home, rows, summary_col=False):
+    with sqlite3.connect(home / 'state.db') as c:
+        if summary_col:
+            c.execute('ALTER TABLE messages ADD COLUMN _compressed_summary INTEGER NOT NULL DEFAULT 0')
+        c.executemany('INSERT INTO messages (session_id, role, content, tool_call_id, tool_calls, tool_name, timestamp)'
+                      ' VALUES (?,?,?,?,?,?,?)', rows)
+
+
+def test_module_entry_point():
+    import subprocess
+    import sys
+    assert subprocess.run([sys.executable, '-m', 'tokenscope', '--help'], capture_output=True).returncode == 0
+    assert 'tokenscope.cli:main' in open('pyproject.toml').read()
+
+
+def test_unreferenced_large_results_heuristic(tmp_path, capsys):
+    home = make_home(tmp_path)
+    t = NOW - 300
+    mk = lambda n: ' '.join(f'src/{n}_{i}.py build-9f3a{i:04d}' for i in range(40)) * 100  # >20K tokens, identifiable
+    listing, other = mk('alpha'), mk('beta')
+    add_messages(home, [
+        ('solo', 'assistant', '', None, None, None, t), ('solo', 'tool', listing, 'u1', None, 'terminal', t + 1),
+        ('solo', 'assistant', 'unrelated answer', None, None, None, t + 2),
+        ('solo', 'assistant', '', None, None, None, t + 3), ('solo', 'tool', other, 'u2', None, 'terminal', t + 4),
+        ('solo', 'assistant', 'now editing src/beta_7.py', None, None, None, t + 5)])
+    w = {f['kind']: f for f in run(capsys, home, 'waste')['findings']}
+    f = w['unreferenced_large_results_heuristic']
+    assert f['count'] == 1 and f['heuristic'] is True  # u1 never referenced; u2 shares beta_7.py with a later reply
+    assert main(['waste', '--home', str(home)]) == 0 and 'heuristic' in capsys.readouterr().out
+
+
+def test_compression_boundary_stops_reread_count(tmp_path, capsys):
+    home = make_home(tmp_path)
+    t = NOW - 200
+    add_messages(home, [
+        ('kid', 'assistant', '', None, None, None, t), ('kid', 'tool', 'z' * 400, 'k1', None, 'terminal', t + 1),
+        ('kid', 'assistant', '', None, None, None, t + 2), ('kid', 'user', 'summary', None, None, None, t + 3),
+        ('kid', 'assistant', '', None, None, None, t + 4), ('kid', 'assistant', '', None, None, None, t + 5)], summary_col=True)
+    with sqlite3.connect(home / 'state.db') as c:
+        c.execute("UPDATE messages SET _compressed_summary = 1 WHERE content = 'summary'")
+    tools = {x['tool']: x for x in run(capsys, home, 'tools')['tools']}
+    assert tools['terminal']['reread_tokens'] == 100 * 1 and tools['terminal']['upper_bound_calls'] == 0
+    assert tools['read_file']['upper_bound_calls'] == 2  # no boundary in that session: stays an upper bound
+
+
+def test_multipliers_and_route_limits_from_config(tmp_path, capsys):
+    home = make_home(tmp_path)
+    base = run(capsys, home, 'windows')['routes']['p']
+    assert base['5h']['limit'] == 'unknown'
+    (home / 'tokenscope' / 'limits.json').write_text(json.dumps({'routes': {'p': {'5h': 10_000_000}}, 'multipliers': {'opus': 2}}))
+    w = run(capsys, home, 'windows')['routes']['p']
+    assert w['5h']['limit'] == 10_000_000 and w['5h']['pct_of_limit'] != 'unknown' and w['5h']['used'] > base['5h']['used']
+    cli = run(capsys, home, 'windows', '--limit-5h', '5', '--multipliers', '{"opus": 1}')['routes']['p']['5h']
+    assert cli['limit'] == 5 and cli['used'] == base['5h']['used']  # CLI overrides config
+    assert build(home, days=1, now=NOW)['windows']['p']['5h']['limit'] == 10_000_000
+
+
+def test_calendar_windows():
+    import datetime
+    from tokenscope.summary import calendar_bounds, render
+    now = datetime.datetime(2026, 12, 9, 15, 0).timestamp()  # a Wednesday
+    d = lambda ts: datetime.datetime.fromtimestamp(ts)
+    assert d(calendar_bounds(1, now)[0]) == datetime.datetime(2026, 12, 9) and d(calendar_bounds(1, now)[1]) == datetime.datetime(2026, 12, 8)
+    assert d(calendar_bounds(7, now)[0]) == datetime.datetime(2026, 12, 7) and d(calendar_bounds(7, now)[1]) == datetime.datetime(2026, 11, 30)
+
+
+def test_calendar_flag_and_unmatched_line(tmp_path, capsys):
+    home = make_home(tmp_path)
+    assert 'unmatched' not in capsys.readouterr().out
+    assert main(['projects', '--home', str(home)]) == 0 and 'unmatched sessions' not in capsys.readouterr().out
+    call(home / 'tokenscope' / 'ledger.sqlite3', 9, 'ghost', NOW - 100, NOW - 99, 500)
+    assert main(['projects', '--home', str(home)]) == 0
+    assert 'unmatched sessions: 1' in capsys.readouterr().out
+    assert main(['today', '--calendar', '--home', str(home)]) == 0
+    assert 'so far' in capsys.readouterr().out

@@ -48,9 +48,12 @@ def _v2(args):
     from . import attrib, sources, summary
 
     home, only, now = sources.hermes_home(args.home), args.profile, time.time()
+    cfg = sources.load_config(home)
+    mult = {**(cfg.get('multipliers') or {}), **(getattr(args, 'multipliers', None) or {})}
+    cfg['multipliers'] = mult
     since = now - args.days * 86400 if getattr(args, 'days', None) else None
     if args.command in ('today', 'week'):
-        data = summary.build(home, only, 1 if args.command == 'today' else 7, now)
+        data = summary.build(home, only, 1 if args.command == 'today' else 7, now, calendar=args.calendar)
         text = summary.render(data, args.command)
     elif args.command == 'context':
         data = summary.context_meter(home, only)
@@ -62,21 +65,25 @@ def _v2(args):
                          [f"{t['tool']:<28} calls {t['calls']:>6,}  result~{t['result_tokens']:>10,}  "
                           f"reread~{t['reread_tokens']:>13,}  max~{t['max_result_tokens']:,}" for t in data['tools']])
     elif args.command == 'projects':
-        data = attrib.projects_report(sources.load_requests(home, only, since), sources.load_sessions(home))
-        text = '\n'.join([f"weighted units ({data['label']})"] +
+        data = attrib.projects_report(sources.load_requests(home, only, since), sources.load_sessions(home),
+                                      multipliers=mult)
+        text = '\n'.join([f"weighted units ({data['label']}); model multipliers: {mult or 'none configured'}"] +
                          [f"{p['project']:<34} sessions {p['sessions']:>4}  raw {p['raw_tokens']:>12,}  weighted {p['weighted']:>12,}"
-                          for p in data['projects']] + ['delegation trees (hub + children):'] +
+                          for p in data['projects']] +
+                         ([f"unmatched sessions: {data['unmatched_sessions']} (ledger rows whose session is not in any "
+                           'state.db, so no project)'] if data['unmatched_sessions'] else []) + ['delegation trees (hub + children):'] +
                          [f"  tree {t['tree']}  sessions {t['sessions']}  weighted {t['weighted']:,}" for t in data['delegation_trees']])
     elif args.command == 'waste':
         data = attrib.waste_report(sources.load_requests(home, only, since), sources.load_tool_results(home, only, since),
                                    args.threshold)
         text = '\n'.join([f"{w['kind']}: {w['count']} x, {w['tokens']:,} tokens (est.), worst {w['worst']} -> {w['fix']}"
-                          for w in data['findings']] + ['not detectable: ' + data['not_detectable']])
+                          for w in data['findings']] + [data['heuristic_note']])
     else:
         limits = {k: v for k, v in (('5h', args.limit_5h), ('week', args.limit_week)) if v}
-        data = attrib.windows_report(sources.load_requests(home, only, now - 7 * 86400), now, limits)
+        data = attrib.windows_report(sources.load_requests(home, only, now - 7 * 86400), now, limits, multipliers=mult,
+                                     meta=sources.load_sessions(home), route_limits=cfg.get('routes'))
         text = '\n'.join([f"weighted units ({data['label']}); reserve {data['interactive_reserve']:.0%} for interactive; "
-                          'account not recorded, route = provider'] +
+                          'account not in ledgers, route = provider is the finest grain; limits from flags or limits.json, else unknown'] +
                          [f"{route}: {n} used {w['used']:,} limit {w['limit']} pct {w['pct_of_limit']} peak {w['peak_in_data']:,}"
                           for route, ws in data['routes'].items() for n, w in ws.items()])
     print(json.dumps(data, indent=2) if args.json else text)
@@ -102,6 +109,10 @@ def main(argv=None):
         sub.add_argument('--json', action='store_true')
         sub.add_argument('--profile', action='append', help='only these profiles (default: all)')
         sub.add_argument('--home', type=Path, help='Hermes home (default %%LOCALAPPDATA%%/hermes)')
+        if name in ('today', 'week'):
+            sub.add_argument('--calendar', action='store_true', help='local calendar day / Mon-start week so far (default: rolling)')
+        if name in ('projects', 'windows', 'today', 'week'):
+            sub.add_argument('--multipliers', type=json.loads, default={}, help='JSON model-substring multipliers, e.g. {"opus": 1.67}')
         if name in ('tools', 'projects', 'waste'):
             sub.add_argument('--days', type=float, help='only the last N days (default: all time)')
         if name == 'waste':

@@ -1,12 +1,13 @@
 """today / week summary, context meter and digest metrics. Report-only; weighted numbers are proxy, not billing."""
 
+import datetime
 import time
 from collections import defaultdict
 
-from .attrib import projects_report, tool_group, tools_report, waste_report, windows_report
+from .attrib import _weighted_total, projects_report, tool_group, tools_report, waste_report, windows_report
 from .diagnose import DEFAULT_WEIGHTS, LABEL
 from .diagnose import weighted as _weighted
-from .sources import load_requests, load_sessions, load_tool_results, sid8
+from .sources import load_config, load_requests, load_sessions, load_tool_results, sid8
 
 CAP = 160_000
 SOON, NOW = 120_000, 150_000
@@ -17,37 +18,53 @@ def _shares(d, top):
     return [(k, round(100 * v / total)) for k, v in sorted(d.items(), key=lambda kv: -kv[1])[:top]]
 
 
-def _weigh(rows, meta, home_dir=None):
+def _weigh(rows, meta, multipliers=None):
     by = dict(model=defaultdict(float), profile=defaultdict(float))
     for r in rows:
-        w = sum(_weighted(r, DEFAULT_WEIGHTS).values())
+        w = _weighted_total(r, DEFAULT_WEIGHTS, multipliers, meta)
         by['model'][r['model'] or (meta.get(r['session_id']) or {}).get('model') or 'unknown'] += w
         by['profile'][r['profile']] += w
     return by
 
 
-def build(home, only=None, days=1, now=None, home_dir=None):
+def calendar_bounds(days, now):
+    """(start of this local calendar day/week, start of the previous one). Week starts Monday, local time."""
+    d = datetime.datetime.fromtimestamp(now)
+    day = d.replace(hour=0, minute=0, second=0, microsecond=0)
+    if days > 1:
+        day -= datetime.timedelta(days=d.weekday())
+    return day.timestamp(), (day - datetime.timedelta(days=7 if days > 1 else 1)).timestamp()
+
+
+def build(home, only=None, days=1, now=None, home_dir=None, calendar=False):
     now = now or time.time()
-    span = days * 86400
-    rows = load_requests(home, only, since=now - 2 * span)
-    cur = [r for r in rows if r['started_at'] > now - span]
-    prev = [r for r in rows if r['started_at'] <= now - span]
+    cfg = load_config(home)
+    mult = cfg.get('multipliers') or {}
+    if calendar:  # local calendar day/week so far vs the same elapsed span of the previous one
+        start, pstart = calendar_bounds(days, now)
+        pend = pstart + (now - start)
+    else:
+        start, pstart, pend = now - days * 86400, now - 2 * days * 86400, now - days * 86400
+    rows = load_requests(home, only, since=pstart)
+    cur = [r for r in rows if r['started_at'] > start]
+    prev = [r for r in rows if pstart <= r['started_at'] <= pend and r['started_at'] <= start]
     meta = load_sessions(home)
-    results = load_tool_results(home, only, since=now - span)
-    by = _weigh(cur, meta)
-    proj = projects_report(cur, meta, home_dir=home_dir, top=3)
+    results = load_tool_results(home, only, since=start)
+    by = _weigh(cur, meta, mult)
+    proj = projects_report(cur, meta, home_dir=home_dir, top=3, multipliers=mult)
     tools = tools_report(results, top=3)
     waste = waste_report(cur, results)
     total = sum(by['model'].values())
-    ptotal = sum(sum(_weighted(r, DEFAULT_WEIGHTS).values()) for r in prev)
-    return dict(label=LABEL, days=days, calls=len(cur), weighted=round(total),
+    ptotal = sum(_weighted_total(r, DEFAULT_WEIGHTS, mult, meta) for r in prev)
+    return dict(label=LABEL, days=days, calendar=calendar, calls=len(cur), weighted=round(total),
                 prev_weighted=round(ptotal) if prev else None,
                 change_pct=round(100 * (total - ptotal) / ptotal) if ptotal else None,
                 by_model=_shares(by['model'], 3), by_profile=_shares(by['profile'], 3),
                 by_project=[(p['project'], p['weighted']) for p in proj['projects']],
                 tools=tools['tools'], waste=waste['findings'],
                 top_context=max((r['input_tokens'] or 0 for r in cur if r['kind'] == 'main'), default=0),
-                windows=windows_report(rows, now)['routes'])
+                windows=windows_report(load_requests(home, only, since=now - 7 * 86400), now,
+                                       multipliers=mult, meta=meta, route_limits=cfg.get('routes'))['routes'])
 
 
 def first_action(d):
@@ -62,8 +79,10 @@ def first_action(d):
 
 def render(d, name):
     f = lambda xs: ', '.join(f'{k} {v}%' for k, v in xs) or 'n/a'
-    chg = f"{d['change_pct']:+d}% vs previous {d['days']}d" if d['change_pct'] is not None else 'no previous period'
-    lines = [f"tokenscope {name}: last {d['days']}d, {d['calls']:,} calls, {d['weighted']:,} weighted units "
+    span = ('this local day so far' if d['days'] == 1 else 'this local week so far (Mon start)') if d.get('calendar')         else f"last {d['days']}d"
+    chg = (f"{d['change_pct']:+d}% vs same span of previous period" if d.get('calendar') else
+           f"{d['change_pct']:+d}% vs previous {d['days']}d") if d['change_pct'] is not None else 'no previous period'
+    lines = [f"tokenscope {name}: {span}, {d['calls']:,} calls, {d['weighted']:,} weighted units "
              f"({d['label']}), {chg}",
              f"model:   {f(d['by_model'])}", f"profile: {f(d['by_profile'])}",
              f"project: {f([(k, round(100 * v / (d['weighted'] or 1))) for k, v in d['by_project']])}",

@@ -2,24 +2,31 @@
 
 Report-only, stdlib-only, zero model calls, no network. Hermes data is opened read-only (`mode=ro`) and a missing source is skipped.
 Weighted numbers are **proxy, not billing**; no dollar figures. Output never contains prompts, replies or raw session IDs (8-char sha256 prefixes only).
-Every command aggregates all profile ledgers (`<home>/tokenscope` plus `<home>/profiles/*`, excluding the `ts-pilot` fixture) unless `--profile NAME` (repeatable) is given. `--home` or `$TOKENSCOPE_HOME` overrides `%LOCALAPPDATA%/hermes`. Add `--json` to any command below.
+Every command aggregates all profile ledgers (`<home>/tokenscope` plus `<home>/profiles/*`, excluding the `ts-pilot` fixture) unless `--profile NAME` (repeatable) is given. `--home` or `$TOKENSCOPE_HOME` overrides `%LOCALAPPDATA%/hermes`. Add `--json` to any command below. Run as `tokenscope ...` (installed entry point `tokenscope.cli:main`) or `python -m tokenscope ...`.
 
 | Command | What it shows |
 |---|---|
 | `tokenscope tools [--days N]` | Per tool / MCP server (`mcp:<server>`): calls, result tokens, re-read tokens, ranked by re-read |
-| `tokenscope projects` | Raw and weighted cost per project (git root, else cwd) and per delegation tree (hub + children, across profiles). Sessions started in the home folder are `no project (home folder)` |
-| `tokenscope waste [--threshold 20000]` | Repeated `read_file` of one path in a session; results over the threshold; idle-gap (>5 min) cache rebuilds |
-| `tokenscope windows [--limit-5h U --limit-week U]` | Weighted units in the rolling 5h / 7d window per route (ledger `provider`). Limits are unknown unless given; the 25% interactive reserve is applied to the limit |
-| `tokenscope today` / `week` | Last 24h / 7d: top model, profile, project, tool, waste, change vs the previous period, windows, one `FIRST:` line |
+| `tokenscope projects` | Raw and weighted cost per project (git root, else cwd) and per delegation tree (hub + children, across profiles). Sessions started in the home folder are `no project (home folder)`. A one-line `unmatched sessions: N` appears only when N>0 (ledger rows whose session is in no `state.db`) |
+| `tokenscope waste [--threshold 20000]` | Repeated `read_file` of one path in a session; results over the threshold; **heuristic** large results never referenced again; idle-gap (>5 min) cache rebuilds |
+| `tokenscope windows [--limit-5h U --limit-week U]` | Weighted units in the rolling 5h / 7d window per route (ledger `provider`). Limits come from `--limit-*` flags (all routes) or `limits.json` (per route); otherwise `unknown`, never guessed. The 25% interactive reserve is applied to the limit |
+| `tokenscope today` / `week [--calendar]` | Last 24h / 7d (rolling), or with `--calendar` the local calendar day / Monday-start week so far, compared with the same elapsed span of the previous day/week: top model, profile, project, tool, waste, change vs the previous period, windows, one `FIRST:` line |
 | `tokenscope context [--profile P]` | One line: last main-call context vs the 160K cap. `ok`, `handoff soon` (>=120K), `handoff now` (>=150K) |
 
 ## Data actually available
 - `state.db` `messages` holds `tool_name`, `tool_call_id`, `content` (we only take `length(content)`) and `tool_calls` (only `read_file` path arguments are read). So tool/MCP attribution **is** supported.
-- Result tokens are `chars/4`, an estimate. Re-read tokens = result tokens x assistant turns later in the same session: an **upper bound** (it ignores compression, which may have dropped the result).
+- Result tokens are `chars/4`, an estimate. Re-read tokens = result tokens x assistant turns later in the same session, **stopping at a detected compression summary** (a message with `_compressed_summary = 1`). Where a session has no such boundary the figure stays an **upper bound** (`upper_bound_calls` in `--json` counts those results).
 - `<home>/sessions` holds only error request dumps, not session logs, so it is not used.
-- Ledger rows carry `provider` but no account, so windows are per route, not per account.
-- Not detectable: large results never referenced again (would need content analysis).
+- Ledger rows carry `provider` but no account, so windows are per route, not per account: per-route is the finest grain available.
+- Large results never referenced again are a **heuristic**: for results >= the threshold, the content is compared in-process (never printed) with later assistant text and tool-call arguments in the same session; if none shares any file name or id-like token (needs >= 3 such tokens in the result) it is flagged `unreferenced_large_results_heuristic`. Results without distinctive tokens, or with no later assistant turn, are not judged. Paraphrased use is invisible to it, so treat it as a lead, not a verdict.
+- Weighted views (`today`, `week`, `projects`, `windows`) apply per-model multipliers (model from the ledger row, else the session in `state.db`; substring match, as in `diagnose`) on top of the default weights. Multipliers come from `limits.json` and/or `--multipliers '{"opus": 1.67}'` (flag wins). With none configured the multiplier is 1.0 and the output says so.
 - `windows` reports usage against a limit you supply; Hermes quota percentages are not stored locally.
+
+## Optional config: `limits.json`
+Read-only for TokenScope (never written; create it yourself). Location: `<hermes home>/tokenscope/limits.json`, i.e. `C:/Users/jpdal/AppData/Local/hermes/tokenscope/limits.json`. Route = ledger `provider`. Absent file, route or key => limit `unknown`.
+
+    {"routes": {"claude-subscription-directsdk-experimental": {"5h": 3000000, "week": 40000000}},
+     "multipliers": {"opus": 1.67}}
 
 ## Weekly digest (not installed by this repo)
 `python scripts/tokenscope_digest.py [--pin]` writes `TokenScope-digest-YYYY-MM-DD.md` to `C:/Users/jpdal/Documents/TokenScope-Reports/` and diffs against `baseline.json` there (`--pin` writes it). The diff uses only profiles present in both runs, normalised per day, and shows the daily min-max range of each period as the interval.
