@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import re
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -76,13 +77,33 @@ def load_sessions(home):
     return meta
 
 
-def load_tool_results(home, only=None, since=None):
-    """One dict per tool result: session, tool, chars, ts, later_calls (assistant turns after it in the
-    session), path (file argument for read_file, basename only). Content is measured, never returned."""
+_PATHISH = re.compile(r'\b[\w-]{1,60}\.[A-Za-z]{1,6}\b')   # file-name-like tokens (basenames only)
+_IDISH = re.compile(r'\b(?=[\w-]{0,80}\d)[\w-]{10,80}\b')  # id-like: long, has a digit (bounded: no backtracking blowup)
+
+
+def distinctive(text, cap=5000):
+    """Up to `cap` lower-cased file names / id-like tokens in text (used in-process only, never output)."""
+    found = {t.lower() for rx in (_PATHISH, _IDISH) for t in rx.findall(text[:400_000]) if len(t) >= 6}
+    return sorted(found, key=len, reverse=True)[:cap]
+
+
+def _unreferenced(content, later_text):
+    """True/False/None. None = no distinctive identifiers, so no judgement (conservative)."""
+    ids = distinctive(content or '')
+    if len(ids) < 3:
+        return None
+    return not any(i in later_text for i in ids)
+
+
+def load_tool_results(home, only=None, since=None, big_tokens=20_000):
+    """One dict per tool result: session, tool, chars, ts, later_calls (assistant turns after it, stopping at a
+    detected compression summary), bounded (such a boundary exists), path (read_file basename), unreferenced
+    (heuristic, results >= big_tokens only: no later assistant text/tool args shares a distinctive identifier).
+    Content is measured/compared in-process, never returned."""
     out = []
     for _, db in _each_state(home, only):
         try:
-            args = {}  # tool_call id -> basename of 'path' argument (read-type tools only)
+            args = {}  # tool_call id -> path argument (read_file only)
             for tc, in db.execute("SELECT tool_calls FROM messages WHERE role='assistant' AND tool_calls IS NOT NULL"):
                 try:
                     for call in json.loads(tc):
@@ -94,18 +115,43 @@ def load_tool_results(home, only=None, since=None):
                                     args[key] = path.replace('\\', '/')
                 except (ValueError, TypeError, AttributeError):
                     continue
+            cols = {r[1] for r in db.execute('PRAGMA table_info(messages)')}
+            flag = '_compressed_summary' if '_compressed_summary' in cols else '0'
             seq = {}
-            for sid, role, name, cid, n, ts in db.execute(
-                    "SELECT session_id, role, tool_name, tool_call_id, length(content), timestamp FROM messages "
-                    "WHERE role IN ('tool','assistant') AND active = 1 ORDER BY session_id, timestamp, id"):
-                seq.setdefault(sid, []).append((role, name, cid, n or 0, ts))
+            for sid, role, name, cid, n, ts, mid, summ in db.execute(
+                    f"SELECT session_id, role, tool_name, tool_call_id, length(content), timestamp, id, {flag} FROM messages "
+                    f"WHERE active = 1 AND (role IN ('tool','assistant') OR {flag} = 1) ORDER BY session_id, timestamp, id"):
+                seq.setdefault(sid, []).append(('boundary' if summ else role, name, cid, n or 0, ts, mid))
+            big = {sid for sid, items in seq.items() if any(r == 'tool' and n // 4 >= big_tokens for r, _, _, n, *_ in items)}
+            atext = {}
+            for sid in big:
+                for mid, c, tc in db.execute("SELECT id, content, tool_calls FROM messages WHERE session_id=? AND role='assistant' "
+                                             "AND active=1", (sid,)):
+                    atext[mid] = ((c or '') + ' ' + (tc or '')).replace('\\\\', '/').replace('\\', '/').lower()
+            for sid, items in seq.items():
+                for k, (role, name, cid, n, ts, mid) in enumerate(items):
+                    if role != 'tool' or not name or (since is not None and (ts or 0) < since):
+                        continue
+                    rest = items[k + 1:]
+                    cut = next((j for j, it in enumerate(rest) if it[0] == 'boundary'), None)
+                    later = sum(it[0] == 'assistant' for it in (rest if cut is None else rest[:cut]))
+                    row = dict(session=sid, tool=name, chars=n, ts=ts, later_calls=later, bounded=cut is not None,
+                               path=args.get(cid))
+                    if n // 4 >= big_tokens:
+                        content = db.execute('SELECT content FROM messages WHERE id=?', (mid,)).fetchone()[0]
+                        row['unreferenced'] = (_unreferenced(content, ' '.join(atext.get(it[5], '') for it in rest))
+                                               if any(it[0] == 'assistant' for it in rest) else None)
+                    out.append(row)
         except sqlite3.Error:
             continue
-        for sid, items in seq.items():
-            later = sum(r == 'assistant' for r, *_ in items)
-            for role, name, cid, n, ts in items:
-                if role == 'assistant':
-                    later -= 1
-                elif name and (since is None or (ts or 0) >= since):
-                    out.append(dict(session=sid, tool=name, chars=n, ts=ts, later_calls=later, path=args.get(cid)))
     return out
+
+
+def load_config(home):
+    """Optional read-only <home>/tokenscope/limits.json: {"routes": {route: {"5h": n, "week": n}},
+    "multipliers": {model-substring: x}}. Missing/invalid => {} (limits stay 'unknown', never guessed)."""
+    try:
+        cfg = json.loads((Path(home) / 'tokenscope' / 'limits.json').read_text(encoding='utf-8'))
+        return cfg if isinstance(cfg, dict) else {}
+    except (OSError, ValueError):
+        return {}
