@@ -280,7 +280,7 @@ def test_over_100_percent_names_the_cap_and_clamps_the_bar(dashboard, browser):
     data = payloads(context={**OK["context"], "status": "handoff now", "pct": 128, "context_tokens": 205_000, "chats": [main]})
     ctx, page, problems = open_page(browser, dashboard["base"], SIZES["390"], data)
     text = page.locator(".ts-ctx-sec").inner_text()
-    assert "128" in text and "of the 160K cap" in text and "not a hard limit" in text and "205,000 of 160,000 tokens" in text
+    assert "128" in text and "of the 160K cap" in text and "not a hard limit" in text and "past the compression cap" in text and "nearly full" not in text and "205,000 of 160,000 tokens" in text
     meter = page.locator("[role=meter][aria-label='Context used in your main chat']")
     assert meter.get_attribute("aria-valuenow") == "100" and "128% of the 160,000 token cap" in meter.get_attribute("aria-valuetext")
     assert page.evaluate("document.querySelector('.ts-ctx-sec .ts-meter-fill').getBoundingClientRect().width <= document.querySelector('.ts-ctx-sec .ts-meter').getBoundingClientRect().width")

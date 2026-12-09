@@ -162,7 +162,7 @@
   function OtherChat({ c, d }) {
     const idle = isIdle(c, d), st = stOf(c, d), a = ageOf(c);
     const when = a != null ? (idle ? "idle, last active " : "last call ") + ago(a) : idle ? "idle" : "";
-    return h("li", { key: c.profile, className: cls(idle && "ts-idle"), "data-idle": idle },
+    return h("li", { key: c.profile, className: cls(idle && "ts-idle"), "data-idle": idle, "data-over": !idle && measured(c) && c.pct > 100, "data-status": idle ? "idle" : String(st).replace(" ", "-") },
       h("span", { className: "ts-ctx-oname", title: c.profile }, c.profile),
       h("span", { className: "ts-ctx-opct" }, measured(c) ? capText(c, d) : DASH),
       idle ? null : h("span", { className: "ts-ctx-ost", "data-status": String(st).replace(" ", "-") }, CTX[st] || st),
@@ -192,7 +192,7 @@
           h(Meter, { chat: p, d, label: "Context used in " + (p.main ? "your main chat" : "the " + p.profile + " chat") }),
           h("p", { className: "ts-ctx-nums" }, full(p.context_tokens) + " of " + full(d.cap) + " tokens"),
           p.pct > 100 ? h("p", { className: "ts-fine" }, CAP_NOTE) : null,
-          hot ? h("p", { className: "ts-do" }, "Do this: ", st === "handoff now" ? "Start a fresh chat now; this one is nearly full." : "Write a handoff note, then continue in a fresh chat.")
+          hot ? h("p", { className: "ts-do" }, "Do this: ", st === "handoff now" ? (p.pct > 100 ? "Start a fresh chat now; this one is past the compression cap." : "Start a fresh chat now; this one is nearly full.") : "Write a handoff note, then continue in a fresh chat.")
             : h("p", { className: "ts-fine" }, CTX_HELP[st] || ""),
           pc(d.handoff_soon) != null ? h("p", { className: "ts-fine" }, "Hand off from " + pc(d.handoff_soon) + "% (" + compact(d.handoff_soon) + ")" +
             (pc(d.handoff_now) != null ? "; at once from " + pc(d.handoff_now) + "% (" + compact(d.handoff_now) + ")." : ".")) : null),
@@ -336,11 +336,12 @@
     const refresh = useCallback(() => setNonce((n) => n + 1), []);
     const unavailable = [rec, ov].every((r) => r.data && r.data.status === "unavailable");
     const main = ctx.data && ctx.data.status !== "error" && ctx.data.status !== "unavailable" ? mainChat(ctx.data) : null;
-    const hot = !!main && isHot(main.status);  // a hand-off is the top-line signal: the meter leads, and its card replaces the duplicate recommendation
+    const hot = !!main && isHot(main.status);
+    const ctxOk = !!ctx.data && ctx.data.status !== "error" && ctx.data.status !== "unavailable";  // the live meter is the only source of the context rec  // a hand-off is the top-line signal: the meter leads, and its card replaces the duplicate recommendation
     const skip = new Set((rec.data && rec.data.recommendations || []).map((r) => r.kind));
 
-    const ctxSec = h(Section, { key: "ctx", id: "ctx", title: "Context used in your chats", aside: "Latest chat per profile; idle after 6 hours", className: cls("ts-ctx-sec", hot && "ts-ctx-hot") }, h(ContextMeter, { res: ctx }));
-    const firstSec = h(Section, { key: "first", id: "first", title: "What to do first", aside: "Last " + DAYS + " days", className: "ts-first-sec" }, h(Recommendations, { res: rec, hideContext: hot }));
+    const ctxSec = h(Section, { key: "ctx", id: "ctx", title: "Context used in your chats", aside: "Latest chat per profile; idle after " + Math.round((ctx.data && isNum(ctx.data.stale_s) ? ctx.data.stale_s : STALE_S) / 3600) + " hours", className: cls("ts-ctx-sec", hot && "ts-ctx-hot") }, h(ContextMeter, { res: ctx }));
+    const firstSec = h(Section, { key: "first", id: "first", title: "What to do first", aside: "Last " + DAYS + " days", className: "ts-first-sec" }, h(Recommendations, { res: rec, hideContext: ctxOk }));
 
     return h("div", { className: "ts-page", "aria-busy": busy },
       h("header", { className: "ts-head" },
