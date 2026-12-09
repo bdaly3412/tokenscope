@@ -43,23 +43,27 @@ CONTRAST_JS = """() => {
 PERIOD = {"calls": 357, "weighted": 5_434_511, "prev_weighted": 2_439_363, "change_pct": 123,
           "by_model": [["model-a", 61], ["model-b", 23], ["model-c", 15]],
           "by_profile": [["default", 49], ["coder", 37], ["reviewer", 6]],
-          "by_project": [["no project (home folder)", 4_275_242], ["project-x", 726_671], ["project-y", 112_953]]}
+          "by_project": [["no project (home folder)", 79], ["project-x", 13], ["project-y", 2]]}
+CHAT_SOON = {"cap": 160_000, "handoff_soon": 120_000, "handoff_now": 150_000}
 NO_LIMIT = {"limit": "unknown", "pct_of_limit": "unknown", "background_budget_pct": "unknown"}
 OK = {
-    "overview": {"status": "ok", "label": "proxy, not billing", "week_days": 7, "today": PERIOD,
+    "overview": {"status": "ok", "scope": {"mode": "all", "profile": None}, "label": "proxy, not billing", "week_days": 7, "today": PERIOD,
                  "week": {**PERIOD, "calls": 4776, "weighted": 112_664_445, "prev_weighted": None, "change_pct": None}},
-    "recommendations": {"status": "ok", "days": 7, "label": "proxy, not billing", "note": "rule-based from measured data; no savings are promised",
+    "recommendations": {"status": "ok", "scope": {"mode": "all", "profile": None}, "days": 7, "label": "proxy, not billing", "note": "rule-based from measured data; no savings are promised",
                         "recommendations": [
-                            {"rank": 1, "title": "Most usage comes from chats opened in the home folder", "confidence": "measured",
+                            {"rank": 1, "kind": "home_folder", "title": "Most usage comes from chats opened in the home folder", "confidence": "measured",
                              "evidence": {"home_folder_share_pct": 87, "weighted_units": 98_038_016, "label": "proxy, not billing"},
                              "action": "Open chats inside the project folder so context and tools stay scoped to it."},
-                            {"rank": 2, "title": "One tool dominates re-read context", "confidence": "estimate",
+                            {"rank": 2, "kind": "tool_reread", "title": "One tool dominates re-read context", "confidence": "estimate",
                              "evidence": {"tool": "terminal", "reread_tokens": 76_188_565, "share_pct": 59, "upper_bound": True},
                              "action": "Ask this tool for narrower results, or move its output out of the chat."},
-                            {"rank": 3, "title": "Chats left idle had to rebuild their cache", "confidence": "measured",
+                            {"rank": 3, "kind": "idle_gap_cache_rebuilds", "title": "Chats left idle had to rebuild their cache", "confidence": "measured",
                              "evidence": {"rebuilds": 20, "cache_write_tokens": 4_910_451, "worst_gap": ">1h"},
                              "action": "Hand off or batch the work so a session is not left idle past the cache lifetime."}]},
-    "context": {"status": "handoff soon", "context_tokens": 127_000, "cap": 160_000, "pct": 79, "session": "f90963eb", "profile": "coder"},
+    "context": {**CHAT_SOON, "status": "handoff soon", "context_tokens": 127_000, "cap": 160_000, "pct": 79, "session": "f90963eb", "profile": "default", "chats": [
+        {**CHAT_SOON, "profile": "default", "main": True, "status": "handoff soon", "context_tokens": 127_000, "pct": 79, "session": "f90963eb", "age_s": 240},
+        {**CHAT_SOON, "profile": "coder", "main": False, "status": "ok", "context_tokens": 41_000, "pct": 26, "session": "a1b2c3d4", "age_s": 5400},
+        {**CHAT_SOON, "profile": "frontend", "main": False, "status": "handoff now", "context_tokens": 152_000, "pct": 95, "session": "0f0e0d0c", "age_s": 90_000}]},
     "tools": {"status": "ok", "days": 7, "note": "result tokens = chars/4 (estimate)", "terminal_note": "family = first command word only",
               "tool_results": 4396, "bounded_results": 50, "cce_calls": 2, "cce_calls_terminal": 2, "cce_calls_mcp": 0,
               "tools": [{"tool": "terminal", "calls": 2335, "result_tokens": 1_787_830, "reread_tokens": 76_188_565, "max_result_tokens": 13_204, "upper_bound_calls": 2309, "upper_bound": True},
@@ -68,7 +72,7 @@ OK = {
     "waste": {"status": "ok", "days": 7, "heuristic_note": "unreferenced results are a heuristic", "estimate_note": "tokens are chars/4 or ledger counts: estimates",
               "findings": [{"what": "idle gap cache rebuilds", "kind": "idle_gap_cache_rebuilds", "count": 20, "tokens": 4_910_451, "worst": ">1h", "heuristic": False,
                             "fix": "hand off / batch work so the session does not sit idle past the cache lifetime"},
-                           {"what": "unreferenced large results", "kind": "unreferenced", "count": 3, "tokens": 90_000, "worst": "read_file", "heuristic": True,
+                           {"what": "unreferenced large results", "kind": "unreferenced_large_results_heuristic", "count": 3, "tokens": 90_000, "worst": "read_file", "heuristic": True,
                             "fix": "limit output before it enters context"}]},
     "windows": {"status": "ok", "label": "proxy, not billing", "interactive_reserve": 0.25, "note": "x",
                 "routes": {"route-with-limit": {"5h": {"used": 3_000_000, "peak_in_data": 9_000_000, "limit": 10_000_000, "pct_of_limit": 30, "background_budget_pct": 45},
@@ -139,21 +143,30 @@ def test_ok_state(dashboard, browser, width):
     ctx, page, problems = open_page(browser, dashboard["base"], SIZES[width], OK)
     text = page.inner_text(".ts-page")
     # answer first: recommendation #1 title, its evidence, badges
-    assert page.locator(".ts-first-title").inner_text().endswith("opened in the home folder")
-    assert "87%" in text and "Measured" in text and "Estimate" in text and "Do this:" in text
+    assert "All profiles on this machine" in page.locator(".ts-head").inner_text()  # the scope the server reported
+    assert "Where your Hermes usage goes (proxy)" in page.locator(".ts-h1").inner_text() and "allowance" not in text
+    # a hand-off is the top-line signal: the context card leads, the duplicate recommendation is not repeated
+    order = page.evaluate("[...document.querySelectorAll('.ts-top > section')].map(e => e.className)")
+    assert "ts-ctx-sec" in order[0] and "ts-first-sec" in order[1], order
+    assert "79%" in page.locator(".ts-ctx-main").inner_text() and "Hand off soon" in text and "Your main chat" in text
+    assert "127,000 of 160,000 tokens" in text and "Hand off from 75% (120K); at once from 94% (150K)." in text
+    assert "frontend" in page.locator(".ts-ctx-others").inner_text() and "95%" in page.locator(".ts-ctx-others").inner_text()
+    assert "Do this: Write a handoff note" in text
+    assert page.locator("[role=meter][aria-label='Context used in your main chat']").get_attribute("aria-valuenow") == "79"
+    assert page.locator(".ts-first-title").inner_text().endswith("opened in the home folder")  # context rec absent from the list
+    assert "87%" in text and "Measured" in text and "Estimate" in text and text.count("Do this:") >= 4
     assert page.locator(".ts-rest li").count() == 2  # ranks 2 and 3
-    assert "≤" in page.locator(".ts-rest").inner_text()  # upper-bound re-read is marked
-    # context meter: status word, profile, numbers, accessible meter
-    assert "79%" in text and "Hand off soon" in text and "coder" in text and "127,000 of 160,000 tokens" in text
-    assert page.locator("[role=meter][aria-label='Context used in the latest chat']").get_attribute("aria-valuenow") == "79"
-    # usage (today), proxy label, change vs previous
-    assert "357" in text and "5.4M" in text and "proxy, not billing" in text and "+123% vs yesterday" in text
-    assert "no project (home folder)" in text
+    rest = page.locator(".ts-rest").inner_text()
+    assert "up to" in rest and "can exceed your total usage" in rest  # upper-bound re-read: labelled and explained
+    # usage defaults to the 7-day window of the recommendations, and says so
+    assert "Last 7 days" in text and "Showing the last 7 days" in text and "4,776" in text and "112.7M" in text
+    assert "proxy, not billing" in text and "no project (home folder)" in text and "79%" in text
     # tools, terminal split, CCE stat; waste; windows
-    assert "CCE calls: 2" in text and "Terminal, by command" in text and "Re-read" in text
-    assert "Idle gap cache rebuilds" in text and "heuristic" in text and "Fix:" in text
-    assert "Limit unknown." in text and "25% is reserved for interactive use" in text
-    assert page.locator("[role=meter]").count() == 3  # context + the two windows that have a limit
+    assert "CCE (code search) calls: 2" in text and "Terminal, by command" in text and "Re-read" in text
+    assert "Unreferenced large results" in text and "heuristic" in text and "Fix:" in text
+    assert "Idle gap cache rebuilds" not in page.locator("section[aria-labelledby=ts-waste]").inner_text()  # already listed up top
+    assert text.count("Limit unknown") == 1 and "tokenscope/limits.json" in text and "25% is reserved for interactive use" in text
+    assert page.locator("[role=meter]").count() == 5  # three chats + the two windows that have a limit
     assert "$" not in text and "saving" not in text.lower().replace("no savings are promised", "")
     shot(page, "ok", width)
     assert_sane(page, problems, width)
@@ -162,19 +175,22 @@ def test_ok_state(dashboard, browser, width):
 
 def test_week_toggle(dashboard, browser):
     ctx, page, problems = open_page(browser, dashboard["base"], SIZES["1440"], OK)
-    assert page.get_by_role("button", name="Today").get_attribute("aria-pressed") == "true"
-    page.get_by_role("button", name="This week").click()
-    assert page.get_by_role("button", name="This week").get_attribute("aria-pressed") == "true"
+    assert page.get_by_role("button", name="Last 7 days").get_attribute("aria-pressed") == "true"  # default matches the recommendations
     text = page.inner_text(".ts-page")
-    assert "4,776" in text and "112.7M" in text and "No earlier data to compare" in text
-    page.get_by_role("button", name="Today").focus()
-    page.keyboard.press("Tab")
-    assert page.evaluate("document.activeElement.textContent") == "This week"  # native buttons: keyboard reachable
+    assert "4,776" in text and "112.7M" in text and "no earlier data to compare" in text
+    page.get_by_role("button", name="Last 24 hours").click()
+    assert page.get_by_role("button", name="Last 24 hours").get_attribute("aria-pressed") == "true"
+    text = page.inner_text(".ts-page")
+    assert "357" in text and "5.4M" in text and "+123%" in text and "5.4M vs 2.4M in the 24 hours before" in text and "Showing the last 24 hours" in text
+    assert "vs yesterday" not in text
+    page.get_by_role("button", name="Last 7 days").focus()
+    page.keyboard.press("Shift+Tab")
+    assert page.evaluate("document.activeElement.textContent") == "Last 24 hours"  # native buttons: keyboard reachable
     assert_sane(page, problems, "1440")
     ctx.close()
 
 
-@pytest.mark.parametrize("status,words", [("unavailable", "not installed where the dashboard runs"), ("error", "could not be computed")])
+@pytest.mark.parametrize("status,words", [("unavailable", "could not be loaded where the dashboard runs"), ("error", "could not be computed")])
 @pytest.mark.parametrize("width", ["1440", "390"])
 def test_unavailable_and_error_states(dashboard, browser, width, status, words):
     data = {r: {"status": status, "issues": ["x raised ValueError"]} for r in ROUTES}
@@ -199,12 +215,12 @@ def test_empty_state(dashboard, browser, width):
     empty = payloads(
         overview={**OK["overview"], "today": {**PERIOD, "calls": 0}, "week": {**PERIOD, "calls": 0}},
         recommendations={**OK["recommendations"], "recommendations": []},
-        context={"status": "unknown", "context_tokens": None, "cap": 160_000, "pct": None, "session": None, "profile": None},
+        context={**CHAT_SOON, "status": "unknown", "context_tokens": None, "pct": None, "session": None, "profile": None, "chats": []},
         tools={**OK["tools"], "tool_results": 0, "tools": [], "terminal_families": []},
         waste={**OK["waste"], "findings": []}, windows={**OK["windows"], "routes": {}})
     ctx, page, problems = open_page(browser, dashboard["base"], SIZES[width], empty)
     text = page.inner_text(".ts-page")
-    for s in ("No change is suggested", "Not measured yet", "No model calls recorded today yet", "No tool results recorded",
+    for s in ("No change is suggested", "Not measured yet", "No model calls recorded in the last 7 days", "No tool results recorded",
               "No waste patterns found", "No routes with recorded usage"):
         assert s in text, s
     assert "Unknown" in text and page.locator("[role=meter]").get_attribute("aria-valuenow") is None  # unknown is not 0%
@@ -223,9 +239,11 @@ def test_limit_known_shows_percent_and_reserve(dashboard, browser):
 
 @pytest.mark.parametrize("status,label,pct,tokens", [("handoff now", "Hand off now", 95, 152_000), ("ok", "OK", 20, 32_000)])
 def test_context_statuses(dashboard, browser, status, label, pct, tokens):
-    data = payloads(context={**OK["context"], "status": status, "pct": pct, "context_tokens": tokens})
+    main = {**OK["context"]["chats"][0], "status": status, "pct": pct, "context_tokens": tokens}
+    data = payloads(context={**OK["context"], "status": status, "pct": pct, "context_tokens": tokens, "chats": [main]})
     ctx, page, problems = open_page(browser, dashboard["base"], SIZES["1440"], data)
     assert label in page.locator(".ts-ctx-sec").inner_text()
+    assert page.evaluate("document.querySelector('.ts-ctx-sec').classList.contains('ts-ctx-hot')") == (status != "ok")
     assert_sane(page, problems, "1440")
     ctx.close()
 

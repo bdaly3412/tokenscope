@@ -30,8 +30,8 @@
     useEffect(() => {
       let live = true;
       setS((p) => ({ ...p, phase: "loading" }));
-      // The host appends its selected profile to every call unless one is given; an empty ?profile= means "all profiles".
-      SDK.fetchJSON(API + path + (path.includes("?") ? "&" : "?") + "profile=")
+      // all=1 is explicit and wins over any ?profile= the host appends; the server reports the scope it used (payload.scope).
+      SDK.fetchJSON(API + path + (path.includes("?") ? "&" : "?") + "all=1")
         .then((data) => live && setS({ phase: "done", data, error: null }))
         .catch((e) => live && setS((p) => ({ phase: "failed", data: p.data, error: String((e && e.message) || e) })));
       return () => { live = false; };
@@ -48,7 +48,7 @@
     const { phase, data, error } = res;
     if (phase === "failed" && !data) return h(Note, { kind: "error" }, "Could not reach the dashboard (" + error + ").");
     if (!data) return h("p", { className: "ts-loading", role: "status" }, "Loading " + label + "\u2026");
-    if (data.status === "unavailable") return h(Note, { kind: "unavailable" }, "TokenScope is not installed where the dashboard runs, so this can\u2019t be read.");
+    if (data.status === "unavailable") return h(Note, { kind: "unavailable" }, "TokenScope could not be loaded where the dashboard runs" + (data.issues && data.issues[0] ? " (" + data.issues[0] + ")" : "") + ", so this can\u2019t be read.");
     if (data.status === "error") return h(Note, { kind: "error" }, "This section could not be computed" + (data.issues && data.issues[0] ? " (" + data.issues[0] + ")" : "") + ".");
     return children(data);
   }
@@ -60,6 +60,7 @@
   }
 
   // ---- What to do first ------------------------------------------------------------------------------------
+  const DAYS = 7;
   // Evidence is a loose dict: known keys get plain-English labels, unknown scalars are humanised, never dropped silently.
   const EVID = {
     home_folder_share_pct: (v) => [v + "%", "of usage is in home-folder chats"],
@@ -76,7 +77,7 @@
     results: (v) => [full(v), "oversized results"],
     result_tokens: (v) => [compact(v), "tokens (estimate)"],
     worst_tool: (v) => [v, "largest from"],
-    context_tokens: (v) => [full(v), "tokens in the latest chat"],
+    context_tokens: (v) => [full(v), "tokens in the chat"],
     cap: (v) => [full(v), "context cap"],
     pct: (v) => [v + "%", "of the cap"],
     status: (v) => [v, "status"],
@@ -87,66 +88,99 @@
     return Object.keys(ev || {}).filter((k) => !SKIP_EVID.has(k) && ev[k] != null && typeof ev[k] !== "object" && typeof ev[k] !== "boolean")
       .map((k) => (EVID[k] ? EVID[k](ev[k]) : [String(ev[k]), k.replace(/_/g, " ")]));
   }
+  // Measured = solid fill + tick; Estimate = dashed outline + tilde. They differ by shape and word, not by colour alone.
   function Confidence({ kind }) {
     const measured = kind === "measured";
     return h("span", { className: "ts-conf", "data-kind": measured ? "measured" : "estimate",
-      title: measured ? "Counted directly from the ledger" : "Derived from result sizes (chars/4) or an upper bound" }, measured ? "Measured" : "Estimate");
+      title: measured ? "Counted directly from the ledger" : "Derived from result sizes (chars/4) or an upper bound" },
+    h("span", { "aria-hidden": "true" }, measured ? "\u2713 " : "\u2248 "), measured ? "Measured" : "Estimate");
   }
+  const UpTo = ({ children }) => h(React.Fragment, null, h("span", { className: "ts-upto" }, "up to"), " ", children);
+  const UP_NOTE = "\u201cUp to\u201d is an upper-bound estimate (result size \u00d7 later turns). It can exceed your total usage, so read it as a ceiling, not a count.";
   function Evidence({ ev }) {
     const upper = ev && ev.upper_bound;
     return h("dl", { className: "ts-ev" }, evidenceItems(ev).map(([v, l], i) =>
-      h("div", { key: i }, h("dd", null, upper && /re-read/.test(l) ? h(React.Fragment, null, h("span", { "aria-hidden": "true" }, "\u2264\u2009"), h("span", { className: "ts-sr" }, "up to "), v) : v), h("dt", null, l))));
+      h("div", { key: i }, h("dd", null, upper && l === "tokens re-read" ? h(UpTo, null, v) : v), h("dt", null, l))));
   }
-  function Recommendations({ res }) {
+  function Recommendations({ res, hideContext }) {
     return h(Async, { res, label: "recommendations" }, (d) => {
-      const rs = d.recommendations || [];
-      if (!rs.length) return h(Note, { kind: "ok" }, "Nothing stands out in the last " + d.days + " days. No change is suggested.");
+      const all = d.recommendations || [];
+      const rs = all.filter((r) => !(hideContext && r.kind === "context"));  // the context card above already says it
+      if (!rs.length) return h(Note, { kind: "ok" }, all.length ? "Nothing else stands out in the last " + d.days + " days." : "Nothing stands out in the last " + d.days + " days. No change is suggested.");
       const [first, ...rest] = rs;
       return h(React.Fragment, null,
         h("div", { className: "ts-first" },
           h("div", { className: "ts-first-top" }, h("span", { className: "ts-rank", "aria-hidden": "true" }, "1"), h(Confidence, { kind: first.confidence })),
           h("h3", { className: "ts-first-title" }, h("span", { className: "ts-sr" }, "Recommendation 1: "), first.title),
+          h("p", { className: "ts-do" }, "Do this: ", first.action),
           h(Evidence, { ev: first.evidence }),
-          h("p", { className: "ts-action" }, h("strong", null, "Do this: "), first.action)),
-        rest.length ? h("ol", { className: "ts-rest", start: 2 }, rest.map((r) =>
+          first.evidence && first.evidence.upper_bound ? h("p", { className: "ts-fine" }, UP_NOTE) : null),
+        rest.length ? h("ol", { className: "ts-rest", start: 2 }, rest.map((r, i) =>
           h("li", { key: r.rank },
-            h("span", { className: "ts-rank ts-rank-s", "aria-hidden": "true" }, r.rank),
+            h("span", { className: "ts-rank ts-rank-s", "aria-hidden": "true" }, i + 2),
             h("div", null,
-              h("div", { className: "ts-rest-top" }, h("h3", { className: "ts-rest-title" }, h("span", { className: "ts-sr" }, "Recommendation " + r.rank + ": "), r.title), h(Confidence, { kind: r.confidence })),
+              h("div", { className: "ts-rest-top" }, h("h3", { className: "ts-rest-title" }, h("span", { className: "ts-sr" }, "Recommendation " + (i + 2) + ": "), r.title), h(Confidence, { kind: r.confidence })),
+              h("p", { className: "ts-do ts-do-s" }, "Do this: ", r.action),
               h(Evidence, { ev: r.evidence }),
-              h("p", { className: "ts-action" }, r.action))))) : null,
+              r.evidence && r.evidence.upper_bound ? h("p", { className: "ts-fine" }, UP_NOTE) : null)))) : null,
         d.note ? h("p", { className: "ts-fine" }, cap1(d.note) + ". Last " + d.days + " days.") : null);
     });
   }
 
   // ---- Context meter ---------------------------------------------------------------------------------------
+  // Cap and the soon/now thresholds come from the /context payload; nothing here knows what they are.
   const CTX = { ok: "OK", "handoff soon": "Hand off soon", "handoff now": "Hand off now", unknown: "Unknown" };
   const CTX_HELP = {
     ok: "Plenty of room in this chat.",
-    "handoff soon": "Wrap up and write a handoff note soon.",
-    "handoff now": "Start a fresh chat now; this one is nearly full.",
     unknown: "No recent chat with a measured context size.",
   };
+  const isHot = (st) => st === "handoff soon" || st === "handoff now";
+  const mainChat = (d) => { const c = d && d.chats && d.chats[0]; return c && isNum(c.pct) && isNum(c.context_tokens) ? c : null; };
+  const ago = (s) => (!isNum(s) ? "" : s < 90 ? "just now" : s < 5400 ? Math.round(s / 60) + " min ago" : s < 129600 ? Math.round(s / 3600) + " h ago" : Math.round(s / 86400) + " days ago");
+  const who = (c) => (c.main ? "Your main chat" : "Profile " + c.profile);
+
+  function Meter({ chat, d, label, small }) {
+    const known = !!chat;
+    const w = known ? Math.max(0, Math.min(100, chat.pct)) : 0;
+    const marks = isNum(d.cap) && d.cap > 0 ? [d.handoff_soon, d.handoff_now].filter(isNum).map((t) => (100 * t) / d.cap) : [];
+    return h("div", { className: cls("ts-meter", small && "ts-meter-s"), role: "meter", "aria-label": label, "aria-valuemin": 0, "aria-valuemax": 100,
+      "aria-valuenow": known ? w : undefined, "aria-valuetext": known ? chat.pct + "% of the " + full(d.cap) + " token cap. " + (CTX[chat.status] || chat.status) : "unknown" },
+    h("span", { className: "ts-meter-fill", style: { width: w + "%" } }),
+    marks.map((m, i) => h("span", { key: i, className: "ts-tick", style: { left: m + "%" }, "aria-hidden": "true" })));
+  }
+
   function ContextMeter({ res }) {
     return h(Async, { res, label: "context" }, (d) => {
-      const known = isNum(d.pct) && isNum(d.context_tokens);
-      const st = known ? d.status : "unknown";
-      const w = known ? Math.max(0, Math.min(100, d.pct)) : 0;
-      return h("div", { className: "ts-ctx", "data-status": String(st).replace(" ", "-") },
-        h("p", { className: "ts-ctx-pct" }, known ? h(React.Fragment, null, d.pct, h("span", { className: "ts-unit" }, "%")) : DASH),
-        h("p", { className: "ts-ctx-status" }, CTX[st] || st),
-        h("div", { className: "ts-meter", role: "meter", "aria-label": "Context used in the latest chat", "aria-valuemin": 0, "aria-valuemax": 100,
-          "aria-valuenow": known ? w : undefined, "aria-valuetext": known ? d.pct + "% of the " + full(d.cap) + " token cap. " + (CTX[st] || st) : "unknown" },
-          h("span", { className: "ts-meter-fill", style: { width: w + "%" } }),
-          h("span", { className: "ts-tick", style: { left: "75%" }, "aria-hidden": "true" }),
-          h("span", { className: "ts-tick", style: { left: "93.75%" }, "aria-hidden": "true" })),
-        h("p", { className: "ts-ctx-nums" }, known ? full(d.context_tokens) + " of " + full(d.cap) + " tokens" : "Not measured yet"),
-        h("p", { className: "ts-fine" }, (CTX_HELP[st] || "") + " ", d.profile ? "Profile: " : null, d.profile ? h("strong", null, d.profile) : null, d.profile ? "." : null,
-          known ? " Hand off from 75% (120K); at once from 94% (150K)." : null));
+      const p = mainChat(d);
+      if (!p) return h("div", { className: "ts-ctx", "data-status": "unknown" },
+        h("p", { className: "ts-ctx-pct" }, DASH), h("p", { className: "ts-ctx-status" }, CTX.unknown),
+        h(Meter, { chat: null, d, label: "Context used in your main chat" }),
+        h("p", { className: "ts-ctx-nums" }, "Not measured yet"), h("p", { className: "ts-fine" }, CTX_HELP.unknown));
+      const st = p.status, hot = isHot(st);
+      const others = (d.chats || []).slice(1);
+      const pc = (t) => (isNum(t) && isNum(d.cap) && d.cap > 0 ? Math.round((100 * t) / d.cap) : null);
+      return h("div", { className: "ts-ctx", "data-status": String(st).replace(" ", "-"), "data-hot": hot },
+        h("div", { className: "ts-ctx-main" },
+          h("p", { className: "ts-ctx-who" }, h("strong", null, who(p)), p.main ? " (profile default)" : "", p.age_s != null ? " \u00b7 last call " + ago(p.age_s) : ""),
+          h("p", { className: "ts-ctx-pct" }, p.pct, h("span", { className: "ts-unit" }, "%")),
+          h("p", { className: "ts-ctx-status" }, CTX[st] || st),
+          h(Meter, { chat: p, d, label: "Context used in " + (p.main ? "your main chat" : "the " + p.profile + " chat") }),
+          h("p", { className: "ts-ctx-nums" }, full(p.context_tokens) + " of " + full(d.cap) + " tokens"),
+          hot ? h("p", { className: "ts-do" }, "Do this: ", st === "handoff now" ? "Start a fresh chat now; this one is nearly full." : "Write a handoff note, then continue in a fresh chat.")
+            : h("p", { className: "ts-fine" }, CTX_HELP[st] || ""),
+          pc(d.handoff_soon) != null ? h("p", { className: "ts-fine" }, "Hand off from " + pc(d.handoff_soon) + "% (" + compact(d.handoff_soon) + ")" +
+            (pc(d.handoff_now) != null ? "; at once from " + pc(d.handoff_now) + "% (" + compact(d.handoff_now) + ")." : ".")) : null),
+        others.length ? h("div", { className: "ts-ctx-others" }, h("h3", { className: "ts-h3" }, "Other profiles\u2019 latest chats"),
+          h("ul", null, others.map((c) => h("li", { key: c.profile },
+            h("span", { className: "ts-ctx-oname", title: c.profile }, c.profile),
+            h("span", { className: "ts-ctx-opct" }, c.pct + "%"),
+            h("span", { className: "ts-ctx-ost", "data-status": String(c.status).replace(" ", "-") }, CTX[c.status] || c.status),
+            h(Meter, { chat: c, d, label: "Context used in the " + c.profile + " chat", small: true }),
+            c.age_s != null ? h("span", { className: "ts-fine ts-ctx-oage" }, "last call " + ago(c.age_s)) : null)))) : null);
     });
   }
 
-  // ---- Usage (today / week) --------------------------------------------------------------------------------
+  // ---- Usage (24 hours / week) -----------------------------------------------------------------------------
   function Bars({ title, rows, fmt }) {
     return h("div", { className: "ts-bars" }, h("h3", { className: "ts-h3" }, title),
       rows.length ? h("ul", null, rows.map(([name, p], i) => h("li", { key: i },
@@ -157,20 +191,23 @@
   function Usage({ res, period }) {
     return h(Async, { res, label: "usage" }, (d) => {
       const p = d[period];
-      if (!p || !p.calls) return h(Note, { kind: "empty" }, period === "today" ? "No model calls recorded today yet." : "No model calls recorded in the last " + d.week_days + " days.");
-      const prevWord = period === "today" ? "yesterday" : "the previous " + d.week_days + " days";
-      const change = isNum(p.change_pct) ? (p.change_pct > 0 ? "+" : p.change_pct < 0 ? "\u2212" : "") + Math.abs(p.change_pct) + "% vs " + prevWord : "No earlier data to compare";
-      const share = (v) => (p.weighted ? (100 * v) / p.weighted : 0);
+      const day = period === "today";
+      const win = day ? "last 24 hours" : "last " + d.week_days + " days";
+      if (!p || !p.calls) return h(Note, { kind: "empty" }, "No model calls recorded in the " + win + ".");
+      const before = day ? "the 24 hours before" : "the " + d.week_days + " days before";
+      const change = isNum(p.change_pct) ? (p.change_pct > 0 ? "+" : p.change_pct < 0 ? "\u2212" : "") + Math.abs(p.change_pct) + "%" : DASH;
       const pctText = (v) => (v >= 1 ? Math.round(v) : "<1") + "%";
       return h(React.Fragment, null,
+        h("p", { className: "ts-fine" }, "Showing the " + win + (isNum(p.prev_weighted) ? ", compared with " + before : "") + "."),
         h("dl", { className: "ts-stats" },
           h("div", null, h("dd", null, full(p.calls)), h("dt", null, "model calls")),
           h("div", null, h("dd", null, compact(p.weighted)), h("dt", null, "weighted units ", h("span", { className: "ts-tag" }, "proxy, not billing"))),
-          h("div", null, h("dd", { className: "ts-change" }, change), h("dt", null, "change in weighted units"))),
+          h("div", null, h("dd", { className: "ts-change" }, change),
+            h("dt", null, isNum(p.prev_weighted) ? "change: " + compact(p.weighted) + " vs " + compact(p.prev_weighted) + " in " + before : "no earlier data to compare"))),
         h("div", { className: "ts-bars-grid" },
-          h(Bars, { title: "By model", rows: (p.by_model || []).map(([n, v]) => [n, v]), fmt: pctText }),
-          h(Bars, { title: "By profile", rows: (p.by_profile || []).map(([n, v]) => [n, v]), fmt: pctText }),
-          h(Bars, { title: "By project", rows: (p.by_project || []).map(([n, v]) => [n, share(v)]), fmt: pctText })));
+          h(Bars, { title: "By model", rows: p.by_model || [], fmt: pctText }),
+          h(Bars, { title: "By profile", rows: p.by_profile || [], fmt: pctText }),
+          h(Bars, { title: "By project", rows: p.by_project || [], fmt: pctText })));
     });
   }
 
@@ -188,15 +225,15 @@
           h("td", { className: "ts-num" }, full(r.calls)),
           h("td", { className: "ts-num" }, compact(r.result_tokens)),
           h("td", { className: "ts-num" }, h("span", { className: "ts-bar ts-bar-inline", "aria-hidden": "true" }, h("span", { style: { width: Math.max(2, (100 * (r.reread_tokens || 0)) / max) + "%" } })),
-            r.upper_bound ? h(React.Fragment, null, h("span", { "aria-hidden": "true" }, "\u2264\u2009"), h("span", { className: "ts-sr" }, "up to ")) : null, compact(r.reread_tokens)))))));
+            r.upper_bound ? h(UpTo, null, compact(r.reread_tokens)) : compact(r.reread_tokens)))))));
   }
   function Tools({ res }) {
     return h(Async, { res, label: "tools" }, (d) => {
       if (!d.tool_results) return h(Note, { kind: "empty" }, "No tool results recorded in the last " + d.days + " days.");
       return h(React.Fragment, null,
         h("div", { className: "ts-toolhead" },
-          h("p", { className: "ts-cce" }, "CCE calls: ", h("strong", null, full(d.cce_calls)), h("span", { className: "ts-fine" }, " terminal " + full(d.cce_calls_terminal) + " \u00b7 MCP " + full(d.cce_calls_mcp))),
-          h("p", { className: "ts-fine" }, "Re-read = result size \u00d7 later turns, so a big result costs again every turn. ", h("strong", null, "\u2264"), " marks an upper bound: no context compression was seen to cap it.")),
+          h("p", { className: "ts-cce" }, "CCE (code search) calls: ", h("strong", null, full(d.cce_calls)), h("span", { className: "ts-fine" }, " terminal " + full(d.cce_calls_terminal) + " \u00b7 MCP " + full(d.cce_calls_mcp))),
+          h("p", { className: "ts-fine" }, "Re-read = result size \u00d7 later turns, so a big result costs again every turn. ", h("strong", null, "Up to"), " marks an upper bound: no context compression was seen to cap it, so these can add up to more than your total usage.")),
         h("div", { className: "ts-two" },
           h("div", null, h("h3", { className: "ts-h3" }, "Top tools by re-read"), h(ToolTable, { rows: d.tools || [], nameKey: "tool", label: "Tools" })),
           h("div", null, h("h3", { className: "ts-h3" }, "Terminal, by command"), h(ToolTable, { rows: d.terminal_families || [], nameKey: "family", label: "Terminal commands" }))),
@@ -205,16 +242,19 @@
   }
 
   // ---- Waste -----------------------------------------------------------------------------------------------
-  function Waste({ res }) {
+  // `skip`: finding kinds that What to do first already lists, so the same item is never shown twice.
+  function Waste({ res, skip }) {
     return h(Async, { res, label: "waste findings" }, (d) => {
-      const fs = d.findings || [];
-      if (!fs.length) return h(Note, { kind: "ok" }, "No waste patterns found in the last " + d.days + " days.");
+      const all = d.findings || [];
+      const fs = all.filter((f) => !skip.has(f.kind));
+      if (!all.length) return h(Note, { kind: "ok" }, "No waste patterns found in the last " + d.days + " days.");
       return h(React.Fragment, null,
-        h("ul", { className: "ts-waste" }, fs.map((f, i) => h("li", { key: i },
+        fs.length ? h("ul", { className: "ts-waste" }, fs.map((f, i) => h("li", { key: i },
           h("div", { className: "ts-waste-top" }, h("h3", { className: "ts-waste-what" }, cap1(f.what)),
             h("span", { className: "ts-waste-tok" }, "\u2248\u2009" + compact(f.tokens) + " tokens"), f.heuristic ? h("span", { className: "ts-tag" }, "heuristic") : null),
           h("p", { className: "ts-fine" }, full(f.count) + (f.count === 1 ? " case" : " cases") + (f.worst ? ", worst: " + f.worst : "")),
-          h("p", { className: "ts-action" }, h("strong", null, "Fix: "), cap1(f.fix) + (/[.!]$/.test(f.fix) ? "" : "."))))),
+          h("p", { className: "ts-do ts-do-s" }, "Fix: ", cap1(f.fix) + (/[.!]$/.test(f.fix) ? "" : ".")))))
+          : h(Note, { kind: "ok" }, "Everything found is already listed under What to do first."),
         h("details", { className: "ts-how" }, h("summary", null, "How these are estimated"), h("p", null, d.estimate_note), h("p", null, d.heuristic_note)));
     });
   }
@@ -229,51 +269,65 @@
         h("span", { className: "ts-win-used" }, compact(w.used), lim ? " of " + compact(w.limit) : "", pc != null ? " (" + Math.round(pc) + "%)" : "")),
       lim && pc != null ? h("div", { className: "ts-meter ts-meter-s", role: "meter", "aria-label": (WIN[k] || k) + " used", "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": Math.min(100, pc), "aria-valuetext": Math.round(pc) + "% of the limit" },
         h("span", { className: "ts-meter-fill", style: { width: Math.min(100, pc) + "%" } }),
-        h("span", { className: "ts-tick", style: { left: (100 * (1 - reserve)) + "%" }, "aria-hidden": "true" })) : null,
-      lim ? h("p", { className: "ts-fine" }, Math.round(reserve * 100) + "% is reserved for interactive use" + (isNum(w.background_budget_pct) ? "; background work may use up to " + Math.round(w.background_budget_pct) + "%" : "") + ".")
-        : h("p", { className: "ts-fine" }, h("strong", null, "Limit unknown."), " Highest seen: " + compact(w.peak_in_data) + "."));
+        isNum(reserve) ? h("span", { className: "ts-tick", style: { left: (100 * (1 - reserve)) + "%" }, "aria-hidden": "true" }) : null) : null,
+      lim ? h("p", { className: "ts-fine" }, (isNum(reserve) ? Math.round(reserve * 100) + "% is reserved for interactive use" : "Interactive reserve not reported") +
+        (isNum(w.background_budget_pct) ? "; background work may use up to " + Math.round(w.background_budget_pct) + "%" : "") + ".")
+        : h("p", { className: "ts-fine" }, "Highest seen: " + compact(w.peak_in_data) + "."));
   }
   function Windows({ res }) {
     return h(Async, { res, label: "subscription windows" }, (d) => {
       const names = Object.keys(d.routes || {});
       if (!names.length) return h(Note, { kind: "empty" }, "No routes with recorded usage.");
+      const unknown = names.reduce((n, r) => n + Object.keys(d.routes[r]).filter((k) => !isNum(d.routes[r][k].limit)).length, 0);
       return h(React.Fragment, null,
         h("ul", { className: "ts-routes" }, names.map((n) => h("li", { key: n }, h("h3", { className: "ts-h3 ts-route" }, h("span", { className: "ts-name", title: n }, n)),
-          Object.keys(d.routes[n]).map((k) => h(Win, { key: k, k, w: d.routes[n][k], reserve: d.interactive_reserve || 0.25 }))))),
-        h("p", { className: "ts-fine" }, "Weighted units, " + (d.label || "proxy, not billing") + ". Used = what this machine recorded in the window. Where a limit is unknown no percentage is shown; add the route\u2019s limit to limits.json."));
+          Object.keys(d.routes[n]).map((k) => h(Win, { key: k, k, w: d.routes[n][k], reserve: d.interactive_reserve }))))),
+        unknown ? h("p", { className: "ts-fine" }, h("strong", null, "Limit unknown"), " for " + unknown + (unknown === 1 ? " window" : " windows") + ", so no percentage is shown. To set limits, add them to ",
+          h("code", null, "tokenscope/limits.json"), " in your Hermes folder: ", h("code", null, "{\"routes\": {\"<route>\": {\"5h\": <units>, \"week\": <units>}}}"), ".") : null,
+        h("p", { className: "ts-fine" }, "Weighted units, " + (d.label || "proxy, not billing") + ". Used = what this machine recorded in the window."));
     });
   }
 
   // ---- Page ------------------------------------------------------------------------------------------------
   function Toggle({ value, onChange }) {
-    const opts = [["today", "Today"], ["week", "This week"]];
+    const opts = [["today", "Last 24 hours"], ["week", "Last 7 days"]];
     return h("div", { className: "ts-toggle", role: "group", "aria-label": "Time range for usage" }, opts.map(([k, l]) =>
       h("button", { key: k, type: "button", className: "ts-seg", "aria-pressed": value === k, onClick: () => onChange(k) }, l)));
   }
 
+  function scopeText(rec, ov) {
+    const s = (ov.data && ov.data.scope) || (rec.data && rec.data.scope);
+    if (!s) return [rec, ov].some((r) => r.phase === "loading") ? "" : "Scope not reported by the server. ";
+    return (s.mode === "profile" ? "Profile " + s.profile + " only. " : "All profiles on this machine. ");
+  }
+
   function TokenScopePage() {
-    const [period, setPeriod] = useState("today");
+    const [period, setPeriod] = useState("week");  // matches the 7-day recommendations, tools and waste below
     const [nonce, setNonce] = useState(0);
-    const rec = useApi("recommendations?days=7", nonce), ctx = useApi("context", nonce), ov = useApi("overview?days=7", nonce);
-    const tools = useApi("tools?days=7", nonce), waste = useApi("waste?days=7", nonce), win = useApi("windows", nonce);
+    const rec = useApi("recommendations?days=" + DAYS, nonce), ctx = useApi("context", nonce), ov = useApi("overview?days=" + DAYS, nonce);
+    const tools = useApi("tools?days=" + DAYS, nonce), waste = useApi("waste?days=" + DAYS, nonce), win = useApi("windows", nonce);
     const busy = [rec, ctx, ov, tools, waste, win].some((r) => r.phase === "loading");
     const refresh = useCallback(() => setNonce((n) => n + 1), []);
     const unavailable = [rec, ov].every((r) => r.data && r.data.status === "unavailable");
+    const main = ctx.data && ctx.data.status !== "error" && ctx.data.status !== "unavailable" ? mainChat(ctx.data) : null;
+    const hot = !!main && isHot(main.status);  // a hand-off is the top-line signal: the meter leads, and its card replaces the duplicate recommendation
+    const skip = new Set((rec.data && rec.data.recommendations || []).map((r) => r.kind));
+
+    const ctxSec = h(Section, { key: "ctx", id: "ctx", title: "Context left in your chats", aside: "Latest call per profile", className: cls("ts-ctx-sec", hot && "ts-ctx-hot") }, h(ContextMeter, { res: ctx }));
+    const firstSec = h(Section, { key: "first", id: "first", title: "What to do first", aside: "Last " + DAYS + " days", className: "ts-first-sec" }, h(Recommendations, { res: rec, hideContext: hot }));
 
     return h("div", { className: "ts-page", "aria-busy": busy },
       h("header", { className: "ts-head" },
-        h("div", null, h("h1", { className: "ts-h1" }, "What\u2019s using your Hermes allowance"),
-          h("p", { className: "ts-sub" }, "All profiles on this machine. " + "Figures are weighted units or estimates, never a bill.")),
+        h("div", null, h("h1", { className: "ts-h1" }, "Where your Hermes usage goes (proxy)"),
+          h("p", { className: "ts-sub" }, scopeText(rec, ov) + "Figures are weighted units or estimates, never a bill.")),
         h("div", { className: "ts-actions" }, h(Button, { onClick: refresh, disabled: busy, "aria-label": "Refresh all sections" }, busy ? "Refreshing\u2026" : "Refresh"))),
-      unavailable ? h(Note, { kind: "unavailable" }, "TokenScope is not importable by the dashboard process, so nothing below can be read. See docs/dashboard.md (install).") : null,
-      h("div", { className: "ts-top" },
-        h(Section, { id: "first", title: "What to do first", className: "ts-first-sec" }, h(Recommendations, { res: rec })),
-        h(Section, { id: "ctx", title: "Context in your latest chat", className: "ts-ctx-sec" }, h(ContextMeter, { res: ctx }))),
+      unavailable ? h(Note, { kind: "unavailable" }, "TokenScope could not be loaded by the dashboard process, so nothing below can be read. See docs/dashboard.md (install).") : null,
+      h("div", { className: cls("ts-top", hot && "ts-top-hot") }, hot ? [ctxSec, firstSec] : [firstSec, ctxSec]),
       h(Section, { id: "usage", title: "Usage", aside: h(Toggle, { value: period, onChange: setPeriod }) }, h(Usage, { res: ov, period })),
-      h(Section, { id: "tools", title: "Tools that get re-read", aside: "Last 7 days" }, h(Tools, { res: tools })),
+      h(Section, { id: "tools", title: "Tools that get re-read", aside: "Last " + DAYS + " days" }, h(Tools, { res: tools })),
       h("div", { className: "ts-bottom" },
-        h(Section, { id: "waste", title: "Waste found", aside: "Last 7 days" }, h(Waste, { res: waste })),
-        h(Section, { id: "win", title: "Subscription windows" }, h(Windows, { res: win }))));
+        h(Section, { id: "waste", title: "Other waste found", aside: "Last " + DAYS + " days" }, h(Waste, { res: waste, skip })),
+        h(Section, { id: "win", title: "Subscription windows", aside: "Rolling 5 hours and 7 days" }, h(Windows, { res: win }))));
   }
 
   window.__HERMES_PLUGINS__.register("tokenscope", TokenScopePage);
