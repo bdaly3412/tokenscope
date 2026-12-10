@@ -7,10 +7,12 @@ Assumptions favour savings (upper bound): no cache-prefix invalidation, no quali
 """
 
 from collections import defaultdict
+from statistics import median
 
 from .attrib import _weighted_total
 from .diagnose import DEFAULT_WEIGHTS, _multiplier
 
+BASE_CUTS = (5_000, 10_000, 15_000)
 CAPS, CLIPS, MASKS = (60_000, 80_000, 100_000, 120_000), (2_000, 5_000, 10_000, 20_000), (5, 10, 20)
 IDLE_GAP, REBUILD_MIN, STUB, ONE_M_CAP = 3600, 30_000, 50, 160_000
 LABEL = 'SIMULATION, upper bound, proxy not billing'
@@ -101,7 +103,17 @@ def whatif(rows, results, meta, days, weights=None, multipliers=None, summary=40
         if '[1m]' in model.lower() and max(_n(c, 'input_tokens') for c in calls) < ONE_M_CAP:
             for c in calls:
                 one_m[c['profile']] += _weighted_total(c, weights, multipliers, meta)
-    return dict(label=LABEL, days=days, summary_tokens=summary, refetch_share=refetch,
+    bases, cut = defaultdict(list), defaultdict(lambda: defaultdict(float))
+    for sid, calls in mains.items():
+        p = calls[0]['profile']
+        bases[p].append(min(_n(c, 'cached_input_tokens') + _n(c, 'cache_write_tokens') for c in calls[:5]))
+        for c in calls:
+            m = _multiplier(c['model'] or (meta.get(sid) or {}).get('model'), multipliers)
+            for x in BASE_CUTS:  # the reduced tokens are priced as cache read; nothing else is charged (upper bound)
+                cut[p][x] -= min(x, _n(c, 'cached_input_tokens')) * weights['cache_read'] * m
+    base_prompt = {p: dict(sessions=len(v), median_base=round(median(v)), delta={str(x): round(cut[p][x]) for x in BASE_CUTS})
+                   for p, v in sorted(bases.items())}
+    return dict(label=LABEL, days=days, base_prompt=base_prompt, summary_tokens=summary, refetch_share=refetch,
                 assumptions=(f'compress/idle reset context to session base + {summary:,}-token summary (summary written once; base '
                              f'{"rewritten too" if rewrite_base else "stays cached for compress, rewritten after idle"}; summary output charged); '
                              f'clip/mask refetch penalty = {refetch:.0%} of removed tokens written + read once; no cache-prefix '
@@ -124,4 +136,12 @@ def render(d):
     m = d['one_m_below_160k']
     lines.append(f"1M-variant sessions that never exceeded 160K: {m['total']:,} weighted units ({100 * m['total'] / tot:.1f}% of total; "
                  'standard-model candidates, no price claim) ' + ', '.join(f"{p} {v:,}" for p, v in m['by_profile'].items()))
+    lines.append('(g) smaller base prompt, UPPER BOUND: every main call reads X fewer cache-read tokens (priced as cache read, nothing else charged)')
+    lines.append(f"{'profile':<24}{'sessions':>9}{'median base':>12}" + ''.join(f'{x // 1000}K %'.rjust(10) for x in BASE_CUTS))
+    for p, b in sorted(d['base_prompt'].items(), key=lambda kv: -d['baseline']['by_profile'].get(kv[0], 0))[:8]:
+        pb = d['baseline']['by_profile'].get(p) or 1
+        lines.append(f"{p[:23]:<24}{b['sessions']:>9}{b['median_base']:>12,}" + ''.join(f"{100 * b['delta'][str(x)] / pb:>+10.1f}" for x in BASE_CUTS))
+    lines.append('(h) 1M-variant sessions that never exceeded 160K, per profile (weighted units, % of profile; no price claim)')
+    for p, v in sorted(m['by_profile'].items(), key=lambda kv: -kv[1])[:8]:
+        lines.append(f"{p[:23]:<24}{v:>12,}{100 * v / (d['baseline']['by_profile'].get(p) or 1):>8.1f}%")
     return '\n'.join(lines)

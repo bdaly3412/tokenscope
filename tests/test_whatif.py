@@ -73,3 +73,14 @@ def test_cli_json_and_text(tmp_path, capsys):
     assert main(['whatif', '--home', str(home), '--days', '1']) == 0
     out = capsys.readouterr().out
     assert 'SIMULATION' in out and 'assumptions:' in out and len(out.splitlines()) <= 40
+
+
+def test_smaller_base_prompt_hand_computed():
+    d = run(BASE)
+    # base = smallest cache_read+cache_write of the first calls = 1000; reads per call 0 / 1000 / 11000
+    b = d['base_prompt']['p']
+    assert b['sessions'] == 1 and b['median_base'] == 1000
+    # 5K: call1 min(5000,1000)=1000, call2 5000 -> 6000 * 0.1; 10K: 1000 + 10000; 15K: 1000 + 11000 (read-capped)
+    assert b['delta'] == {'5000': -600, '10000': -1100, '15000': -1200}
+    out = wi.render(d)
+    assert '(g) smaller base prompt' in out and '(h) 1M-variant' in out
