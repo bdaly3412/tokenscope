@@ -19,6 +19,37 @@ from tokenscope import summary  # noqa: E402
 from tokenscope.sources import hermes_home  # noqa: E402
 
 
+def extra_sections(home, out, profiles, days, now):
+    """Experiments + Compression events sections (proxy, not billing). Each fails soft to a one-line note."""
+    from tokenscope import compress, experiment, sources
+
+    lines = []
+    try:
+        exps = [e for e in experiment.load(out / 'experiments.json') if e['stopped_at'] is None]
+        lines += ['', '## Experiments (association, not proof; proxy, not billing)', '']
+        if not exps:
+            lines.append('No running experiments.')
+        else:
+            rows = sources.load_requests(home, None, now - (days + 2 * experiment.BASELINE_DAYS) * 86400 - max(now - e['started_at'] for e in exps))
+            cfg = sources.load_config(home)
+            for e in exps:
+                st = experiment.status(e, rows, sources.load_sessions(home), cfg.get('multipliers') or {}, home, now)
+                lines.append(f"- {st['name']} ({st['lever']}): {st['days_elapsed']}d elapsed, verdict {st['verdict']}, min data {st['min_data']} "
+                             f"(sessions before/after {st['sessions'][0]}/{st['sessions'][1]})")
+    except Exception as error:  # fail soft: never lose the main digest
+        lines += ['', '## Experiments', '', f'unavailable ({type(error).__name__})']
+    try:
+        s = compress.summarize(compress.events(sources.load_requests(home, profiles, now - days * 86400)))
+        f = lambda v: 'n/a' if v is None else f'{v:,}'
+        lines += ['', f'## Compression events (last {days}d, measured, proxy not billing)', '',
+                  f"count {s['n']}; median cache_write over the next two calls {f(s['median_cache_write_after'])}; "
+                  f"median context before {f(s['median_before'])} / after {f(s['median_after'])}; "
+                  f"followed by a full rebuild {'n/a' if s['rebuild_share'] is None else format(s['rebuild_share'], '.0%')} (n={s['n_with_after']})"]
+    except Exception as error:
+        lines += ['', '## Compression events', '', f'unavailable ({type(error).__name__})']
+    return lines
+
+
 def _days(text):
     if not text.isdigit() or int(text) < 1:
         raise argparse.ArgumentTypeError('must be an integer >= 1')
@@ -63,6 +94,7 @@ def main(argv=None):
             lines += [header, '', '```', diff, '```']
     else:
         lines.append('No baseline pinned yet (run with --pin).')
+    lines += extra_sections(home, a.out, a.profile, a.days, now)
     a.out.mkdir(parents=True, exist_ok=True)
     path = a.out / f'TokenScope-digest-{datetime.date.today().isoformat()}.md'
     _write(path, '\n'.join(lines) + '\n')

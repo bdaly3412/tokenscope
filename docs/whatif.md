@@ -17,6 +17,8 @@ the actual weighted units, per profile and in total. Negative = saving. Session 
 | hand off after >1h idle rebuild | a call that rewrites >=30K tokens of cache after a gap >1h is replaced by a fresh session: base + summary written, summary output charged. |
 | clip terminal only to K | the clip policy restricted to `terminal` results. |
 | 1M variant below 160K | not a counterfactual: weighted units of sessions whose state.db model has `[1m]` and whose context never reached 160K. |
+| (g) smaller base prompt | not a replay: per profile, the median base prompt (smallest cache_read+cache_write of a session's first 5 calls) and the weighted-unit change if every main call read X in 5/10/15K fewer cache-read tokens (capped at the call's actual read; nothing else charged, so an upper bound). |
+| (h) model downshift candidates | per-profile table of the 1M-variant row above. |
 
 Base = the smallest prompt seen in that session. Result size = chars/4. Result-to-call alignment is by timestamp.
 
