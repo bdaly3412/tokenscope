@@ -339,3 +339,9 @@ def test_improved_with_insufficient_control_is_flagged(tmp_path):
     rows += sessions('c', 2, s - DAY + 60, (1000, 0, 1000), 'cb') + sessions('c', 2, s + 60, (1000, 0, 1000), 'ca')  # thin control
     r = rep(rows, tmp_path)
     assert r['verdict'] == 'improved (control not checked)' and 'control insufficient; not checked' in r['vs_same_length']['note']
+
+
+def test_config_snapshot_ignores_comment_lines_with_colon(tmp_path):
+    from tokenscope import experiment
+    (tmp_path / 'config.yaml').write_text('compression:\n# note: x\n  threshold_tokens: 5\n', encoding='utf-8')
+    assert experiment.config_snapshot(tmp_path)['threshold_tokens'] == 5

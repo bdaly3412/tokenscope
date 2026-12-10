@@ -93,7 +93,7 @@ def config_snapshot(profile_dir):
         return dict.fromkeys(LEVER_KEYS, UNREADABLE)
     stack = []  # [(indent, key)] of enclosing mappings
     for line in text.splitlines():
-        k = re.match(r'^( *)\S[^:#]*:', line)  # any key-like line closes deeper/equal sections, whatever its name
+        k = re.match(r'^( *)[^\s#][^:#]*:', line)  # any key-like line closes deeper/equal sections, whatever its name
         if not k:
             continue
         indent = len(k.group(1))
@@ -246,7 +246,8 @@ def compare(before, after, control=None):
         elif control:
             c = compare(*control)
             if c['interval_rel'] is None:
-                verdict, note = 'improved (control not checked)', 'control insufficient; not checked'
+                verdict = 'improved (control not checked)'
+                note = (note + '; ' if note else '') + 'control insufficient; not checked'
             elif (c['interval_rel'][1] < 0 or _overlap(c['interval_rel'], (lo / base, hi / base))):
                 verdict = 'inconclusive (control moved similarly)'
     return dict(verdict=verdict, sessions=(len(sb), len(sa)), days=(before['active_days'], after['active_days']),
