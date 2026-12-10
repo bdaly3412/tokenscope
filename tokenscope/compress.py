@@ -1,0 +1,71 @@
+"""Measured compression events from ledger rows (read-only, no model calls). Proxy, not billing; session ids are sid8 only.
+
+For each auxiliary row with aux_task == 'compression': the last main call before it and the next two main calls after
+it, in the same session_id (a compression that continues in a child session shows up as 'no call after').
+"""
+
+from collections import defaultdict
+from statistics import median
+
+REBUILD_READ_SHARE = 0.10  # next call reads < 10% of its prompt from cache => prefix lost, a full rebuild
+
+
+def _n(r, k):
+    return r.get(k) or 0
+
+
+def events(rows):
+    """[{profile, session, ts, before, after, cw_after, rebuild}]; before/after = prompt tokens of the last main call
+    before / first main call after (None if absent); cw_after = cache_write tokens summed over the next two main calls;
+    rebuild = True/False/None (None = no call after)."""
+    mains = defaultdict(list)
+    for r in rows:
+        if r['kind'] == 'main' and r['session_id']:
+            mains[r['session_id']].append(r)
+    for calls in mains.values():  # prev/next below assume time order; rows may arrive in any order
+        calls.sort(key=lambda c: c['started_at'] or 0)
+    out = []
+    for r in rows:
+        if r['kind'] != 'auxiliary' or r.get('aux_task') != 'compression' or not r['session_id']:
+            continue
+        calls, t = mains.get(r['session_id'], ()), r['started_at']
+        prev = [c for c in calls if c['started_at'] < t]
+        nxt = [c for c in calls if c['started_at'] >= t][:2]
+        a = nxt[0] if nxt else None
+        out.append(dict(profile=r['profile'], session=r['session_id'], ts=t,
+                        before=_n(prev[-1], 'input_tokens') if prev else None,
+                        after=_n(a, 'input_tokens') if a else None,
+                        cw_after=sum(_n(c, 'cache_write_tokens') for c in nxt) if a else None,
+                        rebuild=(_n(a, 'cached_input_tokens') < REBUILD_READ_SHARE * _n(a, 'input_tokens')) if a else None))
+    return out
+
+
+def summarize(evs):
+    """Aggregate events; every figure carries n. Medians are None when there is nothing to take a median of."""
+    med = lambda k: (round(median(v)) if (v := [e[k] for e in evs if e[k] is not None]) else None)
+    seen = [e for e in evs if e['rebuild'] is not None]
+    return dict(n=len(evs), n_with_after=len(seen), median_before=med('before'), median_after=med('after'),
+                median_cache_write_after=med('cw_after'),
+                rebuild_share=round(sum(e['rebuild'] for e in seen) / len(seen), 3) if seen else None)
+
+
+def audit(rows):
+    """{profile: summary} over the given rows."""
+    by = defaultdict(list)
+    for e in events(rows):
+        by[e['profile']].append(e)
+    return dict(label='measured, proxy not billing', profiles={p: summarize(v) for p, v in sorted(by.items())})
+
+
+def render(d):
+    f = lambda v: '-' if v is None else f'{v:,}'
+    lines = [f"tokenscope compress-audit ({d['label']}): compression = aux_task 'compression'; before = last main call before, "
+             'after = next main call, rebuild = next call reads <10% of its prompt from cache',
+             f"{'profile':<24}{'n':>5}{'before':>10}{'after':>10}{'cw next2':>10}{'rebuild':>9}{'n_after':>8}"]
+    for p, s in d['profiles'].items():
+        rb = '-' if s['rebuild_share'] is None else f"{s['rebuild_share']:.0%}"
+        lines.append(f"{p:<24}{s['n']:>5}{f(s['median_before']):>10}{f(s['median_after']):>10}"
+                     f"{f(s['median_cache_write_after']):>10}{rb:>9}{s['n_with_after']:>8}")
+    if not d['profiles']:
+        lines.append('no compression events in the window')
+    return '\n'.join(lines)

@@ -91,6 +91,13 @@ def render(d, name):
              'tool re-read (est. tokens): ' + (', '.join(f"{t['tool']} {t['reread_tokens']:,}" for t in d['tools']) or 'n/a')]
     lines += [f"waste:   {w['kind']} x{w['count']} = {w['tokens']:,} tokens" for w in d['waste'][:3]] or ['waste:   none found']
     for route, w in d['windows'].items():
+        if all(w[k]['limit'] == 'unknown' for k in ('5h', 'week')):  # no known limit: no budget text, show use vs own 7d peak
+            def peak(k):  # peak_in_data is the highest rolling window total inside the loaded 7-day data, not an all-time peak
+                return 'no peak data' if w[k]['pct_of_peak'] == 'unknown' else f"{w[k]['pct_of_peak']}% of its peak {k} total in the last 7d of data"
+            # only 7 days are loaded, so the rolling-week peak is that same week: no peak comparison is claimed for it
+            lines.append(f"window:  {route}: 5h {w['5h']['used']:,} = {peak('5h')}, "
+                         f"week {w['week']['used']:,} (only 7d of data loaded: no weekly peak comparison) (limits unknown)")
+            continue
         lines.append(f"window:  {route}: 5h {w['5h']['used']:,} (limit {w['5h']['limit']}), "
                      f"week {w['week']['used']:,} (limit {w['week']['limit']}); "
                      f"background budget used 5h {w['5h']['background_budget_pct']}% week {w['week']['background_budget_pct']}%")

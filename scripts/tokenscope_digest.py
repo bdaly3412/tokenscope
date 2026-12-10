@@ -19,6 +19,56 @@ from tokenscope import summary  # noqa: E402
 from tokenscope.sources import hermes_home  # noqa: E402
 
 
+def extra_sections(home, out, profiles, days, now):
+    """Experiments + Compression events sections (proxy, not billing). Each fails soft to a one-line note."""
+    from tokenscope import compress, experiment, sources
+
+    lines, exps, since = [], [], now - days * 86400
+    try:
+        exps = [e for e in experiment.load(out / 'experiments.json') if e['stopped_at'] is None]
+        since = min([since] + [experiment.lower_bound(e, now) for e in exps])  # covers every running experiment's windows
+    except Exception as error:  # fail soft: never lose the main digest
+        lines += ['', '## Experiments', '', f'unavailable ({type(error).__name__})']
+        exps = None
+    try:
+        rows = sources.load_requests(home, None, since)  # one load for both sections
+    except Exception as error:
+        rows = None
+        if exps is not None:
+            lines += ['', '## Experiments', '', f'unavailable ({type(error).__name__})']
+    if exps is not None and rows is not None:
+        try:
+            lines += ['', '## Experiments (association, not proof; proxy, not billing)', '']
+            if not exps:
+                lines.append('No running experiments.')
+            else:
+                cfg, meta = sources.load_config(home), sources.load_sessions(home)
+                pct = lambda v: f'{100 * v:+.1f}%'
+                for e in exps:
+                    st = experiment.status(e, rows, meta, cfg.get('multipliers') or {}, home, now)
+                    iv = '' if st['rel'] is None else f" {pct(st['rel'])} (90% interval {pct(st['interval_rel'][0])}..{pct(st['interval_rel'][1])})"
+                    c = st['control']
+                    ctl = ('no control with data' if not c else f"control profile change ({c['profile']}) " +
+                           ('n/a' if c['rel'] is None else f"{pct(c['rel'])} (90% {pct(c['interval_rel'][0])}..{pct(c['interval_rel'][1])})"))
+                    lines.append(f"- {st['name']} ({st['lever']}): {st['days_elapsed']}d elapsed, verdict {st['verdict']}{iv}, min data {st['min_data']} "
+                                 f"(sessions before/after {st['sessions'][0]}/{st['sessions'][1]}); {ctl}; association, not proof")
+        except Exception as error:
+            lines += ['', '## Experiments', '', f'unavailable ({type(error).__name__})']
+    try:
+        if rows is None:
+            raise OSError  # ledger load failed above
+        keep = lambda r: (not profiles or r['profile'] in profiles) and r['started_at'] >= now - days * 86400
+        s = compress.summarize(compress.events([r for r in rows if keep(r)]))
+        f = lambda v: 'n/a' if v is None else f'{v:,}'
+        lines += ['', f'## Compression events (last {days}d, measured, proxy not billing)', '',
+                  f"count {s['n']}; median cache_write over the next two calls {f(s['median_cache_write_after'])}; "
+                  f"median context before {f(s['median_before'])} / after {f(s['median_after'])}; "
+                  f"followed by a full rebuild {'n/a' if s['rebuild_share'] is None else format(s['rebuild_share'], '.0%')} (n={s['n_with_after']})"]
+    except Exception as error:
+        lines += ['', '## Compression events', '', f'unavailable ({type(error).__name__})']
+    return lines
+
+
 def _days(text):
     if not text.isdigit() or int(text) < 1:
         raise argparse.ArgumentTypeError('must be an integer >= 1')
@@ -63,6 +113,7 @@ def main(argv=None):
             lines += [header, '', '```', diff, '```']
     else:
         lines.append('No baseline pinned yet (run with --pin).')
+    lines += extra_sections(home, a.out, a.profile, a.days, now)
     a.out.mkdir(parents=True, exist_ok=True)
     path = a.out / f'TokenScope-digest-{datetime.date.today().isoformat()}.md'
     _write(path, '\n'.join(lines) + '\n')

@@ -41,7 +41,7 @@ def _health(db_path, doctor=False):
     return result
 
 
-V2 = {'tools', 'projects', 'waste', 'windows', 'today', 'week', 'context'}
+V2 = {'tools', 'projects', 'waste', 'windows', 'today', 'week', 'context', 'whatif', 'compress-audit'}
 
 
 def _v2(args):
@@ -75,6 +75,18 @@ def _v2(args):
                          ([data['terminal_note']] + [f"terminal:{t['family']:<19} calls {t['calls']:>6,}  result~{t['result_tokens']:>10,}  "
                                                       f"reread~{t['reread_tokens']:>13,}" for t in data['terminal_families']]
                           if args.terminal else []))
+    elif args.command == 'whatif':
+        from . import whatif
+
+        data = whatif.whatif(sources.load_requests(home, only, since), sources.load_tool_results(home, only, since),
+                             sources.load_sessions(home), args.days, multipliers=mult, summary=args.summary_tokens,
+                             refetch=args.refetch, rewrite_base=args.rewrite_base)
+        text = whatif.render(data)
+    elif args.command == 'compress-audit':
+        from . import compress
+
+        data = compress.audit(sources.load_requests(home, only, since))
+        text = compress.render(data)
     elif args.command == 'projects':
         data = attrib.projects_report(sources.load_requests(home, only, since), sources.load_sessions(home),
                                       multipliers=mult)
@@ -101,6 +113,34 @@ def _v2(args):
     return 0
 
 
+def _experiment(args, parser):
+    import time
+
+    from . import experiment as ex, sources
+
+    try:
+        if args.action == 'start':
+            e = ex.start(args.store, args.name, args.lever, args.from_, args.profile, args.note, sources.hermes_home(args.home))
+            print(json.dumps(e, indent=2) if args.json else f"recorded {e['name']}: {e['lever']} on {','.join(e['profiles'])} (config unchanged by tokenscope)")
+        elif args.action == 'stop':
+            e = ex.stop(args.store, args.name)
+            print(f"stopped {e['name']}")
+        elif args.action == 'list':
+            exps = ex.load(args.store)
+            print(json.dumps(exps, indent=2) if args.json else ex.render_list(exps))
+        else:
+            home, e = sources.hermes_home(args.home), ex.find(args.store, args.name)
+            now = time.time()
+            lo = ex.lower_bound(e, now)
+            cfg = sources.load_config(home)
+            r = ex.report(e, sources.load_requests(home, None, lo), sources.load_sessions(home),
+                          cfg.get('multipliers') or {}, home, control=args.control, now=now)
+            print(json.dumps(r, indent=2) if args.json else ex.render(r))
+    except ValueError as error:
+        parser.error(str(error))
+    return 0
+
+
 def _positive(text):
     try:
         value = float(text)
@@ -108,6 +148,16 @@ def _positive(text):
         value = 0
     if not value >= 1:
         raise argparse.ArgumentTypeError('must be a number >= 1')
+    return value
+
+
+def _unit(text):
+    try:
+        value = float(text)
+    except ValueError:
+        value = -1
+    if not 0 <= value <= 1:  # also rejects nan and inf
+        raise argparse.ArgumentTypeError('must be a number in [0, 1]')
     return value
 
 
@@ -150,6 +200,8 @@ def main(argv=None):
     for name, help_ in (('tools', 'tool/MCP result size and re-read cost'), ('projects', 'cost per project and delegation tree'),
                         ('waste', 'repeated reads, oversized results, idle cache rebuilds'),
                         ('windows', 'weighted use in rolling 5h / weekly windows'),
+                        ('compress-audit', 'measured compression events per profile (read-only)'),
+                        ('whatif', 'offline counterfactual simulation of re-read policies'),
                         ('today', 'last-24h summary'), ('week', 'last-7d summary')):
         sub = commands.add_parser(name, help=help_)
         sub.add_argument('--json', action='store_true')
@@ -157,17 +209,39 @@ def main(argv=None):
         sub.add_argument('--home', type=Path, help='Hermes home (default %%LOCALAPPDATA%%/hermes)')
         if name in ('today', 'week'):
             sub.add_argument('--calendar', action='store_true', help='local calendar day / Mon-start week so far (default: rolling)')
-        if name in ('projects', 'windows', 'today', 'week'):
+        if name in ('projects', 'windows', 'today', 'week', 'whatif'):
             sub.add_argument('--multipliers', type=_num_map, default={}, help='JSON model-substring multipliers, e.g. {"opus": 1.67}')
         if name == 'tools':
             sub.add_argument('--terminal', action='store_true', help='also list terminal calls by command family')
-        if name in ('tools', 'projects', 'waste'):
+        if name in ('tools', 'projects', 'waste', 'compress-audit'):
             sub.add_argument('--days', type=_positive, help='only the last N days (default: all time)')
+        if name == 'whatif':
+            sub.add_argument('--days', type=_positive, default=14, help='last N days (default 14)')
+            sub.add_argument('--summary-tokens', type=_positive_int, default=4000, help='assumed compression summary size')
+            sub.add_argument('--rewrite-base', action='store_true', help='pessimistic: compression also rewrites the base prompt cache')
+            sub.add_argument('--refetch', type=_unit, default=0.10, help='share of clipped/masked tokens fetched again once (0..1)')
         if name == 'waste':
             sub.add_argument('--threshold', type=_positive_int, default=20_000, help='large-result threshold in tokens')
         if name == 'windows':
             sub.add_argument('--limit-5h', type=_positive_int, help='weighted units allowed per 5h (unknown if omitted)')
             sub.add_argument('--limit-week', type=_positive_int, help='weighted units allowed per week (unknown if omitted)')
+    xp = commands.add_parser('experiment', help='record a lever change and compare before/after (association, not proof)')
+    xp.add_argument('--store', type=Path, default=None, help='experiments.json (default ~/Documents/TokenScope-Reports/experiments.json)')
+    xp.add_argument('--home', type=Path, help='Hermes home (default %%LOCALAPPDATA%%/hermes)')
+    xa = xp.add_subparsers(dest='action', required=True)
+    x = xa.add_parser('start', help='record that a lever was changed (tokenscope never edits config)')
+    x.add_argument('name')
+    x.add_argument('--lever', required=True, help='config key, optionally =expected value (e.g. idle_compact_after_seconds=3600)')
+    x.add_argument('--from', dest='from_', required=True, help='ISO-8601 time (naive = local) or now')
+    x.add_argument('--profile', action='append', help='affected profile (repeatable; default: default)')
+    x.add_argument('--note')
+    x.add_argument('--json', action='store_true')
+    xa.add_parser('stop').add_argument('name')
+    xa.add_parser('list').add_argument('--json', action='store_true')
+    x = xa.add_parser('report')
+    x.add_argument('name')
+    x.add_argument('--json', action='store_true')
+    x.add_argument('--control', help='unaffected profile for the neutral-control check (default: busiest other profile)')
     task_commands = commands.add_parser('task').add_subparsers(dest='action', required=True)
     for action in ('inspect', 'export'):
         select = task_commands.add_parser(action).add_mutually_exclusive_group(required=True)
@@ -194,6 +268,10 @@ def main(argv=None):
     pc.add_argument('--daily-limit', type=int, default=720, help='operator daily stop on attempt_upper_bound (default %(default)s)')
     pc.add_argument('--window-limit', type=int, default=180, help='operator 5-minute stop on k x message rows (default %(default)s)')
     args = parser.parse_args(argv)
+    if args.command == 'experiment' and args.store is None:
+        from . import experiment
+
+        args.store = experiment.STORE
     if args.command == 'pilot-check':
         from .pilot_check import EXIT_CODES, check
 
@@ -204,6 +282,8 @@ def main(argv=None):
         report = check(args.state_db, args.ledger, args.session, args.day, params, since=args.since)
         print(json.dumps(report, indent=2))
         return EXIT_CODES[report['verdict']]
+    if args.command == 'experiment':
+        return _experiment(args, parser)
     if args.command in V2 and getattr(args, 'action', None) != 'inspect':
         return _v2(args)
     try:
