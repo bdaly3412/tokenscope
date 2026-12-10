@@ -10,6 +10,7 @@ import json
 import os
 import random
 import re
+import shutil
 import tempfile
 import time
 from collections import Counter, defaultdict
@@ -30,16 +31,27 @@ NOTE = 'association, not proof; proxy, not billing'
 # ---- store -----------------------------------------------------------------------------------------------------------
 
 def load(path):
+    """[] only when the store does not exist yet; an unreadable or corrupt store raises ValueError (never overwritten)."""
     try:
-        data = json.loads(Path(path).read_text(encoding='utf-8'))
-        return data['experiments'] if isinstance(data.get('experiments'), list) else []
-    except (OSError, ValueError, AttributeError, KeyError):
+        text = Path(path).read_text(encoding='utf-8')
+    except FileNotFoundError:
         return []
+    except (OSError, UnicodeDecodeError) as error:
+        raise ValueError(f'cannot read {path}: {error}') from None
+    try:
+        data = json.loads(text)
+    except ValueError as error:
+        raise ValueError(f'{path} is corrupt ({error}); fix or move it, nothing was written') from None
+    if not isinstance(data, dict) or not isinstance(data.get('experiments'), list):
+        raise ValueError(f'{path} has no experiments list; fix or move it, nothing was written')
+    return data['experiments']
 
 
 def save(path, exps):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        shutil.copy2(path, path.with_name(path.name + '.bak'))
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + '.', suffix='.tmp')
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as f:
@@ -63,19 +75,37 @@ def parse_time(text, now):
     return dt.timestamp()  # naive = local time
 
 
+UNREADABLE = 'unreadable'
+SECTIONS = {'compression', 'idle'}  # a lever key only counts under one of these ancestors (by indentation)
+
+
 def config_snapshot(profile_dir):
-    """{leaf key: number|None} read from config.yaml (values only, nothing written). Tiny `key: number` line scan:
-    the first numeric occurrence of each lever key wins; a key that is absent, commented out or non-numeric is None."""
+    """{leaf key: number | None | 'unreadable'} read from <profile_dir>/config.yaml (values only, nothing written).
+    None = not set (no file, absent, commented out, wrong section or non-numeric): the Hermes default applies.
+    'unreadable' = the file exists but cannot be read. Tiny indentation-aware scan: the first numeric `key: value` under a
+    `compression:` (or `idle`) ancestor wins; quotes and digit underscores (160_000) are stripped."""
     out = dict.fromkeys(LEVER_KEYS)
     try:
         text = (Path(profile_dir) / 'config.yaml').read_text(encoding='utf-8')
-    except OSError:
+    except FileNotFoundError:
         return out
+    except (OSError, UnicodeDecodeError):
+        return dict.fromkeys(LEVER_KEYS, UNREADABLE)
+    stack = []  # [(indent, key)] of enclosing mappings
     for line in text.splitlines():
-        m = re.match(r'^\s*([A-Za-z_]+)\s*:\s*(-?\d+(?:\.\d+)?)\s*(?:#.*)?$', line)
-        if m and m.group(1) in out and out[m.group(1)] is None:
-            v = float(m.group(2))
-            out[m.group(1)] = int(v) if v == int(v) and '.' not in m.group(2) else v
+        m = re.match(r'^( *)([A-Za-z_]+)\s*:\s*(.*?)\s*(?:#.*)?$', line)
+        if not m:
+            continue
+        indent, key, val = len(m.group(1)), m.group(2), m.group(3)
+        while stack and stack[-1][0] >= indent:
+            stack.pop()
+        if not val:
+            stack.append((indent, key))
+        elif key in out and out[key] is None and SECTIONS & {k for _, k in stack}:
+            n = re.fullmatch(r'(["\']?)(-?\d[\d_]*(?:\.\d+)?)\1', val)
+            if n:
+                txt = n.group(2).replace('_', '')
+                out[key] = float(txt) if '.' in txt else int(txt)
     return out
 
 
@@ -161,31 +191,41 @@ def window_metrics(rows, meta, mult, a, b, weights=None):
                 compression_rebuild_share=comp['rebuild_share'], idle_rebuilds=idle_n, idle_rebuild_tokens=idle_tok,
                 sessions_over_cap=over, calls_per_session=round(n / len(mains), 1) if mains else None,
                 model_mix={m: round(100 * c / n, 1) for m, c in sorted(models.items(), key=lambda kv: -kv[1])[:6]},
-                _per_session=[wu / c for wu, c in per.values()])
+                _per_session=list(per.values()))
+
+
+def _ratio(sample):
+    return sum(w for w, _ in sample) / sum(c for _, c in sample)
 
 
 def bootstrap(before, after, seed=SEED, reps=BOOT):
-    """Seeded 90% interval of mean(after) - mean(before) of per-session wu/call, resampling sessions (not calls).
-    Returns (diff, lo, hi) or None if either side is empty."""
+    """Seeded 90% interval of ratio(after) - ratio(before), ratio = sum(wu) / sum(calls) (the table's wu/call), resampling
+    whole sessions (not calls). Sides are lists of (wu, calls). Returns (diff, lo, hi) or None if either side is empty."""
     if not before or not after:
         return None
     rng = random.Random(seed)
-    diffs = sorted(mean(rng.choices(after, k=len(after))) - mean(rng.choices(before, k=len(before))) for _ in range(reps))
-    return mean(after) - mean(before), diffs[int(0.05 * reps)], diffs[int(0.95 * reps) - 1]
+    diffs = sorted(_ratio(rng.choices(after, k=len(after))) - _ratio(rng.choices(before, k=len(before))) for _ in range(reps))
+    return _ratio(after) - _ratio(before), diffs[int(0.05 * reps)], diffs[int(0.95 * reps) - 1]
 
 
-def compare(before, after):
+def _overlap(a, b):
+    return a[0] <= b[1] and b[0] <= a[1]
+
+
+def compare(before, after, control=None):
     """Verdict + interval for one before/after pair of window_metrics. 'improved' needs >=10% reduction with the 90%
-    interval excluding 0 and no rise in the share of compressions followed by a rebuild."""
+    interval excluding 0 and no rise in the share of compressions followed by a rebuild, and is downgraded to
+    'inconclusive' when the model mix shifted > MIX_FLAG points or the neutral control (a (before, after) pair of
+    window_metrics) moved the same way (its 90% interval below 0) or its interval overlaps this one."""
     sb, sa = before['_per_session'], after['_per_session']
     enough = (len(sb) >= MIN_SESSIONS and len(sa) >= MIN_SESSIONS) or (
         min(len(sb), len(sa)) >= MIN_SESSIONS_DAYS and min(before['active_days'], after['active_days']) >= MIN_DAYS)
     bt = bootstrap(sb, sa)
-    if not enough or bt is None or not mean(sb):
+    if not enough or bt is None or not _ratio(sb):
         return dict(verdict='too little data', sessions=(len(sb), len(sa)), days=(before['active_days'], after['active_days']),
                     diff=None, rel=None, interval_rel=None, note='need >=30 sessions each side, or >=10 sessions and >=3 active days each side')
     diff, lo, hi = bt
-    base, thr = mean(sb), THRESHOLD
+    base, thr = _ratio(sb), THRESHOLD
     rb, ra = before['compression_rebuild_share'], after['compression_rebuild_share']
     rebuild_up = rb is not None and ra is not None and ra > rb
     verdict = 'no detectable change'
@@ -196,6 +236,13 @@ def compare(before, after):
     note = ''
     if hi < 0 and verdict == 'no detectable change':
         note = 'below the pre-declared 10% threshold' if -diff / base < thr else 'compression-after-rebuild share rose'
+    if verdict == 'improved':
+        if mix_shift(before, after) > MIX_FLAG:
+            verdict = 'inconclusive (model mix shifted)'
+        elif control:
+            c = compare(*control)
+            if c['interval_rel'] and (c['interval_rel'][1] < 0 or _overlap(c['interval_rel'], (lo / base, hi / base))):
+                verdict = 'inconclusive (control moved similarly)'
     return dict(verdict=verdict, sessions=(len(sb), len(sa)), days=(before['active_days'], after['active_days']),
                 diff=round(diff, 2), rel=round(diff / base, 4), interval_rel=(round(lo / base, 4), round(hi / base, 4)), note=note)
 
@@ -221,12 +268,15 @@ def config_warnings(exp, home):
         k = exp['lever']
         if k not in LEVER_KEYS:
             out.append(f'lever {k!r} is not one of the snapshot keys; config not checked')
+        elif then.get(k) == UNREADABLE:
+            out.append(f'{p}: config.yaml was unreadable at start (lever state unknown)')
         elif then.get(k) is None:
-            out.append(f'{p}: {k} not set in config.yaml at start (lever may not be applied)')
+            out.append(f'{p}: {k} not set (default) in config.yaml at start (lever may not be applied)')
         elif exp.get('expected') is not None and then[k] != exp['expected']:
             out.append(f"{p}: {k}={then[k]} at start, expected {exp['expected']:g}")
         if k in LEVER_KEYS and now.get(k) != then.get(k):
-            out.append(f'{p}: {k} changed since start ({then.get(k)} -> {now.get(k)})')
+            show = lambda v: 'not set (default)' if v is None else v
+            out.append(f'{p}: {k} changed since start ({show(then.get(k))} -> {show(now.get(k))})')
     return out
 
 
@@ -239,11 +289,12 @@ def report(exp, rows, meta, mult, home, control=None, now=None):
     if control is None:  # the unaffected profile with most calls in the compared windows
         vol = Counter(r['profile'] for r in rows if r['kind'] == 'main' and s - length <= r['started_at'] < e and r['profile'] not in exp['profiles'])
         control = vol.most_common(1)[0][0] if vol else None
-    cmp_, cmp14 = compare(before, after), compare(base, after)
-    ctl = None
+    ctl, cpair, cpair14 = None, None, None
     if control:
-        cb, ca, _ = _compare_profiles(rows, meta, mult, [control], wins)
+        cb, ca, cbase = _compare_profiles(rows, meta, mult, [control], wins)
+        cpair, cpair14 = (cb, ca), (cbase, ca)
         ctl = dict(profile=control, **compare(cb, ca), calls=(cb['calls'], ca['calls']))
+    cmp_, cmp14 = compare(before, after, cpair), compare(base, after, cpair14)
     shift = mix_shift(before, after)
     conf = [f"model mix shifted {shift:.0f} points" + (' (>15: flagged)' if shift > MIX_FLAG else ''),
             'project mix not controlled (same profile, different tasks)',
@@ -259,8 +310,16 @@ def report(exp, rows, meta, mult, home, control=None, now=None):
 def status(exp, rows, meta, mult, home, now=None):
     """Short row for the digest: name, days elapsed, verdict, min-data status."""
     r = report(exp, rows, meta, mult, home, now=now)
+    v, c = r['vs_same_length'], r['neutral_control']
     return dict(name=r['name'], lever=r['lever'], running=r['running'], days_elapsed=r['days_elapsed'], verdict=r['verdict'],
-                min_data='met' if r['verdict'] != 'too little data' else 'not met', sessions=r['vs_same_length']['sessions'])
+                min_data='met' if r['verdict'] != 'too little data' else 'not met', sessions=v['sessions'],
+                rel=v['rel'], interval_rel=v['interval_rel'], control=c, note=r['note'])
+
+
+def lower_bound(exp, now):
+    """Earliest ledger timestamp report() needs: the same-length before window or the 14-day baseline, whichever is older."""
+    s = exp['started_at']
+    return min(s - max((exp['stopped_at'] or now) - s, 0), s - BASELINE_DAYS * 86400)
 
 
 # ---- rendering -------------------------------------------------------------------------------------------------------
@@ -277,8 +336,8 @@ def render(r):
     w = r['vs_14d_baseline']
     L.append(f"vs 14d baseline: {w['verdict']}" + ('' if w['rel'] is None else f" {100 * w['rel']:+.1f}% (90% {100 * w['interval_rel'][0]:+.1f}..{100 * w['interval_rel'][1]:+.1f}%)"))
     c = r['neutral_control']
-    L.append('neutral control: ' + ('none with data' if not c else f"{c['profile']} same windows {c['verdict']}"
-             + ('' if c['rel'] is None else f" {100 * c['rel']:+.1f}% (90% {100 * c['interval_rel'][0]:+.1f}..{100 * c['interval_rel'][1]:+.1f}%) = normal drift, calls {c['calls'][0]}/{c['calls'][1]}")))
+    L.append('control profile change: ' + ('none with data' if not c else f"{c['profile']} same windows {c['verdict']}"
+             + ('' if c['rel'] is None else f" {100 * c['rel']:+.1f}% (90% {100 * c['interval_rel'][0]:+.1f}..{100 * c['interval_rel'][1]:+.1f}%), calls {c['calls'][0]}/{c['calls'][1]}")))
     L.append(f"{'metric':<30}{'before':>12}{'after':>12}{'14d base':>12}")
     for label, k, fmt in (('weighted units / call', 'wu_per_call', f), ('wu / main-session-hour', 'wu_per_session_hour', f),
                           ('cache_write share', 'cache_write_share', pc), ('cache_read share', 'cache_read_share', pc),

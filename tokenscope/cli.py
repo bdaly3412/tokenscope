@@ -131,7 +131,7 @@ def _experiment(args, parser):
         else:
             home, e = sources.hermes_home(args.home), ex.find(args.store, args.name)
             now = time.time()
-            lo = min(e['started_at'] - max((e['stopped_at'] or now) - e['started_at'], 0), e['started_at'] - ex.BASELINE_DAYS * 86400)
+            lo = ex.lower_bound(e, now)
             cfg = sources.load_config(home)
             r = ex.report(e, sources.load_requests(home, None, lo), sources.load_sessions(home),
                           cfg.get('multipliers') or {}, home, control=args.control, now=now)
@@ -148,6 +148,16 @@ def _positive(text):
         value = 0
     if not value >= 1:
         raise argparse.ArgumentTypeError('must be a number >= 1')
+    return value
+
+
+def _unit(text):
+    try:
+        value = float(text)
+    except ValueError:
+        value = -1
+    if not 0 <= value <= 1:  # also rejects nan and inf
+        raise argparse.ArgumentTypeError('must be a number in [0, 1]')
     return value
 
 
@@ -209,7 +219,7 @@ def main(argv=None):
             sub.add_argument('--days', type=_positive, default=14, help='last N days (default 14)')
             sub.add_argument('--summary-tokens', type=_positive_int, default=4000, help='assumed compression summary size')
             sub.add_argument('--rewrite-base', action='store_true', help='pessimistic: compression also rewrites the base prompt cache')
-            sub.add_argument('--refetch', type=float, default=0.10, help='share of clipped/masked tokens fetched again once')
+            sub.add_argument('--refetch', type=_unit, default=0.10, help='share of clipped/masked tokens fetched again once (0..1)')
         if name == 'waste':
             sub.add_argument('--threshold', type=_positive_int, default=20_000, help='large-result threshold in tokens')
         if name == 'windows':

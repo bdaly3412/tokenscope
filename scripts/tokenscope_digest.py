@@ -23,23 +23,35 @@ def extra_sections(home, out, profiles, days, now):
     """Experiments + Compression events sections (proxy, not billing). Each fails soft to a one-line note."""
     from tokenscope import compress, experiment, sources
 
-    lines = []
+    lines, exps, since = [], [], now - days * 86400
     try:
         exps = [e for e in experiment.load(out / 'experiments.json') if e['stopped_at'] is None]
-        lines += ['', '## Experiments (association, not proof; proxy, not billing)', '']
-        if not exps:
-            lines.append('No running experiments.')
-        else:
-            rows = sources.load_requests(home, None, now - (days + 2 * experiment.BASELINE_DAYS) * 86400 - max(now - e['started_at'] for e in exps))
-            cfg = sources.load_config(home)
-            for e in exps:
-                st = experiment.status(e, rows, sources.load_sessions(home), cfg.get('multipliers') or {}, home, now)
-                lines.append(f"- {st['name']} ({st['lever']}): {st['days_elapsed']}d elapsed, verdict {st['verdict']}, min data {st['min_data']} "
-                             f"(sessions before/after {st['sessions'][0]}/{st['sessions'][1]})")
+        since = min([since] + [experiment.lower_bound(e, now) for e in exps])  # covers every running experiment's windows
     except Exception as error:  # fail soft: never lose the main digest
-        lines += ['', '## Experiments', '', f'unavailable ({type(error).__name__})']
+        lines += ['', '## Experiments', '', f'unavailable ({type(error).__name__}: {error})']
+        exps = None
+    rows = sources.load_requests(home, None, since)  # one load for both sections
+    if exps is not None:
+        try:
+            lines += ['', '## Experiments (association, not proof; proxy, not billing)', '']
+            if not exps:
+                lines.append('No running experiments.')
+            else:
+                cfg, meta = sources.load_config(home), sources.load_sessions(home)
+                pct = lambda v: f'{100 * v:+.1f}%'
+                for e in exps:
+                    st = experiment.status(e, rows, meta, cfg.get('multipliers') or {}, home, now)
+                    iv = '' if st['rel'] is None else f" {pct(st['rel'])} (90% interval {pct(st['interval_rel'][0])}..{pct(st['interval_rel'][1])})"
+                    c = st['control']
+                    ctl = ('no control with data' if not c else f"control profile change ({c['profile']}) " +
+                           ('n/a' if c['rel'] is None else f"{pct(c['rel'])} (90% {pct(c['interval_rel'][0])}..{pct(c['interval_rel'][1])})"))
+                    lines.append(f"- {st['name']} ({st['lever']}): {st['days_elapsed']}d elapsed, verdict {st['verdict']}{iv}, min data {st['min_data']} "
+                                 f"(sessions before/after {st['sessions'][0]}/{st['sessions'][1]}); {ctl}; association, not proof")
+        except Exception as error:
+            lines += ['', '## Experiments', '', f'unavailable ({type(error).__name__})']
     try:
-        s = compress.summarize(compress.events(sources.load_requests(home, profiles, now - days * 86400)))
+        keep = lambda r: (not profiles or r['profile'] in profiles) and r['started_at'] >= now - days * 86400
+        s = compress.summarize(compress.events([r for r in rows if keep(r)]))
         f = lambda v: 'n/a' if v is None else f'{v:,}'
         lines += ['', f'## Compression events (last {days}d, measured, proxy not billing)', '',
                   f"count {s['n']}; median cache_write over the next two calls {f(s['median_cache_write_after'])}; "

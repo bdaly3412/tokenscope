@@ -78,11 +78,11 @@ def test_too_little_data(tmp_path):
 
 
 def test_bootstrap_deterministic_and_resamples_sessions():
-    a, b = [1.0, 2.0, 3.0, 10.0], [5.0, 6.0, 7.0, 20.0]
+    a, b = [(1.0, 1), (4.0, 2), (3.0, 1), (20.0, 2)], [(5.0, 1), (12.0, 2), (7.0, 1), (40.0, 2)]  # (wu, calls) per session
     first = ex.bootstrap(a, b)
     assert first == ex.bootstrap(a, b) and first != ex.bootstrap(a, b, seed=1)
     diff, lo, hi = first
-    assert diff == 9.5 - 4.0 and lo < diff < hi and ex.bootstrap([], b) is None
+    assert diff == 64 / 6 - 28 / 6 and lo < diff < hi and ex.bootstrap([], b) is None  # ratio of sums, not mean of ratios
 
 
 def test_neutral_control_shows_drift(tmp_path):
@@ -166,7 +166,7 @@ def test_config_warnings_changed_midway(tmp_path):
     exp = dict(EXP, profiles=['default'], config_at_start={'default': {'idle_compact_after_seconds': 3600}})
     assert ex.config_warnings(exp, tmp_path) == ['default: idle_compact_after_seconds changed since start (3600 -> 900)']
     exp['config_at_start'] = {'default': {'idle_compact_after_seconds': None}}
-    assert 'not set in config.yaml at start' in ex.config_warnings(exp, tmp_path)[0]
+    assert 'not set (default) in config.yaml at start' in ex.config_warnings(exp, tmp_path)[0]
 
 
 def test_compress_audit_cli_and_sid8_only(tmp_path, capsys):
@@ -201,7 +201,113 @@ def test_digest_sections_and_fail_soft(tmp_path):
     assert 'cache_write over the next two calls 40,000' in text and 'rebuild 100%' in text
     ex.start(out / 'experiments.json', 'e1', 'idle_compact_after_seconds', 'now', None, None, home, now - 3600)
     assert '- e1 (idle_compact_after_seconds)' in '\n'.join(mod.extra_sections(home, out, None, 7, now)) and 'sid' not in text
-    (out / 'experiments.json').write_text('{broken')  # unreadable store: still a clean section, no exception
-    assert 'No running experiments' in '\n'.join(mod.extra_sections(home, out, None, 7, now))
+    (out / 'experiments.json').write_text('{broken')  # corrupt store: reported, never overwritten, no exception
+    assert 'unavailable (ValueError' in '\n'.join(mod.extra_sections(home, out, None, 7, now))
     (home / 'tokenscope' / 'ledger.sqlite3').write_bytes(b'junk')  # unreadable ledger: soft failure or empty, never raises
     mod.extra_sections(home, out, None, 7, now)
+
+
+def test_improved_downgraded_by_control_and_model_mix(tmp_path):
+    assert rep(build((1000, 0, 1000), (1000, 800, 0)), tmp_path)['verdict'] == 'improved'
+    moved = rep(build((1000, 0, 1000), (1000, 800, 0), control=((1000, 0, 1000), (1000, 800, 0))), tmp_path)
+    assert moved['verdict'] == 'inconclusive (control moved similarly)'
+    assert moved['vs_14d_baseline']['verdict'].startswith('inconclusive')
+    rows = build((1000, 0, 1000), (1000, 800, 0))
+    for r in rows:  # after window: a different model for the experiment profile only
+        if r['profile'] == 'p' and r['started_at'] >= EXP['started_at']:
+            r['model'] = 'other'
+    shifted = rep(rows, tmp_path)
+    assert shifted['verdict'] == 'inconclusive (model mix shifted)' and shifted['model_mix_flag']
+
+
+def test_compare_threshold_boundary_and_rebuild_guard():
+    def m(per, rebuild=None):
+        return dict(_per_session=per, active_days=5, compression_rebuild_share=rebuild, model_mix={'m': 100.0})
+    base = [(1000.0, 1)] * 30
+    assert ex.compare(m(base), m([(900.0, 1)] * 30))['verdict'] == 'improved'  # exactly -10%
+    v = ex.compare(m(base), m([(910.0, 1)] * 30))
+    assert v['verdict'] == 'no detectable change' and 'threshold' in v['note']  # -9%
+    assert ex.compare(m(base, 0.1), m([(500.0, 1)] * 30, 0.5))['note'] == 'compression-after-rebuild share rose'
+    assert ex.compare(m(base), m([(1200.0, 1)] * 30))['verdict'] == 'worse'
+    assert ex.compare(m(base[:9]), m(base))['verdict'] == 'too little data'
+
+
+def test_corrupt_store_never_overwritten_and_backup(tmp_path):
+    store = tmp_path / 'experiments.json'
+    store.write_text('{broken')
+    with pytest.raises(ValueError):
+        ex.load(store)
+    with pytest.raises(ValueError):
+        ex.start(store, 'e', 'threshold_tokens', 'now', None, None, tmp_path)
+    with pytest.raises(ValueError):
+        ex.stop(store, 'e')
+    assert store.read_text() == '{broken'
+    store.write_text('[1]')
+    with pytest.raises(ValueError):
+        ex.load(store)
+    with pytest.raises(SystemExit):
+        main(['experiment', '--store', str(store), '--home', str(tmp_path), 'start', 'x', '--lever', 'threshold_tokens', '--from', 'now'])
+    assert store.read_text() == '[1]' and ex.load(tmp_path / 'none.json') == []
+    good = tmp_path / 'good.json'
+    ex.save(good, [])
+    ex.save(good, [dict(EXP)])
+    assert json.loads((tmp_path / 'good.json.bak').read_text()) == {'experiments': []}
+
+
+@pytest.mark.parametrize('text, want', [
+    ('compression:\n  threshold_tokens: "160000"\n', 160000),
+    ('compression:\n  threshold_tokens: 160_000\n', 160000),
+    ("compression:\n  threshold_tokens: '1_6'\n", 16),
+    ('other:\n  threshold_tokens: 5\ncompression:\n  threshold_tokens: 7\n', 7),  # wrong section skipped, right one used
+    ('other:\n  threshold_tokens: 5\n', None),  # only under a non-compression section
+    ('compression:\n  # threshold_tokens: 5\n', None),
+    ('compression:\n  threshold_tokens: abc\n', None),
+    ('compression:\n  nested:\n    threshold_tokens: 9\n', 9),
+    ('compression:\n  x: 1\nthreshold_tokens: 8\n', None),  # dedented out of compression
+])
+def test_config_snapshot_edge_cases(tmp_path, text, want):
+    (tmp_path / 'config.yaml').write_text(text)
+    assert ex.config_snapshot(tmp_path)['threshold_tokens'] == want
+
+
+def test_config_unreadable_vs_not_set_and_profile_paths(tmp_path):
+    assert ex.config_snapshot(tmp_path)['threshold_tokens'] is None  # no file: not set (default)
+    (tmp_path / 'config.yaml').write_bytes(b'\xff\xfe\x00bad')
+    assert ex.config_snapshot(tmp_path)['threshold_tokens'] == ex.UNREADABLE
+    home = tmp_path / 'h'
+    (home / 'profiles' / 'coder').mkdir(parents=True)
+    (home / 'config.yaml').write_text('compression:\n  target_ratio: 0.2\n')
+    (home / 'profiles' / 'coder' / 'config.yaml').write_text('compression:\n  target_ratio: 0.5\n')
+    from tokenscope import sources
+    dirs = dict(sources.profile_dirs(home))
+    assert ex.config_snapshot(dirs['default'])['target_ratio'] == 0.2 and ex.config_snapshot(dirs['coder'])['target_ratio'] == 0.5
+    e = dict(EXP, profiles=['default'], lever='target_ratio', config_at_start={'default': dict.fromkeys(ex.LEVER_KEYS)})
+    assert 'not set (default)' in ex.config_warnings(e, home)[0]
+    e['config_at_start'] = {'default': dict.fromkeys(ex.LEVER_KEYS, ex.UNREADABLE)}
+    assert 'unreadable' in ex.config_warnings(e, home)[0]
+
+
+def test_lower_bound_and_digest_window_cover_long_experiment(tmp_path, monkeypatch):
+    import importlib.util
+    from pathlib import Path
+    from tokenscope import sources
+    now = 1_900_000_000.0
+    e = dict(EXP, started_at=now - 20 * DAY, stopped_at=None)
+    assert ex.lower_bound(e, now) == now - 40 * DAY  # same-length before window is older than the 14d baseline
+    assert ex.lower_bound(dict(e, started_at=now - 2 * DAY), now) == now - 2 * DAY - 14 * DAY
+    spec = importlib.util.spec_from_file_location('digest_script2', Path(__file__).resolve().parents[1] / 'scripts' / 'tokenscope_digest.py')
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    ex.save(tmp_path / 'experiments.json', [e])
+    calls = []
+    real = sources.load_requests
+    monkeypatch.setattr(sources, 'load_requests', lambda *a, **k: calls.append(a) or real(*a, **k))
+    text = '\n'.join(mod.extra_sections(tmp_path / 'home', tmp_path, None, 7, now))
+    assert len(calls) == 1 and calls[0][2] == now - 40 * DAY  # loaded once, from the experiment's lower bound
+    assert 'association, not proof' in text and 'no control with data' in text and '- e (idle_compact_after_seconds)' in text
+
+
+def test_render_wording():
+    rows = build((1000, 0, 1000), (1000, 800, 0))
+    text = ex.render(ex.report(EXP, rows, {}, {}, '.', now=T + 12 * DAY))
+    assert 'control profile change: c' in text and 'normal drift' not in text and 'association, not proof' in text

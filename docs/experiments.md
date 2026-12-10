@@ -37,7 +37,7 @@ last part (`compression.threshold_tokens` -> `threshold_tokens`); `=VALUE` is wh
   a rebuild. `worse` = interval entirely above 0. Otherwise `no detectable change` (a note says if it was only below the
   10% threshold). The same comparison is made against the 14-day baseline.
 - **Neutral control.** The same windows and comparison on a profile the lever does not touch (busiest other profile,
-  or `--control`). Its percentage is normal drift: a result inside that drift is not evidence.
+  or `--control`). Its change is shown as "control profile change"; if it moved the same way (or its interval overlaps), `improved` is downgraded to `inconclusive (control moved similarly)`, and a model-mix shift above 15 points gives `inconclusive (model mix shifted)`.
 - **Config check.** The lever keys (`threshold_tokens`, `proactive_prune_tokens`, `idle_compact_after_seconds`,
   `target_ratio`, `protect_last_n`) are read at `start`. The report warns if the lever was not set at start, differs from
   the expected value, or has changed since.
