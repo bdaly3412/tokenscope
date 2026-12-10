@@ -171,6 +171,7 @@ def windows_report(rows, now, limits=None, reserve=0.25, weights=None, multiplie
             lim = limits.get(name) or (route_limits.get(route) or {}).get(name)
             entry[name] = dict(used=round(used), peak_in_data=round(peak),
                                limit=lim if lim else 'unknown',
+                               pct_of_peak=round(100 * used / peak, 1) if peak else 'unknown',
                                pct_of_limit=round(100 * used / lim, 1) if lim else 'unknown',
                                background_budget_pct=round(100 * used / (lim * (1 - reserve)), 1) if lim else 'unknown')
         out[route] = entry

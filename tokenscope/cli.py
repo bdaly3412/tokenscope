@@ -41,7 +41,7 @@ def _health(db_path, doctor=False):
     return result
 
 
-V2 = {'tools', 'projects', 'waste', 'windows', 'today', 'week', 'context'}
+V2 = {'tools', 'projects', 'waste', 'windows', 'today', 'week', 'context', 'whatif'}
 
 
 def _v2(args):
@@ -75,6 +75,13 @@ def _v2(args):
                          ([data['terminal_note']] + [f"terminal:{t['family']:<19} calls {t['calls']:>6,}  result~{t['result_tokens']:>10,}  "
                                                       f"reread~{t['reread_tokens']:>13,}" for t in data['terminal_families']]
                           if args.terminal else []))
+    elif args.command == 'whatif':
+        from . import whatif
+
+        data = whatif.whatif(sources.load_requests(home, only, since), sources.load_tool_results(home, only, since),
+                             sources.load_sessions(home), args.days, multipliers=mult, summary=args.summary_tokens,
+                             refetch=args.refetch, rewrite_base=args.rewrite_base)
+        text = whatif.render(data)
     elif args.command == 'projects':
         data = attrib.projects_report(sources.load_requests(home, only, since), sources.load_sessions(home),
                                       multipliers=mult)
@@ -150,6 +157,7 @@ def main(argv=None):
     for name, help_ in (('tools', 'tool/MCP result size and re-read cost'), ('projects', 'cost per project and delegation tree'),
                         ('waste', 'repeated reads, oversized results, idle cache rebuilds'),
                         ('windows', 'weighted use in rolling 5h / weekly windows'),
+                        ('whatif', 'offline counterfactual simulation of re-read policies'),
                         ('today', 'last-24h summary'), ('week', 'last-7d summary')):
         sub = commands.add_parser(name, help=help_)
         sub.add_argument('--json', action='store_true')
@@ -157,12 +165,17 @@ def main(argv=None):
         sub.add_argument('--home', type=Path, help='Hermes home (default %%LOCALAPPDATA%%/hermes)')
         if name in ('today', 'week'):
             sub.add_argument('--calendar', action='store_true', help='local calendar day / Mon-start week so far (default: rolling)')
-        if name in ('projects', 'windows', 'today', 'week'):
+        if name in ('projects', 'windows', 'today', 'week', 'whatif'):
             sub.add_argument('--multipliers', type=_num_map, default={}, help='JSON model-substring multipliers, e.g. {"opus": 1.67}')
         if name == 'tools':
             sub.add_argument('--terminal', action='store_true', help='also list terminal calls by command family')
         if name in ('tools', 'projects', 'waste'):
             sub.add_argument('--days', type=_positive, help='only the last N days (default: all time)')
+        if name == 'whatif':
+            sub.add_argument('--days', type=_positive, default=14, help='last N days (default 14)')
+            sub.add_argument('--summary-tokens', type=_positive_int, default=4000, help='assumed compression summary size')
+            sub.add_argument('--rewrite-base', action='store_true', help='pessimistic: compression also rewrites the base prompt cache')
+            sub.add_argument('--refetch', type=float, default=0.10, help='share of clipped/masked tokens fetched again once')
         if name == 'waste':
             sub.add_argument('--threshold', type=_positive_int, default=20_000, help='large-result threshold in tokens')
         if name == 'windows':

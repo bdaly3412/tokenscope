@@ -91,6 +91,10 @@ def render(d, name):
              'tool re-read (est. tokens): ' + (', '.join(f"{t['tool']} {t['reread_tokens']:,}" for t in d['tools']) or 'n/a')]
     lines += [f"waste:   {w['kind']} x{w['count']} = {w['tokens']:,} tokens" for w in d['waste'][:3]] or ['waste:   none found']
     for route, w in d['windows'].items():
+        if all(w[k]['limit'] == 'unknown' for k in ('5h', 'week')):  # no known limit: no budget text, show use vs own 7d peak
+            lines.append(f"window:  {route}: 5h {w['5h']['used']:,} = {w['5h']['pct_of_peak']}% of its 7-day peak, "
+                         f"week {w['week']['used']:,} = {w['week']['pct_of_peak']}% of its 7-day peak (limits unknown)")
+            continue
         lines.append(f"window:  {route}: 5h {w['5h']['used']:,} (limit {w['5h']['limit']}), "
                      f"week {w['week']['used']:,} (limit {w['week']['limit']}); "
                      f"background budget used 5h {w['5h']['background_budget_pct']}% week {w['week']['background_budget_pct']}%")

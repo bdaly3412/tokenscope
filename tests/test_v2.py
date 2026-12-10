@@ -214,6 +214,10 @@ def test_text_output_bound_and_background_budget(tmp_path, capsys):
     (home / 'tokenscope' / 'limits.json').write_text(json.dumps({'routes': {'p': {'5h': 1_000_000}}}))
     assert main(['today', '--home', str(home)]) == 0
     assert 'background budget used 5h' in capsys.readouterr().out
+    (home / 'tokenscope' / 'limits.json').unlink()
+    assert main(['today', '--home', str(home)]) == 0
+    out = capsys.readouterr().out
+    assert 'background budget' not in out and 'unknown%' not in out and '% of its 7-day peak' in out
 
 
 def test_bad_config_types_dropped(tmp_path, capsys):
