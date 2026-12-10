@@ -93,12 +93,16 @@ def config_snapshot(profile_dir):
         return dict.fromkeys(LEVER_KEYS, UNREADABLE)
     stack = []  # [(indent, key)] of enclosing mappings
     for line in text.splitlines():
-        m = re.match(r'^( *)([A-Za-z_]+)\s*:\s*(.*?)\s*(?:#.*)?$', line)
-        if not m:
+        k = re.match(r'^( *)\S[^:#]*:', line)  # any key-like line closes deeper/equal sections, whatever its name
+        if not k:
             continue
-        indent, key, val = len(m.group(1)), m.group(2), m.group(3)
+        indent = len(k.group(1))
         while stack and stack[-1][0] >= indent:
             stack.pop()
+        m = re.match(r'^ *([A-Za-z_]+)\s*:\s*(.*?)\s*(?:#.*)?$', line)
+        if not m:
+            continue
+        key, val = m.group(1), m.group(2)
         if not val:
             stack.append((indent, key))
         elif key in out and out[key] is None and SECTIONS & {k for _, k in stack}:
@@ -241,7 +245,9 @@ def compare(before, after, control=None):
             verdict = 'inconclusive (model mix shifted)'
         elif control:
             c = compare(*control)
-            if c['interval_rel'] and (c['interval_rel'][1] < 0 or _overlap(c['interval_rel'], (lo / base, hi / base))):
+            if c['interval_rel'] is None:
+                verdict, note = 'improved (control not checked)', 'control insufficient; not checked'
+            elif (c['interval_rel'][1] < 0 or _overlap(c['interval_rel'], (lo / base, hi / base))):
                 verdict = 'inconclusive (control moved similarly)'
     return dict(verdict=verdict, sessions=(len(sb), len(sa)), days=(before['active_days'], after['active_days']),
                 diff=round(diff, 2), rel=round(diff / base, 4), interval_rel=(round(lo / base, 4), round(hi / base, 4)), note=note)

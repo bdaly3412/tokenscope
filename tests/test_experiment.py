@@ -311,3 +311,31 @@ def test_render_wording():
     rows = build((1000, 0, 1000), (1000, 800, 0))
     text = ex.render(ex.report(EXP, rows, {}, {}, '.', now=T + 12 * DAY))
     assert 'control profile change: c' in text and 'normal drift' not in text and 'association, not proof' in text
+
+
+def test_digest_ledger_load_failure_is_soft(tmp_path, monkeypatch):
+    import importlib.util
+    from pathlib import Path
+    from tokenscope import sources
+    spec = importlib.util.spec_from_file_location('digest_script2', Path(__file__).resolve().parents[1] / 'scripts' / 'tokenscope_digest.py')
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    def boom(*a):
+        raise RuntimeError('C:/secret/path')
+    monkeypatch.setattr(sources, 'load_requests', boom)
+    text = '\n'.join(mod.extra_sections(tmp_path, tmp_path / 'out', None, 7, time.time()))
+    assert '## Experiments' in text and '## Compression events' in text and text.count('unavailable') == 2 and 'secret' not in text
+
+
+def test_config_snapshot_hyphenated_sibling_closes_compression(tmp_path):
+    (tmp_path / 'config.yaml').write_text('compression:\n  enabled: true\nmodel-2:\n  threshold_tokens: 5\n')
+    assert ex.config_snapshot(tmp_path)['threshold_tokens'] is None
+
+
+def test_improved_with_insufficient_control_is_flagged(tmp_path):
+    rows = [r for r in build((1000, 0, 1000), (1000, 800, 0)) if r['profile'] != 'c']
+    s = EXP['started_at']
+    rows += sessions('c', 2, s - DAY + 60, (1000, 0, 1000), 'cb') + sessions('c', 2, s + 60, (1000, 0, 1000), 'ca')  # thin control
+    r = rep(rows, tmp_path)
+    assert r['verdict'] == 'improved (control not checked)' and 'control insufficient; not checked' in r['vs_same_length']['note']

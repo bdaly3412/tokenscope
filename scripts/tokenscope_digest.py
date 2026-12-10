@@ -28,10 +28,15 @@ def extra_sections(home, out, profiles, days, now):
         exps = [e for e in experiment.load(out / 'experiments.json') if e['stopped_at'] is None]
         since = min([since] + [experiment.lower_bound(e, now) for e in exps])  # covers every running experiment's windows
     except Exception as error:  # fail soft: never lose the main digest
-        lines += ['', '## Experiments', '', f'unavailable ({type(error).__name__}: {error})']
+        lines += ['', '## Experiments', '', f'unavailable ({type(error).__name__})']
         exps = None
-    rows = sources.load_requests(home, None, since)  # one load for both sections
-    if exps is not None:
+    try:
+        rows = sources.load_requests(home, None, since)  # one load for both sections
+    except Exception as error:
+        rows = None
+        if exps is not None:
+            lines += ['', '## Experiments', '', f'unavailable ({type(error).__name__})']
+    if exps is not None and rows is not None:
         try:
             lines += ['', '## Experiments (association, not proof; proxy, not billing)', '']
             if not exps:
@@ -50,6 +55,8 @@ def extra_sections(home, out, profiles, days, now):
         except Exception as error:
             lines += ['', '## Experiments', '', f'unavailable ({type(error).__name__})']
     try:
+        if rows is None:
+            raise OSError  # ledger load failed above
         keep = lambda r: (not profiles or r['profile'] in profiles) and r['started_at'] >= now - days * 86400
         s = compress.summarize(compress.events([r for r in rows if keep(r)]))
         f = lambda v: 'n/a' if v is None else f'{v:,}'
