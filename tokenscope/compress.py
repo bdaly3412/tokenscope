@@ -22,6 +22,8 @@ def events(rows):
     for r in rows:
         if r['kind'] == 'main' and r['session_id']:
             mains[r['session_id']].append(r)
+    for calls in mains.values():  # prev/next below assume time order; rows may arrive in any order
+        calls.sort(key=lambda c: c['started_at'] or 0)
     out = []
     for r in rows:
         if r['kind'] != 'auxiliary' or r.get('aux_task') != 'compression' or not r['session_id']:

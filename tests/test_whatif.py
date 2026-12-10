@@ -20,6 +20,26 @@ def run(rows, results=(), meta=None, **kw):
     return wi.whatif(rows, list(results), meta or {}, 14, **kw)
 
 
+def test_session_reset_math_and_unsorted_input():
+    calls = [dict(mk(0, 0, 1000, 0, 1000)), mk(1, 10, 10000, 9000, 500), mk(2, 20, 10500, 10000, 0)]
+    sim = wi._session(calls, [], cap=5000, summary=500)
+    # call 1 exceeds the cap: reset to base 1000 + summary 500 = 1500; uncached 500, system prefix (1000) stays cached, 500 extra output
+    c1, extra = sim[1]
+    assert (c1['input_tokens'], c1['cached_input_tokens'], c1['cache_write_tokens'], extra) == (1500, 1000, 0, 500)
+    c2, extra2 = sim[2]  # offset 8500 carries on: 10500 - 8500 = 2000, uncached 500, rest read
+    assert (c2['input_tokens'], c2['cached_input_tokens'], extra2) == (2000, 1500, 0)
+    d = run(list(reversed(BASE)), RES)  # rows out of time order give the same result, None timestamps do not crash
+    assert d == run(BASE, RES)
+    run([dict(BASE[0], started_at=None)] + BASE[1:], [dict(RES[0], chars=None, ts=None)])
+
+
+def test_refetch_must_be_in_unit_interval(capsys):
+    for bad in ('-0.1', '1.5', 'nan', 'x'):
+        with pytest.raises(SystemExit):
+            main(['whatif', '--refetch', bad])
+        capsys.readouterr()
+
+
 BASE = [mk(0, 0, 1000, 0, 1000), mk(1, 10, 11000, 1000, 10000), mk(2, 20, 11100, 11000, 100)]
 RES = [dict(session='s', tool='terminal', chars=40_000, ts=T + 5)]  # 10K tokens, first seen by call 1
 

@@ -3,7 +3,7 @@
 Per session, the ledger's per-call prompt sizes are replayed with one policy applied. Each simulated call keeps the
 real uncached part, real output and (at most) the real cache write; what the policy removes comes out of the cache
 read, except at the call where a removed result first appeared (it comes out of that call's cache write).
-Assumptions favour savings (upper bound): no cache-prefix invalidation, no quality loss, no re-summarising cost.
+Assumptions bias toward lower simulated use (upper bound on savings): no cache-prefix invalidation, no quality loss, no re-summarising cost.
 """
 
 from collections import defaultdict
@@ -35,7 +35,7 @@ def _session(calls, events, cap=None, idle=False, summary=4000, rewrite_base=Fal
         P, R, W = _n(c, 'input_tokens'), _n(c, 'cached_input_tokens'), _n(c, 'cache_write_tokens')
         U, run = max(P - R - W, 0), run + cum[k]
         pn = max(P - run - offset, 0)
-        gap = k and (c['started_at'] - (calls[k - 1]['ended_at'] or calls[k - 1]['started_at']))
+        gap = k and ((c['started_at'] or 0) - (calls[k - 1]['ended_at'] or calls[k - 1]['started_at'] or 0))
         rebuilt = idle and gap > IDLE_GAP and W >= REBUILD_MIN
         reset = base + summary < pn and ((cap and pn > cap) or rebuilt)
         if reset:
@@ -55,10 +55,10 @@ def _delta(sessions, results, weights, mult, meta, refetch, summary, **policy):
     clip, mask, only = policy.pop('clip', None), policy.pop('mask', None), policy.pop('only', None)
     by = defaultdict(float)
     for sid, calls in sessions.items():
-        starts = [c['started_at'] for c in calls]
+        starts = [c['started_at'] or 0 for c in calls]
         events, pen = [], []
         for r in results.get(sid, ()):
-            t = r['chars'] // 4
+            t = (r['chars'] or 0) // 4
             j = next((i for i, s in enumerate(starts) if s > (r['ts'] or 0)), None)
             if j is None or (only and r['tool'] != only):
                 continue
@@ -82,6 +82,8 @@ def whatif(rows, results, meta, days, weights=None, multipliers=None, summary=40
     for r in rows:
         if r['kind'] == 'main' and r['session_id']:
             mains[r['session_id']].append(r)
+    for calls in mains.values():  # _session and the result alignment assume time order
+        calls.sort(key=lambda c: c['started_at'] or 0)
     res = defaultdict(list)
     for r in results:
         res[r['session']].append(r)
@@ -117,7 +119,7 @@ def whatif(rows, results, meta, days, weights=None, multipliers=None, summary=40
                 assumptions=(f'compress/idle reset context to session base + {summary:,}-token summary (summary written once; base '
                              f'{"rewritten too" if rewrite_base else "stays cached for compress, rewritten after idle"}; summary output charged); '
                              f'clip/mask refetch penalty = {refetch:.0%} of removed tokens written + read once; no cache-prefix '
-                             'invalidation or quality effect modelled (favours savings); only main calls change'),
+                             'invalidation or quality effect modelled (biases toward lower simulated use); only main calls change'),
                 baseline=dict(by_profile={p: round(v) for p, v in sorted(base.items())}, total=round(sum(base.values()))),
                 policies=out,
                 one_m_below_160k=dict(by_profile={p: round(v) for p, v in sorted(one_m.items())}, total=round(sum(one_m.values()))))

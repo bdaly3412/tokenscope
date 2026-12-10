@@ -22,7 +22,7 @@ the actual weighted units, per profile and in total. Negative = saving. Session 
 
 Base = the smallest prompt seen in that session. Result size = chars/4. Result-to-call alignment is by timestamp.
 
-## Assumptions (printed on every run; they favour savings, so every row is an upper bound)
+## Assumptions (printed on every run; they bias toward lower simulated use, so every row is an upper bound)
 
 - Clip/mask: `--refetch` (default 10%) of the removed tokens is fetched again once: one cache write plus one cache read.
 - Masking old results rewrites the middle of the prompt, which in reality invalidates the cache after that point;
