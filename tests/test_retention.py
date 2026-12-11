@@ -95,6 +95,23 @@ def test_simultaneous_writers_respect_budget_while_reader_pins_wal(tmp_path, mon
     assert core.record(path, HOOK, {'api_request_id': 'after-checkpoint'})
 
 
+def test_reader_pinned_wal_keeps_fast_housekeeping_only_when_large(tmp_path):
+    # A long-lived reader stops the checkpoint truncating the WAL. Housekeeping stays on the fast
+    # cadence only while that WAL matters to the disk budget, so an idle observer does not take the
+    # write lock every second just because a dashboard is open.
+    path = tmp_path / 'ledger.sqlite3'
+    assert core.record(path, HOOK, {'api_request_id': 'a'})
+    with closing(sqlite3.connect(path)) as pin, closing(core.connect_writer(path)) as db:
+        pin.execute('BEGIN')
+        pin.execute('SELECT count(*) FROM requests').fetchone()  # snapshot taken before the next write
+        with db:
+            core.insert(db, core.project(HOOK, {'api_request_id': 'b'}), 3600)
+        assert core.maintain(db, path, 10 ** 9) is False  # small WAL against a large budget: idle cadence
+        assert core.maintain(db, path, 64) is True  # same WAL against a tiny budget: keep going
+        pin.rollback()
+        assert core.maintain(db, path, 64) is False  # reader gone: the checkpoint truncates
+
+
 def test_migration_preserves_old_identity_for_full_window(tmp_path, monkeypatch):
     path = tmp_path / 'ledger.sqlite3'
     payload = {'api_request_id': 'legacy', 'started_at': 1}

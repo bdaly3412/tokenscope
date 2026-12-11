@@ -7,6 +7,7 @@ import time
 from contextlib import closing
 
 from tokenscope.cli import main
+from tokenscope import observer as observer_module
 from tokenscope.core import bind_task, inspect_task, reader, record, summary
 from tokenscope.observer import Observer
 
@@ -224,14 +225,61 @@ def test_idle_observer_waits_out_another_writer_without_errors(tmp_path, caplog)
         lock.execute('BEGIN IMMEDIATE')
         observer = Observer(path)
         try:
-            time.sleep(1.5)  # several counter flushes and one housekeeping pass meet the held lock
+            # Wait until counter flushes and a housekeeping pass have actually met the held lock.
+            assert _wait_for(lambda: observer._counts['maintenance_deferred'] >= 1, observer._lock)
         finally:
             lock.rollback()
             assert observer.close(timeout=15)
     health = _health(path)
     assert health['worker_starts'] == 1  # deferred, then written once the lock was released
+    assert health['maintenance_deferred'] >= 1
     assert not {'write_errors', 'maintenance_errors', 'dropped'} & set(health)
     assert 'busy' not in caplog.text
+
+
+def _wait_for(condition, lock, timeout=10):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        with lock:
+            if condition():
+                return True
+        time.sleep(0.02)
+    return False
+
+
+def test_shutdown_waits_briefly_for_a_busy_ledger_to_save_counters(tmp_path, caplog, monkeypatch):
+    # Hot-reload overlap at close: the other instance holds the lock while this one shuts down.
+    monkeypatch.setattr(observer_module, 'FINAL_FLUSH_S', 5.0)
+    path = tmp_path / 'ledger.sqlite3'
+    assert record(path, 'post_api_request', {'api_request_id': 'seed'})
+    with closing(sqlite3.connect(path, check_same_thread=False)) as lock:
+        lock.execute('BEGIN IMMEDIATE')
+        observer = Observer(path)  # its only pending write is the worker_starts counter
+        # Held for 1 s: longer than a shutdown that tries each step once (about 0.65 s, which then loses the
+        # counter), well inside the 5 s budget given to a shutdown that keeps retrying.
+        release = threading.Timer(1.0, lock.rollback)
+        release.start()
+        try:
+            assert observer.close(timeout=15)
+        finally:
+            release.join()
+    assert _health(path)['worker_starts'] == 1
+    assert 'busy' not in caplog.text
+
+
+def test_shutdown_against_a_held_lock_stays_within_timeout_and_says_so(tmp_path, caplog):
+    path = tmp_path / 'ledger.sqlite3'
+    assert record(path, 'post_api_request', {'api_request_id': 'seed'})
+    with closing(sqlite3.connect(path)) as lock:
+        lock.execute('BEGIN IMMEDIATE')
+        observer = Observer(path)
+        started = time.monotonic()
+        try:
+            assert observer.close(timeout=1.5)
+            assert time.monotonic() - started < 1.5
+        finally:
+            lock.rollback()
+    assert 'health counters not saved' in caplog.text
 
 
 def test_overlapping_observers_on_one_ledger_never_double_count(tmp_path):
@@ -251,6 +299,7 @@ def test_overlapping_observers_on_one_ledger_never_double_count(tmp_path):
             thread.start()
         for thread in threads:
             thread.join(10)
+            assert not thread.is_alive()
     finally:
         for observer in observers:
             assert observer.close(timeout=15)
