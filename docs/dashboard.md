@@ -8,7 +8,7 @@ estimates. No dollar amounts, no savings claims.
 
 ```
 dashboard/
-  manifest.json      tab /tokenscope, after Analytics; entry dist/index.js, css dist/style.css, api plugin_api.py
+  manifest.json      tab /tokenscope, after Kanban; entry dist/index.js, css dist/style.css, api plugin_api.py
   plugin_api.py      /overview /tools /waste /context /windows /recommendations (+ legacy /summary, no UI)
   dist/index.js      page (SDK.React, SDK.components.Button, SDK.fetchJSON)
   dist/style.css     layout; reads the host's --midground / --background / --color-* / --radius tokens
@@ -37,6 +37,31 @@ per section. Refresh re-requests everything.
 
 The page sends `all=1` on every call. The server lets `all` win over any `?profile=` the host appends from its switcher,
 and returns the scope it used (`scope`); the header shows that ("All profiles on this machine" / "Profile X only").
+
+## Desktop app (the Electron sidebar)
+
+The Hermes **desktop** app does not read `dashboard/manifest.json`; it has its own plugin runtime. The repo's `desktop/plugin.js` is the
+desktop half of the same package: plain ESM, no build step, one default-exported `HermesPlugin` (`id: 'tokenscope'`) that registers
+
+- a page at `/tokenscope` with the same v2 content as the web tab (same logic as `dashboard/dist/index.js`; data through
+  `ctx.rest`, which the app scopes to `/api/plugins/tokenscope/*`, so the six routes above are the only backend it touches);
+- a sidebar row **TokenScope** (codicon `graph`) with `order: 51`. The app sorts contributions ascending and Kanban's row is `50`, so it lands directly under Kanban.
+
+Styling is injected as one `<style>` (removed on disable) and reads the desktop's `--ui-*` tokens (an opaque `--ui-bg-editor` for text on filled labels, because `--ui-bg-card` is a translucent tint).
+
+**Install.** `<root>/plugins/tokenscope/desktop/plugin.js` must be a *regular file* in a *real* `desktop/` folder. Do not junction or symlink `desktop/`:
+Electron (and `hermes_cli/desktop_plugin_halves.py`) refuse a desktop half that contains a link ("links are not installed"). On this machine
+`plugin.js` is a hard link to the repo file (`os.link`); a plain copy works too. After editing, re-sync the copy (hard links survive an in-place
+edit but not a `git checkout` that replaces the file) and use **Rescan**.
+
+**Enable.** A unified package's desktop half ships **off**: Electron copies it into `<root>/desktop-plugins/tokenscope/` on launch or Rescan and it shows in
+Capabilities -> Plugins (Hermes Market -> Plugins in the redesign) as *TokenScope*, disabled until toggled. The agent half must also be in `plugins.enabled`
+(it already is). Toggling is live; no restart after that.
+
+**Tests.** `tests/test_desktop_plugin.py` (static: default export, both contributions, order 51, import allow-list, the host's
+`plugin_validate_desktop` lint, no dollar figures, token-only colours, manifest position). `tests/desktop/runtime-registration.test.tsx` runs the file through the
+desktop's real runtime loader under vitest (copy it into `apps/desktop/src/contrib/`, see its header): both contributions register, the page renders from the fixture
+payloads, every request is `tokenscope/...&all=1`, the error state shows, and disabling removes row and styles.
 
 ## Install (user plugin)
 
