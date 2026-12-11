@@ -1,0 +1,128 @@
+"""pre_llm_call context-cost alert for the interactive hub chat. Proxy, not billing. Fail-soft; sid8 only in state."""
+
+import json
+import os
+import sqlite3
+import time
+from contextlib import closing
+from pathlib import Path
+
+from .sources import sid8
+from .summary import CAP, NOW, SOON
+
+DEFAULTS = dict(enabled=True, soon=SOON, now=NOW, idle_s=3600, idle_min=60_000)
+SETTINGS, STATE = 'alert-settings.json', 'alert-state.json'
+SKIP_PLATFORMS = {'cron', 'batch'}
+MAX_STATE = 200
+
+
+def settings(data_dir):
+    out = dict(DEFAULTS)
+    try:
+        raw = json.loads((Path(data_dir) / SETTINGS).read_text(encoding='utf-8'))
+        for k, v in DEFAULTS.items():
+            if type(raw.get(k)) is type(v) and (type(v) is bool or raw[k] > 0):
+                out[k] = raw[k]
+    except (OSError, ValueError, AttributeError):
+        pass
+    return out
+
+
+def _load(path):
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+        return data if type(data) is dict else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def last_main(db_path, session_id):
+    """(prompt tokens, completion ts) of this session's latest successful main call, read-only; None if absent."""
+    try:
+        with closing(sqlite3.connect(Path(db_path).resolve().as_uri() + '?mode=ro', uri=True)) as db:
+            r = db.execute("SELECT input_tokens, coalesce(ended_at, started_at) FROM requests WHERE session_id = ? "
+                           "AND kind = 'main' AND outcome = 'success' AND input_tokens IS NOT NULL "
+                           'ORDER BY started_at DESC, rowid DESC LIMIT 1', (session_id,)).fetchone()
+    except (OSError, sqlite3.Error):
+        return None
+    return r if r and r[1] is not None else None
+
+
+def _cwd():
+    try:
+        from agent.runtime_cwd import resolve_agent_cwd
+        return str(resolve_agent_cwd())
+    except Exception:
+        return os.environ.get('TERMINAL_CWD') or os.getcwd()
+
+
+def is_hub(home, payload):
+    """Interactive default-profile chat: not a profile dir, no parent session, not cron/batch."""
+    return (Path(home).parent.name != 'profiles' and not payload.get('parent_session_id')
+            and (payload.get('platform') or '') not in SKIP_PLATFORMS and bool(payload.get('session_id')))
+
+
+def decide(cfg, state, tokens, gap_s):
+    """-> (kind, new_state). kind in None/'idle'/'soon'/'now'. One warning per level until context shrinks."""
+    st = {'level': 0, 'idle': 0, **{k: v for k, v in state.items() if k in ('level', 'idle')}}
+    if tokens < cfg['soon'] * 0.8:  # compression/new context: re-arm
+        st['level'] = 0
+    kind = None
+    if tokens >= cfg['now'] and st['level'] < 2:
+        kind, st['level'] = 'now', 2
+    elif tokens >= cfg['soon'] and st['level'] < 1:
+        kind, st['level'] = 'soon', 1
+    elif gap_s > cfg['idle_s'] and tokens >= cfg['idle_min'] and not st['idle']:
+        kind, st['idle'] = 'idle', 1
+    if gap_s <= cfg['idle_s']:
+        st['idle'] = 0
+    return kind, st
+
+
+def message(kind, tokens, cwd, auto=None):
+    k = f'{round(tokens / 1000)}K / {CAP // 1000}K'
+    head = {'idle': f'Chat resumed after >1h idle; cache rebuilt, whole context ({k}) repaid.',
+            'soon': f'Context is {k}: getting expensive.', 'now': f'Context is {k}: very expensive.'}[kind]
+    tail = (f' Tell Ben briefly. Write the handoff now per session-handoff skill into {cwd}/.hermes-handoff/LATEST.md '
+            f'(+ dated copy); suggest a fresh chat in this folder and typing resume.')
+    return head + tail + (' Auto facts saved.' if auto else '')
+
+
+def make_hook(home, data_dir, db_path, clock=time.time):
+    """Return the pre_llm_call callback. Never raises."""
+    def pre_llm_call(**payload):
+        try:
+            if not is_hub(home, payload):
+                return None
+            cfg = settings(data_dir)
+            if not cfg['enabled']:
+                return None
+            row = last_main(db_path, payload['session_id'])
+            if row is None:
+                return None
+            tokens, ts = row
+            path = Path(data_dir) / STATE
+            state = _load(path)
+            key = sid8(payload['session_id'])
+            kind, new = decide(cfg, state.get(key, {}), tokens, max(0, clock() - ts))
+            state.pop(key, None)
+            state[key] = new  # re-insert: newest last, so trimming drops the oldest chats
+            if len(state) > MAX_STATE:
+                state = dict(list(state.items())[-MAX_STATE:])
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = path.with_suffix('.tmp')
+                tmp.write_text(json.dumps(state, separators=(',', ':')), encoding='utf-8')
+                tmp.replace(path)
+            except OSError:
+                pass
+            if kind is None:
+                return None
+            cwd, auto = _cwd(), None
+            if kind == 'now':
+                from .handoff import write_auto
+                auto = write_auto(cwd)
+            return {'context': message(kind, tokens, cwd, auto)}
+        except Exception:
+            return None
+    return pre_llm_call

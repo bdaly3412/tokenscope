@@ -1,0 +1,38 @@
+# Context-cost alert + handoff to the working folder
+
+Proxy, not billing. The tokenscope plugin registers `pre_llm_call` for the hub chat (Hermes profile `default`,
+no `parent_session_id`, platform not `cron`/`batch`). It reads this session's latest successful main-call prompt size
+(`input_tokens`) from its own ledger and, at most once per level per session, returns `{"context": "<note>"}`.
+Hermes appends that note to the current user message (not the system prompt, so the cache prefix is stable).
+
+| Trigger | Default | Note |
+|---|---|---|
+| soon | prompt >= 120K | tell Ben, write handoff |
+| now | prompt >= 150K | same, plus `tokenscope.handoff` auto file written |
+| idle | gap since last call > 1h and prompt >= 60K | cache rebuilt, whole context repaid |
+
+Levels re-arm when the prompt falls below 80% of `soon` (compression happened).
+
+Files (own data dir `<profile>/tokenscope/`, never config.yaml):
+- `alert-settings.json`, optional: `{"enabled": true, "soon": 120000, "now": 150000, "idle_s": 3600, "idle_min": 60000}`
+- `alert-state.json`: `{sid8: {"level": 0-2, "idle": 0|1}}`, newest 200 chats. No raw ids, no text.
+
+Safety net: `python -m tokenscope handoff --cwd <path>` writes `<cwd>/.hermes-handoff/auto-<timestamp>.md`
+(date, cwd, git branch@commit, dirty files, last 5 commit subjects; read-only git; zero model calls) and adds
+`.hermes-handoff` to the clone's local `.git/info/exclude` only.
+
+Install: the README copy step (`cp tokenscope/*.py`) already carries `alert.py` and `handoff.py`; re-copy
+`plugins/hermes/{__init__.py,plugin.yaml}` too, then restart the Hermes process.
+
+## Drafted session-handoff skill text (not installed)
+
+Replace the save/resume parts of `session-handoff/SKILL.md` with:
+
+> **Save.** Write the handoff to `<cwd>/.hermes-handoff/LATEST.md` (primary; `<cwd>` = the chat's working folder) and a
+> dated copy `<cwd>/.hermes-handoff/YYYYMMDD-HHMM.md`. Contents: goal, state, decisions, next steps, open questions,
+> files/branches touched. Copy to the vault `Memory/handoffs/` + `LATEST.md` only for durable milestones.
+> If a context-cost note asked for this, also tell Ben briefly and suggest a fresh chat in this folder and typing `resume`.
+> An `auto-*.md` file beside it holds machine-derived git facts; link to it, do not duplicate.
+>
+> **Resume.** When Ben types `resume`: read `<cwd>/.hermes-handoff/LATEST.md` first; if absent, read the vault
+> `Memory/handoffs/LATEST.md`. Summarise in 3 lines, then continue with the next step.
