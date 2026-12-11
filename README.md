@@ -59,7 +59,7 @@ hermes tokenscope today       # your first report
 | Goal | Command |
 | --- | --- |
 | Try it on one profile first | `hermes -p <profile> plugins install bdaly3412/tokenscope --enable` |
-| Pin an exact version | `hermes plugins install bdaly3412/tokenscope --ref <tag or commit> --enable` |
+| Pin an exact version | `hermes plugins install bdaly3412/tokenscope --ref <full 40-character commit SHA> --enable` |
 | Install from your own clone | `git clone https://github.com/bdaly3412/tokenscope "<hermes home>/plugins/tokenscope"`, then `hermes plugins adopt tokenscope` and `hermes plugins enable tokenscope` |
 | CLI only, outside Hermes | `pipx install git+https://github.com/bdaly3412/tokenscope`, then `tokenscope today` |
 
