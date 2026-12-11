@@ -75,6 +75,10 @@ def test_web_dashboard_tab_sits_after_kanban():
     assert manifest["tab"] == {"path": "/tokenscope", "position": "after:kanban"}
 
 
+def test_safe_maps_null_and_undefined_to_empty():
+    assert re.search(r'const safe = \(s\) => \{\s*const t = String\(s == null \? "" : s\)', SRC)  # == null: null AND undefined
+
+
 def test_every_server_string_goes_through_safe():
     for bad in (r", first\.title\)", r"(?<!safe\()first\.action\)", r", r\.title\)", r"(?<!safe\()\br\.action\)", r"h\(\"p\", null, d\.\w*note\)",
                 r"\}, c\.profile\)", r"\+ c\.profile \+", r"\+ p\.profile \+", r"\}, r\[nameKey\]\)", r"\}, name\)", r"\}, n\)"):
