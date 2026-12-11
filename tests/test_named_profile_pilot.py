@@ -20,8 +20,18 @@ def _worker(operation, source, sandbox, port, *argv):
     root = Path(sandbox).resolve()
     host_cmd = [sys.executable, '-B', '-I', __file__, 'plugin-host', source, sandbox, '0']
 
+    # Hermes >= 1.0 builds the host command inline ([*launcher, python, -P, -m, plugin_host_child]) and no longer
+    # calls PluginHost._argv. This sandbox has no launcher, so accept exactly that command and nothing with a prefix;
+    # the cwd/HERMES_HOME checks below still apply.
+    v1_cmd = [sys.executable, '-P', '-m', 'hermes_cli.plugin_host_child']
+
+    def host_command(command):
+        if isinstance(command, (list, tuple)):
+            command = [str(c) for c in command]
+        return command in (host_cmd, subprocess.list2cmdline(host_cmd), v1_cmd, subprocess.list2cmdline(v1_cmd))
+
     def allow_host(executable, command, cwd, env):
-        return (operation == 'dashboard' and command in (host_cmd, subprocess.list2cmdline(host_cmd))
+        return (operation == 'dashboard' and host_command(command)
                 and (executable is None or Path(executable).resolve() == Path(sys.executable).resolve()) and cwd and env
                 and Path(cwd).resolve().parent == root / '.hermes' / 'profiles'
                 and Path(env.get('HERMES_HOME', '')).resolve() == Path(cwd).resolve())
@@ -72,7 +82,9 @@ def test_named_profile_switch_and_rollback(tmp_path):
     homes = {name: root / 'profiles' / name for name in names}
     for home in homes.values():
         plugin = home / 'plugins' / 'tokenscope'
-        shutil.copytree(ROOT / 'plugins' / 'hermes', plugin, ignore=shutil.ignore_patterns('__pycache__'))
+        (plugin).mkdir(parents=True, exist_ok=True)
+        for entry in ('__init__.py', 'plugin.yaml'):  # the repo root is the Hermes plugin
+            shutil.copy2(ROOT / entry, (plugin) / entry)
         shutil.copytree(ROOT / 'tokenscope', plugin / 'tokenscope', ignore=shutil.ignore_patterns('__pycache__'))
         shutil.copytree(ROOT / 'dashboard', plugin / 'dashboard', ignore=shutil.ignore_patterns('__pycache__'))
         # Fixture identities only; no clone, launcher aliases, or keychain changes.

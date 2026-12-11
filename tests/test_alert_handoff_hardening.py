@@ -71,6 +71,7 @@ def test_hook_returns_before_slow_write_auto_completes(tmp_path, monkeypatch):
     from tokenscope.core import SCHEMA
     data = tmp_path / 'hermes' / 'tokenscope'
     data.mkdir(parents=True)
+    (data / alert.SETTINGS).write_text('{"auto_file": true}', encoding='utf-8')  # opt-in
     db = data / 'ledger.sqlite3'
     with closing(sqlite3.connect(db)) as c, c:
         c.executescript(SCHEMA)

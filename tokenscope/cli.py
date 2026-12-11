@@ -1,10 +1,12 @@
 """Read-only JSON CLI for a profile ledger."""
 
 import argparse
+import contextlib
 import json
 import math
 import os
 import sqlite3
+import sys
 from pathlib import Path
 
 from .core import inspect_task, reader, summary
@@ -50,6 +52,9 @@ def _v2(args):
     from . import attrib, sources, summary
 
     home, only, now = sources.hermes_home(args.home), args.profile, time.time()
+    if not any((d / 'tokenscope' / 'ledger.sqlite3').is_file() for _, d in sources.profile_dirs(home, only)):
+        print(f'tokenscope: no ledger under {home} yet. Install and enable the plugin, restart Hermes, make one call; '
+              'or pass --home <hermes home>.', file=sys.stderr)
     cfg = sources.load_config(home)
     cfg_mult = cfg.get('multipliers') if isinstance(cfg.get('multipliers'), dict) else {}
     cfg['routes'] = cfg.get('routes') if isinstance(cfg.get('routes'), dict) else {}
@@ -186,18 +191,64 @@ def _weights(text):
     return _num_map(text, DEFAULT_WEIGHTS)
 
 
+def _alert(args):
+    """Read or write <hermes root>/tokenscope/alert-settings.json (the main chat's profile). Never touches config.yaml."""
+    from .alert import SETTINGS, settings
+    from .sources import hermes_home
+
+    data_dir = hermes_home(args.home) / 'tokenscope'
+    path = data_dir / SETTINGS
+    sizes = {k: getattr(args, k) for k in ('cap', 'soon', 'now') if getattr(args, k) is not None}
+    if args.state != 'status' or args.auto_file or sizes:
+        try:
+            current = json.loads(path.read_text(encoding='utf-8'))
+            current = current if type(current) is dict else {}
+        except (OSError, ValueError):
+            current = {}
+        if args.state != 'status':
+            current['enabled'] = args.state == 'on'
+        if args.auto_file:
+            current['auto_file'] = args.auto_file == 'on'
+        merged = {**settings(data_dir), **sizes}
+        if not merged['soon'] < merged['now']:
+            print(f"tokenscope: --soon ({merged['soon']}) must be below --now ({merged['now']})", file=sys.stderr)
+            return 2
+        current.update(sizes)
+        tmp = path.with_name(f'{SETTINGS}.{os.getpid()}.{os.urandom(4).hex()}.tmp')
+        try:
+            data_dir.mkdir(parents=True, exist_ok=True)
+            tmp.write_text(json.dumps(current, indent=2), encoding='utf-8')
+            os.replace(tmp, path)
+        except OSError as exc:
+            with contextlib.suppress(OSError):
+                tmp.unlink(missing_ok=True)
+            print(f'tokenscope: could not write {path}: {exc}', file=sys.stderr)
+            return 2
+    print(json.dumps({'settings_file': str(path), **settings(data_dir)}, indent=2))
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog='tokenscope')
     parser.add_argument('--db', type=Path, help='override profile ledger path')
     commands = parser.add_subparsers(dest='command', required=True)
     for name in ('stats', 'status', 'doctor'):
         commands.add_parser(name)
+    al = commands.add_parser('alert', help='show or switch the context-cost alert for the main chat (on/off/status)')
+    al.add_argument('state', nargs='?', choices=('on', 'off', 'status'), default='status')
+    al.add_argument('--auto-file', choices=('on', 'off'),
+                    help="also write a git-facts file (.hermes-handoff/auto-*.md) into the chat folder at 'now' (default off)")
+    for flag, what in (('--cap', 'context size the meter treats as 100%% (default 160000)'),
+                       ('--soon', "prompt tokens for the 'hand off soon' note (default 120000)"),
+                       ('--now', "prompt tokens for the 'hand off now' note (default 150000)")):
+        al.add_argument(flag, type=_positive_int, help=what)
+    al.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
     hp = commands.add_parser('handoff', help='write deterministic <cwd>/.hermes-handoff/auto-<ts>.md (no model)')
     hp.add_argument('--cwd', type=Path, required=True)
-    ctx = commands.add_parser('context', help='last-call context size vs the 160K cap (or `context inspect`)')
+    ctx = commands.add_parser('context', help='last-call context size vs the meter cap (default 160K; see `alert --cap`) or `context inspect`')
     ctx.add_argument('--json', action='store_true')
     ctx.add_argument('--profile', action='append', help='only these profiles (default: all)')
-    ctx.add_argument('--home', type=Path, help='Hermes home (default %%LOCALAPPDATA%%/hermes)')
+    ctx.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
     ctx.add_subparsers(dest='action').add_parser('inspect')
     for name, help_ in (('tools', 'tool/MCP result size and re-read cost'), ('projects', 'cost per project and delegation tree'),
                         ('waste', 'repeated reads, oversized results, idle cache rebuilds'),
@@ -208,7 +259,7 @@ def main(argv=None):
         sub = commands.add_parser(name, help=help_)
         sub.add_argument('--json', action='store_true')
         sub.add_argument('--profile', action='append', help='only these profiles (default: all)')
-        sub.add_argument('--home', type=Path, help='Hermes home (default %%LOCALAPPDATA%%/hermes)')
+        sub.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
         if name in ('today', 'week'):
             sub.add_argument('--calendar', action='store_true', help='local calendar day / Mon-start week so far (default: rolling)')
         if name in ('projects', 'windows', 'today', 'week', 'whatif'):
@@ -229,7 +280,7 @@ def main(argv=None):
             sub.add_argument('--limit-week', type=_positive_int, help='weighted units allowed per week (unknown if omitted)')
     xp = commands.add_parser('experiment', help='record a lever change and compare before/after (association, not proof)')
     xp.add_argument('--store', type=Path, default=None, help='experiments.json (default ~/Documents/TokenScope-Reports/experiments.json)')
-    xp.add_argument('--home', type=Path, help='Hermes home (default %%LOCALAPPDATA%%/hermes)')
+    xp.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
     xa = xp.add_subparsers(dest='action', required=True)
     x = xa.add_parser('start', help='record that a lever was changed (tokenscope never edits config)')
     x.add_argument('name')
@@ -284,6 +335,8 @@ def main(argv=None):
         report = check(args.state_db, args.ledger, args.session, args.day, params, since=args.since)
         print(json.dumps(report, indent=2))
         return EXIT_CODES[report['verdict']]
+    if args.command == 'alert':
+        return _alert(args)
     if args.command == 'handoff':
         from .handoff import write_auto
 

@@ -73,7 +73,9 @@ def test_profiles_are_judged_and_rolled_back_independently(tmp_path):
     _seed(home, [_good('d1', T0 + 30)], [_ok('d1', 'r1')])
     coder = _install(home / 'profiles' / 'coder')
     _seed(coder, [_good('c1', T0 + 30, calls=2)], [_ok('c1', 'r1')])  # Hermes counted 2, coder's ledger has 1
-    pilot = _install(home / 'profiles' / 'ts-pilot')  # excluded design profile
+    pilot = _install(home / 'profiles' / 'ts-pilot')  # opted out via the exclude marker
+    (home / 'profiles' / 'ts-pilot' / 'tokenscope').mkdir(parents=True, exist_ok=True)
+    (home / 'profiles' / 'ts-pilot' / 'tokenscope' / 'exclude').write_text('', encoding='utf-8')
     _seed(pilot, [_good('p1', T0 + 30, calls=5)], [])
     (home / 'profiles' / 'bare').mkdir(parents=True)  # profile without TokenScope: ignored
     watch = _run(home, fake, 'watch')

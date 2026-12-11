@@ -16,7 +16,7 @@ from tokenscope.summary import build, calendar_bounds, context_meter, diff_metri
 
 NOW = time.time()
 ROOT = Path(__file__).resolve().parents[1]
-HOME_DIR = 'C:/Users/jpdal'
+HOME_DIR = 'C:/Users/example'
 
 
 def call(db, n, sid, start, end, inp, write=0, read=0, out=10, **extra):
@@ -39,8 +39,8 @@ def make_home(tmp_path):
         c.execute('CREATE TABLE messages (session_id, role, content, tool_call_id, tool_calls, tool_name, timestamp,'
                   ' active INTEGER DEFAULT 1, id INTEGER PRIMARY KEY AUTOINCREMENT)')
         c.executemany('INSERT INTO sessions VALUES (?,?,?,?,?)', [
-            ('hub', 'opus', 'C:\\Users\\jpdal', None, None), ('kid', 'sonnet', 'C:\\x\\proj', 'C:\\x\\proj', 'hub'),
-            ('solo', 'sonnet', 'C:\\Users\\jpdal', None, None)])
+            ('hub', 'opus', 'C:\\Users\\example', None, None), ('kid', 'sonnet', 'C:\\x\\proj', 'C:\\x\\proj', 'hub'),
+            ('solo', 'sonnet', 'C:\\Users\\example', None, None)])
         rd = json.dumps([{'id': 'c1', 'function': {'name': 'read_file', 'arguments': json.dumps({'path': 'C:\\a\\f.py'})}}])
         msgs = [('hub', 'assistant', '', None, rd, None, t), ('hub', 'tool', 'x' * 400, 'c1', None, 'read_file', t + 1),
                 ('hub', 'assistant', '', None, rd.replace('c1', 'c2'), None, t + 2),
@@ -57,7 +57,8 @@ def run(capsys, home, *args):
     return json.loads(capsys.readouterr().out)
 
 
-def test_tools_projects_waste(tmp_path, capsys):
+def test_tools_projects_waste(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(Path, 'home', classmethod(lambda cls: Path(HOME_DIR)))  # fixtures use a fixed home folder
     home = make_home(tmp_path)
     tools = {t['tool']: t for t in run(capsys, home, 'tools')['tools']}
     assert tools['read_file']['calls'] == 2 and tools['read_file']['result_tokens'] == 200

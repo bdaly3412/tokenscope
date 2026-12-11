@@ -1,0 +1,8 @@
+name: tokenscope
+version: "0.2.0"
+description: "See where your tokens go: a local, read-only usage ledger with a CLI, dashboard tab, desktop tab and context alert."
+provides_hooks:
+  - post_api_request
+  - api_request_error
+  - post_auxiliary_call
+  - pre_llm_call

@@ -67,7 +67,9 @@ def _run(tmp_path, case, script, *, prompts=('hello',), tool=False, claude=route
         target.mkdir(parents=True)
     ignore = shutil.ignore_patterns('__pycache__', '.git', 'tests', 'evals')
     shutil.copytree(plugin, home / 'plugins' / route.NAME, ignore=ignore)
-    shutil.copytree(ROOT / 'plugins' / 'hermes', home / 'plugins' / 'tokenscope', ignore=ignore)
+    (home / 'plugins' / 'tokenscope').mkdir(parents=True, exist_ok=True)
+    for entry in ('__init__.py', 'plugin.yaml'):  # the repo root is the Hermes plugin
+        shutil.copy2(ROOT / entry, (home / 'plugins' / 'tokenscope') / entry)
     shutil.copytree(ROOT / 'tokenscope', home / 'plugins' / 'tokenscope' / 'tokenscope', ignore=ignore)
     (bin_dir / 'claude_synth.py').write_text(claude, encoding='utf-8')
     cmd = bin_dir / 'claude.cmd'

@@ -16,6 +16,7 @@ The response ``status`` tells the page what it may claim:
 """
 from __future__ import annotations
 
+import importlib.util
 import sys
 import time
 from pathlib import Path
@@ -27,12 +28,33 @@ from hermes_constants import get_hermes_home
 
 router = APIRouter()
 
-# The host's Python (not the one tokenscope was pip-installed into) runs this file. When it is reached through a
-# junction/copy of the repo's dashboard/ folder, the package sits one level up; append (never prepend) so a real
-# installed copy still wins.
+# The host's Python (not the one tokenscope was pip-installed into) runs this file. In a plugin install the package
+# sits one level up (<plugin>/tokenscope). Load exactly that package by path, so the tab always matches the plugin
+# version even if an older copy is pip-installed or a ./tokenscope folder sits in the working directory. (Hermes
+# imports the plugin entry as hermes_plugins.<slug>, never as "tokenscope".) The plugin folder itself never goes on
+# sys.path, so its other folders (tests, scripts, ...) cannot shadow host modules.
 _REPO = Path(__file__).resolve().parents[1]
-if (_REPO / "tokenscope" / "__init__.py").is_file() and str(_REPO) not in sys.path:
-    sys.path.append(str(_REPO))
+
+
+def _load_sibling_package():
+    init = _REPO / "tokenscope" / "__init__.py"
+    loaded = sys.modules.get("tokenscope")
+    if not init.is_file() or (loaded is not None and Path(getattr(loaded, "__file__", "") or "").resolve() == init.resolve()):
+        return
+    if loaded is not None:  # another copy (pip-installed, cwd folder): replace it for this host process
+        for name in [n for n in sys.modules if n == "tokenscope" or n.startswith("tokenscope.")]:
+            sys.modules.pop(name, None)
+    try:
+        spec = importlib.util.spec_from_file_location("tokenscope", init, submodule_search_locations=[str(init.parent)])
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["tokenscope"] = module
+        spec.loader.exec_module(module)
+    except Exception:  # routes report status 'unavailable' instead of failing to mount
+        for name in [n for n in sys.modules if n == "tokenscope" or n.startswith("tokenscope.")]:
+            sys.modules.pop(name, None)
+
+
+_load_sibling_package()
 
 # Token sums are nullable: None means "no request reported this field" (unknown), never zero. Each is paired
 # with ``field_coverage[field]``, the number of requests that reported it; ``requests`` is the denominator.

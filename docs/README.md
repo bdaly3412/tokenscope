@@ -1,5 +1,7 @@
 # Documentation index
 
+- [evidence.md](evidence.md): what is verified and what is not, plus limitations.
+- [context-alert.md](context-alert.md): the context alert, its settings and the handoff note.
 - [core.md](core.md): observer, CLI, install and remove, accounting contract, verification.
 - [ledger-pilot.md](ledger-pilot.md): per-profile settings, retention, disk admission, named-profile and rollback evidence.
 - [dashboard.md](dashboard.md): dashboard tab, install, what each figure means.

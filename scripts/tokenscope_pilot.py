@@ -21,10 +21,11 @@ import shutil
 import subprocess
 import sys
 
-ROOT = Path(os.environ.get('HERMES_HOME') or Path(os.environ['LOCALAPPDATA']) / 'hermes')
+ROOT = Path(os.environ.get('HERMES_HOME') or (Path(os.environ['LOCALAPPDATA']) / 'hermes' if os.environ.get('LOCALAPPDATA')
+                                              else Path.home() / '.hermes'))
 DAYS = ('2026-12-02', '2026-12-03', '2026-12-04')  # UTC pilot days, all day; owner-approved 2026-12-02
 BAD_COUNTERS = ('dropped', 'invalid', 'write_errors', 'maintenance_errors')
-EXCLUDED = {'ts-pilot'}  # the unused isolated-pilot design profile
+EXCLUDE_MARKER = Path('tokenscope') / 'exclude'  # same opt-out file the reports honour
 
 sys.path.insert(0, str(ROOT / 'plugins' / 'tokenscope'))
 from tokenscope import pilot_check  # noqa: E402  (the exact code the gateway loaded)
@@ -55,7 +56,7 @@ class Profile:
 def profiles():
     found = [Profile('default', ROOT)]
     for home in sorted((ROOT / 'profiles').glob('*/')):
-        if home.name not in EXCLUDED and (home / 'plugins' / 'tokenscope').is_dir():
+        if not (home / EXCLUDE_MARKER).is_file() and (home / 'plugins' / 'tokenscope').is_dir():
             found.append(Profile(home.name, home))
     return found
 

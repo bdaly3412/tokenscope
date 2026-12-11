@@ -1,5 +1,5 @@
 import unittest
-from lab.policy import allocate,inspect
+from tokenscope.lab.policy import allocate,inspect
 
 class PolicyTests(unittest.TestCase):
     def test_monthly(self):

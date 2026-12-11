@@ -25,7 +25,7 @@ Every command aggregates all profile ledgers (`<home>/tokenscope` plus `<home>/p
 - Text output of `tools` states `upper bound for X/Y results` (results with no detectable compression boundary). Project names are case-normalised. Flags/config with wrong types (`--days` < 1, non-numeric multipliers, non-dict `routes`) are rejected or dropped (limit `unknown`). Rows with no `started_at` are ignored. The unreferenced heuristic matches whole tokens only (`a.py` does not match `data.py`).
 
 ## Optional config: `limits.json`
-Read-only for TokenScope (never written; create it yourself). Location: `<hermes home>/tokenscope/limits.json`, i.e. `C:/Users/jpdal/AppData/Local/hermes/tokenscope/limits.json`. Route = ledger `provider`. Absent file, route or key => limit `unknown`.
+Read-only for TokenScope (never written; create it yourself). Location: `<hermes home>/tokenscope/limits.json`, e.g. `%LOCALAPPDATA%/hermes/tokenscope/limits.json` on Windows or `~/.hermes/tokenscope/limits.json` elsewhere. Route = ledger `provider`. Absent file, route or key => limit `unknown`.
 
     {"routes": {"claude-subscription-directsdk-experimental": {"5h": 3000000, "week": 40000000}},
      "multipliers": {"opus": 1.67}}
@@ -35,6 +35,6 @@ Read-only for TokenScope (never written; create it yourself). Location: `<hermes
 
 To schedule it (run once yourself; nothing here installs it):
 
-    schtasks /Create /SC WEEKLY /D MON /ST 08:00 /TN "TokenScope weekly digest" /TR "python C:\Users\jpdal\source\repos\tokenscope\scripts\tokenscope_digest.py"
+    schtasks /Create /SC WEEKLY /D MON /ST 08:00 /TN "TokenScope weekly digest" /TR "python <path to your tokenscope checkout>\scripts\tokenscope_digest.py"
 
 Remove with `schtasks /Delete /TN "TokenScope weekly digest" /F`.
