@@ -1,52 +1,91 @@
-"""Deterministic handoff safety net: machine-derivable facts only. Stdlib, zero model calls, never prompts/replies."""
+"""Deterministic handoff safety net: machine-derivable facts only. Stdlib, zero model calls, never prompts/replies.
+Never executes git (or anything else): the repo state is read straight from files."""
 
 import datetime
 import os
-import subprocess
+import re
 from pathlib import Path
 
 DIR = '.hermes-handoff'
-_HARD = ['-c', 'core.fsmonitor=', '-c', f'core.hooksPath={os.devnull}', '-c', 'protocol.ext.allow=never']
-_ENV = {'GIT_CONFIG_NOSYSTEM': '1', 'GIT_OPTIONAL_LOCKS': '0', 'GIT_TERMINAL_PROMPT': '0'}
 KEEP = 20
+SKIP = {'node_modules', DIR}
+_HEX = re.compile(r'[0-9a-f]{40}(?:[0-9a-f]{24})?')
 
 
-def _env():
-    """Scrubbed copy of os.environ: every GIT_* var dropped (GIT_DIR, GIT_CONFIG_COUNT, ...), then our fixed ones."""
-    return {**{k: v for k, v in os.environ.items() if not k.upper().startswith('GIT_')}, **_ENV}
-
-
-def _run(cwd, *args):
+def _read(path):
     try:
-        return subprocess.run(['git', *_HARD, *args], cwd=cwd, capture_output=True, text=True, timeout=3, check=False,
-                              shell=False, env=_env())
-    except (OSError, subprocess.SubprocessError):
+        return path.read_text(encoding='utf-8', errors='replace').strip()
+    except OSError:
+        return ''
+
+
+def _git_dir(root):
+    """The git dir: a real .git directory, or a `gitdir:` file whose target lies inside root; else None."""
+    g = root / '.git'
+    if g.is_symlink():
         return None
+    if g.is_dir():
+        return g
+    m = re.match(r'gitdir:\s*(.+)', _read(g)) if g.is_file() else None
+    if not m:
+        return None
+    t = Path(os.path.realpath(root / m.group(1).strip()))
+    return t if t.is_dir() and t.is_relative_to(root) else None
 
 
-def _git(cwd, *args):
-    """Hardened git: argv list, no shell, repo config cannot run code (fsmonitor/hooks/ext transport), 3s cap."""
-    out = _run(cwd, *args)
-    return out.stdout.strip() if out and out.returncode == 0 else None
+def _resolve(gd, ref):
+    """Full hex sha of ref via loose ref file, else packed-refs; None if absent. Never leaves the git dir."""
+    if not ref.startswith('refs/') or '..' in ref.split('/'):
+        return None
+    loose = _read(gd / ref)
+    if _HEX.fullmatch(loose):
+        return loose
+    for ln in _read(gd / 'packed-refs').splitlines():
+        sha, _, name = ln.partition(' ')
+        if name == ref and _HEX.fullmatch(sha):
+            return sha
+    return None
 
 
-def _status(cwd):
-    """Porcelain status lines with every repo-configured filter driver neutralised; None if that cannot be ensured."""
-    out = _run(cwd, 'config', '--local', '--name-only', '--get-regexp', r'^filter\.')
-    if out is None or out.returncode not in (0, 1) or (out.returncode == 1 and out.stdout.strip()):
-        return None  # 1 with no output = no filter.* keys
-    names = {k[len('filter.'):].rsplit('.', 1)[0] for k in out.stdout.split() if k.count('.') >= 2}
-    off = [a for n in sorted(names) for s in ('clean', 'smudge', 'process') for a in ('-c', f'filter.{n}.{s}=')]
-    off += [a for n in sorted(names) for a in ('-c', f'filter.{n}.required=false')]
-    res = _git(cwd, *off, '-c', f'core.attributesFile={os.devnull}', '-c', 'core.untrackedCache=false',
-               'status', '--porcelain')
-    return None if res is None else [ln for ln in res.splitlines() if ln]
+def _head(root):
+    """'branch @ sha7' or 'detached @ sha7' from file reads; None when not a readable repository."""
+    gd = _git_dir(root)
+    if gd is None:
+        return None
+    head = _read(gd / 'HEAD')
+    if head.startswith('ref:'):
+        ref = head[4:].strip()
+        sha = _resolve(gd, ref)
+        return f'{ref.removeprefix("refs/heads/")} @ {sha[:7] if sha else "?"}'
+    return f'detached @ {head[:7]}' if _HEX.fullmatch(head) else None
+
+
+def _recent(root, n=10):
+    """Names of the n newest files (by mtime) in root and its top two directory levels; skips hidden, symlinks."""
+    found = []
+
+    def walk(d, depth):
+        try:
+            with os.scandir(d) as it:
+                for e in it:
+                    if e.name.startswith('.') or e.name in SKIP or e.is_symlink():
+                        continue
+                    if e.is_file():
+                        found.append((e.stat().st_mtime, os.path.relpath(e.path, root).replace(os.sep, '/')))
+                    elif depth < 2 and e.is_dir():
+                        walk(e.path, depth + 1)
+        except OSError:
+            pass
+    walk(root, 0)
+    return [name for _, name in sorted(found, reverse=True)[:n]]
 
 
 def _prune(out):
-    """Keep only the newest KEEP auto-*.md files (names embed the timestamp)."""
+    """Keep only the KEEP most recently modified auto-*.md files; symlinks are never touched."""
     try:
-        for old in sorted(p for p in out.glob('auto-*.md') if p.is_file() and not p.is_symlink())[:-KEEP]:
+        files = sorted((p for p in out.glob('auto-*.md') if p.is_file() and not p.is_symlink()),
+                       key=lambda p: (p.stat().st_mtime, p.name))
+        for old in files[:-KEEP]:
             old.unlink()
     except OSError:
         pass
@@ -71,7 +110,7 @@ def _unsafe_root(real):
     return real == Path(real.anchor) or real == Path(os.path.realpath(Path.home()))
 
 
-def write_auto(cwd, now=None, commits=5):
+def write_auto(cwd, now=None):
     """Write <cwd>/.hermes-handoff/auto-<timestamp>.md; return its Path, or None when cwd is not a directory,
     is the home dir or a filesystem root, or the output dir is a link leaving cwd."""
     root = Path(cwd)
@@ -79,20 +118,12 @@ def write_auto(cwd, now=None, commits=5):
         return None
     root = Path(os.path.realpath(root))
     now = now or datetime.datetime.now()
-    branch = _git(root, 'rev-parse', '--abbrev-ref', 'HEAD')
+    head = _head(root)
     lines = ['# Auto handoff (machine-derived, no model)', '',
-             f'- date: {now.isoformat(timespec="seconds")}', f'- cwd: {root}']
-    if branch is not None:
-        lines.append(f'- branch: {branch} @ {_git(root, "rev-parse", "--short", "HEAD") or "?"}')
-        dirty = _status(root)
-        if dirty is None:
-            lines += ['', '## Dirty files (unavailable)']
-        else:
-            lines += ['', f'## Dirty files ({len(dirty)})'] + [f'- {ln}' for ln in dirty[:50]]
-        subjects = (_git(root, 'log', f'-{int(commits)}', '--format=%h %s') or '').splitlines()
-        lines += ['', f'## Last {len(subjects)} commits'] + [f'- {s}' for s in subjects]
-    else:
-        lines.append('- git: not a repository')
+             f'- date: {now.isoformat(timespec="seconds")}', f'- cwd: {root}',
+             f'- branch: {head}' if head else '- git: not a readable repository',
+             '- git details omitted by design: the helper never executes git', '',
+             '## Recently touched (newest first, by mtime)'] + [f'- {f}' for f in _recent(root)]
     lines += ['', 'Resume: read LATEST.md in this folder if present, then continue.', '']
     out = root / DIR
     try:
@@ -102,7 +133,9 @@ def write_auto(cwd, now=None, commits=5):
         if Path(os.path.realpath(out)) != root / DIR:
             return None
         target = out / f'auto-{now.strftime("%Y%m%d-%H%M%S")}.md'
-        target.write_text('\n'.join(lines), encoding='utf-8')
+        tmp = out / f'.{target.name}.{os.getpid()}.tmp'
+        tmp.write_text('\n'.join(lines), encoding='utf-8')
+        os.replace(tmp, target)
     except OSError:
         return None
     _exclude(root)

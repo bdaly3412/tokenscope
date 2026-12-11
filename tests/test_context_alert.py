@@ -149,7 +149,7 @@ def test_handoff_helper_in_temp_git_repo(tmp_path, capsys):
     assert main(['handoff', '--cwd', str(repo)]) == 0
     out, = (repo / '.hermes-handoff').glob('auto-*.md')
     text = out.read_text()
-    assert 'first subject' in text and 'a.txt' in text and 'branch:' in text
+    assert 'first subject' not in text and 'a.txt' in text and ' @ ' in text and 'never executes git' in text
     assert (repo / '.git' / 'info' / 'exclude').read_text().count('.hermes-handoff') == 1
     main(['handoff', '--cwd', str(repo)])
     assert (repo / '.git' / 'info' / 'exclude').read_text().count('.hermes-handoff') == 1
@@ -158,5 +158,5 @@ def test_handoff_helper_in_temp_git_repo(tmp_path, capsys):
 
 def test_handoff_non_git_and_missing_dir(tmp_path):
     assert main(['handoff', '--cwd', str(tmp_path)]) == 0
-    assert 'not a repository' in next((tmp_path / '.hermes-handoff').glob('auto-*.md')).read_text()
+    assert 'not a readable repository' in next((tmp_path / '.hermes-handoff').glob('auto-*.md')).read_text()
     assert main(['handoff', '--cwd', str(tmp_path / 'nope')]) == 1

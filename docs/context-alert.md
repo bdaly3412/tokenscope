@@ -23,10 +23,11 @@ Files (own data dir `<profile>/tokenscope/`, never config.yaml):
 - `alert-state.json`: `{sid8: {"level": 0-2, "idle": 0|1}}`, newest 200 chats. No raw ids, no text.
 
 Safety net: `python -m tokenscope handoff --cwd <path>` writes `<cwd>/.hermes-handoff/auto-<timestamp>.md`
-(date, cwd, git branch@commit, dirty files, last 5 commit subjects; read-only git; zero model calls) and adds
-`.hermes-handoff` to the clone's local `.git/info/exclude` only. Git runs with all `GIT_*` env vars dropped and every
-repo-configured `filter.*` driver neutralised (if they cannot be listed, dirty files are reported as unavailable).
-Only the newest 20 `auto-*.md` files are kept.
+(date, cwd, branch@7-char sha, and the 10 most recently modified file names in the top 2 levels; zero model calls) and
+adds `.hermes-handoff` to the clone's local `.git/info/exclude` only. The helper **never executes git** (no
+subprocess in `handoff.py`): it reads `.git/HEAD`, the loose ref or `packed-refs` directly, so repo config (filters,
+include.path, submodules, gpg.program, hooks) cannot run code. A symlinked `.git`, or a `gitdir:` file pointing outside
+the repo, is treated as unreadable. Dirty files and commit subjects are omitted by design. Only the newest 20 `auto-*.md` files are kept.
 
 Install: the README copy step (`cp tokenscope/*.py`) already carries `alert.py` and `handoff.py`; re-copy
 `plugins/hermes/{__init__.py,plugin.yaml}` too, then restart the Hermes process.
