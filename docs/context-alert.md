@@ -27,7 +27,15 @@ Safety net: `python -m tokenscope handoff --cwd <path>` writes `<cwd>/.hermes-ha
 adds `.hermes-handoff` to the clone's local `.git/info/exclude` only. The helper **never executes git** (no
 subprocess in `handoff.py`): it reads `.git/HEAD`, the loose ref or `packed-refs` directly, so repo config (filters,
 include.path, submodules, gpg.program, hooks) cannot run code. A symlinked `.git`, or a `gitdir:` file pointing outside
-the repo, is treated as unreadable. Dirty files and commit subjects are omitted by design. Only the newest 20 `auto-*.md` files are kept.
+the repo, is treated as unreadable.
+Threat notes: every file read (HEAD, refs, packed-refs, gitdir file, info/exclude) opens with `O_NOFOLLOW` where
+available (Windows: symlink/junction pre-check, small race remains), requires a regular file (FIFOs/devices are
+unreadable, never blocking) and caps size at 4 KiB (packed-refs 1 MiB). Ref names must match
+`refs/[A-Za-z0-9._/-]+`, no `..`, and resolve inside the git dir. The output file is written via `mkstemp` +
+`os.replace`, refused if `.hermes-handoff` or the target is a symlink/junction, tmp removed on failure. Branch, cwd and
+file names written to the model-facing file have control chars replaced with `?` and are capped at 120 chars.
+`.git/info/exclude` is appended (one line, only if absent) only when it is a regular non-symlink file. Recent-file scan
+skips symlinks/junctions, depth 2, max 2000 entries. Dirty files and commit subjects are omitted by design. Only the newest 20 `auto-*.md` files are kept.
 
 Install: the README copy step (`cp tokenscope/*.py`) already carries `alert.py` and `handoff.py`; re-copy
 `plugins/hermes/{__init__.py,plugin.yaml}` too, then restart the Hermes process.
