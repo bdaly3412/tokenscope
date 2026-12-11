@@ -143,7 +143,9 @@ def test_sqlite_lock_retries_are_bounded(tmp_path, monkeypatch):
             _drained(observer)
         finally:
             lock.rollback()
-            assert observer.close()
+            # The writer may still be in SQLite's busy wait, which sleeps in whole seconds on some Windows builds;
+            # this test checks retries are bounded (below), not shutdown speed.
+            assert observer.close(timeout=15)
     health = _health(path)
     assert health['retried'] == 2
     assert health['retry_exhausted'] == health['dropped'] == 1

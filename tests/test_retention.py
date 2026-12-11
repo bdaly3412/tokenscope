@@ -87,7 +87,10 @@ def test_simultaneous_writers_respect_budget_while_reader_pins_wal(tmp_path, mon
         count = db.execute('SELECT count(*) FROM requests').fetchone()[0]
         assert db.execute('PRAGMA journal_mode').fetchone()[0] == 'wal'
     assert health['worker_starts'] == health['duplicates'] == 2
-    assert 0 < health['disk_dropped'] == health['dropped']
+    # Budget drops must happen. Two writers can also exhaust lock retries on a slow host (counted separately);
+    # nothing may fail permanently, and every row is either stored or counted.
+    assert health['disk_dropped'] > 0 and 'permanent' not in health
+    assert health['dropped'] == health['disk_dropped'] + health.get('retry_exhausted', 0)
     assert count + health['dropped'] == 65
     assert core.record(path, HOOK, {'api_request_id': 'after-checkpoint'})
 

@@ -28,6 +28,20 @@ def test_versions_agree():
     assert py == plug == dash
 
 
+def test_pyproject_does_not_look_like_a_python_dependency_to_hermes():
+    """Hermes' installer (pm.plugin_declarations) treats build-system, extras, dependency groups or dependencies as
+    Python deps needing consent, so `hermes plugins install --enable` would leave the plugin disabled."""
+    import tomllib
+    doc = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))
+    project = doc['project']
+    assert 'build-system' not in doc
+    assert not project.get('dependencies') and not any(project.get('optional-dependencies', {}).values())
+    assert not any(doc.get('dependency-groups', {}).values())
+    uv = doc.get('tool', {}).get('uv', {})
+    assert uv.get('package') is not True and not uv.get('dev-dependencies')
+    assert project['scripts']['tokenscope'] == 'tokenscope.cli:main'
+
+
 def test_no_top_level_lab_package():
     assert not (ROOT / 'lab').exists() and (ROOT / 'tokenscope' / 'lab' / '__init__.py').is_file()
 
