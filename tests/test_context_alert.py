@@ -2,6 +2,7 @@ import json
 import sqlite3
 from contextlib import closing
 import subprocess
+import time
 
 import pytest
 
@@ -50,7 +51,11 @@ def test_thresholds_once_only_and_rearm(env, monkeypatch):
     assert call(env) is None
     env['add'](151_000, T0 + 1)
     assert 'very expensive' in call(env)['context']
-    assert list(env['work'].glob('.hermes-handoff/auto-*.md'))  # safety net written at 'now'
+    for _ in range(100):  # safety net is written by a background thread at 'now'
+        if list(env['work'].glob('.hermes-handoff/auto-*.md')):
+            break
+        time.sleep(0.05)
+    assert list(env['work'].glob('.hermes-handoff/auto-*.md'))
     assert call(env) is None
     env['add'](30_000, T0 + 2)  # compression
     call(env)
@@ -108,6 +113,7 @@ def test_no_raw_ids_or_prompt_in_state_or_note(env, monkeypatch):
     monkeypatch.setattr(alert, '_cwd', lambda: str(env['work']))
     env['add'](155_000, T0)
     note = call(env)['context']
+    time.sleep(1)  # background handoff write
     blob = (env['data'] / alert.STATE).read_text() + note + ''.join(
         p.read_text() for p in env['work'].glob('.hermes-handoff/*.md'))
     assert SID not in blob and 'SECRET' not in blob and sid8(SID) in blob

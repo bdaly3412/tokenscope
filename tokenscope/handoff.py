@@ -1,27 +1,32 @@
 """Deterministic handoff safety net: machine-derivable facts only. Stdlib, zero model calls, never prompts/replies."""
 
 import datetime
+import os
 import subprocess
 from pathlib import Path
 
 DIR = '.hermes-handoff'
+_HARD = ['-c', 'core.fsmonitor=', '-c', f'core.hooksPath={os.devnull}', '-c', 'protocol.ext.allow=never']
+_ENV = {'GIT_CONFIG_NOSYSTEM': '1', 'GIT_OPTIONAL_LOCKS': '0', 'GIT_TERMINAL_PROMPT': '0'}
 
 
 def _git(cwd, *args):
+    """Hardened git: argv list, no shell, repo config cannot run code (fsmonitor/hooks/ext transport), 3s cap."""
     try:
-        out = subprocess.run(['git', *args], cwd=cwd, capture_output=True, text=True, timeout=5, check=False)
+        out = subprocess.run(['git', *_HARD, *args], cwd=cwd, capture_output=True, text=True, timeout=3, check=False,
+                             shell=False, env={**os.environ, **_ENV})
     except (OSError, subprocess.SubprocessError):
         return None
     return out.stdout.strip() if out.returncode == 0 else None
 
 
-def _exclude(cwd):
-    """Add DIR to this clone's local .git/info/exclude (never a tracked file). Fail soft."""
-    path = _git(cwd, 'rev-parse', '--path-format=absolute', '--git-path', 'info/exclude')
-    if not path:
+def _exclude(root):
+    """Add DIR to this clone's .git/info/exclude (never a tracked file), only when .git is a real directory."""
+    git = root / '.git'
+    if git.is_symlink() or not git.is_dir():
         return
+    p = git / 'info' / 'exclude'
     try:
-        p = Path(path)
         old = p.read_text(encoding='utf-8') if p.exists() else ''
         if DIR not in old.splitlines():
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -30,15 +35,21 @@ def _exclude(cwd):
         pass
 
 
+def _unsafe_root(real):
+    return real == Path(real.anchor) or real == Path(os.path.realpath(Path.home()))
+
+
 def write_auto(cwd, now=None, commits=5):
-    """Write <cwd>/.hermes-handoff/auto-<timestamp>.md; return its Path, or None when cwd is not a directory."""
+    """Write <cwd>/.hermes-handoff/auto-<timestamp>.md; return its Path, or None when cwd is not a directory,
+    is the home dir or a filesystem root, or the output dir is a link leaving cwd."""
     root = Path(cwd)
-    if not root.is_dir():
+    if not root.is_dir() or _unsafe_root(Path(os.path.realpath(root))):
         return None
+    root = Path(os.path.realpath(root))
     now = now or datetime.datetime.now()
     branch = _git(root, 'rev-parse', '--abbrev-ref', 'HEAD')
-    lines = [f'# Auto handoff (machine-derived, no model)', '',
-             f'- date: {now.isoformat(timespec="seconds")}', f'- cwd: {root.resolve()}']
+    lines = ['# Auto handoff (machine-derived, no model)', '',
+             f'- date: {now.isoformat(timespec="seconds")}', f'- cwd: {root}']
     if branch is not None:
         lines.append(f'- branch: {branch} @ {_git(root, "rev-parse", "--short", "HEAD") or "?"}')
         dirty = [ln for ln in (_git(root, 'status', '--porcelain') or '').splitlines() if ln]
@@ -50,7 +61,11 @@ def write_auto(cwd, now=None, commits=5):
     lines += ['', 'Resume: read LATEST.md in this folder if present, then continue.', '']
     out = root / DIR
     try:
+        if out.is_symlink():
+            return None
         out.mkdir(exist_ok=True)
+        if Path(os.path.realpath(out)) != root / DIR:
+            return None
         target = out / f'auto-{now.strftime("%Y%m%d-%H%M%S")}.md'
         target.write_text('\n'.join(lines), encoding='utf-8')
     except OSError:

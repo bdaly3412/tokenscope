@@ -2,7 +2,9 @@
 
 import json
 import os
+import random
 import sqlite3
+import threading
 import time
 from contextlib import closing
 from pathlib import Path
@@ -83,9 +85,19 @@ def message(kind, tokens, cwd, auto=None):
     k = f'{round(tokens / 1000)}K / {CAP // 1000}K'
     head = {'idle': f'Chat resumed after >1h idle; cache rebuilt, whole context ({k}) repaid.',
             'soon': f'Context is {k}: getting expensive.', 'now': f'Context is {k}: very expensive.'}[kind]
-    tail = (f' Tell Ben briefly. Write the handoff now per session-handoff skill into {cwd}/.hermes-handoff/LATEST.md '
+    tail = (f' Tell the user briefly. Write the handoff now per session-handoff skill into {cwd}/.hermes-handoff/LATEST.md '
             f'(+ dated copy); suggest a fresh chat in this folder and typing resume.')
     return head + tail + (' Auto facts saved.' if auto else '')
+
+
+def _background(fn, *args):
+    """Run fn off the hot path: daemon thread, never joined, exceptions swallowed."""
+    def run():
+        try:
+            fn(*args)
+        except Exception:
+            pass
+    threading.Thread(target=run, daemon=True).start()
 
 
 def make_hook(home, data_dir, db_path, clock=time.time):
@@ -111,9 +123,9 @@ def make_hook(home, data_dir, db_path, clock=time.time):
                 state = dict(list(state.items())[-MAX_STATE:])
             try:
                 path.parent.mkdir(parents=True, exist_ok=True)
-                tmp = path.with_suffix('.tmp')
+                tmp = path.with_name(f'{STATE}.{os.getpid()}.{random.getrandbits(32):08x}.tmp')
                 tmp.write_text(json.dumps(state, separators=(',', ':')), encoding='utf-8')
-                tmp.replace(path)
+                os.replace(tmp, path)
             except OSError:
                 pass
             if kind is None:
@@ -121,7 +133,8 @@ def make_hook(home, data_dir, db_path, clock=time.time):
             cwd, auto = _cwd(), None
             if kind == 'now':
                 from .handoff import write_auto
-                auto = write_auto(cwd)
+                _background(write_auto, cwd)
+                auto = True
             return {'context': message(kind, tokens, cwd, auto)}
         except Exception:
             return None
