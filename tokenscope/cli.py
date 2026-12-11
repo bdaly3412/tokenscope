@@ -190,6 +190,13 @@ def _weights(text):
     return _num_map(text, DEFAULT_WEIGHTS)
 
 
+def _positive_int(text):
+    value = int(text.replace('_', '').replace(',', ''))
+    if value <= 0:
+        raise argparse.ArgumentTypeError('must be a positive whole number')
+    return value
+
+
 def _alert(args):
     """Read or write <hermes root>/tokenscope/alert-settings.json (the main chat's profile). Never touches config.yaml."""
     from .alert import SETTINGS, settings
@@ -197,15 +204,22 @@ def _alert(args):
 
     data_dir = hermes_home(args.home) / 'tokenscope'
     path = data_dir / SETTINGS
-    if args.state != 'status':
+    sizes = {k: getattr(args, k) for k in ('cap', 'soon', 'now') if getattr(args, k) is not None}
+    if args.state != 'status' or args.auto_file or sizes:
         try:
             current = json.loads(path.read_text(encoding='utf-8'))
             current = current if type(current) is dict else {}
         except (OSError, ValueError):
             current = {}
-        current['enabled'] = args.state == 'on'
+        if args.state != 'status':
+            current['enabled'] = args.state == 'on'
         if args.auto_file:
             current['auto_file'] = args.auto_file == 'on'
+        merged = {**settings(data_dir), **sizes}
+        if not merged['soon'] < merged['now']:
+            print(f"tokenscope: --soon ({merged['soon']}) must be below --now ({merged['now']})", file=sys.stderr)
+            return 2
+        current.update(sizes)
         data_dir.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(SETTINGS + '.tmp')
         tmp.write_text(json.dumps(current, indent=2), encoding='utf-8')
@@ -224,10 +238,14 @@ def main(argv=None):
     al.add_argument('state', nargs='?', choices=('on', 'off', 'status'), default='status')
     al.add_argument('--auto-file', choices=('on', 'off'),
                     help="also write a git-facts file (.hermes-handoff/auto-*.md) into the chat folder at 'now' (default off)")
+    for flag, what in (('--cap', 'context size the meter treats as 100%% (default 160000)'),
+                       ('--soon', "prompt tokens for the 'hand off soon' note (default 120000)"),
+                       ('--now', "prompt tokens for the 'hand off now' note (default 150000)")):
+        al.add_argument(flag, type=_positive_int, help=what)
     al.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
     hp = commands.add_parser('handoff', help='write deterministic <cwd>/.hermes-handoff/auto-<ts>.md (no model)')
     hp.add_argument('--cwd', type=Path, required=True)
-    ctx = commands.add_parser('context', help='last-call context size vs the 160K cap (or `context inspect`)')
+    ctx = commands.add_parser('context', help='last-call context size vs the meter cap (default 160K; see `alert --cap`) or `context inspect`')
     ctx.add_argument('--json', action='store_true')
     ctx.add_argument('--profile', action='append', help='only these profiles (default: all)')
     ctx.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')

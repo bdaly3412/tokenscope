@@ -12,7 +12,7 @@ from pathlib import Path
 from .sources import sid8
 from .summary import CAP, NOW, SOON
 
-DEFAULTS = dict(enabled=True, auto_file=False, soon=SOON, now=NOW, idle_s=3600, idle_min=60_000)
+DEFAULTS = dict(enabled=True, auto_file=False, cap=CAP, soon=SOON, now=NOW, idle_s=3600, idle_min=60_000)
 SETTINGS, STATE = 'alert-settings.json', 'alert-state.json'
 SKIP_PLATFORMS = {'cron', 'batch'}
 MAX_STATE = 200
@@ -103,8 +103,8 @@ def decide(cfg, state, tokens, gap_s):
     return kind, st
 
 
-def message(kind, tokens, cwd, auto=None):
-    k = f'{round(tokens / 1000)}K / {CAP // 1000}K'
+def message(kind, tokens, cwd, auto=None, cap=CAP):
+    k = f'{round(tokens / 1000)}K / {cap // 1000}K'
     head = {'idle': f'Chat resumed after >1h idle; cache rebuilt, whole context ({k}) repaid.',
             'soon': f'Context is {k}: getting expensive.', 'now': f'Context is {k}: very expensive.'}[kind]
     tail = (f' Tell the user briefly. Write a short handoff now (goal, done, decisions, open items, next step; paths, '
@@ -151,7 +151,7 @@ def make_hook(home, data_dir, db_path, clock=time.time):
                 from .handoff import write_auto
                 _background(write_auto, cwd)
                 auto = True
-            return {'context': message(kind, tokens, cwd, auto)}
+            return {'context': message(kind, tokens, cwd, auto, cfg['cap'])}
         except Exception:
             return None
     return pre_llm_call

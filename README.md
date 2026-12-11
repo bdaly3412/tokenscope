@@ -1,118 +1,253 @@
 # TokenScope
 
-An observe-only token and usage ledger for [Hermes Agent](https://hermes-agent.nousresearch.com/docs), with a read-only reporting CLI, a dashboard tab, an offline reconciliation check and an offline experiment library. It records what Hermes reports about each model request, locally, and does nothing else to the request path.
+**See where your Hermes Agent tokens go.** TokenScope is a [Hermes Agent](https://hermes-agent.nousresearch.com/docs) plugin. It quietly records what Hermes reports about every model call, on your own machine, and turns that record into plain answers:
 
-**Status: Observe MVP, validated in a three-day live pilot on real everyday work ([report](docs/pilot-report.md)): 2,214 of 2,214 Hermes-accounted model calls captured with 0.00% token error, at no added usage. Not a production optimizer.** Observe is the only live mode. Licensed under Apache-2.0.
+- Which model, profile and project used the most?
+- Which tools flood the context with output that gets re-read on every turn?
+- How full is the current chat, and is it time to hand off to a fresh one?
 
-## Why
+It works **read-only**. It never changes a prompt, a response, a route or a setting, it makes no model calls, and nothing leaves your computer.
 
-Hermes sessions can make many model calls, including retries and auxiliary calls, and the usage numbers are spread over provider-specific shapes. A single trustworthy local record of "what Hermes reported, per request, per profile" is a prerequisite for any later question about context size or cost. TokenScope builds that record first and is deliberately explicit about where it is partial: a missing usage field is stored as `NULL`, never as zero, and a missing ledger is never read as "no usage".
+> Figures are token counts and *weighted units* as Hermes reports them: a proxy, not a bill. TokenScope makes no dollar or savings claims.
 
-It does not claim savings or efficiency gains. The docs disclaim both.
+[![Licence: Apache-2.0](https://img.shields.io/badge/licence-Apache--2.0-blue)](LICENSE) ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue) ![Hermes v1.0+](https://img.shields.io/badge/Hermes-v1.0%2B-6b4fbb) ![No dependencies](https://img.shields.io/badge/dependencies-none-brightgreen)
 
-## What is verified and what is not
+---
 
-| Area | Evidence | Limit |
+## How it works
+
+```mermaid
+flowchart LR
+    subgraph H["Hermes Agent (your machine)"]
+        A["Your chats<br/>CLI · desktop · gateway"] --> B["Model calls"]
+        B -- "usage hooks<br/>(metadata only)" --> O["TokenScope observer<br/>non-blocking queue"]
+    end
+    O --> L[("ledger.sqlite3<br/>one per profile")]
+    L --> C["hermes tokenscope …<br/>CLI reports"]
+    L --> D["Dashboard tab<br/>hermes dashboard"]
+    L --> E["Desktop app tab"]
+    L --> F["Context alert<br/>note in your main chat"]
+    F -. "suggests a handoff<br/>at 120K / 150K tokens" .-> A
+```
+
+1. **Observe.** After each model request, Hermes calls TokenScope's hooks. The plugin copies only the metadata (model, token counts, timings, session and profile) onto a queue and returns at once, so the chat never waits on it.
+2. **Record.** A background writer saves each row to `<profile>/tokenscope/ledger.sqlite3`. A missing usage field is stored as *unknown*, never as zero.
+3. **Report.** The CLI, the dashboard tab and the desktop tab all read the ledgers read-only.
+4. **Nudge (optional).** When your main chat's context gets large, TokenScope adds a short note asking the agent to tell you and to write a handoff, so you can continue in a fresh chat.
+
+---
+
+## Install
+
+**You need:** Hermes Agent **v1.0 or newer** and Git. Nothing else: the plugin uses only the Python standard library and runs inside Hermes' own Python.
+
+```bash
+hermes plugins install bdaly3412/tokenscope --enable
+hermes gateway restart        # or just close and reopen Hermes
+```
+
+That's it. Make one chat request, then check it is recording:
+
+```bash
+hermes tokenscope status      # ledger found, rows written, nothing dropped
+hermes tokenscope today       # your first report
+```
+
+<details>
+<summary><b>Other ways to install</b></summary>
+
+| Goal | Command |
+| --- | --- |
+| Try it on one profile first | `hermes -p <profile> plugins install bdaly3412/tokenscope --enable` |
+| Pin an exact version | `hermes plugins install bdaly3412/tokenscope --ref <tag or commit> --enable` |
+| Install from your own clone | `git clone https://github.com/bdaly3412/tokenscope "<hermes home>/plugins/tokenscope"`, then `hermes plugins adopt tokenscope` and `hermes plugins enable tokenscope` |
+| CLI only, outside Hermes | `pipx install git+https://github.com/bdaly3412/tokenscope`, then `tokenscope today` |
+
+`<hermes home>` is `%LOCALAPPDATA%\hermes` on Windows and `~/.hermes` on Linux and macOS, unless you set `HERMES_HOME`. The CLI finds it the same way; pass `--home <path>` to override.
+</details>
+
+### Turn on the tabs
+
+- **Dashboard:** run `hermes dashboard` and open the **TokenScope** tab.
+- **Desktop app:** open **Capabilities → Plugins**, find **TokenScope** and switch it on if it is off. The change takes effect immediately.
+
+### Update and remove
+
+```bash
+hermes plugins update tokenscope
+hermes plugins disable tokenscope     # stop recording, keep everything
+hermes plugins remove tokenscope      # remove the plugin
+```
+
+Removing the plugin keeps your data. To delete it too, remove the `tokenscope/` folder inside your Hermes home and inside each `profiles/<name>/` folder.
+
+---
+
+## Everyday commands
+
+All commands are read-only and cover every profile. Add `--json` for machine-readable output, or `--profile <name>` to narrow to one profile.
+
+| Command | Answers |
+| --- | --- |
+| `hermes tokenscope today` / `week` | One-screen summary: model, profile and project mix, waste, and the **first thing to change** |
+| `hermes tokenscope context` | How full is the latest chat, and is it time to hand off? |
+| `hermes tokenscope tools` | Which tools and MCP servers return the biggest results, and how much they are re-read |
+| `hermes tokenscope projects` | Usage per project folder and per delegated child agent |
+| `hermes tokenscope waste` | Repeated file reads, oversized results, caches rebuilt after idle gaps |
+| `hermes tokenscope windows` | Use in rolling 5-hour and weekly windows, against limits if you set them |
+| `hermes tokenscope status` / `doctor` | Is the ledger healthy? Any rows dropped? |
+| `hermes tokenscope help` | Everything else (experiments, what-if simulation, pilot check) |
+
+Example output (from the test fixture, not real usage):
+
+```text
+$ hermes tokenscope week
+tokenscope week: last 7d, 4 calls, 191,550 weighted units (proxy, not billing), no previous period
+profile: coder 68%, default 32%
+project: proj 68%, no project (home folder) 32%
+tool re-read (est. tokens): mcp:cce 25,000, read_file 500
+waste:   results_over_20k_tokens x1 = 25,000 tokens
+FIRST: results over 20k tokens (25,000 tokens, worst: mcp:cce): limit/paginate output (head, grep, offsets) before it enters context
+```
+
+### The context alert
+
+When the main chat (the `default` profile, not delegated children or cron jobs) gets large, TokenScope adds one short note to your next message, asking the agent to tell you and to write a handoff file. Each level fires at most once per chat. The note is never added to the system prompt, so the prompt cache stays intact.
+
+| Level | Default trigger | What happens |
 | --- | --- | --- |
-| Observer records metadata via Hermes hooks (`post_api_request`, `api_request_error`, `post_auxiliary_call`) | [core.md](docs/core.md#verification-and-evidence): installed Hermes v0.23.3 on Windows, synthetic payloads and a loopback Chat Completions fixture | Not exercised against paid APIs, live Anthropic/Codex traffic or a gateway |
-| Per-profile ledger, retention, disk admission, loss counters | [ledger-pilot.md](docs/ledger-pilot.md) | Not a filesystem quota; crash-loss counts are unknown |
-| Named-profile selection, dashboard routing, disable/rollback | [ledger-pilot.md](docs/ledger-pilot.md#named-profile-selection-and-rollback-evidence), `tests/offline_install_gate.py` | Disposable offline install only; no production profile |
-| Latency overhead | [implementation-plan.md](docs/implementation-plan.md#latency-gate-record); reports in [benchmarks/reports](benchmarks/reports) | See below |
-| Fixture-only context attribution | [context-attribution.md](docs/context-attribution.md) | One plain user message across two loopback requests; no CCE, skill or tool provenance |
-| Pilot reconciliation check | [pilot-check.md](docs/pilot-check.md), `tests/test_pilot_check.py` | Offline against fixtures; it has not been run on a live pilot |
-| DirectSDK route | [directsdk-route.md](docs/directsdk-route.md) | Offline replay only |
-| Per-turn attempt ceiling and operator stop rule for a pinned pilot profile | [pilot-check.md](docs/pilot-check.md#volume-limit-analysis), `tests/test_attempt_bound.py` (11 offline cases; the loopback upstream's own request count is the truth) | An arithmetic upper bound, not an attempt count; it holds only while the profile keeps the pins; read from one Hermes revision |
-| Live pilot (all profiles, 2026-12-02 to 04) | [pilot-report.md](docs/pilot-report.md) | **PASS**: 2,214/2,214 accounted successful main calls, 0.00% error on all token classes. Claude route verified; Codex calls in reconciled sessions matched; OpenCode Go observed but not reconcilable. One open install-time race. |
-
-Latency results come from a synthetic loopback fixture timing two real `run_conversation` calls, alternating Observe off/on, 240 paired trials after one warm-up. The repeat run ([report](benchmarks/reports/observe-loopback-idle-240-repeat.json)) gave a median paired change of +0.33% (95% bootstrap interval -0.53% to +1.29%). That host was not idle (85 of 192 CPU windows at or above 15%). A second repeat on an idle host ([report](benchmarks/reports/observe-loopback-idle-240-repeat2.json)) **passed the predeclared gate**: +0.28% (95% interval -0.30% to +1.57%), with CPU mean 9.5% and 0 of 179 five-minute windows at or above 15%. The earlier 240-pair run gave +0.69% (-0.73% to +1.77%) on a non-idle host. Runs are recorded separately and not pooled. These figures do not describe live provider-path latency.
-
-Not established: account quota or spend, provider billing accuracy, completeness of failed-attempt records, auxiliary-call coverage, multi-writer or gateway behaviour, CCE provenance, non-Chat transports.
-
-## Quick start
-
-Requirements: Python 3.10 or newer for the CLI (no runtime dependencies); an installed Hermes Agent for the plugin (tested with v0.23.3 on Windows). Use a disposable or named profile first. Full instructions and uninstall: [docs/core.md](docs/core.md#install-and-remove).
+| soon | prompt ≥ 120K tokens | The agent tells you and writes `.hermes-handoff/LATEST.md` in the chat's folder |
+| now | prompt ≥ 150K tokens | The same, more urgently |
+| idle | resumed after more than 1 hour with ≥ 60K tokens | Tells you the cache was rebuilt, so the whole context was paid for again |
 
 ```bash
-# from a checkout of this repository, Git Bash syntax
-export HERMES_HOME="$LOCALAPPDATA/hermes/profiles/<your-test-profile>"
-plugin="$HERMES_HOME/plugins/tokenscope"
-mkdir -p "$plugin/tokenscope"
-cp plugins/hermes/{__init__.py,plugin.yaml} "$plugin/"
-cp tokenscope/*.py "$plugin/tokenscope/"
-hermes -p <your-test-profile> plugins enable tokenscope
-# restart that profile's Hermes process so plugin discovery runs
+hermes tokenscope alert status
+hermes tokenscope alert off                                       # or: on
+hermes tokenscope alert --cap 200000 --soon 150000 --now 180000   # fit your model's context window
+hermes tokenscope alert on --auto-file on   # also save a git-facts file at 'now' (off by default)
 ```
 
-Read the ledger (read-only; `--db` goes before the command; outside Hermes set `HERMES_HOME` or pass `--db`):
+These commands write only `<hermes home>/tokenscope/alert-settings.json` and never touch `config.yaml`. The meters on the dashboard and the desktop tab use the same `--cap`. Details: [docs/context-alert.md](docs/context-alert.md).
+
+---
+
+## Set up with your agent
+
+TokenScope records **what goes through Hermes**, whichever provider Hermes routes to: Claude via a subscription or the API, Codex/OpenAI, OpenRouter, local models and so on. It does **not** see sessions you run directly in the Claude Code or Codex apps, because those bypass Hermes. Any coding agent can still install TokenScope for you and read its reports.
+
+<details open>
+<summary><b>Hermes Agent</b></summary>
+
+Paste into a Hermes chat:
+
+```text
+Install the TokenScope plugin: run `hermes plugins install bdaly3412/tokenscope --enable`,
+then tell me to restart Hermes. After the restart, run `hermes tokenscope status` and `hermes tokenscope today`
+and summarise what is using the most tokens. When a TokenScope context note appears, tell me and write the
+handoff it asks for.
+```
+
+Hermes may ask you to approve the install. To make the reports part of its habits, add this to your profile's `SOUL.md` or the project's `AGENTS.md`:
+
+```markdown
+## Token usage
+Run `hermes tokenscope today --json` when asked about usage or cost. Treat its numbers as a proxy, not billing.
+Run `hermes tokenscope tools` before blaming a tool for context bloat.
+```
+</details>
+
+<details>
+<summary><b>Claude Code</b></summary>
+
+In a Claude Code session on the same machine:
+
+```text
+Install the TokenScope plugin for my Hermes Agent. Run `hermes plugins install bdaly3412/tokenscope --enable`
+in a terminal and show me the output. Do not edit any Hermes config files. Then tell me to restart Hermes.
+```
+
+Afterwards, add this to `CLAUDE.md` so Claude Code can check Hermes usage when you ask:
+
+```markdown
+## Hermes token usage
+`hermes tokenscope today --json` (or `week`, `tools`, `projects`, `context`) prints read-only usage reports for
+Hermes Agent. The numbers are a proxy, not billing. Never edit files under the Hermes home to change TokenScope;
+use `hermes tokenscope alert ...` for alert settings.
+```
+</details>
+
+<details>
+<summary><b>OpenAI Codex CLI</b></summary>
+
+In Codex (`codex`), with a sandbox mode that allows running commands:
+
+```text
+Run `hermes plugins install bdaly3412/tokenscope --enable` and show me the output. Do not modify any other files.
+Then remind me to restart Hermes, and after that run `hermes tokenscope status`.
+```
+
+Add the same "Hermes token usage" block to your project's `AGENTS.md`, which Codex reads automatically.
+</details>
+
+<details>
+<summary><b>Cursor, Windsurf, Aider, Gemini CLI and others</b></summary>
+
+Any agent that can run a terminal command can install it:
 
 ```bash
-python -m tokenscope.cli stats        # or: tokenscope stats, after `pip install .`
-python -m tokenscope.cli status       # ledger presence, writer counters, last completion
-python -m tokenscope.cli doctor       # also checks WAL mode and SQLite integrity
-python -m tokenscope.cli task inspect 'hermes:<task id>'
-python -m tokenscope.cli task export --unallocated > unallocated.json
-python -m tokenscope.cli context inspect   # fixture-only attribution
+hermes plugins install bdaly3412/tokenscope --enable
 ```
 
-Day-to-day usage and rollback: [docs/everyday-use.md](docs/everyday-use.md).
+Then add the "Hermes token usage" block above to that agent's rules file (`.cursor/rules`, `.windsurfrules`, `CONVENTIONS.md`, `GEMINI.md` and so on). If the agent cannot run commands, run the install yourself and paste the output of `hermes tokenscope today` into the chat.
+</details>
 
-## Dashboard
+---
 
-A tab in `hermes dashboard` that shows `tokenscope.core.summary()` for the current profile's ledger, through one authenticated read-only route (`GET /api/plugins/tokenscope/summary`) with no cross-profile query parameter. It labels reported zero, unreported fields and partial sums differently. Install steps: [docs/dashboard.md](docs/dashboard.md#install-user-plugin). Verified only on a disposable isolated dashboard, not a production install.
+## Privacy and security
 
-## Pilot check
+- **Local only.** Data lives in SQLite files under your Hermes home. TokenScope opens no network connections and sends no telemetry.
+- **Metadata, not content.** It stores model names, token counts, timings, profile names and session ids, never prompts, responses or credentials. Tool-result *sizes* are measured by opening Hermes' own `state.db` read-only. The text is compared in memory and never copied into the ledger.
+- **Listens, never steers.** The only files it writes are its own ledger and settings in `tokenscope/` folders, plus handoff files in the chat's folder when an alert fires.
+- **Never runs your repo's code.** The handoff helper reads `.git/HEAD` and refs as plain files and never runs `git`, so a repo's hooks or config cannot execute through it.
+- **Bounded.** Each ledger has a 64 MiB disk budget and keeps seven days of rows by default. If the queue fills, rows are dropped and counted, so a chat is never blocked.
+- Treat ledgers and `--json` exports as private: ids, model names and timings still reveal how you work.
 
-`tokenscope pilot-check` compares Hermes-accounted successful main calls (`state.db` `sessions.api_call_count`) with the ledger for closed sessions, opening both databases read-only. Exit code 0 is pass, 1 fail, 2 no evidence or input error. Details and verdict rules: [docs/pilot-check.md](docs/pilot-check.md).
+Threat model: [docs/threat-model.md](docs/threat-model.md). To report a vulnerability, see [SECURITY.md](SECURITY.md).
+
+---
+
+## Troubleshooting
+
+| Symptom | Fix |
+| --- | --- |
+| `tokenscope: no ledger under … yet` | Nothing has been recorded. Check that `hermes plugins list` shows TokenScope enabled, restart Hermes, then make one request. |
+| `hermes tokenscope` is an unknown command | The plugin isn't enabled for this profile: run `hermes plugins enable tokenscope`. |
+| No TokenScope tab in the dashboard | Restart `hermes dashboard` after installing. |
+| No tab in the desktop app | Switch TokenScope on under **Capabilities → Plugins**. |
+| Context meter over 100% | The chat is past your `--cap`. Models with large windows pass the 160K default; set yours with `hermes tokenscope alert --cap <tokens>`. |
+| Leave a profile out of reports | Create an empty file at `profiles/<name>/tokenscope/exclude`. |
+| Problems after a Hermes update | Run `hermes plugins doctor tokenscope`. |
+
+---
+
+## What has been verified
+
+- A live pilot over three days of real work captured **2,214 of 2,214** Hermes-accounted model calls, with 0.00% token error ([report](docs/pilot-report.md)).
+- Observer latency on a loopback fixture: median change +0.28% (95% interval −0.30% to +1.57%) on an idle host.
+- v0.2.0 was tested against installed Hermes v1.0 on Windows: `plugins validate`, `doctor`, `adopt`, named-profile switching and the full host test suite. The Linux and macOS paths are coded and unit-tested but have not been run against a live Hermes yet.
+
+Not established: provider billing accuracy, account quota, and calls that bypass Hermes' hooks. The full evidence table and limitations are in [docs/evidence.md](docs/evidence.md); every other document is listed in the [docs index](docs/README.md).
+
+## Development
 
 ```bash
-python -m tokenscope.cli pilot-check --state-db <state.db> --ledger <ledger.sqlite3> --day YYYY-MM-DD
-python -m tokenscope.cli pilot-check --state-db <state.db> --ledger <ledger.sqlite3> --day YYYY-MM-DD --stop-rule
+git clone https://github.com/bdaly3412/tokenscope && cd tokenscope
+python -m pytest -q                      # needs pytest; dashboard tests also use fastapi and httpx
+hermes plugins validate .                # the same check the plugin catalog runs
 ```
 
-`--stop-rule` adds an informational operator stop-rule section. It contains an upper bound on upstream requests for a profile that pins `agent.max_turns`, `agent.api_max_retries`, `agent.auto_recovery_cycles: 0` and an empty fallback chain. The section never changes the verdict.
+Installed-host tests skip unless `TOKENSCOPE_HERMES_SOURCE` and `TOKENSCOPE_HERMES_PYTHON` are set. Layout: `__init__.py` and `plugin.yaml` (the Hermes plugin entry), `tokenscope/` (core, CLI, reports), `dashboard/` (dashboard tab), `desktop/` (desktop-app tab), `docs/`, `tests/`, `benchmarks/`. Contributing: [CONTRIBUTING.md](CONTRIBUTING.md). Changes: [CHANGELOG.md](CHANGELOG.md).
 
-## Architecture
+## Licence
 
-- `plugins/hermes/`: the Hermes plugin entry point; registers the hooks.
-- `tokenscope/core.py`: SQLite ledger schema, projection of usage into canonical fields, summary, admission and retention.
-- `tokenscope/observer.py`: nonblocking queue and a single writer worker per process.
-- `tokenscope/cli.py`: read-only JSON CLI. `tokenscope/pilot_check.py`: reconciliation check. `tokenscope/context.py`: fixture-only attribution.
-- `dashboard/`: Hermes dashboard extension (manifest, API route, plain JS page).
-- `lab/`: offline context-exposure, prefix, artifact and advisory-policy library. It has no runtime enforcement and is not connected to Hermes.
-- `benchmarks/`: loopback and callback benchmarks with committed reports in `benchmarks/reports/`.
-
-More: [architecture](docs/architecture.md), [integration matrix](docs/integration-capabilities.md). Full list: [docs/README.md](docs/README.md).
-
-## Safety model
-
-- Observe only. TokenScope does not change prompts, responses, routing, retries, cache settings or tools, and makes no provider calls.
-- It reads hook metadata, never request or response bodies, and does not read credentials.
-- Data stays local in `<profile>/tokenscope/ledger.sqlite3`. Nothing is sent anywhere. IDs, model names and timings are metadata, not anonymous data; treat exports accordingly.
-- The callback never waits on SQLite. When the queue is full the incoming row is dropped and counted. Defaults: 64 MiB disk admission budget and a seven-day replay window (`TOKENSCOPE_MAX_BYTES`, `TOKENSCOPE_RETENTION_SECONDS`; see [ledger-pilot.md](docs/ledger-pilot.md)). Pruning is not secure erasure.
-- Rollback is `plugins disable`, then removing the profile's `plugins/tokenscope/` directory. The ledger is kept or deleted separately.
-- Threat model and its open items: [docs/threat-model.md](docs/threat-model.md). The regression tests are not a penetration test.
-
-## Limitations
-
-- Latency is measured on a loopback fixture only; there is no live provider-path overhead measurement.
-- Totals cover retained, successfully observed events only. They are not billing records or lifetime totals.
-- Cannot see a start with no terminal event, retries hidden inside a transport, or surfaces that bypass the hooks.
-- Hermes may report canonical zero for an omitted detail; TokenScope cannot repair that.
-- Tested on one host (Windows, Hermes v0.23.3). Other versions and platforms are untested.
-- The subscription pilot is designed but has not been run; live subscription use needs separate written approval.
-
-## Tests
-
-```bash
-# fast, no Hermes needed
-UV_OFFLINE=1 uv run --no-project --with pytest --with fastapi --with httpx \
-  python -m pytest -q -p no:cacheprovider tests/test_core.py tests/test_lab.py tests/test_lab_policy.py
-```
-
-Installed-host tests skip unless `TOKENSCOPE_HERMES_SOURCE` and `TOKENSCOPE_HERMES_PYTHON` are set; dashboard browser checks also need Playwright and Chromium. See [core verification](docs/core.md#verification-and-evidence). Benchmarks: `python -m benchmarks.offline`, `python -m benchmarks.observer`.
-
-## Project status and licence
-
-Observe is live-capable and verified only as above. The idle-host latency gate has passed. The three-day live pilot passed ([report](docs/pilot-report.md)). Open: a hot-reload race when installing into a running gateway.
-
-Licensed under the [Apache License, Version 2.0](LICENSE).
+[Apache License 2.0](LICENSE).

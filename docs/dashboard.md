@@ -1,6 +1,6 @@
 # TokenScope dashboard tab (v2)
 
-A tab in the Hermes web dashboard (`hermes dashboard`, verified against v0.23.3) that answers two questions in a
+A tab in the Hermes web dashboard (`hermes dashboard`, verified against v0.23.3 and v1.0) that answers two questions in a
 10-second read: **where is my Hermes usage going** (a proxy, not quota or billing), and **what should I change**. Plain JS against the host's
 `window.__HERMES_PLUGIN_SDK__` (no build step, no bundled React), inheriting the host theme. Data comes from the JSON
 routes in [`dashboard-v2-api.md`](dashboard-v2-api.md); all numbers are weighted units (`proxy, not billing`) or
@@ -65,18 +65,9 @@ payloads, every request is `tokenscope/...&all=1`, the error state shows, and di
 
 ## Install (user plugin)
 
-1. Make the repo's `dashboard/` folder appear as `<hermes root>/plugins/tokenscope/dashboard/`
-   (copy, or junction: `New-Item -ItemType Junction -Path <root>\plugins\tokenscope\dashboard -Target <repo>\dashboard`).
-   The host scans `<root>/plugins/*/dashboard/manifest.json`. (`<root>/plugins/tokenscope/` may already hold the
-   ledger hook plugin; the `dashboard/` folder sits beside it.)
-2. `tokenscope` must be in `plugins.enabled` in `config.yaml`, because the host refuses to import a user plugin's Python until allow-listed.
-   The hook plugin of the same name normally put it there already.
-3. The **dashboard process must be able to import `tokenscope`**. Hermes runs its own managed Python (3.14 venv
-   under `<root>/installs/*/environments/*/venv`), not the system Python where `pip install -e` put the package.
-   `plugin_api.py` appends the repo root (`dashboard/..`, resolved through the junction) to `sys.path` when it is
-   a source checkout, so nothing needs installing into the host's venv. With a plain *copy* of `dashboard/` that fallback finds nothing: install tokenscope
-   into the host's Python, or use a junction.
-4. Restart the dashboard. Open it as the profile whose Hermes root holds your profiles (the default profile), or any profile: the API walks `<root>/profiles/*`.
+`hermes plugins install bdaly3412/tokenscope --enable` puts `dashboard/` and `desktop/` in place as real folders, and
+`plugin_api.py` loads the sibling `tokenscope/` package by file path, so nothing is installed into the host's Python.
+Restart the dashboard (`hermes dashboard`). Open it as any profile: the API walks `<root>/profiles/*`.
 
 ## Tests
 

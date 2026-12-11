@@ -9,7 +9,7 @@ from .diagnose import DEFAULT_WEIGHTS, LABEL
 from .diagnose import weighted as _weighted
 from .sources import latest_main, latest_main_by_profile, load_config, load_requests, load_sessions, load_tool_results, sid8
 
-CAP = 160_000
+CAP = 160_000  # default reference size for the meter; set `cap` in <home>/tokenscope/alert-settings.json
 SOON, NOW = 120_000, 150_000
 STALE_S = 6 * 3600  # a chat whose last call is older than this is 'idle': shown dimmed, never hot, never recommended
 
@@ -111,13 +111,26 @@ def prompt_size(row):
     return row['input_tokens'] or 0
 
 
-def ctx_status(tokens):
-    return 'handoff now' if tokens >= NOW else 'handoff soon' if tokens >= SOON else 'ok'
+def limits(home):
+    """Meter cap and hand-off thresholds: the root's alert-settings.json (`tokenscope alert --cap/--soon/--now`),
+    else the defaults above."""
+    from pathlib import Path
+
+    from .alert import settings  # lazy: alert imports this module
+
+    s = settings(Path(home) / 'tokenscope')
+    return dict(cap=s['cap'], soon=s['soon'], now=s['now'])
 
 
-def _chat(row, now=None):
-    ctx = prompt_size(row)
-    out = dict(status=ctx_status(ctx), context_tokens=ctx, cap=CAP, pct=round(100 * ctx / CAP), session=sid8(row['session_id']),
+def ctx_status(tokens, lim=None):
+    lim = lim or dict(soon=SOON, now=NOW)
+    return 'handoff now' if tokens >= lim['now'] else 'handoff soon' if tokens >= lim['soon'] else 'ok'
+
+
+def _chat(row, now=None, lim=None):
+    lim = lim or dict(cap=CAP, soon=SOON, now=NOW)
+    ctx, cap = prompt_size(row), lim['cap']
+    out = dict(status=ctx_status(ctx, lim), context_tokens=ctx, cap=cap, pct=round(100 * ctx / cap), session=sid8(row['session_id']),
                profile=row['profile'], started_at=row['started_at'])
     if now is not None:
         out['age_s'] = max(0, round(now - row['started_at']))
@@ -128,10 +141,10 @@ def _chat(row, now=None):
 
 def context_meter(home, only=None):
     """Latest main call across profiles (or only those named), newest by started_at."""
-    last = latest_main(home, only)
+    last, lim = latest_main(home, only), limits(home)
     if not last:
-        return dict(status='unknown', context_tokens=None, cap=CAP, pct=None, session=None)
-    return _chat(last)
+        return dict(status='unknown', context_tokens=None, cap=lim['cap'], pct=None, session=None)
+    return _chat(last, lim=lim)
 
 
 def context_chats(home, only=None, now=None, limit=3):
@@ -139,7 +152,8 @@ def context_chats(home, only=None, now=None, limit=3):
     chat, pinned first and flagged main=True, then by recency); idle chats (last call > STALE_S ago, status 'idle')
     follow, so an old chat never leads. Session ids are sid8 only."""
     now = now or time.time()
-    chats = [dict(_chat(r, now), main=r['profile'] == 'default') for r in latest_main_by_profile(home, only)]
+    lim = limits(home)
+    chats = [dict(_chat(r, now, lim), main=r['profile'] == 'default') for r in latest_main_by_profile(home, only)]
     chats.sort(key=lambda c: (c['status'] == 'idle', not c['main'], -c['started_at']))
     return chats[:limit]
 

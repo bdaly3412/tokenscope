@@ -142,3 +142,18 @@ def test_plugin_registers_hermes_cli_command(capsys, monkeypatch):
     assert entry._cli_run(ns) == 0
     assert 'alert' in capsys.readouterr().out
     assert entry._cli_run(parser.parse_args([])) == 0  # no args prints help instead of failing
+
+
+def test_alert_sizes_drive_meter_and_alert(tmp_path, capsys):
+    home = tmp_path / 'hermes'
+    assert cli.main(['alert', '--cap', '200000', '--soon', '150_000', '--now', '180,000', '--home', str(home)]) == 0
+    cfg = alert.settings(home / 'tokenscope')
+    assert (cfg['cap'], cfg['soon'], cfg['now'], cfg['enabled']) == (200_000, 150_000, 180_000, True)
+    from tokenscope import summary
+    assert summary.limits(home) == dict(cap=200_000, soon=150_000, now=180_000)
+    assert summary.ctx_status(160_000, summary.limits(home)) == 'handoff soon'
+    assert '160K / 200K' in alert.message('soon', 160_000, 'x', cap=cfg['cap'])
+    capsys.readouterr()
+    assert cli.main(['alert', '--soon', '190000', '--home', str(home)]) == 2  # soon must stay below now
+    assert alert.settings(home / 'tokenscope')['soon'] == 150_000
+    assert summary.limits(tmp_path / 'empty') == dict(cap=summary.CAP, soon=summary.SOON, now=summary.NOW)

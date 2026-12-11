@@ -7,8 +7,8 @@ Hermes appends that note to the current user message (not the system prompt, so 
 
 | Trigger | Default | Note |
 |---|---|---|
-| soon | prompt >= 120K | tell Ben, write handoff |
-| now | prompt >= 150K | same, plus `tokenscope.handoff` auto file written |
+| soon | prompt >= 120K | tell the user, write handoff |
+| now | prompt >= 150K | same; plus a `tokenscope.handoff` auto file if `--auto-file on` |
 | idle | gap since last call > 1h and prompt >= 60K | cache rebuilt, whole context repaid |
 
 Levels re-arm when the prompt falls below 80% of `soon` (compression happened); dropping below `soon` alone only
@@ -19,7 +19,7 @@ but there is no lock. Two chats finishing a call at the same instant can overwri
 is one repeated or one missed warning for that chat. Accepted on purpose.
 
 Files (own data dir `<profile>/tokenscope/`, never config.yaml):
-- `alert-settings.json`, optional: `{"enabled": true, "soon": 120000, "now": 150000, "idle_s": 3600, "idle_min": 60000}`
+- `alert-settings.json`, optional: `{"enabled": true, "auto_file": false, "cap": 160000, "soon": 120000, "now": 150000, "idle_s": 3600, "idle_min": 60000}`
 - `alert-state.json`: `{sid8: {"level": 0-2, "idle": 0|1}}`, newest 200 chats. No raw ids, no text.
 
 Safety net: `python -m tokenscope handoff --cwd <path>` writes `<cwd>/.hermes-handoff/auto-<timestamp>.md`
@@ -37,8 +37,16 @@ file names written to the model-facing file have control chars replaced with `?`
 `.git/info/exclude` is appended (one line, only if absent) only when it is a regular non-symlink file. Recent-file scan
 skips symlinks/junctions, depth 2, max 2000 entries. Dirty files and commit subjects are omitted by design. Only the newest 20 `auto-*.md` files are kept.
 
-Install: the README copy step (`cp tokenscope/*.py`) already carries `alert.py` and `handoff.py`; re-copy
-`plugins/hermes/{__init__.py,plugin.yaml}` too, then restart the Hermes process.
+Switch and tune it without editing any file (writes `alert-settings.json` only):
+
+```bash
+hermes tokenscope alert status
+hermes tokenscope alert off
+hermes tokenscope alert on --auto-file on        # also write the git-facts file at 'now' (off by default)
+hermes tokenscope alert --cap 200000 --soon 150000 --now 180000   # match your model's context window
+```
+
+`--cap` is the size the meter treats as 100%; the dashboard, desktop tab and `context` command all read it.
 
 ## Drafted session-handoff skill text (not installed)
 
@@ -47,8 +55,8 @@ Replace the save/resume parts of `session-handoff/SKILL.md` with:
 > **Save.** Write the handoff to `<cwd>/.hermes-handoff/LATEST.md` (primary; `<cwd>` = the chat's working folder) and a
 > dated copy `<cwd>/.hermes-handoff/YYYYMMDD-HHMM.md`. Contents: goal, state, decisions, next steps, open questions,
 > files/branches touched. Copy to the vault `Memory/handoffs/` + `LATEST.md` only for durable milestones.
-> If a context-cost note asked for this, also tell Ben briefly and suggest a fresh chat in this folder and typing `resume`.
+> If a context-cost note asked for this, also tell the user briefly and suggest a fresh chat in this folder and typing `resume`.
 > An `auto-*.md` file beside it holds machine-derived git facts; link to it, do not duplicate.
 >
-> **Resume.** When Ben types `resume`: read `<cwd>/.hermes-handoff/LATEST.md` first; if absent, read the vault
+> **Resume.** When the user types `resume`: read `<cwd>/.hermes-handoff/LATEST.md` first; if absent, read the vault
 > `Memory/handoffs/LATEST.md`. Summarise in 3 lines, then continue with the next step.

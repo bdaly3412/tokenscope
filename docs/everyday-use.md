@@ -9,12 +9,7 @@ Observe only. Install into a **named** profile first. Installing into the defaul
 ## Install into a named profile
 
 ```bash
-export HERMES_HOME="$LOCALAPPDATA/hermes/profiles/<profile>"
-plugin="$HERMES_HOME/plugins/tokenscope"
-mkdir -p "$plugin/tokenscope"
-cp plugins/hermes/{__init__.py,plugin.yaml} "$plugin/"
-cp tokenscope/*.py "$plugin/tokenscope/"
-hermes -p <profile> plugins enable tokenscope
+hermes -p <profile> plugins install bdaly3412/tokenscope --enable
 ```
 
 Restart that profile's Hermes process. The ledger is `$HERMES_HOME/tokenscope/ledger.sqlite3`; profiles never share a ledger.

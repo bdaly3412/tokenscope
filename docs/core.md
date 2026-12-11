@@ -4,22 +4,22 @@ TokenScope runs in **observe** mode only. It does not change prompts, responses,
 
 ## Install and remove
 
-Tested with installed Hermes v0.23.3 (`caafe5389a`). Start with a disposable profile. From the TokenScope checkout, with `HERMES_HOME` explicitly set to the target Hermes profile directory (Git Bash syntax):
+Install from GitHub (Hermes v1.0 or newer):
 
 ```bash
-: "${HERMES_HOME:?Set HERMES_HOME to the target profile directory}"
-plugin="$HERMES_HOME/plugins/tokenscope"
-mkdir -p "$plugin/tokenscope"
-cp plugins/hermes/{__init__.py,plugin.yaml} "$plugin/"
-cp tokenscope/*.py "$plugin/tokenscope/"
-hermes plugins enable tokenscope
+hermes plugins install bdaly3412/tokenscope --enable
+hermes gateway restart   # or restart whichever Hermes process you use
 ```
+
+To try it on one profile first, add `-p <profile>` to both commands. Full steps, updates and uninstall: [README](../README.md#install).
+
+Earlier versions of this page described a manual copy into `plugins/tokenscope/`; the repository root is now the plugin, so the installer does that.
 
 Confirm the Hermes invocation targets that same profile before enabling. Restart the target Hermes process after enabling so discovery runs. No install into Hermes’ managed Python is needed. The plugin resolves `get_hermes_home() / 'tokenscope' / 'ledger.sqlite3'` during registration; it never combines profiles.
 
 Review the [per-profile storage settings](ledger-pilot.md) before starting. The defaults are a 64 MiB admission budget and a seven-day replay window. Leave `TOKENSCOPE_CONTEXT_FIXTURE_PORT` unset for normal observation; the loopback harness opts in only inside its disposable child.
 
-For the reporting CLI, use `python -m tokenscope.cli` from the checkout or `python -m pip install .` in a separate CLI environment (Python 3.10+, no runtime dependencies). `--db` overrides discovery and comes before the command. In standalone Python, set `HERMES_HOME` explicitly or pass `--db`.
+For the reporting CLI, use `hermes tokenscope <command>` once the plugin is installed, `python -m tokenscope` from a checkout, or `pipx install git+https://github.com/bdaly3412/tokenscope` (Python 3.10+, no runtime dependencies). `--db` overrides discovery and comes before the command.
 
 ```bash
 tokenscope stats
