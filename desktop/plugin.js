@@ -300,19 +300,19 @@ function Recommendations({ res, hideContext }) {
     return h(Fragment, null,
       h("div", { className: "ts-first" },
         h("div", { className: "ts-first-top" }, h("span", { className: "ts-rank", "aria-hidden": "true" }, "1"), h(Confidence, { kind: first.confidence })),
-        h("h3", { className: "ts-first-title" }, h("span", { className: "ts-sr" }, "Recommendation 1: "), first.title),
-        h("p", { className: "ts-do" }, "Do this: ", first.action),
+        h("h3", { className: "ts-first-title" }, h("span", { className: "ts-sr" }, "Recommendation 1: "), safe(first.title)),
+        h("p", { className: "ts-do" }, "Do this: ", safe(first.action)),
         h(Evidence, { ev: first.evidence }),
         first.evidence && first.evidence.upper_bound ? h("p", { className: "ts-fine" }, UP_NOTE) : null),
       rest.length ? h("ol", { className: "ts-rest", start: 2 }, rest.map((r, i) =>
         h("li", { key: r.rank },
           h("span", { className: "ts-rank ts-rank-s", "aria-hidden": "true" }, i + 2),
           h("div", null,
-            h("div", { className: "ts-rest-top" }, h("h3", { className: "ts-rest-title" }, h("span", { className: "ts-sr" }, "Recommendation " + (i + 2) + ": "), r.title), h(Confidence, { kind: r.confidence })),
-            h("p", { className: "ts-do ts-do-s" }, "Do this: ", r.action),
+            h("div", { className: "ts-rest-top" }, h("h3", { className: "ts-rest-title" }, h("span", { className: "ts-sr" }, "Recommendation " + (i + 2) + ": "), safe(r.title)), h(Confidence, { kind: r.confidence })),
+            h("p", { className: "ts-do ts-do-s" }, "Do this: ", safe(r.action)),
             h(Evidence, { ev: r.evidence }),
             r.evidence && r.evidence.upper_bound ? h("p", { className: "ts-fine" }, UP_NOTE) : null)))) : null,
-      d.note ? h("p", { className: "ts-fine" }, cap1(d.note) + ". Last " + d.days + " days.") : null);
+      d.note ? h("p", { className: "ts-fine" }, cap1(safe(d.note)) + ". Last " + d.days + " days.") : null);
   });
 }
 
@@ -333,7 +333,7 @@ const stOf = (c, d) => (isIdle(c, d) ? "idle" : c.status);  // an idle chat neve
 const measured = (c) => c && isNum(c.pct) && isNum(c.context_tokens);
 const mainChat = (d) => { const c = d && (d.chats || []).find((x) => measured(x) && !isIdle(x, d)); return c || null; };
 const ago = (s) => (!isNum(s) ? "" : s < 90 ? "just now" : s < 5400 ? Math.round(s / 60) + " min ago" : s < 129600 ? Math.round(s / 3600) + " h ago" : Math.round(s / 86400) + " days ago");
-const who = (c) => (c.main ? "Your main chat" : "Profile " + c.profile);
+const who = (c) => (c.main ? "Your main chat" : "Profile " + safe(c.profile));
 
 // Over 100%: the 160K cap is Hermes' compression cap, not a hard limit, so 1M-context models can pass it.
 const capText = (c, d) => c.pct + "%" + (c.pct > 100 ? " of the " + compact(d.cap) + " cap" : "");
@@ -353,10 +353,10 @@ function OtherChat({ c, d }) {
   const idle = isIdle(c, d), st = stOf(c, d), a = ageOf(c);
   const when = a != null ? (idle ? "idle, last active " : "last call ") + ago(a) : idle ? "idle" : "";
   return h("li", { key: c.profile, className: cls(idle && "ts-idle"), "data-idle": idle, "data-over": !idle && measured(c) && c.pct > 100, "data-status": idle ? "idle" : String(st).replace(" ", "-") },
-    h("span", { className: "ts-ctx-oname", title: c.profile }, c.profile),
+    h("span", { className: "ts-ctx-oname", title: safe(c.profile) }, safe(c.profile)),
     h("span", { className: "ts-ctx-opct" }, measured(c) ? capText(c, d) : DASH),
     idle ? null : h("span", { className: "ts-ctx-ost", "data-status": String(st).replace(" ", "-") }, CTX[st] || st),
-    h(Meter, { chat: measured(c) ? c : null, d, label: "Context used in the " + c.profile + " chat" + (idle ? " (idle)" : ""), small: true }),
+    h(Meter, { chat: measured(c) ? c : null, d, label: "Context used in the " + safe(c.profile) + " chat" + (idle ? " (idle)" : ""), small: true }),
     when ? h("span", { className: "ts-fine ts-ctx-oage" }, when) : null);
 }
 
@@ -379,7 +379,7 @@ function ContextMeter({ res }) {
         h("p", { className: "ts-ctx-who" }, h("strong", null, who(p)), p.main ? " (profile default)" : "", ageOf(p) != null ? " \u00b7 last call " + ago(ageOf(p)) : ""),
         h("p", { className: "ts-ctx-pct" }, p.pct, h("span", { className: "ts-unit" }, "%"), p.pct > 100 ? h("span", { className: "ts-ctx-cap" }, "of the " + compact(d.cap) + " cap") : null),
         h("p", { className: "ts-ctx-status" }, CTX[st] || st),
-        h(Meter, { chat: p, d, label: "Context used in " + (p.main ? "your main chat" : "the " + p.profile + " chat") }),
+        h(Meter, { chat: p, d, label: "Context used in " + (p.main ? "your main chat" : "the " + safe(p.profile) + " chat") }),
         h("p", { className: "ts-ctx-nums" }, full(p.context_tokens) + " of " + full(d.cap) + " tokens"),
         p.pct > 100 ? h("p", { className: "ts-fine" }, CAP_NOTE) : null,
         hot ? h("p", { className: "ts-do" }, "Do this: ", st === "handoff now" ? (p.pct > 100 ? "Start a fresh chat now; this one is past the compression cap." : "Start a fresh chat now; this one is nearly full.") : "Write a handoff note, then continue in a fresh chat.")
@@ -393,9 +393,9 @@ function ContextMeter({ res }) {
 // ---- Usage (24 hours / week) -----------------------------------------------------------------------------
 function Bars({ title, rows, fmt }) {
   rows = rows.filter((r) => Array.isArray(r) && isNum(r[1]));
-  return h("div", { className: "ts-bars" }, h("h3", { className: "ts-h3" }, title),
+  return h("div", { className: "ts-bars" }, h("h3", { className: "ts-h3" }, safe(title)),
     rows.length ? h("ul", null, rows.map(([name, p], i) => h("li", { key: i },
-      h("span", { className: "ts-bar-name", title: name }, name),
+      h("span", { className: "ts-bar-name", title: safe(name) }, safe(name)),
       h("span", { className: "ts-bar-val" }, fmt(p)),
       h("span", { className: "ts-bar", "aria-hidden": "true" }, h("span", { style: { width: Math.max(2, Math.min(100, p)) + "%" } }))))) : h("p", { className: "ts-fine" }, "Nothing recorded."));
 }
@@ -432,7 +432,7 @@ function ToolTable({ rows, nameKey, label }) {
       h("thead", null, h("tr", null, h("th", { scope: "col" }, nameKey === "tool" ? "Tool" : "Command"), h("th", { scope: "col", className: "ts-num" }, "Calls"),
         h("th", { scope: "col", className: "ts-num" }, "Results ", h("span", { className: "ts-tag" }, "est.")), h("th", { scope: "col", className: "ts-num" }, "Re-read ", h("span", { className: "ts-tag" }, "estimate")))),
       h("tbody", null, top.map((r, i) => h("tr", { key: i },
-        h("th", { scope: "row" }, h("span", { className: "ts-name", title: r[nameKey] }, r[nameKey])),
+        h("th", { scope: "row" }, h("span", { className: "ts-name", title: safe(r[nameKey]) }, safe(r[nameKey]))),
         h("td", { className: "ts-num" }, full(r.calls)),
         h("td", { className: "ts-num" }, compact(r.result_tokens)),
         h("td", { className: "ts-num" }, h("span", { className: "ts-bar ts-bar-inline", "aria-hidden": "true" }, h("span", { style: { width: Math.max(2, (100 * (r.reread_tokens || 0)) / max) + "%" } })),
@@ -448,7 +448,7 @@ function Tools({ res }) {
       h("div", { className: "ts-two" },
         h("div", null, h("h3", { className: "ts-h3" }, "Top tools by re-read"), h(ToolTable, { rows: d.tools || [], nameKey: "tool", label: "Tools" })),
         h("div", null, h("h3", { className: "ts-h3" }, "Terminal, by command"), h(ToolTable, { rows: d.terminal_families || [], nameKey: "family", label: "Terminal commands" }))),
-      h("details", { className: "ts-how" }, h("summary", null, "How these are estimated"), h("p", null, d.note), h("p", null, d.terminal_note)));
+      h("details", { className: "ts-how" }, h("summary", null, "How these are estimated"), h("p", null, safe(d.note)), h("p", null, safe(d.terminal_note))));
   });
 }
 
@@ -466,7 +466,7 @@ function Waste({ res, skip }) {
         h("p", { className: "ts-fine" }, full(f.count) + (f.count === 1 ? " case" : " cases") + (f.worst ? ", worst: " + safe(f.worst) : "")),
         h("p", { className: "ts-do ts-do-s" }, "Fix: ", cap1(safe(f.fix)) + (/[.!]$/.test(safe(f.fix)) ? "" : ".")))))
         : null,
-      fs.length ? h("details", { className: "ts-how" }, h("summary", null, "How these are estimated"), h("p", null, d.estimate_note), h("p", null, d.heuristic_note)) : null);
+      fs.length ? h("details", { className: "ts-how" }, h("summary", null, "How these are estimated"), h("p", null, safe(d.estimate_note)), h("p", null, safe(d.heuristic_note))) : null);
   });
 }
 // true when the waste card has nothing of its own to show: it collapses to one line instead of a half-empty column
@@ -495,7 +495,7 @@ function Windows({ res }) {
     if (!names.length) return h(Note, { kind: "empty" }, "No routes with recorded usage.");
     const unknown = names.reduce((n, r) => n + Object.keys(d.routes[r] || {}).filter((k) => d.routes[r][k] && !isNum(d.routes[r][k].limit)).length, 0);
     return h(Fragment, null,
-      h("ul", { className: "ts-routes" }, names.map((n) => h("li", { key: n }, h("h3", { className: "ts-h3 ts-route" }, h("span", { className: "ts-name", title: n }, n)),
+      h("ul", { className: "ts-routes" }, names.map((n) => h("li", { key: n }, h("h3", { className: "ts-h3 ts-route" }, h("span", { className: "ts-name", title: safe(n) }, safe(n))),
         Object.keys(d.routes[n] || {}).map((k) => h(Win, { key: k, k, w: d.routes[n][k], reserve: d.interactive_reserve }))))),
       unknown ? h("p", { className: "ts-fine" }, h("strong", null, "Limit unknown"), " for " + unknown + (unknown === 1 ? " window" : " windows") + ", so no percentage is shown. To set limits, add them to ",
         h("code", null, "tokenscope/limits.json"), " in your Hermes folder:") : null,
@@ -514,7 +514,7 @@ function Toggle({ value, onChange }) {
 function scopeText(rec, ov) {
   const s = (ov.data && ov.data.scope) || (rec.data && rec.data.scope);
   if (!s) return [rec, ov].some((r) => r.phase === "loading") ? "" : "Scope not reported by the server. ";
-  return (s.mode === "profile" ? "Profile " + s.profile + " only. " : "All profiles on this machine. ");
+  return (s.mode === "profile" ? "Profile " + safe(s.profile) + " only. " : "All profiles on this machine. ");
 }
 
 function TokenScopePage() {
