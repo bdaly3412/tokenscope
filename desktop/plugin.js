@@ -205,6 +205,11 @@ const compact = (n) => {  // 98,600,000 -> "98.6M" (own formatter: Intl compact 
 const isNum = (v) => typeof v === "number" && isFinite(v);
 const cls = (...a) => a.filter(Boolean).join(" ");
 const cap1 = (s) => String(s).replace(/^./, (c) => c.toUpperCase());
+// Server strings are untrusted display text: user-name paths become ~, and length is capped at 120.
+const safe = (s) => {
+  const t = String(s == null ? "" : s).replace(/[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s]+/gi, "~").replace(/\/(?:Users|home)\/[^/\s]+/g, "~");
+  return t.length > 120 ? t.slice(0, 119) + "\u2026" : t;
+};
 
 // ---- data ----------------------------------------------------------------------------------------------
 // phase: loading | failed (network/HTTP) | done. A payload's own `status` (error/unavailable) is handled by Async.
@@ -215,7 +220,7 @@ function useApi(path, nonce) {
     setS((p) => ({ ...p, phase: "loading" }));
     // all=1 is explicit: the page always reads every profile on this machine; the server reports the scope it used (payload.scope).
     rest("/" + path + (path.includes("?") ? "&" : "?") + "all=1")
-      .then((data) => live && setS({ phase: "done", data, error: null }))
+      .then((data) => live && setS({ phase: "done", data, error: null }))  // a failed refresh keeps `data` (stale) and sets phase "failed"
       .catch((e) => live && setS((p) => ({ phase: "failed", data: p.data, error: String((e && e.message) || e) })));
     return () => { live = false; };
   }, [path, nonce]);
@@ -231,8 +236,9 @@ function Async({ res, children, label }) {
   const { phase, data, error } = res;
   if (phase === "failed" && !data) return h(Note, { kind: "error" }, "Could not reach TokenScope (" + error + "). Check that the tokenscope plugin is enabled for this agent.");
   if (!data) return h("p", { className: "ts-loading", role: "status" }, "Loading " + label + "\u2026");
-  if (data.status === "unavailable") return h(Note, { kind: "unavailable" }, "TokenScope could not be loaded where the Hermes backend runs" + (data.issues && data.issues[0] ? " (" + data.issues[0] + ")" : "") + ", so this can\u2019t be read.");
-  if (data.status === "error") return h(Note, { kind: "error" }, "This section could not be computed" + (data.issues && data.issues[0] ? " (" + data.issues[0] + ")" : "") + ".");
+  if (data.status === "unavailable") return h(Note, { kind: "unavailable" }, "TokenScope could not be loaded where the Hermes backend runs" + (data.issues && data.issues[0] ? " (" + safe(data.issues[0]) + ")" : "") + ", so this can\u2019t be read.");
+  if (data.status === "error") return h(Note, { kind: "error" }, "This section could not be computed" + (data.issues && data.issues[0] ? " (" + safe(data.issues[0]) + ")" : "") + ".");
+  if (phase === "failed") return h(Fragment, null, h(Note, { kind: "stale" }, "Showing older data, refresh failed."), children(data));
   return children(data);
 }
 
@@ -269,7 +275,7 @@ const EVID = {
 const SKIP_EVID = new Set(["label", "threshold", "upper_bound"]);
 function evidenceItems(ev) {
   return Object.keys(ev || {}).filter((k) => !SKIP_EVID.has(k) && ev[k] != null && typeof ev[k] !== "object" && typeof ev[k] !== "boolean")
-    .map((k) => (EVID[k] ? EVID[k](ev[k]) : [String(ev[k]), k.replace(/_/g, " ")]));
+    .map((k) => (EVID[k] ? EVID[k](ev[k]) : [ev[k], k.replace(/_/g, " ")])).map(([v, l]) => [typeof v === "string" ? safe(v) : v, safe(l)]);
 }
 // Measured = solid fill + tick; Estimate = dashed outline + tilde. They differ by shape and word, not by colour alone.
 function Confidence({ kind }) {
@@ -455,10 +461,10 @@ function Waste({ res, skip }) {
     if (!all.length) return h(Note, { kind: "ok" }, "No waste patterns found in the last " + d.days + " days.");
     return h(Fragment, null,
       fs.length ? h("ul", { className: "ts-waste" }, fs.map((f, i) => h("li", { key: i },
-        h("div", { className: "ts-waste-top" }, h("h3", { className: "ts-waste-what" }, cap1(f.what)),
+        h("div", { className: "ts-waste-top" }, h("h3", { className: "ts-waste-what" }, cap1(safe(f.what))),
           h("span", { className: "ts-waste-tok" }, "\u2248\u2009" + compact(f.tokens) + " tokens"), f.heuristic ? h("span", { className: "ts-tag" }, "heuristic") : null),
-        h("p", { className: "ts-fine" }, full(f.count) + (f.count === 1 ? " case" : " cases") + (f.worst ? ", worst: " + f.worst : "")),
-        h("p", { className: "ts-do ts-do-s" }, "Fix: ", cap1(f.fix) + (/[.!]$/.test(f.fix) ? "" : ".")))))
+        h("p", { className: "ts-fine" }, full(f.count) + (f.count === 1 ? " case" : " cases") + (f.worst ? ", worst: " + safe(f.worst) : "")),
+        h("p", { className: "ts-do ts-do-s" }, "Fix: ", cap1(safe(f.fix)) + (/[.!]$/.test(safe(f.fix)) ? "" : ".")))))
         : null,
       fs.length ? h("details", { className: "ts-how" }, h("summary", null, "How these are estimated"), h("p", null, d.estimate_note), h("p", null, d.heuristic_note)) : null);
   });
@@ -494,7 +500,7 @@ function Windows({ res }) {
       unknown ? h("p", { className: "ts-fine" }, h("strong", null, "Limit unknown"), " for " + unknown + (unknown === 1 ? " window" : " windows") + ", so no percentage is shown. To set limits, add them to ",
         h("code", null, "tokenscope/limits.json"), " in your Hermes folder:") : null,
       unknown ? h("pre", { className: "ts-code", tabIndex: 0, "aria-label": "limits.json example" }, h("code", null, "{\"routes\": {\n  \"<route>\": {\"5h\": <units>, \"week\": <units>}\n}}")) : null,
-      h("p", { className: "ts-fine" }, "Weighted units, " + (d.label || "proxy, not billing") + ". Used = what this machine recorded in the window."));
+      h("p", { className: "ts-fine" }, "Weighted units, proxy, not billing" + (d.label ? " (" + safe(d.label) + ")" : "") + ". Used = what this machine recorded in the window."));
   });
 }
 
