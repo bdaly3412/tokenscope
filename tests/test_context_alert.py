@@ -81,10 +81,27 @@ def test_idle_gap_warns_once_at_60k(env):
     env['add'](70_000, T0 - 7200)
     assert 'idle' in call(env)['context']
     assert call(env) is None
-    env['add'](40_000, T0 - 7200)
-    env['clock'][0] = T0 - 7200 + 60
+    env['add'](70_000, T0 - 100)  # active again: gap <= idle_s re-arms the idle warning
+    assert call(env) is None
     state = json.loads((env['data'] / alert.STATE).read_text())
-    assert list(state) == [sid8(SID)]
+    assert list(state) == [sid8(SID)] and state[sid8(SID)]['idle'] == 0
+    env['clock'][0] = T0 + 7200  # a second idle spell warns again, once
+    assert 'idle' in call(env)['context']
+    assert call(env) is None
+
+
+def test_failed_ledger_rows_never_count(env):
+    env['add'](190_000, T0, outcome='error')
+    env['add'](190_000, T0 + 1, outcome='failed')
+    assert call(env) is None
+    env['add'](70_000, T0 - 7200, sid='s3', outcome='error')
+    assert call(env, session_id='s3') is None
+
+
+@pytest.mark.parametrize('kind', ['soon', 'now', 'idle'])
+def test_messages_stay_within_60_words(kind):
+    for auto in (None, True):
+        assert len(alert.message(kind, 190_000, '/some/work/folder', auto).split()) <= 60
 
 
 def test_idle_gap_below_floor_silent(env):

@@ -8,16 +8,48 @@ from pathlib import Path
 DIR = '.hermes-handoff'
 _HARD = ['-c', 'core.fsmonitor=', '-c', f'core.hooksPath={os.devnull}', '-c', 'protocol.ext.allow=never']
 _ENV = {'GIT_CONFIG_NOSYSTEM': '1', 'GIT_OPTIONAL_LOCKS': '0', 'GIT_TERMINAL_PROMPT': '0'}
+KEEP = 20
+
+
+def _env():
+    """Scrubbed copy of os.environ: every GIT_* var dropped (GIT_DIR, GIT_CONFIG_COUNT, ...), then our fixed ones."""
+    return {**{k: v for k, v in os.environ.items() if not k.upper().startswith('GIT_')}, **_ENV}
+
+
+def _run(cwd, *args):
+    try:
+        return subprocess.run(['git', *_HARD, *args], cwd=cwd, capture_output=True, text=True, timeout=3, check=False,
+                              shell=False, env=_env())
+    except (OSError, subprocess.SubprocessError):
+        return None
 
 
 def _git(cwd, *args):
     """Hardened git: argv list, no shell, repo config cannot run code (fsmonitor/hooks/ext transport), 3s cap."""
+    out = _run(cwd, *args)
+    return out.stdout.strip() if out and out.returncode == 0 else None
+
+
+def _status(cwd):
+    """Porcelain status lines with every repo-configured filter driver neutralised; None if that cannot be ensured."""
+    out = _run(cwd, 'config', '--local', '--name-only', '--get-regexp', r'^filter\.')
+    if out is None or out.returncode not in (0, 1) or (out.returncode == 1 and out.stdout.strip()):
+        return None  # 1 with no output = no filter.* keys
+    names = {k[len('filter.'):].rsplit('.', 1)[0] for k in out.stdout.split() if k.count('.') >= 2}
+    off = [a for n in sorted(names) for s in ('clean', 'smudge', 'process') for a in ('-c', f'filter.{n}.{s}=')]
+    off += [a for n in sorted(names) for a in ('-c', f'filter.{n}.required=false')]
+    res = _git(cwd, *off, '-c', f'core.attributesFile={os.devnull}', '-c', 'core.untrackedCache=false',
+               'status', '--porcelain')
+    return None if res is None else [ln for ln in res.splitlines() if ln]
+
+
+def _prune(out):
+    """Keep only the newest KEEP auto-*.md files (names embed the timestamp)."""
     try:
-        out = subprocess.run(['git', *_HARD, *args], cwd=cwd, capture_output=True, text=True, timeout=3, check=False,
-                             shell=False, env={**os.environ, **_ENV})
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return out.stdout.strip() if out.returncode == 0 else None
+        for old in sorted(p for p in out.glob('auto-*.md') if p.is_file() and not p.is_symlink())[:-KEEP]:
+            old.unlink()
+    except OSError:
+        pass
 
 
 def _exclude(root):
@@ -52,8 +84,11 @@ def write_auto(cwd, now=None, commits=5):
              f'- date: {now.isoformat(timespec="seconds")}', f'- cwd: {root}']
     if branch is not None:
         lines.append(f'- branch: {branch} @ {_git(root, "rev-parse", "--short", "HEAD") or "?"}')
-        dirty = [ln for ln in (_git(root, 'status', '--porcelain') or '').splitlines() if ln]
-        lines += ['', f'## Dirty files ({len(dirty)})'] + [f'- {ln}' for ln in dirty[:50]]
+        dirty = _status(root)
+        if dirty is None:
+            lines += ['', '## Dirty files (unavailable)']
+        else:
+            lines += ['', f'## Dirty files ({len(dirty)})'] + [f'- {ln}' for ln in dirty[:50]]
         subjects = (_git(root, 'log', f'-{int(commits)}', '--format=%h %s') or '').splitlines()
         lines += ['', f'## Last {len(subjects)} commits'] + [f'- {s}' for s in subjects]
     else:
@@ -71,4 +106,5 @@ def write_auto(cwd, now=None, commits=5):
     except OSError:
         return None
     _exclude(root)
+    _prune(out)
     return target

@@ -11,7 +11,12 @@ Hermes appends that note to the current user message (not the system prompt, so 
 | now | prompt >= 150K | same, plus `tokenscope.handoff` auto file written |
 | idle | gap since last call > 1h and prompt >= 60K | cache rebuilt, whole context repaid |
 
-Levels re-arm when the prompt falls below 80% of `soon` (compression happened).
+Levels re-arm when the prompt falls below 80% of `soon` (compression happened); dropping below `soon` alone only
+re-arms `now` (level back to 1).
+
+Lost-update tolerance: state is written atomically (unique tmp file, then replace; a failed write removes the tmp),
+but there is no lock. Two chats finishing a call at the same instant can overwrite each other's entry; the worst case
+is one repeated or one missed warning for that chat. Accepted on purpose.
 
 Files (own data dir `<profile>/tokenscope/`, never config.yaml):
 - `alert-settings.json`, optional: `{"enabled": true, "soon": 120000, "now": 150000, "idle_s": 3600, "idle_min": 60000}`
@@ -19,7 +24,9 @@ Files (own data dir `<profile>/tokenscope/`, never config.yaml):
 
 Safety net: `python -m tokenscope handoff --cwd <path>` writes `<cwd>/.hermes-handoff/auto-<timestamp>.md`
 (date, cwd, git branch@commit, dirty files, last 5 commit subjects; read-only git; zero model calls) and adds
-`.hermes-handoff` to the clone's local `.git/info/exclude` only.
+`.hermes-handoff` to the clone's local `.git/info/exclude` only. Git runs with all `GIT_*` env vars dropped and every
+repo-configured `filter.*` driver neutralised (if they cannot be listed, dirty files are reported as unavailable).
+Only the newest 20 `auto-*.md` files are kept.
 
 Install: the README copy step (`cp tokenscope/*.py`) already carries `alert.py` and `handoff.py`; re-copy
 `plugins/hermes/{__init__.py,plugin.yaml}` too, then restart the Hermes process.

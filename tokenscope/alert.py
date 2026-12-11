@@ -38,6 +38,26 @@ def _load(path):
         return {}
 
 
+def _tmp_name(path):
+    return path.with_name(f'{STATE}.{os.getpid()}.{random.getrandbits(32):08x}.tmp')
+
+
+def _save(path, state):
+    """Atomic write via unique tmp; a failed write/replace removes the tmp. Concurrent chats may lose an update."""
+    tmp = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = _tmp_name(path)
+        tmp.write_text(json.dumps(state, separators=(',', ':')), encoding='utf-8')
+        os.replace(tmp, path)
+    except OSError:
+        if tmp is not None:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
 def last_main(db_path, session_id):
     """(prompt tokens, completion ts) of this session's latest successful main call, read-only; None if absent."""
     try:
@@ -67,8 +87,10 @@ def is_hub(home, payload):
 def decide(cfg, state, tokens, gap_s):
     """-> (kind, new_state). kind in None/'idle'/'soon'/'now'. One warning per level until context shrinks."""
     st = {'level': 0, 'idle': 0, **{k: v for k, v in state.items() if k in ('level', 'idle')}}
-    if tokens < cfg['soon'] * 0.8:  # compression/new context: re-arm
+    if tokens < cfg['soon'] * 0.8:  # compression/new context: fully re-arm
         st['level'] = 0
+    elif tokens < cfg['soon']:  # fell out of 'now' territory: allow 'now' again, not a repeat 'soon'
+        st['level'] = min(st['level'], 1)
     kind = None
     if tokens >= cfg['now'] and st['level'] < 2:
         kind, st['level'] = 'now', 2
@@ -121,13 +143,7 @@ def make_hook(home, data_dir, db_path, clock=time.time):
             state[key] = new  # re-insert: newest last, so trimming drops the oldest chats
             if len(state) > MAX_STATE:
                 state = dict(list(state.items())[-MAX_STATE:])
-            try:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                tmp = path.with_name(f'{STATE}.{os.getpid()}.{random.getrandbits(32):08x}.tmp')
-                tmp.write_text(json.dumps(state, separators=(',', ':')), encoding='utf-8')
-                os.replace(tmp, path)
-            except OSError:
-                pass
+            _save(path, state)
             if kind is None:
                 return None
             cwd, auto = _cwd(), None
