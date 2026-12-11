@@ -204,6 +204,7 @@ def add_health(db, counts):
 
 
 def maintain(db, path, max_bytes):
+    """Checkpoint and prune one bounded batch of expired rows; return how many were pruned."""
     db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()
     now = time.time()
     with writer_transaction(db):
@@ -223,6 +224,7 @@ def maintain(db, path, max_bytes):
             admit(db, path, max_bytes)
     if ids:
         db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()
+    return len(ids)
 
 
 def record(db_path, hook, payload):

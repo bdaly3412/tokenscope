@@ -213,3 +213,52 @@ def test_invalid_profile_limit_disables_observation_without_touching_ledger(tmp_
     assert not path.exists()
     assert 'observer disabled' in caplog.text
     assert 'PRIVATE' not in caplog.text
+
+
+def test_idle_observer_waits_out_another_writer_without_errors(tmp_path, caplog):
+    # A second process holding the write lock (a gateway beside a CLI, or the previous plugin instance during
+    # a reload) must only postpone counter flushes and housekeeping: nothing is lost, so nothing is an error.
+    path = tmp_path / 'ledger.sqlite3'
+    assert record(path, 'post_api_request', {'api_request_id': 'seed'})
+    with closing(sqlite3.connect(path)) as lock:
+        lock.execute('BEGIN IMMEDIATE')
+        observer = Observer(path)
+        try:
+            time.sleep(1.5)  # several counter flushes and one housekeeping pass meet the held lock
+        finally:
+            lock.rollback()
+            assert observer.close(timeout=15)
+    health = _health(path)
+    assert health['worker_starts'] == 1  # deferred, then written once the lock was released
+    assert not {'write_errors', 'maintenance_errors', 'dropped'} & set(health)
+    assert 'busy' not in caplog.text
+
+
+def test_overlapping_observers_on_one_ledger_never_double_count(tmp_path):
+    # Hot-reload overlap: old and new instances both see the same events while they share the ledger.
+    path = tmp_path / 'ledger.sqlite3'
+    observers = [Observer(path), Observer(path)]
+    ids = [f'request-{i}' for i in range(100)]
+
+    def feed(observer):
+        callback = observer.callback('post_api_request')
+        for request_id in ids:
+            callback(api_request_id=request_id, started_at=1.0)
+
+    threads = [threading.Thread(target=feed, args=(observer,)) for observer in observers]
+    try:
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(10)
+    finally:
+        for observer in observers:
+            assert observer.close(timeout=15)
+    saved = summary(path)['requests']
+    health = _health(path)
+    dropped = health.get('dropped', 0)
+    assert saved <= len(ids)
+    assert saved + health.get('duplicates', 0) + dropped == 2 * len(ids)  # every submission accounted once
+    assert health.get('write_errors', 0) == health.get('retry_exhausted', 0) == dropped  # errors mean lost rows
+    assert 'maintenance_errors' not in health and 'permanent' not in health
+    assert health['worker_starts'] == 2

@@ -1,4 +1,11 @@
-"""Bounded, fail-open worker for projected Hermes metadata."""
+"""Bounded, fail-open worker for projected Hermes metadata.
+
+Several writers can share one ledger: a gateway and a CLI on the same profile, or an old and a new plugin
+instance while a reload hands over (the old one is closed through ``ctx.on_unload``). SQLite's write lock
+serialises them and the event-id primary key makes replays idempotent. The worker runs off the agent's
+thread, so it can wait for the lock. Health counters stay in memory until they can be written, and a busy
+ledger is counted as an error only when a row is actually lost.
+"""
 
 import logging
 import queue
@@ -14,6 +21,16 @@ from .core import (HEALTH_RESERVE, LedgerFull, add_health, admit, connect_writer
 
 logger = logging.getLogger(__name__)
 
+# Housekeeping (checkpoint, expiry) runs each second while there is work for it, otherwise once a minute,
+# so an idle observer does not take the ledger's write lock every second.
+MAINTAIN_BUSY_S = 1.0
+MAINTAIN_IDLE_S = 60.0
+
+
+def _busy(error):
+    code = getattr(error, 'sqlite_errorcode', 0) & 255
+    return code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+
 
 class Observer:
     def __init__(self, db_path, capacity=None):
@@ -26,6 +43,7 @@ class Observer:
         self._db = None
         self._warned = False
         self._thread = None
+        self._wrote = False
         try:
             self.queue = queue.Queue(maxsize=capacity or runtime_setting('TOKENSCOPE_QUEUE_CAPACITY', 512, 1, 8192))
             self._max_bytes = max_ledger_bytes()
@@ -85,20 +103,28 @@ class Observer:
         with self._lock:
             self._counts.subtract(pending)
             self._counts = +self._counts
+        self._wrote = self._wrote or row is not None
         self._warned = False
 
     def _persist(self, row=None):
-        for attempt in range(self._retries + 1):
+        """Write one row, or only the pending health counters when ``row`` is None.
+
+        A busy ledger is retried with backoff; a row counts as lost only once every retry has failed.
+        Counters stay in memory when a write fails, so a busy counters-only flush is simply deferred to
+        the next one: it loses nothing and is not an error.
+        """
+        attempts = self._retries + 1 if row is not None else 1
+        for attempt in range(attempts):
             try:
                 self._write(row)
                 return
             except (OSError, sqlite3.Error) as error:
-                code = getattr(error, 'sqlite_errorcode', 0) & 255
-                busy = code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
-                if busy and attempt < self._retries:
-                    if row is not None:
-                        with self._lock:
-                            self._counts['retried'] += 1
+                busy = _busy(error)
+                if busy and row is None:
+                    return
+                if busy and attempt + 1 < attempts:
+                    with self._lock:
+                        self._counts['retried'] += 1
                     time.sleep(min(0.025 * 2**attempt, 0.1))
                     continue
                 disk = isinstance(error, LedgerFull)
@@ -118,12 +144,17 @@ class Observer:
                 return
 
     def _maintain(self):
-        if self._db is not None:
-            try:
-                maintain(self._db, self.db_path, self._max_bytes)
-            except (OSError, sqlite3.Error):
-                with self._lock:
-                    self._counts['maintenance_errors'] += 1
+        """Run housekeeping; return True if more is likely due soon."""
+        if self._db is None:
+            return False
+        wrote, self._wrote = self._wrote, False
+        try:
+            return maintain(self._db, self.db_path, self._max_bytes) > 0 or wrote
+        except (OSError, sqlite3.Error) as error:
+            with self._lock:
+                # Another writer holding the lock only postpones housekeeping; nothing is lost.
+                self._counts['maintenance_deferred' if _busy(error) else 'maintenance_errors'] += 1
+            return True
 
     def _flush_health(self):
         with self._lock:
@@ -144,10 +175,13 @@ class Observer:
                         self._persist(row)
                     finally:
                         self.queue.task_done()
-                if self._db is not None and time.monotonic() >= next_maintenance:
-                    self._maintain()
+                now = time.monotonic()
+                if self._db is not None and now >= next_maintenance:
+                    due_soon = self._maintain()
                     self._flush_health()
-                    next_maintenance = time.monotonic() + 1
+                    next_maintenance = time.monotonic() + (MAINTAIN_BUSY_S if due_soon else MAINTAIN_IDLE_S)
+                elif self._wrote:
+                    next_maintenance = min(next_maintenance, now + MAINTAIN_BUSY_S)
             # Open/migrate even if close raced startup and no callback was received.
             if self._db is None:
                 self._flush_health()

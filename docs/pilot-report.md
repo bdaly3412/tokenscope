@@ -32,7 +32,7 @@ Ledger contents across 7 profiles at review time (2026-12-05), descriptive, not 
 
 ## Incidents
 
-1. **Install-time hot-reload race (coder, 2026-12-02 16:31 UTC).** Two plugin instances briefly opened the same ledger, logging one write error and one maintenance error. The watchdog rolled back coder only. Coder restarted on a fresh ledger at 16:36. This is **open**: installs into a running gateway need a cross-instance lock or hand-off.
+1. **Install-time hot-reload race (coder, 2026-12-02 16:31 UTC).** Two plugin instances briefly opened the same ledger, logging one write error and one maintenance error. The watchdog rolled back coder only. Coder restarted on a fresh ledger at 16:36. **Fixed (unreleased):** the hand-off already existed: reload runs `on_unload`, which closes the old observer, and the ledger deduplicates by event ID. Both logged errors were lock contention with no row lost. The observer now defers on a busy lock instead of counting an error. See `CHANGELOG.md` and `tests/test_core_observer.py::test_idle_observer_waits_out_another_writer_without_errors`.
 2. **False rollback on night 1 (default, 2026-12-02 23:55 UTC).** The check reported 37/50. The 13 "missing" calls were a delegated child running as `coder`, recorded in coder's ledger while its session lived in default's `state.db`. **Fixed:** `pilot-check` now searches every profile's ledger. The re-check was 50/50 with 0.00% error. Default was off from 23:55 to 09:46 UTC; that window is recorded and overlapping sessions are skipped.
 
 ## Limits

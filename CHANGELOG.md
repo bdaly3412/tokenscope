@@ -2,6 +2,12 @@
 
 All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+- Writer contention is no longer reported as an error when nothing was lost. When another process held a profile ledger's write lock (a gateway beside a CLI, or the previous plugin instance during a reload), the observer counted `write_errors` and `maintenance_errors` and logged "ledger busy; metadata may be lost", although every row was still saved. On the author's machine that came to 64 `write_errors` and 288 `maintenance_errors` across 25 profile ledgers, with 0 rows dropped. Now a busy counters-only flush is retried later, a busy housekeeping pass is counted as `maintenance_deferred`, and `write_errors` is counted for a busy ledger only when a row is actually dropped. This closes pilot incident 1, the hot-reload race: reloads already close the old observer through `on_unload`, and the shared ledger deduplicates by event ID.
+- An idle observer now runs housekeeping once a minute instead of every second, so it no longer takes the shared write lock every second. Housekeeping still runs every second while rows are arriving or expired rows remain.
+
 ## [0.2.0] - 2026-12-11
 
 First public, self-installable release.
