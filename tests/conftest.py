@@ -1,6 +1,16 @@
 import os
+import sys
+from pathlib import Path
 
 import pytest
+
+# The repo root is the Hermes plugin, so it has an __init__.py and pytest collects it as a package.
+# Its setup would import that entry file under the name ``tokenscope`` and shadow the real package
+# when a single test file runs on its own. Import the real package first so the name is taken.
+_REPO = str(Path(__file__).resolve().parents[1])
+if _REPO not in sys.path:
+    sys.path.insert(0, _REPO)
+import tokenscope  # noqa: E402,F401
 
 
 @pytest.fixture(autouse=True)

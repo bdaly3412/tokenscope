@@ -20,8 +20,19 @@ def _worker(operation, source, sandbox, port, *argv):
     root = Path(sandbox).resolve()
     host_cmd = [sys.executable, '-B', '-I', __file__, 'plugin-host', source, sandbox, '0']
 
+    # Hermes >= 1.0 builds the host command inline ([launcher..., python, -P, -m, plugin_host_child]) and no
+    # longer calls PluginHost._argv, so accept that shape too; the cwd/HERMES_HOME checks below still apply.
+    v1_tail = [sys.executable, '-P', '-m', 'hermes_cli.plugin_host_child']
+
+    def host_command(command):
+        if command in (host_cmd, subprocess.list2cmdline(host_cmd)):
+            return True
+        if isinstance(command, str):  # Windows audits the joined command line
+            return command.endswith(subprocess.list2cmdline(v1_tail))
+        return isinstance(command, (list, tuple)) and [str(c) for c in command[-4:]] == v1_tail
+
     def allow_host(executable, command, cwd, env):
-        return (operation == 'dashboard' and command in (host_cmd, subprocess.list2cmdline(host_cmd))
+        return (operation == 'dashboard' and host_command(command)
                 and (executable is None or Path(executable).resolve() == Path(sys.executable).resolve()) and cwd and env
                 and Path(cwd).resolve().parent == root / '.hermes' / 'profiles'
                 and Path(env.get('HERMES_HOME', '')).resolve() == Path(cwd).resolve())
