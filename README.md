@@ -81,6 +81,10 @@ hermes plugins disable tokenscope     # stop recording, keep everything
 hermes plugins remove tokenscope      # remove the plugin
 ```
 
+Updating replaces only the plugin code. Your ledgers live in each profile's `tokenscope/` folder, outside the plugin, and the new version opens them in place: every row, counter and task binding is kept. Restart the gateway afterwards (`hermes gateway restart`).
+
+`update` works only for installs Hermes tracks. If `hermes plugins show tokenscope` says `Source: user` (a copied folder), or you pinned `--ref`, run `hermes plugins remove tokenscope` and then the install command again. Your ledgers stay.
+
 Removing the plugin keeps your data. To delete it too, remove the `tokenscope/` folder inside your Hermes home and inside each `profiles/<name>/` folder.
 
 ---
