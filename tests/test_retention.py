@@ -112,6 +112,29 @@ def test_reader_pinned_wal_keeps_fast_housekeeping_only_when_large(tmp_path):
         assert core.maintain(db, path, 64) is False  # reader gone: the checkpoint truncates
 
 
+def test_reader_pinned_wal_is_judged_by_file_size_not_current_frames(tmp_path):
+    # A checkpoint that resets the log does not shrink the -wal file, and the disk budget counts the file.
+    # A few new frames written into a large file must still count as a large pinned WAL.
+    path = tmp_path / 'ledger.sqlite3'
+    with closing(core.connect_writer(path)) as db:
+        for i in range(300):
+            with db:
+                core.insert(db, core.project(HOOK, {'api_request_id': f'grow-{i}'}), 3600)
+        assert db.execute('PRAGMA wal_checkpoint(RESTART)').fetchone()[0] == 0  # log resets; file stays
+        wal_size = path.with_name(path.name + '-wal').stat().st_size
+        page = db.execute('PRAGMA page_size').fetchone()[0]
+        with closing(sqlite3.connect(path)) as pin:
+            pin.execute('BEGIN')
+            pin.execute('SELECT count(*) FROM requests').fetchone()
+            with db:
+                core.insert(db, core.project(HOOK, {'api_request_id': 'after-reset'}), 3600)
+            budget = wal_size * 4  # an eighth of it is half the file...
+            frames = db.execute('PRAGMA wal_checkpoint(PASSIVE)').fetchone()[1]
+            assert frames * (page + 24) < budget // 8  # ...but the frames in the current log are far fewer
+            assert core.maintain(db, path, budget) is True
+            pin.rollback()
+
+
 def test_migration_preserves_old_identity_for_full_window(tmp_path, monkeypatch):
     path = tmp_path / 'ledger.sqlite3'
     payload = {'api_request_id': 'legacy', 'started_at': 1}
