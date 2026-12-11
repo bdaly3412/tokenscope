@@ -29,25 +29,29 @@ from hermes_constants import get_hermes_home
 router = APIRouter()
 
 # The host's Python (not the one tokenscope was pip-installed into) runs this file. In a plugin install the package
-# sits one level up (<plugin>/tokenscope). Load exactly that package by path, and only when no installed copy exists
-# (an installed copy still wins). The plugin folder itself never goes on sys.path, so its other folders (tests,
-# scripts, ...) cannot shadow host modules.
+# sits one level up (<plugin>/tokenscope). Load exactly that package by path, so the tab always matches the plugin
+# version even if an older copy is pip-installed or a ./tokenscope folder sits in the working directory. (Hermes
+# imports the plugin entry as hermes_plugins.<slug>, never as "tokenscope".) The plugin folder itself never goes on
+# sys.path, so its other folders (tests, scripts, ...) cannot shadow host modules.
 _REPO = Path(__file__).resolve().parents[1]
 
 
 def _load_sibling_package():
     init = _REPO / "tokenscope" / "__init__.py"
-    if "tokenscope" in sys.modules or not init.is_file():
+    loaded = sys.modules.get("tokenscope")
+    if not init.is_file() or (loaded is not None and Path(getattr(loaded, "__file__", "") or "").resolve() == init.resolve()):
         return
+    if loaded is not None:  # another copy (pip-installed, cwd folder): replace it for this host process
+        for name in [n for n in sys.modules if n == "tokenscope" or n.startswith("tokenscope.")]:
+            sys.modules.pop(name, None)
     try:
-        if importlib.util.find_spec("tokenscope") is not None:
-            return
         spec = importlib.util.spec_from_file_location("tokenscope", init, submodule_search_locations=[str(init.parent)])
         module = importlib.util.module_from_spec(spec)
         sys.modules["tokenscope"] = module
         spec.loader.exec_module(module)
     except Exception:  # routes report status 'unavailable' instead of failing to mount
-        sys.modules.pop("tokenscope", None)
+        for name in [n for n in sys.modules if n == "tokenscope" or n.startswith("tokenscope.")]:
+            sys.modules.pop(name, None)
 
 
 _load_sibling_package()

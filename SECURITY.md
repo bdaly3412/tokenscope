@@ -16,10 +16,13 @@ TokenScope's promises, so you know what counts as a vulnerability:
 
 - It opens **no network connections** and sends no data anywhere.
 - It **never stores** prompt text, response text, tool output text or credentials in its ledger.
-- It **never changes** a Hermes request, response, route or setting, and never writes `config.yaml`.
+- It **never changes** a Hermes response, route or setting, and never writes `config.yaml`. The only change to a request is the optional context note added to your next message when a chat gets large (`hermes tokenscope alert off` disables it).
 - It **never executes** code from the repositories it reads: no `git` subprocess and no shell.
 - The dashboard route is read-only and goes through Hermes' own dashboard authentication.
-- Files are written only under `<hermes home>/tokenscope/`, `<profile>/tokenscope/`, and `.hermes-handoff/` in the chat's working folder.
+- It writes files only in these places:
+  - `<hermes home>/tokenscope/` and `<profile>/tokenscope/` (ledgers, settings, alert state);
+  - `.hermes-handoff/` in the chat's working folder, plus one line adding that folder to the clone's local `.git/info/exclude` (never a tracked file) so handoffs are not committed;
+  - `~/Documents/TokenScope-Reports/` only if you run the optional `experiment` command (change it with `--store`).
 
 A breach of any of these is in scope. The design notes and known open items are in [docs/threat-model.md](docs/threat-model.md).
 

@@ -6,7 +6,7 @@
 - Which tools flood the context with output that gets re-read on every turn?
 - How full is the current chat, and is it time to hand off to a fresh one?
 
-It works **read-only**. It never changes a prompt, a response, a route or a setting, it makes no model calls, and nothing leaves your computer.
+It is **observe-only**. It never changes a response, a route or a setting, it makes no model calls, and nothing leaves your computer. The one thing it adds is an optional short note to your message when a chat gets very large (see [the context alert](#the-context-alert)).
 
 > Figures are token counts and *weighted units* as Hermes reports them: a proxy, not a bill. TokenScope makes no dollar or savings claims.
 
@@ -207,7 +207,7 @@ Then add the "Hermes token usage" block above to that agent's rules file (`.curs
 
 - **Local only.** Data lives in SQLite files under your Hermes home. TokenScope opens no network connections and sends no telemetry.
 - **Metadata, not content.** It stores model names, token counts, timings, profile names and session ids, never prompts, responses or credentials. Tool-result *sizes* are measured by opening Hermes' own `state.db` read-only. The text is compared in memory and never copied into the ledger.
-- **Listens, never steers.** The only files it writes are its own ledger and settings in `tokenscope/` folders, plus handoff files in the chat's folder when an alert fires.
+- **Listens, never steers.** It writes its own ledger and settings in `tokenscope/` folders, and handoff files in the chat's `.hermes-handoff/` folder when an alert fires (it adds that folder to the clone's local `.git/info/exclude` so it is never committed). The full list is in [SECURITY.md](SECURITY.md).
 - **Never runs your repo's code.** The handoff helper reads `.git/HEAD` and refs as plain files and never runs `git`, so a repo's hooks or config cannot execute through it.
 - **Bounded.** Each ledger has a 64 MiB disk budget and keeps seven days of rows by default. If the queue fills, rows are dropped and counted, so a chat is never blocked.
 - Treat ledgers and `--json` exports as private: ids, model names and timings still reveal how you work.

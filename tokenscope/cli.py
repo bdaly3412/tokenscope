@@ -190,13 +190,6 @@ def _weights(text):
     return _num_map(text, DEFAULT_WEIGHTS)
 
 
-def _positive_int(text):
-    value = int(text.replace('_', '').replace(',', ''))
-    if value <= 0:
-        raise argparse.ArgumentTypeError('must be a positive whole number')
-    return value
-
-
 def _alert(args):
     """Read or write <hermes root>/tokenscope/alert-settings.json (the main chat's profile). Never touches config.yaml."""
     from .alert import SETTINGS, settings
@@ -220,10 +213,15 @@ def _alert(args):
             print(f"tokenscope: --soon ({merged['soon']}) must be below --now ({merged['now']})", file=sys.stderr)
             return 2
         current.update(sizes)
-        data_dir.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(SETTINGS + '.tmp')
-        tmp.write_text(json.dumps(current, indent=2), encoding='utf-8')
-        os.replace(tmp, path)
+        tmp = path.with_name(f'{SETTINGS}.{os.getpid()}.{os.urandom(4).hex()}.tmp')
+        try:
+            data_dir.mkdir(parents=True, exist_ok=True)
+            tmp.write_text(json.dumps(current, indent=2), encoding='utf-8')
+            os.replace(tmp, path)
+        except OSError as exc:
+            tmp.unlink(missing_ok=True)
+            print(f'tokenscope: could not write {path}: {exc}', file=sys.stderr)
+            return 2
     print(json.dumps({'settings_file': str(path), **settings(data_dir)}, indent=2))
     return 0
 

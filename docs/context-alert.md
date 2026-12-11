@@ -54,9 +54,9 @@ Replace the save/resume parts of `session-handoff/SKILL.md` with:
 
 > **Save.** Write the handoff to `<cwd>/.hermes-handoff/LATEST.md` (primary; `<cwd>` = the chat's working folder) and a
 > dated copy `<cwd>/.hermes-handoff/YYYYMMDD-HHMM.md`. Contents: goal, state, decisions, next steps, open questions,
-> files/branches touched. Copy to the vault `Memory/handoffs/` + `LATEST.md` only for durable milestones.
+> files/branches touched. Optionally copy durable milestones to your own notes.
 > If a context-cost note asked for this, also tell the user briefly and suggest a fresh chat in this folder and typing `resume`.
 > An `auto-*.md` file beside it holds machine-derived git facts; link to it, do not duplicate.
 >
-> **Resume.** When the user types `resume`: read `<cwd>/.hermes-handoff/LATEST.md` first; if absent, read the vault
-> `Memory/handoffs/LATEST.md`. Summarise in 3 lines, then continue with the next step.
+> **Resume.** When the user types `resume`: read `<cwd>/.hermes-handoff/LATEST.md`; if absent, ask where the last
+> handoff is. Summarise in 3 lines, then continue with the next step.

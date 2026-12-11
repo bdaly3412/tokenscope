@@ -146,7 +146,7 @@ def test_plugin_registers_hermes_cli_command(capsys, monkeypatch):
 
 def test_alert_sizes_drive_meter_and_alert(tmp_path, capsys):
     home = tmp_path / 'hermes'
-    assert cli.main(['alert', '--cap', '200000', '--soon', '150_000', '--now', '180,000', '--home', str(home)]) == 0
+    assert cli.main(['alert', '--cap', '200000', '--soon', '150_000', '--now', '180000', '--home', str(home)]) == 0
     cfg = alert.settings(home / 'tokenscope')
     assert (cfg['cap'], cfg['soon'], cfg['now'], cfg['enabled']) == (200_000, 150_000, 180_000, True)
     from tokenscope import summary
