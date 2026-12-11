@@ -2,6 +2,19 @@
 
 All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+## [0.2.1] - 2026-12-11
+
+### Fixed
+- Writer contention is no longer reported as an error when nothing was lost. When another process held a profile ledger's write lock (a gateway beside a CLI, or the previous plugin instance during a reload), the observer counted `write_errors` and `maintenance_errors` and logged "ledger busy; metadata may be lost", although every row was still saved. On the author's machine that came to 64 `write_errors` and 288 `maintenance_errors` across 25 profile ledgers, with 0 rows dropped. Now a busy counters-only flush is retried later, a busy housekeeping pass is counted as `maintenance_deferred`, and `write_errors` is counted for a busy ledger only when a row is actually dropped. This closes pilot incident 1, the hot-reload race: reloads already close the old observer through `on_unload`, and the shared ledger deduplicates by event ID.
+- An idle observer now runs housekeeping once a minute instead of every second, so it no longer takes the shared write lock every second. Housekeeping still runs every second while rows are arriving, expired rows remain, or a reader keeps a large WAL (over an eighth of the disk budget) from being truncated; a small WAL pinned by an open dashboard no longer keeps the fast cadence. While idle, an expired row can be pruned up to a minute late.
+- At shutdown, the observer now waits up to 2 seconds (always within the `close()` timeout) for another writer to release the lock, so its health counters, including `dropped`, are saved. Without this, a hot-reload overlap could discard them silently. If the lock is still held, it logs "health counters not saved". Shutdown never starts a write that its slowest recent busy write says would end past the deadline, and runs housekeeping only with time to spare, so `close()` stays within its timeout on a slow host. A GitHub macOS runner had exceeded it.
+
+### Added
+- Upgrade tests (`tests/test_upgrade.py`) freeze every ledger schema that has shipped (the 2026-12-01 baseline and the retention schema used through 0.2.0). They check that the current observer and readers keep every row, health counter and task binding, and that baseline rows get one full retention window from the upgrade.
+- README: what `hermes plugins update` keeps, and how to move a copied or pinned install onto a tracked one.
+
 ## [0.2.0] - 2026-12-11
 
 First public, self-installable release.
@@ -30,5 +43,7 @@ First public, self-installable release.
 
 - Observe-only ledger, reporting CLI, dashboard tab, desktop tab and context alert, validated in a three-day live pilot (2,214 of 2,214 calls captured). Manual-copy install only.
 
+[Unreleased]: https://github.com/bdaly3412/tokenscope/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/bdaly3412/tokenscope/releases/tag/v0.2.1
 [0.2.0]: https://github.com/bdaly3412/tokenscope/releases/tag/v0.2.0
 [0.1.0]: https://github.com/bdaly3412/tokenscope/commits/main

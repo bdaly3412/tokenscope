@@ -1,4 +1,11 @@
-"""Bounded, fail-open worker for projected Hermes metadata."""
+"""Bounded, fail-open worker for projected Hermes metadata.
+
+Several writers can share one ledger: a gateway and a CLI on the same profile, or an old and a new plugin
+instance while a reload hands over (the old one is closed through ``ctx.on_unload``). SQLite's write lock
+serialises them and the event-id primary key makes replays idempotent. The worker runs off the agent's
+thread, so it can wait for the lock. Health counters stay in memory until they can be written, and a busy
+ledger is counted as an error only when a row is actually lost.
+"""
 
 import logging
 import queue
@@ -14,6 +21,19 @@ from .core import (HEALTH_RESERVE, LedgerFull, add_health, admit, connect_writer
 
 logger = logging.getLogger(__name__)
 
+# Housekeeping (checkpoint, expiry) runs each second while there is work for it, otherwise once a minute,
+# so an idle observer does not take the ledger's write lock every second.
+MAINTAIN_BUSY_S = 1.0
+MAINTAIN_IDLE_S = 60.0
+# At shutdown, wait at most this long for another writer to release the lock so the health counters
+# (including `dropped`) are saved rather than discarded. Always within the close() timeout.
+FINAL_FLUSH_S = 2.0
+
+
+def _busy(error):
+    code = getattr(error, 'sqlite_errorcode', 0) & 255
+    return code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+
 
 class Observer:
     def __init__(self, db_path, capacity=None):
@@ -26,6 +46,9 @@ class Observer:
         self._db = None
         self._warned = False
         self._thread = None
+        self._wrote = False
+        self._flush_deadline = None  # set by close(); None means FINAL_FLUSH_S from the end of the drain
+        self._last_busy_s = 0.0  # duration of the last flush attempt if it found the ledger busy, else 0
         try:
             self.queue = queue.Queue(maxsize=capacity or runtime_setting('TOKENSCOPE_QUEUE_CAPACITY', 512, 1, 8192))
             self._max_bytes = max_ledger_bytes()
@@ -59,7 +82,10 @@ class Observer:
 
     def close(self, timeout=3):
         """Stop accepting work and give the worker a bounded time to drain."""
+        # The margin covers the one write attempt still in flight at the deadline and timer granularity.
         with self._lock:
+            if not self._stop.is_set() and timeout is not None:
+                self._flush_deadline = time.monotonic() + max(0.0, min(FINAL_FLUSH_S, timeout - 0.5))
             self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout)
@@ -85,20 +111,29 @@ class Observer:
         with self._lock:
             self._counts.subtract(pending)
             self._counts = +self._counts
+        self._wrote = self._wrote or row is not None
         self._warned = False
+        self._last_busy_s = 0.0  # the ledger accepted a write, so an earlier busy flush no longer predicts one
 
     def _persist(self, row=None):
-        for attempt in range(self._retries + 1):
+        """Write one row, or only the pending health counters when ``row`` is None.
+
+        A busy ledger is retried with backoff; a row counts as lost only once every retry has failed.
+        Counters stay in memory when a write fails, so a busy counters-only flush is simply deferred to
+        the next one: it loses nothing and is not an error. Return False only for that deferral.
+        """
+        attempts = self._retries + 1 if row is not None else 1
+        for attempt in range(attempts):
             try:
                 self._write(row)
-                return
+                return True
             except (OSError, sqlite3.Error) as error:
-                code = getattr(error, 'sqlite_errorcode', 0) & 255
-                busy = code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
-                if busy and attempt < self._retries:
-                    if row is not None:
-                        with self._lock:
-                            self._counts['retried'] += 1
+                busy = _busy(error)
+                if busy and row is None:
+                    return False
+                if busy and attempt + 1 < attempts:
+                    with self._lock:
+                        self._counts['retried'] += 1
                     time.sleep(min(0.025 * 2**attempt, 0.1))
                     continue
                 disk = isinstance(error, LedgerFull)
@@ -115,21 +150,49 @@ class Observer:
                     logger.warning('TokenScope ledger %s; metadata may be lost',
                                    'disk budget exhausted' if disk else 'busy' if busy else 'unavailable')
                 self._warned = True
-                return
+                return True
 
     def _maintain(self):
-        if self._db is not None:
-            try:
-                maintain(self._db, self.db_path, self._max_bytes)
-            except (OSError, sqlite3.Error):
-                with self._lock:
-                    self._counts['maintenance_errors'] += 1
+        """Run housekeeping; return True if more is likely due soon."""
+        if self._db is None:
+            return False
+        wrote, self._wrote = self._wrote, False
+        try:
+            return maintain(self._db, self.db_path, self._max_bytes) or wrote
+        except (OSError, sqlite3.Error) as error:
+            with self._lock:
+                # Another writer holding the lock only postpones housekeeping; nothing is lost.
+                self._counts['maintenance_deferred' if _busy(error) else 'maintenance_errors'] += 1
+            return True
 
-    def _flush_health(self):
-        with self._lock:
-            pending = bool(self._counts)
-        if pending:
-            self._persist()
+    def _flush_health(self, until=None, *, warn=True):
+        """Save pending counters. With ``until`` (shutdown), keep retrying a busy ledger until then.
+
+        Return False only when shutdown stopped at the deadline or on a busy ledger. Other write failures are
+        counted and logged by ``_persist`` and return True.
+        """
+        # The slowest busy attempt predicts how long the next one takes. Seed it with the previous attempt
+        # only if that one was busy: any successful flush resets it, so an old slow write cannot block shutdown.
+        slowest = self._last_busy_s or None
+        attempted = False
+        while True:
+            with self._lock:
+                if not self._counts:
+                    return True
+            # Do not start an attempt that would likely end past the deadline: on a slow host it would overrun close().
+            if until is not None and time.monotonic() + (slowest or 0.0) >= until:
+                (logger.warning if warn else logger.debug)(
+                    'TokenScope %s; health counters not saved',
+                    'ledger busy at shutdown' if attempted else 'shutdown deadline reached')
+                return False
+            began = time.monotonic()
+            attempted = True
+            saved = self._persist()
+            self._last_busy_s = 0.0 if saved else time.monotonic() - began
+            if saved or until is None:
+                return True
+            slowest = max(slowest or 0.0, self._last_busy_s)
+            time.sleep(0.05)
 
     def _run(self):
         next_maintenance = time.monotonic()
@@ -138,21 +201,33 @@ class Observer:
                 try:
                     row = self.queue.get(timeout=0.2)
                 except queue.Empty:
-                    self._flush_health()
+                    if not self._stop.is_set():  # once stopping, the deadline-bounded flush below takes over
+                        self._flush_health()
                 else:
                     try:
                         self._persist(row)
                     finally:
                         self.queue.task_done()
-                if self._db is not None and time.monotonic() >= next_maintenance:
-                    self._maintain()
-                    self._flush_health()
-                    next_maintenance = time.monotonic() + 1
-            # Open/migrate even if close raced startup and no callback was received.
-            if self._db is None:
-                self._flush_health()
-            self._maintain()
-            self._flush_health()
+                now = time.monotonic()
+                if self._db is not None and now >= next_maintenance and not self._stop.is_set():
+                    due_soon = self._maintain()
+                    if not self._stop.is_set():  # close() may have landed during housekeeping
+                        self._flush_health()
+                    next_maintenance = time.monotonic() + (MAINTAIN_BUSY_S if due_soon else MAINTAIN_IDLE_S)
+                elif self._wrote:
+                    next_maintenance = min(next_maintenance, now + MAINTAIN_BUSY_S)
+            # While stopping, the loop above only drains rows (admit still enforces the disk budget on each).
+            # Counters come first, then housekeeping if time is left, then whatever housekeeping counted.
+            # This also opens/migrates the ledger if close raced startup and no callback was received.
+            until = self._flush_deadline if self._flush_deadline is not None else time.monotonic() + FINAL_FLUSH_S
+            began = time.monotonic()
+            if not self._flush_health(until=until):
+                return  # the deadline came first; do not spend more of close()'s time
+            # Housekeeping is optional at shutdown: run it only with clear room left, judged by how long the
+            # flush just took (housekeeping does a checkpoint and a transaction, so allow twice that).
+            if time.monotonic() + max(2 * (time.monotonic() - began), 0.1) < until:
+                self._maintain()
+                self._flush_health(until=until, warn=False)  # only housekeeping's own counters can be lost here
         finally:
             if self._db is not None:
                 self._db.close()

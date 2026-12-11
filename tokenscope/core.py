@@ -204,7 +204,24 @@ def add_health(db, counts):
 
 
 def maintain(db, path, max_bytes):
-    db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()
+    """Checkpoint and prune one bounded batch of expired rows.
+
+    Return True when more housekeeping is due soon: rows were pruned (more may have expired), or a
+    reader kept the checkpoint from truncating a WAL large enough to matter to the disk budget (over an
+    eighth of it). A small pinned WAL is left to the idle cadence, so a long-lived reader cannot keep
+    the observer taking the write lock every second.
+    """
+    def wal_pressing(result):
+        # The disk budget counts the WAL file, which a partial checkpoint does not shrink, so measure the
+        # file rather than the frames in the current log.
+        if not result[0]:
+            return False
+        try:
+            return os.path.getsize(f'{path}-wal') > max_bytes // 8
+        except OSError:
+            return False
+
+    blocked = wal_pressing(db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone())
     now = time.time()
     with writer_transaction(db):
         ids = db.execute('''SELECT event_id FROM request_receipts WHERE retain_until < ?
@@ -222,7 +239,8 @@ def maintain(db, path, max_bytes):
             add_health(db, {'pruned': len(ids)})
             admit(db, path, max_bytes)
     if ids:
-        db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()
+        blocked = wal_pressing(db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone())
+    return bool(ids or blocked)
 
 
 def record(db_path, hook, payload):

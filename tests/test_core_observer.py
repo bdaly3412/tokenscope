@@ -7,6 +7,7 @@ import time
 from contextlib import closing
 
 from tokenscope.cli import main
+from tokenscope import observer as observer_module
 from tokenscope.core import bind_task, inspect_task, reader, record, summary
 from tokenscope.observer import Observer
 
@@ -213,3 +214,189 @@ def test_invalid_profile_limit_disables_observation_without_touching_ledger(tmp_
     assert not path.exists()
     assert 'observer disabled' in caplog.text
     assert 'PRIVATE' not in caplog.text
+
+
+def test_idle_observer_waits_out_another_writer_without_errors(tmp_path, caplog):
+    # A second process holding the write lock (a gateway beside a CLI, or the previous plugin instance during
+    # a reload) must only postpone counter flushes and housekeeping: nothing is lost, so nothing is an error.
+    path = tmp_path / 'ledger.sqlite3'
+    assert record(path, 'post_api_request', {'api_request_id': 'seed'})
+    with closing(sqlite3.connect(path)) as lock:
+        lock.execute('BEGIN IMMEDIATE')
+        observer = Observer(path)
+        try:
+            # Wait until counter flushes and a housekeeping pass have actually met the held lock.
+            assert _wait_for(lambda: observer._counts['maintenance_deferred'] >= 1, observer._lock)
+        finally:
+            lock.rollback()
+            assert observer.close(timeout=15)
+    health = _health(path)
+    assert health['worker_starts'] == 1  # deferred, then written once the lock was released
+    assert health['maintenance_deferred'] >= 1
+    assert not {'write_errors', 'maintenance_errors', 'dropped'} & set(health)
+    assert 'busy' not in caplog.text
+
+
+def _wait_for(condition, lock, timeout=10):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        with lock:
+            if condition():
+                return True
+        time.sleep(0.02)
+    return False
+
+
+def test_shutdown_waits_briefly_for_a_busy_ledger_to_save_counters(tmp_path, caplog, monkeypatch):
+    # Hot-reload overlap at close: the other instance holds the lock while this one shuts down.
+    monkeypatch.setattr(observer_module, 'FINAL_FLUSH_S', 5.0)
+    path = tmp_path / 'ledger.sqlite3'
+    assert record(path, 'post_api_request', {'api_request_id': 'seed'})
+    with closing(sqlite3.connect(path, check_same_thread=False)) as lock:
+        lock.execute('BEGIN IMMEDIATE')
+        observer = Observer(path)  # its only pending write is the worker_starts counter
+        # Held for 1 s: longer than a shutdown that tries each step once (about 0.65 s, which then loses the
+        # counter), well inside the 5 s budget given to a shutdown that keeps retrying.
+        release = threading.Timer(1.0, lock.rollback)
+        release.start()
+        try:
+            assert observer.close(timeout=15)
+        finally:
+            release.join()
+    assert _health(path)['worker_starts'] == 1
+    assert 'busy' not in caplog.text
+
+
+def test_shutdown_against_a_held_lock_stays_within_timeout_and_says_so(tmp_path, caplog):
+    path = tmp_path / 'ledger.sqlite3'
+    assert record(path, 'post_api_request', {'api_request_id': 'seed'})
+    with closing(sqlite3.connect(path)) as lock:
+        lock.execute('BEGIN IMMEDIATE')
+        observer = Observer(path)
+        started = time.monotonic()
+        try:
+            assert observer.close(timeout=1.5)
+            assert time.monotonic() - started < 1.5
+        finally:
+            lock.rollback()
+    assert 'health counters not saved' in caplog.text
+
+
+def test_shutdown_on_a_slow_host_does_not_start_writes_it_cannot_finish(tmp_path, monkeypatch, caplog):
+    # A loaded CI runner made each busy write take far longer than busy_timeout, and shutdown overran
+    # close(). Simulate 0.4 s per attempt: shutdown must stop starting attempts that would end past the
+    # deadline, and must not run housekeeping or unbounded flushes after stop.
+    path = tmp_path / 'ledger.sqlite3'
+    assert record(path, 'post_api_request', {'api_request_id': 'seed'})
+    write = Observer._write
+
+    def slow_write(self, row):
+        time.sleep(0.4)
+        return write(self, row)
+
+    monkeypatch.setattr(Observer, '_write', slow_write)
+    with closing(sqlite3.connect(path)) as lock:
+        lock.execute('BEGIN IMMEDIATE')
+        observer = Observer(path)
+        started = time.monotonic()
+        try:
+            assert observer.close(timeout=1.5)
+            # Expected about 0.75 s. A tighter bound than the timeout catches margin erosion.
+            assert time.monotonic() - started < 1.3
+        finally:
+            lock.rollback()
+    assert 'ledger busy at shutdown; health counters not saved' in caplog.text
+
+
+def test_stopping_with_an_open_ledger_runs_no_unbounded_housekeeping(tmp_path, monkeypatch, caplog):
+    # The CI overrun: with the ledger already open, the loop kept running housekeeping and an unbounded
+    # flush after stop, before reaching the deadline-bounded shutdown path.
+    path = tmp_path / 'ledger.sqlite3'
+    monkeypatch.setattr(observer_module, 'MAINTAIN_BUSY_S', 0.0)
+    monkeypatch.setattr(observer_module, 'MAINTAIN_IDLE_S', 0.0)  # housekeeping is always due
+    observer = Observer(path)
+    observer.callback('post_api_request')(api_request_id='opens-the-ledger')
+    assert _wait_for(lambda: observer._db is not None and not observer._counts, observer._lock)
+    write, maintain = Observer._write, observer_module.maintain
+
+    def slow_write(self, row):
+        time.sleep(0.4)
+        return write(self, row)
+
+    in_maintain = threading.Event()
+
+    def slow_maintain(*args):
+        in_maintain.set()
+        time.sleep(0.4)
+        return maintain(*args)
+
+    monkeypatch.setattr(Observer, '_write', slow_write)
+    monkeypatch.setattr(observer_module, 'maintain', slow_maintain)
+    with closing(sqlite3.connect(path)) as lock:
+        lock.execute('BEGIN IMMEDIATE')
+        with observer._lock:
+            observer._counts['retried'] += 1  # something to flush, so shutdown has to try
+        in_maintain.clear()
+        assert in_maintain.wait(5)  # close() lands while housekeeping is running, the worst moment
+        started = time.monotonic()
+        try:
+            assert observer.close(timeout=1.5)
+            assert time.monotonic() - started < 1.3
+        finally:
+            lock.rollback()
+    assert 'health counters not saved' in caplog.text
+
+
+def test_unbounded_close_saves_counters_after_a_long_drain(tmp_path, monkeypatch):
+    # close(timeout=None) waits as long as the drain takes, so the final flush gets its own FINAL_FLUSH_S
+    # from the end of the drain. The last row is a duplicate: its counter is only saved by that flush.
+    path = tmp_path / 'ledger.sqlite3'
+    monkeypatch.setattr(observer_module, 'FINAL_FLUSH_S', 0.3)
+    write = Observer._write
+
+    def slow_write(self, row):
+        time.sleep(0.2)
+        return write(self, row)
+
+    monkeypatch.setattr(Observer, '_write', slow_write)
+    observer = Observer(path)
+    callback = observer.callback('post_api_request')
+    for request in ('a', 'b', 'c', 'c'):
+        callback(api_request_id=request)
+    result = []
+    closer = threading.Thread(target=lambda: result.append(observer.close(timeout=None)), daemon=True)
+    closer.start()
+    closer.join(10)  # a regression must fail here, not hang the suite
+    assert result == [True]
+    assert _health(path)['duplicates'] == 1
+
+
+def test_overlapping_observers_on_one_ledger_never_double_count(tmp_path):
+    # Hot-reload overlap: old and new instances both see the same events while they share the ledger.
+    path = tmp_path / 'ledger.sqlite3'
+    observers = [Observer(path), Observer(path)]
+    ids = [f'request-{i}' for i in range(100)]
+
+    def feed(observer):
+        callback = observer.callback('post_api_request')
+        for request_id in ids:
+            callback(api_request_id=request_id, started_at=1.0)
+
+    threads = [threading.Thread(target=feed, args=(observer,)) for observer in observers]
+    try:
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(10)
+            assert not thread.is_alive()
+    finally:
+        for observer in observers:
+            assert observer.close(timeout=15)
+    saved = summary(path)['requests']
+    health = _health(path)
+    dropped = health.get('dropped', 0)
+    assert saved <= len(ids)
+    assert saved + health.get('duplicates', 0) + dropped == 2 * len(ids)  # every submission accounted once
+    assert health.get('write_errors', 0) == health.get('retry_exhausted', 0) == dropped  # errors mean lost rows
+    assert 'maintenance_errors' not in health and 'permanent' not in health
+    assert health['worker_starts'] == 2
