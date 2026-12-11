@@ -212,9 +212,14 @@ def maintain(db, path, max_bytes):
     the observer taking the write lock every second.
     """
     def wal_pressing(result):
-        busy, frames = result[0], result[1]
-        page_size = db.execute('PRAGMA page_size').fetchone()[0]
-        return bool(busy) and frames * (page_size + 24) > max_bytes // 8
+        # The disk budget counts the WAL file, which a partial checkpoint does not shrink, so measure the
+        # file rather than the frames in the current log.
+        if not result[0]:
+            return False
+        try:
+            return os.path.getsize(f'{path}-wal') > max_bytes // 8
+        except OSError:
+            return False
 
     blocked = wal_pressing(db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone())
     now = time.time()

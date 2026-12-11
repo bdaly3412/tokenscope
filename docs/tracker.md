@@ -6,7 +6,7 @@ The source of truth for resuming work. Keep it short and current. Evidence links
 
 - Repository: `main` at `c7807b6` (v0.2.0). Work branch: `fix/writer-contention`.
 - Host: Windows 11, Hermes Agent v1.0.0 (2026.9.24), source commit `2e0157dd9307`, managed Python 3.14.9. Tests run with `uv run --no-project --python 3.14 --with pytest --with fastapi --with httpx --with playwright`.
-- Installed plugin on this machine: **0.1.0** (`%LOCALAPPDATA%/hermes/plugins/tokenscope`). The repository is at 0.2.0. Upgrading is an owner action.
+- Installed plugin on this machine: **0.1.0** (`%LOCALAPPDATA%/hermes/plugins/tokenscope`). The branch is at 0.2.1. Upgrading is an owner action.
 - Live ledgers: 25 profile ledgers holding 5,864 rows. Health counters show `write_errors` 64, `maintenance_errors` 288 and `dropped` 0. The logs contain 136 "ledger busy" warnings. All of this is lock contention with no rows lost (see below).
 
 ## Hook surface (verified in installed Hermes source)
@@ -28,14 +28,15 @@ The source of truth for resuming work. Keep it short and current. Evidence links
 | 2026-12-11 | Positioning: stay zero-model-call, per-profile and capture-verified. Token Lens calls the user's main model by default, applies model-proposed rule changes automatically, and records every profile into one database. These are product differences, not marketing claims. | Token Lens's own disclosure text |
 | 2026-12-11 | The upgrade needs no migration code. Only two ledger schemas have shipped: the 4ab1b72 baseline and the 8ec4978 retention schema, which is unchanged through 0.2.0. The current writer already migrates the baseline. The installed "0.1.0" is a copied pre-release folder that writes the retention schema; only its `plugin.yaml` label is old. | `git log` over every `core.py` schema; `tests/test_upgrade.py`. In a scratch `HERMES_HOME`, an install from a local bare origin at `c7807b6` seeded 53 rows; `hermes plugins update tokenscope` to `9cc958d` kept all 53, and the updated observer wrote row 54. `hermes plugins remove` kept the ledger and left a junction or symlink target (the live `dashboard` link is a junction into this repo) untouched |
 | 2026-12-11 | Independent review of `5a00ea6` (reviewer profile, Opus) asked for changes. A busy shutdown flush could silently lose counters, including `dropped`; a pinned checkpoint was ignored; two tests were vacuous or flaky. All were fixed. Re-review: APPROVE WITH NITS, nits applied. The final shutdown flush retries until a deadline within `close()`; housekeeping keeps the 1 s cadence only for a pinned WAL over 1/8 of the budget | `tests/test_core_observer.py` shutdown tests; `test_reader_pinned_wal_keeps_fast_housekeeping_only_when_large` |
+| 2026-12-11 | Third review (Opus, the nit fixes plus the 0.2.1 bump): APPROVE WITH NITS. Its findings A (shutdown margin) and "max_bytes None/0" do not apply: `busy_timeout` is fixed at 0.05 s and `max_bytes` has a 256 KiB floor. Finding B was fixed: the pinned-WAL check now measures the `-wal` file size, which the disk budget counts, not the frames in the current log. Deferred: C (try a PASSIVE checkpoint before TRUNCATE while a large WAL is pinned) and D (an observer-level cadence test). | `core.maintain`; review at `%TEMP%/ts-review-v021/review-out.md` (temporary) |
 | 2026-12-11 | This machine's install cannot use `update`: it shows `Source: user`. The path is `hermes plugins remove tokenscope`, then `hermes plugins install bdaly3412/tokenscope --enable` once the fix is on `main`. Owner action. | `hermes plugins show tokenscope` |
 
 ## Prioritised plan (dependency order)
 
 | # | Item | Status | Depends on | Acceptance |
 |---|---|---|---|---|
-| 1 | Writer contention accounting (v0.2.1) | done on branch | none | full suite green; idle-contention regression test; no counted error without a lost row |
-| 2 | Upgrade path 0.1.0 → 0.2.x keeps ledgers | done on branch | 1 | `tests/test_upgrade.py` (frozen baseline + retention schemas, 200 rows, counters, bindings); README update section; live `hermes plugins update` run in a scratch home (see Decisions) |
+| 1 | Writer contention accounting (v0.2.1) | done, in PR | none | full suite green; idle-contention regression test; no counted error without a lost row |
+| 2 | Upgrade path 0.1.0 → 0.2.x keeps ledgers | done, in PR | 1 | `tests/test_upgrade.py` (frozen baseline + retention schemas, 200 rows, counters, bindings); README update section; live `hermes plugins update` run in a scratch home (see Decisions) |
 | 3 | **Cache-bust diagnosis** (proposed v0.3, pending owner choice) | proposed | 1 | per request, store only keyed hashes of the system prompt and tool set plus the tool-name diff. When a call writes cache where the previous one read it, name the segment that changed (system prompt, tool set, history rewrite or idle TTL) or say `unknown`. Hook cost measured |
 | 4 | Outcome join and `tokenscope check` CI gate (proposed v0.4) | proposed | 2 | ingest pass/fail from an existing runner (Harbor, Inspect or Promptfoo); paired cost per verified success with intervals; undefined when there are zero successes |
 | 5 | OTel GenAI export (optional) | backlog | 1 | `gen_ai.usage.*` incl. `cache_read`/`cache_write`; pin spec version (Development status) |
@@ -54,3 +55,4 @@ The source of truth for resuming work. Keep it short and current. Evidence links
 | 2026-12-11 | `fix/writer-contention` | 311 passed, 2 skipped, 300 s (baseline plus 2 new tests) |
 | 2026-12-11 | `fix/writer-contention` + review fixes + upgrade tests | 317 passed, 2 skipped, 266 s. Real-Hermes tests need `TOKENSCOPE_HERMES_SOURCE=<hermes-agent>` and `TOKENSCOPE_HERMES_PYTHON=<installs/…/environments/<facts.json venv>/venv/Scripts/python.exe>`; without them, 24 more skip. The `e16e429c…` env used before has been replaced by `d9cf32fa…`. The new shutdown tests fail on `5a00ea6` (verified by stash) |
 | 2026-12-11 | branch (observer subset) | 15 passed, 16.3 s (`test_core_observer`, `test_retention`, `test_pilot_storage`) |
+| 2026-12-11 | 0.2.1 bump + review finding B | 317 passed, 2 skipped, 309 s, real Hermes on |
