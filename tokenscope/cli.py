@@ -1,6 +1,7 @@
 """Read-only JSON CLI for a profile ledger."""
 
 import argparse
+import contextlib
 import json
 import math
 import os
@@ -219,7 +220,8 @@ def _alert(args):
             tmp.write_text(json.dumps(current, indent=2), encoding='utf-8')
             os.replace(tmp, path)
         except OSError as exc:
-            tmp.unlink(missing_ok=True)
+            with contextlib.suppress(OSError):
+                tmp.unlink(missing_ok=True)
             print(f'tokenscope: could not write {path}: {exc}', file=sys.stderr)
             return 2
     print(json.dumps({'settings_file': str(path), **settings(data_dir)}, indent=2))

@@ -122,6 +122,35 @@ def test_plugin_api_does_not_put_plugin_root_on_sys_path(tmp_path):
     assert run.stdout.startswith('ok') and str(ROOT / 'tokenscope') in run.stdout
 
 
+def test_plugin_api_prefers_its_own_package_over_other_copies(tmp_path):
+    """A stale tokenscope already imported, plus a ./tokenscope folder in the cwd, must not shadow the plugin's copy."""
+    import os
+    import pytest
+    if importlib.util.find_spec('fastapi') is None:
+        pytest.skip('fastapi not installed')
+    stub = tmp_path / 'stub'
+    (stub / 'tokenscope').mkdir(parents=True)
+    (stub / 'tokenscope' / '__init__.py').write_text('STALE = True\n')
+    (stub / 'hermes_constants.py').write_text(f'from pathlib import Path\ndef get_hermes_home():\n    return Path({str(tmp_path)!r})\n')
+    (tmp_path / 'tokenscope').mkdir()
+    (tmp_path / 'tokenscope' / '__init__.py').write_text('CWD = True\n')
+    code = ('import importlib.util, sys\n'
+            'import tokenscope\n'
+            'assert hasattr(tokenscope, "STALE") or hasattr(tokenscope, "CWD")\n'  # another copy loaded first
+            f'spec = importlib.util.spec_from_file_location("plugin_api", {str(ROOT / "dashboard" / "plugin_api.py")!r})\n'
+            'm = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n'
+            'import tokenscope, tokenscope.sources\n'
+            'assert not hasattr(tokenscope, "STALE") and not hasattr(tokenscope, "CWD")\n'
+            'print("ok", tokenscope.sources.__file__)\n')
+    env = {'PYTHONPATH': str(stub)}
+    for k in ('SYSTEMROOT', 'SystemRoot', 'PATH', 'TEMP', 'TMP'):
+        if k in os.environ:
+            env[k] = os.environ[k]
+    run = subprocess.run([sys.executable, '-c', code], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60)
+    assert run.returncode == 0, run.stderr
+    assert str(ROOT / 'tokenscope' / 'sources.py') in run.stdout
+
+
 def test_empty_home_explains_itself(tmp_path, capsys):
     assert cli.main(['today', '--home', str(tmp_path)]) == 0
     err = capsys.readouterr().err
