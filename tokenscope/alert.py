@@ -12,7 +12,7 @@ from pathlib import Path
 from .sources import sid8
 from .summary import CAP, NOW, SOON
 
-DEFAULTS = dict(enabled=True, soon=SOON, now=NOW, idle_s=3600, idle_min=60_000)
+DEFAULTS = dict(enabled=True, auto_file=True, soon=SOON, now=NOW, idle_s=3600, idle_min=60_000)
 SETTINGS, STATE = 'alert-settings.json', 'alert-state.json'
 SKIP_PLATFORMS = {'cron', 'batch'}
 MAX_STATE = 200
@@ -107,8 +107,8 @@ def message(kind, tokens, cwd, auto=None):
     k = f'{round(tokens / 1000)}K / {CAP // 1000}K'
     head = {'idle': f'Chat resumed after >1h idle; cache rebuilt, whole context ({k}) repaid.',
             'soon': f'Context is {k}: getting expensive.', 'now': f'Context is {k}: very expensive.'}[kind]
-    tail = (f' Tell the user briefly. Write the handoff now per session-handoff skill into {cwd}/.hermes-handoff/LATEST.md '
-            f'(+ dated copy); suggest a fresh chat in this folder and typing resume.')
+    tail = (f' Tell the user briefly. Write a short handoff now (goal, done, decisions, open items, next step; paths, '
+            f'no secrets) to {cwd}/.hermes-handoff/LATEST.md; suggest a fresh chat in this folder that starts by reading it.')
     return head + tail + (' Auto facts saved.' if auto else '')
 
 
@@ -147,7 +147,7 @@ def make_hook(home, data_dir, db_path, clock=time.time):
             if kind is None:
                 return None
             cwd, auto = _cwd(), None
-            if kind == 'now':
+            if kind == 'now' and cfg['auto_file']:
                 from .handoff import write_auto
                 _background(write_auto, cwd)
                 auto = True

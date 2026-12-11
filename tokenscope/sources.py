@@ -23,8 +23,13 @@ def hermes_home(arg=None):
         return Path(arg)
     if os.environ.get('TOKENSCOPE_HOME'):
         return Path(os.environ['TOKENSCOPE_HOME'])
+    if os.environ.get('HERMES_HOME'):  # inside a profile this is <root>/profiles/<name>: report from the root
+        home = Path(os.environ['HERMES_HOME'])
+        return home.parent.parent if home.parent.name == 'profiles' else home
     base = os.environ.get('LOCALAPPDATA')
-    return Path(base) / 'hermes' if base else Path.home() / '.hermes'
+    if base and (Path(base) / 'hermes').is_dir():  # Windows install location
+        return Path(base) / 'hermes'
+    return Path.home() / '.hermes'  # Linux, macOS, WSL
 
 
 def profile_dirs(home, only=None):

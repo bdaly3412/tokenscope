@@ -40,7 +40,9 @@ def _launch(tmp_path, variant, port):
     enabled = variant != 'replay-off'
     home = tmp_path / 'profile'
     plugin = home / 'plugins' / 'tokenscope'
-    shutil.copytree(ROOT / 'plugins' / 'hermes', plugin, ignore=shutil.ignore_patterns('__pycache__'))
+    (plugin).mkdir(parents=True, exist_ok=True)
+    for entry in ('__init__.py', 'plugin.yaml'):  # the repo root is the Hermes plugin
+        shutil.copy2(ROOT / entry, (plugin) / entry)
     shutil.copytree(ROOT / 'tokenscope', plugin / 'tokenscope', ignore=shutil.ignore_patterns('__pycache__'))
     config = f'plugins:\n  enabled: {"[tokenscope]" if enabled else "[]"}\n'
     if port:

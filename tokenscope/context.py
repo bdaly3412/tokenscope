@@ -113,7 +113,7 @@ class FixtureContext:
 
 
 def inspect_fixture(db_path) -> dict[str, Any]:
-    from lab.analysis import Part, analyse
+    from .lab.analysis import Part, analyse
 
     result = dict(evidence='installed_hermes_loopback_fixture', status='not_captured',
                   source=SOURCE, estimate_method='ceil(codepoints / 4); text only',

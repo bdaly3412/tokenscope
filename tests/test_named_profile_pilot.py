@@ -72,7 +72,9 @@ def test_named_profile_switch_and_rollback(tmp_path):
     homes = {name: root / 'profiles' / name for name in names}
     for home in homes.values():
         plugin = home / 'plugins' / 'tokenscope'
-        shutil.copytree(ROOT / 'plugins' / 'hermes', plugin, ignore=shutil.ignore_patterns('__pycache__'))
+        (plugin).mkdir(parents=True, exist_ok=True)
+        for entry in ('__init__.py', 'plugin.yaml'):  # the repo root is the Hermes plugin
+            shutil.copy2(ROOT / entry, (plugin) / entry)
         shutil.copytree(ROOT / 'tokenscope', plugin / 'tokenscope', ignore=shutil.ignore_patterns('__pycache__'))
         shutil.copytree(ROOT / 'dashboard', plugin / 'dashboard', ignore=shutil.ignore_patterns('__pycache__'))
         # Fixture identities only; no clone, launcher aliases, or keychain changes.

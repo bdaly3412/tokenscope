@@ -22,3 +22,9 @@ __pycache__/
 *.sqlite3
 *.sqlite3-*
 tests/test_dashboard_evidence/
+
+# Packaging and local handoff notes
+*.egg-info/
+/build/
+/dist/
+.hermes-handoff/

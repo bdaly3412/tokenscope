@@ -83,7 +83,9 @@ def build(root):
     for name in NAMES:
         home = hhome / 'profiles' / name
         plugin = home / 'plugins' / 'tokenscope'
-        shutil.copytree(ROOT / 'plugins' / 'hermes', plugin, ignore=shutil.ignore_patterns('__pycache__'))
+        (plugin).mkdir(parents=True, exist_ok=True)
+        for entry in ('__init__.py', 'plugin.yaml'):  # the repo root is the Hermes plugin
+            shutil.copy2(ROOT / entry, (plugin) / entry)
         shutil.copytree(ROOT / 'tokenscope', plugin / 'tokenscope', ignore=shutil.ignore_patterns('__pycache__'))
         shutil.copytree(ROOT / 'dashboard', plugin / 'dashboard', ignore=shutil.ignore_patterns('__pycache__'))
         (home / 'config.yaml').write_text(

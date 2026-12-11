@@ -4,26 +4,33 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tokenscope"
-version = "0.1.0"
-description = "Observe-only, local token and usage ledger for Hermes Agent"
+version = "0.2.0"
+description = "See where your Hermes Agent tokens go: a local, read-only usage ledger, CLI and dashboard tab"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "Apache-2.0" }
-keywords = ["hermes-agent", "token-usage", "observability", "sqlite"]
+keywords = ["hermes-agent", "hermes-plugin", "token-usage", "context-window", "observability", "sqlite"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
     "License :: OSI Approved :: Apache Software License",
-    "Operating System :: Microsoft :: Windows",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Programming Language :: Python :: 3",
     "Topic :: System :: Monitoring",
 ]
 
 [project.urls]
 Repository = "https://github.com/bdaly3412/tokenscope"
+Issues = "https://github.com/bdaly3412/tokenscope/issues"
+Changelog = "https://github.com/bdaly3412/tokenscope/blob/main/CHANGELOG.md"
 
 [project.scripts]
 tokenscope = "tokenscope.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["tokenscope*", "lab*"]
+include = ["tokenscope*"]

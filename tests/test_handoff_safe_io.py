@@ -24,9 +24,10 @@ def _link(src, dst, **kw):
 
 def test_fifo_head_unreadable(tmp_path, monkeypatch):
     root = _repo(tmp_path, 'ref: refs/heads/m')
-    monkeypatch.setattr(handoff.os, 'fstat', lambda fd: type('S', (), {'st_mode': stat.S_IFIFO})())
-    assert handoff._read(root / '.git' / 'HEAD') == ''
-    assert handoff._head(root) is None
+    with monkeypatch.context() as m:  # undo before teardown: pytest's own fixtures call os.fstat on 3.14
+        m.setattr(handoff.os, 'fstat', lambda fd: type('S', (), {'st_mode': stat.S_IFIFO})())
+        head = handoff._read(root / '.git' / 'HEAD'), handoff._head(root)
+    assert head == ('', None)
 
 
 @pytest.mark.skipif(not hasattr(os, 'mkfifo'), reason='no mkfifo')

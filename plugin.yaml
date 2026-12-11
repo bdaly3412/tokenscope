@@ -1,5 +1,5 @@
 name: tokenscope
-version: "0.1.0"
+version: "0.2.0"
 description: Observe Hermes model request usage in a profile-local metadata ledger.
 provides_hooks:
   - pre_api_request

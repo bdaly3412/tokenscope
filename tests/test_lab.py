@@ -1,7 +1,7 @@
 import secrets, sqlite3, tempfile, unittest
 from pathlib import Path
-from lab.artifacts import Artifacts
-from lab.analysis import Part,analyse,route
+from tokenscope.lab.artifacts import Artifacts
+from tokenscope.lab.analysis import Part,analyse,route
 
 class Lab(unittest.TestCase):
     def setUp(self):

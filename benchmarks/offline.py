@@ -1,7 +1,7 @@
 """Run: python -m benchmarks.offline. No network or AI calls. Paired deterministic microbenchmark."""
 import json, secrets, tempfile, time, statistics
 from pathlib import Path
-from lab.artifacts import Artifacts
+from tokenscope.lab.artifacts import Artifacts
 
 
 def run(trials=21):
