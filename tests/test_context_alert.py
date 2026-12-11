@@ -42,6 +42,7 @@ def call(e, **kw):
 
 def test_thresholds_once_only_and_rearm(env, monkeypatch):
     monkeypatch.setattr(alert, '_cwd', lambda: str(env['work']))
+    (env['data'] / alert.SETTINGS).write_text('{"auto_file": true}', encoding='utf-8')  # the safety-net file is opt-in
     env['add'](100_000, T0)
     assert call(env) is None
     env['add'](121_000, T0)

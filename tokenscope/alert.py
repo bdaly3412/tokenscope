@@ -12,7 +12,7 @@ from pathlib import Path
 from .sources import sid8
 from .summary import CAP, NOW, SOON
 
-DEFAULTS = dict(enabled=True, auto_file=True, soon=SOON, now=NOW, idle_s=3600, idle_min=60_000)
+DEFAULTS = dict(enabled=True, auto_file=False, soon=SOON, now=NOW, idle_s=3600, idle_min=60_000)
 SETTINGS, STATE = 'alert-settings.json', 'alert-state.json'
 SKIP_PLATFORMS = {'cron', 'batch'}
 MAX_STATE = 200

@@ -11,7 +11,7 @@ from pathlib import Path
 
 from .core import reader
 
-SKIP_PROFILES = {'ts-pilot'}  # disposable pilot fixture, not real usage
+EXCLUDE_MARKER = 'exclude'  # an empty <profile>/tokenscope/exclude file leaves that profile out of reports
 
 
 def sid8(session_id):
@@ -35,7 +35,7 @@ def hermes_home(arg=None):
 def profile_dirs(home, only=None):
     """[(profile name, dir)]: 'default' is the home itself; others live in home/profiles/<name>."""
     out = [('default', home)] + [(p.name, p) for p in sorted((home / 'profiles').glob('*')) if p.is_dir()]
-    return [(n, d) for n, d in out if n not in SKIP_PROFILES and (not only or n in only)]
+    return [(n, d) for n, d in out if not (d / 'tokenscope' / EXCLUDE_MARKER).exists() and (not only or n in only)]
 
 
 def _ro(path):

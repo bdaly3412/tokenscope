@@ -5,6 +5,7 @@ import json
 import math
 import os
 import sqlite3
+import sys
 from pathlib import Path
 
 from .core import inspect_task, reader, summary
@@ -50,6 +51,9 @@ def _v2(args):
     from . import attrib, sources, summary
 
     home, only, now = sources.hermes_home(args.home), args.profile, time.time()
+    if not any((d / 'tokenscope' / 'ledger.sqlite3').is_file() for _, d in sources.profile_dirs(home, only)):
+        print(f'tokenscope: no ledger under {home} yet. Install and enable the plugin, restart Hermes, make one call; '
+              'or pass --home <hermes home>.', file=sys.stderr)
     cfg = sources.load_config(home)
     cfg_mult = cfg.get('multipliers') if isinstance(cfg.get('multipliers'), dict) else {}
     cfg['routes'] = cfg.get('routes') if isinstance(cfg.get('routes'), dict) else {}
@@ -200,8 +204,8 @@ def _alert(args):
         except (OSError, ValueError):
             current = {}
         current['enabled'] = args.state == 'on'
-        if args.state == 'on':
-            current['auto_file'] = not args.no_file
+        if args.auto_file:
+            current['auto_file'] = args.auto_file == 'on'
         data_dir.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(SETTINGS + '.tmp')
         tmp.write_text(json.dumps(current, indent=2), encoding='utf-8')
@@ -218,7 +222,8 @@ def main(argv=None):
         commands.add_parser(name)
     al = commands.add_parser('alert', help='show or switch the context-cost alert for the main chat (on/off/status)')
     al.add_argument('state', nargs='?', choices=('on', 'off', 'status'), default='status')
-    al.add_argument('--no-file', action='store_true', help="with 'on': warn only, never write auto-*.md into the chat folder")
+    al.add_argument('--auto-file', choices=('on', 'off'),
+                    help="also write a git-facts file (.hermes-handoff/auto-*.md) into the chat folder at 'now' (default off)")
     al.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
     hp = commands.add_parser('handoff', help='write deterministic <cwd>/.hermes-handoff/auto-<ts>.md (no model)')
     hp.add_argument('--cwd', type=Path, required=True)

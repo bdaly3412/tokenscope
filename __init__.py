@@ -1,7 +1,24 @@
-"""Hermes directory plugin. Install the TokenScope core as a sibling package."""
+"""TokenScope Hermes plugin: observe model calls into a local ledger; reports via `hermes tokenscope`."""
 
+import argparse
 import atexit
 import os
+
+
+def _cli_setup(parser):
+    parser.add_argument('args', nargs=argparse.REMAINDER, help='TokenScope command and options, e.g. `today --json`')
+
+
+def _cli_run(ns):
+    from .tokenscope.cli import main
+
+    argv = list(getattr(ns, 'args', None) or [])
+    if not argv or argv[0] == 'help':
+        argv = ['--help']
+    try:
+        return main(argv)
+    except SystemExit as exc:  # argparse --help / usage errors
+        return exc.code if isinstance(exc.code, int) else 0
 
 
 def register(ctx):
@@ -27,6 +44,13 @@ def register(ctx):
 
         ctx.register_hook('pre_llm_call', make_hook(get_hermes_home(), db_path.parent, db_path))
     except Exception:  # an alert problem must never stop the observer loading
+        pass
+
+    try:  # `hermes tokenscope today` etc., so a plugin install needs no separate Python package
+        ctx.register_cli_command('tokenscope', 'TokenScope usage reports (read-only)', _cli_setup, _cli_run,
+                                 description='Runs the TokenScope CLI. Try: hermes tokenscope today | week | context '
+                                             '| tools | projects | waste | alert status. Pass `help` for the full list.')
+    except Exception:  # older Hermes without plugin CLI commands; the observer still loads
         pass
 
     port = os.environ.get('TOKENSCOPE_CONTEXT_FIXTURE_PORT', '')

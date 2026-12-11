@@ -50,30 +50,39 @@ def test_hermes_home_resolution(tmp_path, monkeypatch):
     assert sources.hermes_home(tmp_path / 'arg') == tmp_path / 'arg'
 
 
+def test_exclude_marker_leaves_profile_out(tmp_path):
+    for name in ('keep', 'skip'):
+        (tmp_path / 'profiles' / name / 'tokenscope').mkdir(parents=True)
+    (tmp_path / 'profiles' / 'skip' / 'tokenscope' / sources.EXCLUDE_MARKER).touch()
+    assert [n for n, _ in sources.profile_dirs(tmp_path)] == ['default', 'keep']
+    assert [n for n, _ in sources.profile_dirs(tmp_path, only={'keep', 'skip'})] == ['keep']
+
+
 def test_alert_switch(tmp_path, capsys):
     home = tmp_path / 'hermes'
     assert cli.main(['alert', '--home', str(home)]) == 0
     out = json.loads(capsys.readouterr().out)
-    assert out['enabled'] is True and out['auto_file'] is True and not (home / 'tokenscope').exists()
+    assert out['enabled'] is True and out['auto_file'] is False and not (home / 'tokenscope').exists()
     assert cli.main(['alert', 'off', '--home', str(home)]) == 0
     capsys.readouterr()
     assert alert.settings(home / 'tokenscope')['enabled'] is False
-    assert cli.main(['alert', 'on', '--no-file', '--home', str(home)]) == 0
+    assert cli.main(['alert', 'on', '--auto-file', 'on', '--home', str(home)]) == 0
     capsys.readouterr()
     cfg = alert.settings(home / 'tokenscope')
-    assert cfg['enabled'] is True and cfg['auto_file'] is False
+    assert cfg['enabled'] is True and cfg['auto_file'] is True
     saved = json.loads((home / 'tokenscope' / alert.SETTINGS).read_text(encoding='utf-8'))
     saved['soon'] = 90_000
     (home / 'tokenscope' / alert.SETTINGS).write_text(json.dumps(saved), encoding='utf-8')
     cli.main(['alert', 'on', '--home', str(home)])
     cfg = alert.settings(home / 'tokenscope')
     assert cfg['soon'] == 90_000 and cfg['auto_file'] is True  # other keys survive a switch
+    cli.main(['alert', 'on', '--auto-file', 'off', '--home', str(home)])
+    assert alert.settings(home / 'tokenscope')['auto_file'] is False
 
 
-def test_alert_without_auto_file_writes_nothing(tmp_path, monkeypatch):
+def test_alert_default_writes_no_file(tmp_path, monkeypatch):
     data = tmp_path / 'data'
     data.mkdir()
-    (data / alert.SETTINGS).write_text(json.dumps({'auto_file': False}), encoding='utf-8')
     monkeypatch.setattr(alert, 'last_main', lambda db, sid: (155_000, 0))
     monkeypatch.setattr(alert, '_cwd', lambda: str(tmp_path / 'work'))
     started = []
@@ -111,3 +120,25 @@ def test_plugin_api_does_not_put_plugin_root_on_sys_path(tmp_path):
     run = subprocess.run([sys.executable, '-c', code], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60)
     assert run.returncode == 0, run.stderr
     assert run.stdout.startswith('ok') and str(ROOT / 'tokenscope') in run.stdout
+
+
+def test_empty_home_explains_itself(tmp_path, capsys):
+    assert cli.main(['today', '--home', str(tmp_path)]) == 0
+    err = capsys.readouterr().err
+    assert 'no ledger' in err and str(tmp_path) in err
+
+
+def test_plugin_registers_hermes_cli_command(capsys, monkeypatch):
+    import argparse
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('ts_plugin_entry', ROOT / '__init__.py',
+                                                  submodule_search_locations=[str(ROOT)])
+    entry = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, entry)  # Hermes registers the entry package; relative imports need it
+    spec.loader.exec_module(entry)
+    parser = argparse.ArgumentParser()
+    entry._cli_setup(parser)
+    ns = parser.parse_args(['alert', 'status', '--home', str(ROOT / 'no-such-home')])
+    assert entry._cli_run(ns) == 0
+    assert 'alert' in capsys.readouterr().out
+    assert entry._cli_run(parser.parse_args([])) == 0  # no args prints help instead of failing
