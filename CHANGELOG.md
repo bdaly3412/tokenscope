@@ -20,6 +20,7 @@ First public, self-installable release.
 - The alert's safety-net auto file is **off by default**, so nothing is written into your repositories unless you opt in.
 - The offline experiment library moved from `lab/` to `tokenscope/lab/`.
 - `plugin.yaml` declares only the hooks the plugin registers.
+- Minimum Python is now 3.11, matching Hermes v1.0 (3.10 lacked the SQLite error codes the busy-retry uses).
 - README rewritten: a diagram, quick start, and setup for Hermes, Claude Code, Codex and other agents.
 
 ### Removed
