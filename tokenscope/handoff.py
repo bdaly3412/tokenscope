@@ -15,7 +15,7 @@ MAXLEN = 120
 SKIP = {'node_modules', DIR}
 _HEX = re.compile(r'[0-9a-f]{40}(?:[0-9a-f]{24})?')
 _REF = re.compile(r'refs/[A-Za-z0-9._/-]+')
-_CTRL = re.compile(r'[\x00-\x1f\x7f]')
+_CTRL = re.compile('[\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]')
 _NOFOLLOW = getattr(os, 'O_NOFOLLOW', 0)
 _BIN = getattr(os, 'O_BINARY', 0)
 
