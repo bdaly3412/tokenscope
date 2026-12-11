@@ -37,7 +37,8 @@ def test_pyproject_does_not_look_like_a_python_dependency_to_hermes():
     assert 'build-system' not in doc
     assert not project.get('dependencies') and not any(project.get('optional-dependencies', {}).values())
     assert not any(doc.get('dependency-groups', {}).values())
-    assert doc.get('tool', {}).get('uv', {}).get('package') is not True
+    uv = doc.get('tool', {}).get('uv', {})
+    assert uv.get('package') is not True and not uv.get('dev-dependencies')
     assert project['scripts']['tokenscope'] == 'tokenscope.cli:main'
 
 

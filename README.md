@@ -63,6 +63,8 @@ hermes tokenscope today       # your first report
 | Install from your own clone | `git clone https://github.com/bdaly3412/tokenscope "<hermes home>/plugins/tokenscope"`, then `hermes plugins adopt tokenscope` and `hermes plugins enable tokenscope` |
 | CLI only, outside Hermes | `pipx install git+https://github.com/bdaly3412/tokenscope`, then `tokenscope today` |
 
+To find the SHA of the current release: `git ls-remote https://github.com/bdaly3412/tokenscope main`.
+
 `<hermes home>` is `%LOCALAPPDATA%\hermes` on Windows and `~/.hermes` on Linux and macOS, unless you set `HERMES_HOME`. The CLI finds it the same way; pass `--home <path>` to override.
 </details>
 

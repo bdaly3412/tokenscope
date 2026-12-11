@@ -1,6 +1,7 @@
 # No [build-system] table, on purpose: Hermes treats a plugin whose pyproject has one (or extras/groups) as
 # installable Python and refuses a non-interactive `hermes plugins install --enable`. pip/pipx/uv fall back to
-# setuptools, which still reads [project] below. tests/test_release_ready.py guards this.
+# setuptools, which still reads [project] below (needs setuptools>=61 if you build with --no-build-isolation).
+# tests/test_release_ready.py guards this.
 [project]
 name = "tokenscope"
 version = "0.2.0"
