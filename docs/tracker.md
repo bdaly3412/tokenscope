@@ -1,0 +1,52 @@
+# Implementation tracker
+
+The source of truth for resuming work. Keep it short and current. Evidence links point to tests, reports or commits.
+
+## Baseline (2026-12-11)
+
+- Repository: `main` at `c7807b6` (v0.2.0). Work branch: `fix/writer-contention`.
+- Host: Windows 11, Hermes Agent v1.0.0 (2026.9.24), source commit `2e0157dd9307`, managed Python 3.14.9. Tests run with `uv run --no-project --python 3.14 --with pytest --with fastapi --with httpx --with playwright`.
+- Installed plugin on this machine: **0.1.0** (`%LOCALAPPDATA%/hermes/plugins/tokenscope`). The repository is at 0.2.0. Upgrading is an owner action.
+- Live ledgers: 25 profile ledgers holding 5,864 rows. Health counters show `write_errors` 64, `maintenance_errors` 288 and `dropped` 0. The logs contain 136 "ledger busy" warnings. All of this is lock contention with no rows lost (see below).
+
+## Hook surface (verified in installed Hermes source)
+
+| Hook | Carries | TokenScope use |
+|---|---|---|
+| `post_api_request`, `api_request_error`, `post_auxiliary_call` | usage, ids, timings | ledger rows (in use) |
+| `pre_llm_call` | turn context | context alert (in use) |
+| `pre_api_request` (`agent/turn_api_request.py`) | system prompt, request messages, `request.body` incl. `tools` | not used. Registering it makes Hermes copy and sanitise every request: measure the cost before default-on |
+| `post_tool_call` (`tools/calls.py`) | tool name, args, result, status, duration | not used (tool attribution is read from `state.db` instead) |
+| `subagent_start` / `subagent_stop` | parent/child session ids, role, status, duration | not used (delegation is read from `state.db`) |
+
+## Decisions
+
+| Date | Decision | Evidence |
+|---|---|---|
+| 2026-12-11 | The hot-reload race needed no cross-instance lock. Reload already closes the old observer through `on_unload`, and duplicate events are removed by event ID. The defect was that contention was counted as an error. Fixed by deferring on a busy lock. | `tests/test_core_observer.py` (idle-contention test fails on `c7807b6`, passes on the fix); live counters above |
+| 2026-12-11 | **Do not build the per-request context-composition profiler (planned v0.3) as a headline feature.** Hermes Token Lens (official catalog, v0.1.0) already splits each request into system prompt, per-MCP schemas, skills, memory, history and tool results, calibrated to billed totals, plus 7 or more proxy tools. | [catalog page](https://hermes-agent.nousresearch.com/marketplace/token-lens); `docs/research/2026-12-11-competitive.md` |
+| 2026-12-11 | Positioning: stay zero-model-call, per-profile and capture-verified. Token Lens calls the user's main model by default, applies model-proposed rule changes automatically, and records every profile into one database. These are product differences, not marketing claims. | Token Lens's own disclosure text |
+
+## Prioritised plan (dependency order)
+
+| # | Item | Status | Depends on | Acceptance |
+|---|---|---|---|---|
+| 1 | Writer contention accounting (v0.2.1) | done on branch | none | full suite green; idle-contention regression test; no counted error without a lost row |
+| 2 | Upgrade path 0.1.0 → 0.2.x keeps ledgers | todo | 1 | test: old-schema ledger opened by new observer, row counts preserved; documented `hermes plugins update` |
+| 3 | **Cache-bust diagnosis** (proposed v0.3, pending owner choice) | proposed | 1 | per request, store only keyed hashes of the system prompt and tool set plus the tool-name diff. When a call writes cache where the previous one read it, name the segment that changed (system prompt, tool set, history rewrite or idle TTL) or say `unknown`. Hook cost measured |
+| 4 | Outcome join and `tokenscope check` CI gate (proposed v0.4) | proposed | 2 | ingest pass/fail from an existing runner (Harbor, Inspect or Promptfoo); paired cost per verified success with intervals; undefined when there are zero successes |
+| 5 | OTel GenAI export (optional) | backlog | 1 | `gen_ai.usage.*` incl. `cache_read`/`cache_write`; pin spec version (Development status) |
+| 6 | Cross-agent adapters | deferred | 4 | only with user demand; ccusage already covers usage |
+
+## Open issues
+
+- The docs' `uv run --offline ...` test command fails on a cold uv cache: Playwright's `greenlet` wheel is missing. Use the online run, or warm the cache first.
+- Live macOS and Linux runs come from CI only. They have not been live-tested on a host.
+
+## Test runs
+
+| Date | Revision | Result |
+|---|---|---|
+| 2026-12-11 | `c7807b6` baseline | 309 passed, 2 skipped (Windows: no `mkfifo`, no newline filenames), 291 s, real Hermes integration tests included. Pin `playwright==1.64.0` to match the installed Chromium build 1248; 1.65.3 gave 25 browser-missing errors |
+| 2026-12-11 | `fix/writer-contention` | 311 passed, 2 skipped, 300 s (baseline plus 2 new tests) |
+| 2026-12-11 | branch (observer subset) | 15 passed, 16.3 s (`test_core_observer`, `test_retention`, `test_pilot_storage`) |
