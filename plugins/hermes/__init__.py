@@ -22,6 +22,13 @@ def register(ctx):
     for hook in HOOKS:
         ctx.register_hook(hook, worker.callback(hook))
 
+    try:
+        from .tokenscope.alert import make_hook
+
+        ctx.register_hook('pre_llm_call', make_hook(get_hermes_home(), db_path.parent, db_path))
+    except Exception:  # an alert problem must never stop the observer loading
+        pass
+
     port = os.environ.get('TOKENSCOPE_CONTEXT_FIXTURE_PORT', '')
     if 0 < len(port) <= 5 and port.isascii() and port.isdecimal() and 0 < int(port) <= 65535:
         from .tokenscope.context import FixtureContext

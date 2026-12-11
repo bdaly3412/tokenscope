@@ -192,6 +192,8 @@ def main(argv=None):
     commands = parser.add_subparsers(dest='command', required=True)
     for name in ('stats', 'status', 'doctor'):
         commands.add_parser(name)
+    hp = commands.add_parser('handoff', help='write deterministic <cwd>/.hermes-handoff/auto-<ts>.md (no model)')
+    hp.add_argument('--cwd', type=Path, required=True)
     ctx = commands.add_parser('context', help='last-call context size vs the 160K cap (or `context inspect`)')
     ctx.add_argument('--json', action='store_true')
     ctx.add_argument('--profile', action='append', help='only these profiles (default: all)')
@@ -282,6 +284,12 @@ def main(argv=None):
         report = check(args.state_db, args.ledger, args.session, args.day, params, since=args.since)
         print(json.dumps(report, indent=2))
         return EXIT_CODES[report['verdict']]
+    if args.command == 'handoff':
+        from .handoff import write_auto
+
+        target = write_auto(args.cwd)
+        print(target if target else 'handoff: cwd is not a directory')
+        return int(target is None)
     if args.command == 'experiment':
         return _experiment(args, parser)
     if args.command in V2 and getattr(args, 'action', None) != 'inspect':

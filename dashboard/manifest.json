@@ -4,7 +4,7 @@
   "description": "Token usage from this profile's TokenScope ledger.",
   "icon": "BarChart3",
   "version": "0.1.0",
-  "tab": { "path": "/tokenscope", "position": "after:analytics" },
+  "tab": { "path": "/tokenscope", "position": "after:kanban" },
   "entry": "dist/index.js",
   "css": "dist/style.css",
   "api": "plugin_api.py"

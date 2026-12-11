@@ -1,0 +1,54 @@
+# Context-cost alert + handoff to the working folder
+
+Proxy, not billing. The tokenscope plugin registers `pre_llm_call` for the hub chat (Hermes profile `default`,
+no `parent_session_id`, platform not `cron`/`batch`). It reads this session's latest successful main-call prompt size
+(`input_tokens`) from its own ledger and, at most once per level per session, returns `{"context": "<note>"}`.
+Hermes appends that note to the current user message (not the system prompt, so the cache prefix is stable).
+
+| Trigger | Default | Note |
+|---|---|---|
+| soon | prompt >= 120K | tell Ben, write handoff |
+| now | prompt >= 150K | same, plus `tokenscope.handoff` auto file written |
+| idle | gap since last call > 1h and prompt >= 60K | cache rebuilt, whole context repaid |
+
+Levels re-arm when the prompt falls below 80% of `soon` (compression happened); dropping below `soon` alone only
+re-arms `now` (level back to 1).
+
+Lost-update tolerance: state is written atomically (unique tmp file, then replace; a failed write removes the tmp),
+but there is no lock. Two chats finishing a call at the same instant can overwrite each other's entry; the worst case
+is one repeated or one missed warning for that chat. Accepted on purpose.
+
+Files (own data dir `<profile>/tokenscope/`, never config.yaml):
+- `alert-settings.json`, optional: `{"enabled": true, "soon": 120000, "now": 150000, "idle_s": 3600, "idle_min": 60000}`
+- `alert-state.json`: `{sid8: {"level": 0-2, "idle": 0|1}}`, newest 200 chats. No raw ids, no text.
+
+Safety net: `python -m tokenscope handoff --cwd <path>` writes `<cwd>/.hermes-handoff/auto-<timestamp>.md`
+(date, cwd, branch@7-char sha, and the 10 most recently modified file names in the top 2 levels; zero model calls) and
+adds `.hermes-handoff` to the clone's local `.git/info/exclude` only. The helper **never executes git** (no
+subprocess in `handoff.py`): it reads `.git/HEAD`, the loose ref or `packed-refs` directly, so repo config (filters,
+include.path, submodules, gpg.program, hooks) cannot run code. A symlinked `.git`, or a `gitdir:` file pointing outside
+the repo, is treated as unreadable.
+Threat notes: every file read (HEAD, refs, packed-refs, gitdir file, info/exclude) opens with `O_NOFOLLOW` where
+available (Windows: symlink/junction pre-check, small race remains), requires a regular file (FIFOs/devices are
+unreadable, never blocking) and caps size at 4 KiB (packed-refs 1 MiB). Ref names must match
+`refs/[A-Za-z0-9._/-]+`, no `..`, and resolve inside the git dir. The output file is written via `mkstemp` +
+`os.replace`, refused if `.hermes-handoff` or the target is a symlink/junction, tmp removed on failure. Branch, cwd and
+file names written to the model-facing file have control chars replaced with `?` and are capped at 120 chars.
+`.git/info/exclude` is appended (one line, only if absent) only when it is a regular non-symlink file. Recent-file scan
+skips symlinks/junctions, depth 2, max 2000 entries. Dirty files and commit subjects are omitted by design. Only the newest 20 `auto-*.md` files are kept.
+
+Install: the README copy step (`cp tokenscope/*.py`) already carries `alert.py` and `handoff.py`; re-copy
+`plugins/hermes/{__init__.py,plugin.yaml}` too, then restart the Hermes process.
+
+## Drafted session-handoff skill text (not installed)
+
+Replace the save/resume parts of `session-handoff/SKILL.md` with:
+
+> **Save.** Write the handoff to `<cwd>/.hermes-handoff/LATEST.md` (primary; `<cwd>` = the chat's working folder) and a
+> dated copy `<cwd>/.hermes-handoff/YYYYMMDD-HHMM.md`. Contents: goal, state, decisions, next steps, open questions,
+> files/branches touched. Copy to the vault `Memory/handoffs/` + `LATEST.md` only for durable milestones.
+> If a context-cost note asked for this, also tell Ben briefly and suggest a fresh chat in this folder and typing `resume`.
+> An `auto-*.md` file beside it holds machine-derived git facts; link to it, do not duplicate.
+>
+> **Resume.** When Ben types `resume`: read `<cwd>/.hermes-handoff/LATEST.md` first; if absent, read the vault
+> `Memory/handoffs/LATEST.md`. Summarise in 3 lines, then continue with the next step.
