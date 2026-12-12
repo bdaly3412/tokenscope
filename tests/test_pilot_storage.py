@@ -63,13 +63,14 @@ def test_one_profile_storage_envelope(tmp_path, monkeypatch):
         remaining = core.summary(path)['requests']
         if day < 7:
             assert remaining == expected  # Never prune unexpired receipts.
-    # The expiry sweep is bounded. Allow up to five maintenance ticks to
-    # clear the 240 expired rows; don't confuse one batch with retention failure.
+    # The expiry sweep is bounded: one batch of core.PRUNE_BATCH rows per maintenance tick (about a
+    # second apart while rows remain), so give every pending batch a tick plus slack for a slow CI host
+    # rather than a fixed five seconds; don't confuse one batch with retention failure.
     pending_after_first_pass = remaining - expected
     assert 0 <= pending_after_first_pass <= 240
     maintenance = Observer(path)
     try:
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 5 + 2 * -(-pending_after_first_pass // core.PRUNE_BATCH)
         while core.summary(path)['requests'] > expected and time.monotonic() < deadline:
             time.sleep(.1)
     finally:
