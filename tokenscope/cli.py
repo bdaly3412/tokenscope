@@ -101,7 +101,8 @@ def _v2(args):
         elif args.command == 'sessions':
             data = bd.sessions_report([r for r in rows if r['started_at'] >= since], meta, mult, args.top, args.tree)
         else:
-            data = bd.trend_report(rows, meta, int(args.days), now, mult, args.local, sources.ledger_start(home, only))
+            data = bd.trend_report(rows, meta, int(args.days), now, mult, args.local,
+                                covered_from=sources.ledger_start(home, only))
         text = getattr(bd, f'render_{args.command}')(data)
     elif args.command == 'projects':
         data = attrib.projects_report(sources.load_requests(home, only, since), sources.load_sessions(home),
@@ -143,16 +144,22 @@ def _export(args):
             print(f'tokenscope: --since must be an ISO-8601 date or time, got {args.since!r}', file=sys.stderr)
             return 2
         since = (dt if dt.tzinfo else dt.replace(tzinfo=datetime.timezone.utc)).timestamp()
-    if args.out and args.out.exists() and not args.force:
-        print(f'tokenscope: {args.out} exists; pass --force to overwrite', file=sys.stderr)
-        return 2
     rows = export.load_rows(sources.hermes_home(args.home), args.profile, since, args.all_outcomes)
     text = export.render(rows, args.format, args.include_session_ids)
     if not args.out:
-        sys.stdout.write(text)
+        out = getattr(sys.stdout, 'buffer', None)
+        if out is None:
+            sys.stdout.write(text)
+        else:  # UTF-8 bytes whatever the console codepage (a redirected Windows stdout is cp1252)
+            sys.stdout.flush()
+            out.write(text.encode('utf-8'))
+            out.flush()
         return 0
     try:
-        export.write_atomic(args.out, text)
+        export.write_atomic(args.out, text, args.force)
+    except FileExistsError:
+        print(f'tokenscope: {args.out} exists; pass --force to overwrite', file=sys.stderr)
+        return 2
     except OSError as exc:
         print(f'tokenscope: could not write {args.out}: {exc}', file=sys.stderr)
         return 2
@@ -376,9 +383,11 @@ def main(argv=None):
                     help='cache lifetime in seconds when a request carried no cache marker (default 300)')
     cb.add_argument('--min-lost', type=_positive_int, default=1024,
                     help='previously cached tokens a call must fail to read to count as a bust (default 1024)')
-    ck = commands.add_parser('check', help='budget gate for CI/cron: exit 0 ok, 1 breach, 2 unknown with --strict, 3 config error')
+    ck = commands.add_parser('check', help='budget gate for CI/cron: exit 0 ok, 1 breach, 3 config error, 4 unknown with --strict')
     ck.add_argument('--json', action='store_true')
-    ck.add_argument('--strict', action='store_true', help='exit 2 when nothing breached but a rule is unknown')
+    ck.add_argument('--strict', action='store_true', help='exit 4 when nothing breached but a rule is unknown')
+    ck.add_argument('--context-max-age-hours', type=_positive, default=24,
+                    help='context rule is unknown when the latest main call is older than this (default 24)')
     ck.add_argument('--profile', action='append', help='only these profiles (default: all)')
     ck.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
     for flag, what in (('max-5h', 'weighted units per rolling 5h'), ('max-day', 'weighted units per rolling day'),
@@ -393,7 +402,7 @@ def main(argv=None):
     oc.add_argument('--seed', type=int, default=0, help='bootstrap seed (default 0)')
     oc.add_argument('--resamples', type=_positive_int, default=2000, help='bootstrap resamples (default 2000)')
     oc.add_argument('--json', action='store_true')
-    oc.add_argument('--profile', action='append', help='only these profiles for window joins (default: all)')
+    oc.add_argument('--profile', action='append', help='only these profiles for time-window joins; session joins always follow delegation across profiles (default: all)')
     oc.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
     pc = commands.add_parser('pilot-check')
     pc.add_argument('--state-db', type=Path, required=True)

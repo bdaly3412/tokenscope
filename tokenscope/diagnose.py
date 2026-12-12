@@ -61,6 +61,12 @@ def _multiplier(model, multipliers):
     return max(hits, key=lambda h: h[0])[1] if hits else 1.0
 
 
+def usage_known(row):
+    """The one rule for known usage: input AND output tokens were reported. Cache fields may be NULL; they then add
+    no cache-read/write share. A row failing this has unknown weighted units (None), never 0."""
+    return row.get('input_tokens') is not None and row.get('output_tokens') is not None
+
+
 def weighted(row, weights, mult=1.0):
     n = lambda k: row[k] or 0
     read, write = n('cached_input_tokens'), n('cache_write_tokens')

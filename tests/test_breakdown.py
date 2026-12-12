@@ -3,6 +3,7 @@ import datetime
 import importlib.util
 import json
 import sqlite3
+import io
 import sys
 import types
 
@@ -91,7 +92,7 @@ def test_sessions_tree_groups_children(tmp_path):
 
 def test_trend_zero_days_sparkline_and_change(tmp_path):
     rows, meta = load(home_with(tmp_path))
-    d = breakdown.trend_report(rows, meta, 14, T0)
+    d = breakdown.trend_report(rows, meta, 14, T0, covered_from=0)
     days = {b['day']: b for b in d['buckets']}
     assert len(d['buckets']) == 14 and d['buckets'][-1]['day'] == '2026-12-10' and d['timezone'] == 'UTC'
     today, empty = days['2026-12-10'], days['2026-12-08']
@@ -100,11 +101,11 @@ def test_trend_zero_days_sparkline_and_change(tmp_path):
                          cache_read_share=None)
     assert len(d['sparkline']) == 14 and d['sparkline'][-1] == '█' and d['sparkline'][0] == '▁'
     assert d['change_pct'] is None  # nothing in the previous 7 days
-    assert breakdown.trend_report(rows, meta, 7, T0)['change_pct'] is None
+    assert breakdown.trend_report(rows, meta, 7, T0, covered_from=0)['change_pct'] is None
     assert breakdown.sparkline([0, 0]) == '▁▁' and breakdown.sparkline([1, 8]) == '▂█'
     call(tmp_path / 'hermes' / 'tokenscope' / 'ledger.sqlite3', 9, 'hubsession', T0 - 9 * DAY, T0 - 9 * DAY + 1, 1000)
     rows, meta = load(tmp_path / 'hermes', 20)
-    assert breakdown.trend_report(rows, meta, 14, T0)['change_pct'] > 0
+    assert breakdown.trend_report(rows, meta, 14, T0, covered_from=0)['change_pct'] > 0
     assert 'cache-read unknown' in breakdown.render_trend(d)
 
 
@@ -174,3 +175,65 @@ def test_dashboard_routes(api):
     assert t['days'] == 14 and len(t['buckets']) == 14 and sum(b['calls'] for b in t['buckets'] if b['covered']) == 4
     assert sum(x['calls'] for x in api.get_models(profile='coder')['models']) == 2
     assert api.get_trend(days=3)['days'] == 3 and api.get_models(profile='nope')['status'] == 'error'
+
+
+def bare(**kw):
+    row = dict(profile='p', event_id='e', session_id='s', model='m', provider='p', kind='main', started_at=T0 - 10,
+               ended_at=T0 - 9, input_tokens=None, output_tokens=None, cached_input_tokens=None, cache_write_tokens=None,
+               reasoning_tokens=None)
+    return {**row, **kw}
+
+
+def test_unknown_usage_is_unknown_not_zero():
+    rows = [bare()]
+    s = breakdown.sessions_report(rows, {})['sessions'][0]
+    assert s['weighted'] is None and s['cache_rebuilds'] is None and s['peak_prompt_tokens'] is None
+    assert 'rebuilds unknown' in breakdown.render_sessions(breakdown.sessions_report(rows, {}))
+    d = breakdown.models_report(rows, {})
+    assert d['weighted'] is None and d['models'][0]['share_pct'] is None and d['weighted_unknown_rows'] == 1
+    text = breakdown.render_models(d)
+    assert 'None' not in text and 'weighted unknown (unknown)' in text
+    t = breakdown.trend_report(rows, {}, 14, T0, covered_from=0)
+    assert t['buckets'][-1]['weighted'] is None and t['change_pct'] is None
+    full = breakdown.sessions_report([bare(input_tokens=10, output_tokens=1, cache_write_tokens=0)], {})['sessions'][0]
+    assert full['cache_rebuilds'] == 0 and full['peak_prompt_tokens'] == 10 and full['weighted'] == 15
+
+
+def test_trend_covered_from_is_required():
+    with pytest.raises(TypeError):
+        breakdown.trend_report([], {}, 3, T0)
+
+
+def test_trend_days_are_capped():
+    d = breakdown.trend_report([], {}, 10**9, T0, covered_from=0)
+    assert d['days'] == 366 and len(d['buckets']) == 366
+
+
+def test_sparkline_falls_back_to_ascii(monkeypatch):
+    d = breakdown.trend_report([bare(input_tokens=10, output_tokens=1)], {}, 3, T0, covered_from=0)
+    assert d['sparkline'].strip() and all(c in breakdown.BARS + ' ' for c in d['sparkline'])
+    monkeypatch.setattr(sys, 'stdout', io.TextIOWrapper(io.BytesIO(), encoding='ascii'))
+    text = breakdown.render_trend(d)
+    assert text.isascii() and any(c in text for c in breakdown.ASCII_BARS)
+
+
+def test_trend_local_day_boundary():
+    noon = datetime.datetime.combine(datetime.date(2026, 12, 10), datetime.time(12))
+    late, early = (datetime.datetime.combine(datetime.date(2026, 12, d), datetime.time(h, 30)).timestamp()
+                   for d, h in ((9, 23), (10, 0)))
+    rows = [bare(started_at=late, event_id='a', input_tokens=1, output_tokens=1),
+            bare(started_at=early, event_id='b', input_tokens=1, output_tokens=1)]
+    d = breakdown.trend_report(rows, {}, 3, noon.timestamp(), local=True, covered_from=0)
+    assert [(b['day'], b['calls']) for b in d['buckets']] == [('2026-12-08', 0), ('2026-12-09', 1), ('2026-12-10', 1)]
+
+
+def test_trend_is_scoped_to_the_profile_for_coverage(tmp_path):
+    from tokenscope import dashboard_data
+    home = tmp_path / 'hermes'
+    (home / 'profiles' / 'coder').mkdir(parents=True)
+    call(home / 'tokenscope' / 'ledger.sqlite3', 1, 'h', T0 - 5 * DAY, T0 - 5 * DAY + 1, 100)
+    call(home / 'profiles' / 'coder' / 'tokenscope' / 'ledger.sqlite3', 2, 'k', T0 - DAY, T0 - DAY + 1, 100)
+    scoped = {b['day']: b for b in dashboard_data.trend(home, ['coder'], 14, T0)['buckets']}
+    every = {b['day']: b for b in dashboard_data.trend(home, None, 14, T0)['buckets']}
+    day = datetime.datetime.fromtimestamp(T0 - 3 * DAY, datetime.timezone.utc).date().isoformat()
+    assert scoped[day]['covered'] is False and every[day]['covered'] is True

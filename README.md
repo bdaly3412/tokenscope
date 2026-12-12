@@ -105,7 +105,7 @@ All commands are read-only and cover every profile. Add `--json` for machine-rea
 | `hermes tokenscope trend` | Daily calls and weighted units with a sparkline (`--days`, `--local`) |
 | `hermes tokenscope windows` | Use in rolling 5-hour and weekly windows, against limits if you set them |
 | `hermes tokenscope export --format csv\|jsonl\|otlp-json` | Offline export of ledger rows (ids hashed by default; OTLP spans follow the OTel GenAI conventions, see [docs/export.md](docs/export.md)) |
-| `hermes tokenscope check` | Budget gate for CI/cron: exits 1 on a breach of your limits, 2 on unknown with `--strict` ([docs/outcomes.md](docs/outcomes.md)) |
+| `hermes tokenscope check` | Budget gate for CI/cron: exits 1 on a breach of your limits, 4 on unknown with `--strict` ([docs/outcomes.md](docs/outcomes.md)) |
 | `hermes tokenscope outcomes` | Join pass/fail results (JSONL, JUnit, promptfoo) to weighted cost per verified success, with intervals |
 | `hermes tokenscope status` / `doctor` | Is the ledger healthy? Any rows dropped? |
 | `hermes tokenscope help` | Everything else (experiments, what-if simulation, pilot check) |

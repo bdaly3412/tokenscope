@@ -51,12 +51,12 @@ def test_ok_and_breach_exit_codes(tmp_path, capsys):
     assert '>' in rules['weighted_5h', None]['reason']
 
 
-def test_unknown_is_reported_and_strict_exits_2(tmp_path, capsys):
+def test_unknown_is_reported_and_strict_exits_4(tmp_path, capsys):
     home = make_home(tmp_path, rows=False)  # no ledger at all
     code, data, _ = check(capsys, home, '--max-5h', '10', '--max-context-pct', '50')
     assert code == 0 and data['counts']['unknown'] == 2 and all(r['observed'] is None for r in data['rules'])
     code, data, _ = check(capsys, home, '--max-5h', '10', '--strict')
-    assert code == 2 and data['strict'] is True
+    assert code == 4 and data['strict'] is True
     home = make_home(tmp_path / 'b')
     code, data, _ = check(capsys, home, '--max-day', '100000000', '--strict')
     assert code == 0  # strict only matters for unknown
@@ -88,7 +88,7 @@ def test_flags_override_file_and_file_alone_works(tmp_path, capsys):
 
 @pytest.mark.parametrize('content', ['{', '[]', '{"max_weighted_5h": -1}', '{"max_weighted_5h": "9"}',
                                      '{"max_weighted_5h": true}', '{"max_weighted_5h": 1e999}', '{"typo": 1}',
-                                     '{"routes": []}', '{"routes": {"p": {"max_context_pct": 1}}}',
+                                     '{"routes": []}', '{"routes": {"p": {}}}', '{"routes": {"p": {"max_context_pct": 1}}}',
                                      '{"routes": {"p": {"max_weighted_5h": -2}}}'])
 def test_invalid_budgets_json_exits_3(tmp_path, capsys, content):
     home = make_home(tmp_path)
@@ -117,7 +117,7 @@ def test_quiet_day_is_zero_not_unknown_and_missing_cache_field_is_unknown(tmp_pa
     with sqlite3.connect(db) as c:
         c.execute('UPDATE requests SET cache_write_tokens = NULL WHERE started_at > ?', (NOW - 100,))
     code, data, _ = check(capsys, home, '--max-rebuilds-per-day', '1', '--strict')
-    assert code == 2 and by_rule(data)['cache_rebuilds_per_day', None]['status'] == 'unknown'
+    assert code == 4 and by_rule(data)['cache_rebuilds_per_day', None]['status'] == 'unknown'
 
 
 def test_text_output_and_pilot_check_unharmed(tmp_path, capsys):
@@ -127,3 +127,54 @@ def test_text_output_and_pilot_check_unharmed(tmp_path, capsys):
     assert 'BREACH' in out and 'proxy, not billing' in out and 'exit 1' in out
     with pytest.raises(SystemExit):  # pilot-check still parses its own required args
         main(['pilot-check'])
+
+
+def nousage(db, n, sid, start):
+    assert record(db, 'post_api_request', {'api_request_id': f'r{n}', 'session_id': sid, 'started_at': start,
+                                           'ended_at': start + 1, 'provider': 'p'})
+
+
+def test_flag_limits_stay_integers(tmp_path, capsys):
+    rule = by_rule(check(capsys, make_home(tmp_path), '--max-day', '5')[1])['weighted_day', None]
+    assert rule['limit'] == 5 and isinstance(rule['limit'], int) and 'limit 5' in rule['reason']
+    assert by_rule(check(capsys, make_home(tmp_path / 'b'), '--max-day', '5.5')[1])['weighted_day', None]['limit'] == 5.5
+
+
+def test_unknown_usage_rows_are_not_zero(tmp_path, capsys):
+    home = tmp_path / 'hermes'
+    db = home / 'tokenscope' / 'ledger.sqlite3'
+    nousage(db, 1, 's', NOW - 60)
+    code, data, _ = check(capsys, home, '--max-day', '10', '--strict')
+    r = by_rule(data)['weighted_day', None]
+    assert code == 4 and r['status'] == 'unknown' and r['observed'] is None
+    call(db, 2, 's', NOW - 100, 100)
+    r = by_rule(check(capsys, home, '--max-day', '100000')[1])['weighted_day', None]
+    assert r['status'] == 'ok' and '1 rows with unknown usage not counted' in r['reason']
+
+
+def test_partial_cache_field_is_unknown_unless_known_rows_breach(tmp_path, capsys):
+    home = tmp_path / 'hermes'
+    db = home / 'tokenscope' / 'ledger.sqlite3'
+    call(db, 1, 's', NOW - 200, 100, write=40_000)
+    nousage(db, 2, 's', NOW - 100)
+    r = by_rule(check(capsys, home, '--max-rebuilds-per-day', '5')[1])['cache_rebuilds_per_day', None]
+    assert r['status'] == 'unknown' and '1 of 2 calls' in r['reason']
+    r = by_rule(check(capsys, home, '--max-rebuilds-per-day', '0')[1])['cache_rebuilds_per_day', None]
+    assert r['status'] == 'breach' and r['observed'] == 1
+
+
+def test_stale_context_is_unknown(tmp_path, capsys):
+    home = tmp_path / 'hermes'
+    call(home / 'tokenscope' / 'ledger.sqlite3', 1, 's', NOW - 2 * 86400, 5000)
+    r = by_rule(check(capsys, home, '--max-context-pct', '50')[1])['context_pct', None]
+    assert r['status'] == 'unknown' and 'older than 24h' in r['reason']
+    r = by_rule(check(capsys, home, '--max-context-pct', '50', '--context-max-age-hours', '100')[1])['context_pct', None]
+    assert r['status'] == 'ok'
+
+
+def test_check_profile_limits_the_rows(tmp_path, capsys):
+    home = make_home(tmp_path)
+    call(home / 'profiles' / 'coder' / 'tokenscope' / 'ledger.sqlite3', 9, 'k', NOW - 100, 500)
+    r = by_rule(check(capsys, home, '--max-day', '1000000', '--profile', 'coder')[1])['weighted_day', None]
+    assert r['observed'] == 500 + 10 * 5
+    assert by_rule(check(capsys, home, '--max-day', '1000000')[1])['weighted_day', None]['observed'] > r['observed']

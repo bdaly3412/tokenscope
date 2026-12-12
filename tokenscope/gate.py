@@ -9,7 +9,9 @@ from pathlib import Path
 from . import attrib, sources, summary
 from .diagnose import DEFAULT_WEIGHTS, LABEL
 
-OK, BREACH, UNKNOWN_STRICT, CONFIG = 0, 1, 2, 3
+CONTEXT_MAX_AGE_H = 24
+
+OK, BREACH, CONFIG, UNKNOWN_STRICT = 0, 1, 3, 4  # 2 stays argparse's usage error
 SPANS = {'5h': 5 * 3600, 'day': 86400, 'week': 7 * 86400}
 ROUTE_KEYS = {f'max_weighted_{k}' for k in SPANS}
 KEYS = ROUTE_KEYS | {'max_context_pct', 'max_cache_rebuilds_per_day', 'max_waste_tokens_per_day'}
@@ -54,8 +56,8 @@ def load_budgets(home):
         raise ConfigError(f'{path}: routes must be an object of route -> limits')
     out['routes'] = {}
     for route, lim in routes.items():
-        if not isinstance(lim, dict) or set(lim) - ROUTE_KEYS:
-            raise ConfigError(f'{path}: routes.{route} must be an object with keys from {sorted(ROUTE_KEYS)}')
+        if not isinstance(lim, dict) or not lim or set(lim) - ROUTE_KEYS:
+            raise ConfigError(f'{path}: routes.{route} must be a non-empty object with keys from {sorted(ROUTE_KEYS)}')
         out['routes'][route] = {k: _num(v, f'routes.{route}.{k}') for k, v in lim.items()}
     return out
 
@@ -67,50 +69,71 @@ def merge(file_budgets, args):
         if getattr(args, flag, None) is not None:
             name = '--' + flag.replace('_', '-')
             try:
-                out[key] = _num(float(getattr(args, flag)), name)
+                v = float(getattr(args, flag))
             except ValueError:
                 raise ConfigError(f'{name}: not a number') from None
+            out[key] = _num(int(v) if v.is_integer() else v, name)
     return out
 
 
-def _rule(rule, limit, observed, why_unknown, route=None):
+def _rule(rule, limit, observed, why_unknown, route=None, note=''):
     r = dict(rule=rule, route=route, limit=limit, observed=None if observed is None else round(observed, 2))
     if observed is None:
         r.update(status='unknown', reason=why_unknown)
     elif observed > limit:
-        r.update(status='breach', reason=f'{r["observed"]:,} > limit {limit:,}')
+        r.update(status='breach', reason=f'{r["observed"]:,} > limit {limit:,}{note}')
     else:
-        r.update(status='ok', reason=f'{r["observed"]:,} <= limit {limit:,}')
+        r.update(status='ok', reason=f'{r["observed"]:,} <= limit {limit:,}{note}')
     return r
 
 
-def evaluate(home, only, budgets, now, multipliers=None):
-    """List of rule results (status ok / breach / unknown) for the configured budgets."""
+def evaluate(home, only, budgets, now, multipliers=None, context_max_age_h=CONTEXT_MAX_AGE_H):
+    """List of rule results (status ok / breach / unknown) for the configured budgets. Rows whose usage is unknown
+    (diagnose.usage_known) are never counted as 0: a window of only such rows is unknown, a mixed window is
+    evaluated on the known rows and says how many were left out."""
     rows = sources.load_requests(home, only, since=now - SPANS['week'])
     meta = sources.load_sessions(home)
-    w = [(r, attrib._weighted_total(r, DEFAULT_WEIGHTS, multipliers, meta)) for r in rows if r['started_at'] <= now]
+    w = [(r, attrib.weighted_or_none(r, DEFAULT_WEIGHTS, multipliers, meta)) for r in rows if r['started_at'] <= now]
     out = []
 
     def used(span, route=None):
-        return sum(x for r, x in w if now - span < r['started_at'] and (route is None or (r['provider'] or 'unknown') == route))
+        """(sum of known weights or None if every row in the window is unknown, note about unknown rows)."""
+        xs = [x for r, x in w if now - span < r['started_at'] and (route is None or (r['provider'] or 'unknown') == route)]
+        known = [x for x in xs if x is not None]
+        note = f' ({len(xs) - len(known)} rows with unknown usage not counted)' if known and len(known) < len(xs) else ''
+        return (sum(known) if known or not xs else None), note
+
+    def weighted_rule(key, route=None, present=True):
+        obs, note = used(SPANS[key.rsplit('_', 1)[1]], route) if present else (None, '')
+        lim = budgets['routes'][route][key] if route else budgets[key]
+        why = (f'no ledger rows for route {route} in the last 7 days' if route else 'no ledger rows in the last 7 days'
+               ) if not present else 'every call in the window has unknown usage'
+        out.append(_rule(key[4:], lim, obs, why, route, note))
 
     for key in sorted(ROUTE_KEYS & set(budgets)):
-        out.append(_rule(key[4:], budgets[key], used(SPANS[key.rsplit('_', 1)[1]]) if w else None, 'no ledger rows in the last 7 days'))
+        weighted_rule(key, present=bool(w))
     for route, lim in sorted(budgets.get('routes', {}).items()):
         has = any((r['provider'] or 'unknown') == route for r, _ in w)
         for key in sorted(lim):
-            out.append(_rule(key[4:], lim[key], used(SPANS[key.rsplit('_', 1)[1]], route) if has else None,
-                             f'no ledger rows for route {route} in the last 7 days', route))
+            weighted_rule(key, route, has)
     day = [r for r, _ in w if now - SPANS['day'] < r['started_at']]
     if 'max_context_pct' in budgets:
+        last = sources.latest_main(home, only)
+        age = None if last is None else now - last['started_at']
+        stale = age is not None and age > context_max_age_h * 3600
         m = summary.context_meter(home, only)
-        out.append(_rule('context_pct', budgets['max_context_pct'], m['pct'], 'no ledger rows (context unknown)'))
+        out.append(_rule('context_pct', budgets['max_context_pct'], None if stale else m['pct'],
+                         f'latest main call is older than {context_max_age_h:g}h (context unknown)' if stale
+                         else 'no ledger rows (context unknown)'))
     if 'max_cache_rebuilds_per_day' in budgets:
         known = [r for r in day if r['cache_write_tokens'] is not None]
-        measurable = bool(known) or (bool(w) and not day)  # a quiet day is 0; rows without the field are unknown
-        why = 'no ledger rows in the last 7 days' if not w else 'cache_write_tokens not recorded for the last day'
-        out.append(_rule('cache_rebuilds_per_day', budgets['max_cache_rebuilds_per_day'],
-                         sum(r['cache_write_tokens'] >= REBUILD_MIN for r in known) if measurable else None, why))
+        rebuilds = sum(r['cache_write_tokens'] >= REBUILD_MIN for r in known)
+        # a quiet day is 0; any row without the field could be a rebuild, so it is unknown unless known rows already breach
+        measurable = bool(w) and (len(known) == len(day) or rebuilds > budgets['max_cache_rebuilds_per_day'])
+        why = ('no ledger rows in the last 7 days' if not w
+               else f'cache_write_tokens not recorded for {len(day) - len(known)} of {len(day)} calls in the last day')
+        out.append(_rule('cache_rebuilds_per_day', budgets['max_cache_rebuilds_per_day'], rebuilds if measurable else None, why,
+                         note='' if len(known) == len(day) else f' ({len(day) - len(known)} calls without cache_write_tokens not counted)'))
     if 'max_waste_tokens_per_day' in budgets:
         results = sources.load_tool_results(home, only, since=now - SPANS['day'])
         rep = attrib.waste_report(day, results, rebuild_min=REBUILD_MIN)
@@ -136,7 +159,10 @@ def run(args):
         print(f'tokenscope check: config error: {e}', file=sys.stderr)
         return CONFIG
     cfg = sources.load_config(home)
-    rules = evaluate(home, args.profile, budgets, now, cfg.get('multipliers') or {})
+    rules = evaluate(home, args.profile, budgets, now, cfg.get('multipliers') or {}, args.context_max_age_hours)
+    if not rules:
+        print('tokenscope check: config error: the budgets configure no rule to evaluate', file=sys.stderr)
+        return CONFIG
     code = exit_code(rules, args.strict)
     counts = {s: sum(r['status'] == s for r in rules) for s in ('ok', 'breach', 'unknown')}
     if args.json:

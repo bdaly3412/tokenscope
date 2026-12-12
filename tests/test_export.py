@@ -2,7 +2,10 @@ import csv
 import io
 import json
 import re
+import sys
 import time
+
+import pytest
 
 from tokenscope import export
 from tokenscope.cli import main
@@ -127,7 +130,51 @@ def test_out_atomic_and_refuse_overwrite(tmp_path, capsys):
 def test_missing_ledger_and_bad_format(tmp_path, capsys):
     code, out, _ = run(capsys, tmp_path / 'empty', '--format', 'csv')
     assert code == 0 and out.strip() == ','.join(export.COLUMNS)
-    try:
+    with pytest.raises(SystemExit) as exc:
         main(['export', '--format', 'xml'])
-    except SystemExit as exc:
-        assert exc.code == 2
+    assert exc.value.code == 2
+
+
+def blank(**kw):
+    row = dict.fromkeys(('profile', 'event_id', 'session_id', 'turn_id', 'kind', 'outcome', 'provider', 'model', 'api_mode',
+                         'aux_task', 'ended_at', 'retry_count', 'error_type', 'status_code', *export.TOKENS,
+                         'reasoning_tokens'))
+    return {**row, 'profile': 'default', 'event_id': 'e', 'started_at': 1.0, **kw}
+
+
+def test_weighted_needs_input_and_output():
+    assert export.record(blank(input_tokens=100))['weighted'] is None  # output unknown: not a smaller number
+    assert export.record(blank(output_tokens=7))['weighted'] is None
+    assert export.record(blank(input_tokens=100, output_tokens=7))['weighted'] == 100 + 35  # cache fields default to none
+
+
+def test_csv_formula_cells_are_neutralised_but_json_is_verbatim():
+    rows = [blank(profile=p, event_id=str(i), model='plain') for i, p in enumerate(('=1+1', '+x', '-x', '@x', '\tx', 'ok'))]
+    got = [r['profile'] for r in csv.DictReader(io.StringIO(export.render(rows, 'csv')))]
+    assert got == ["'=1+1", "'+x", "'-x", "'@x", "'\tx", 'ok']
+    assert json.loads(export.render(rows, 'jsonl').splitlines()[0])['profile'] == '=1+1'
+    assert [r['input_tokens'] for r in csv.DictReader(io.StringIO(export.render([blank(input_tokens=-5)], 'csv')))] == ['-5']
+
+
+def test_write_atomic_is_exclusive_without_force(tmp_path):
+    target = tmp_path / 'o.csv'
+    export.write_atomic(target, 'a')
+    with pytest.raises(FileExistsError):
+        export.write_atomic(target, 'b')
+    assert target.read_text() == 'a'
+    export.write_atomic(target, 'b', force=True)
+    assert target.read_text() == 'b' and list(tmp_path.glob('.export-*')) == [] and [p.name for p in tmp_path.iterdir()] == ['o.csv']
+
+
+def test_stdout_is_utf8_even_when_the_console_is_not(tmp_path, monkeypatch):
+    home = tmp_path / 'hermes'
+    call(home / 'profiles' / 'pr\u00f2' / 'tokenscope' / 'ledger.sqlite3', 1, 's', NOW - 60, NOW - 59, 100)
+    raw = io.BytesIO()
+    monkeypatch.setattr(sys, 'stdout', io.TextIOWrapper(raw, encoding='ascii'))
+    assert main(['export', '--home', str(home), '--format', 'csv']) == 0
+    assert 'pr\u00f2'.encode('utf-8') in raw.getvalue()
+
+
+def test_unknown_profile_exports_nothing(tmp_path, capsys):
+    code, out, _ = run(capsys, make_home(tmp_path), '--format', 'csv', '--profile', 'nope')
+    assert code == 0 and out.strip() == ','.join(export.COLUMNS)

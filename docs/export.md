@@ -11,8 +11,10 @@ tokenscope export --format {csv,jsonl,otlp-json} [--out PATH] [--force] [--days 
 
 - Default rows: successful calls from every profile. `--all-outcomes` adds failed calls.
 - `--days N` / `--since ISO` (ISO-8601; no zone means UTC) limit by call start time.
-- Output goes to stdout, or to `--out` (written to a temp file and renamed, so a reader never sees half a file).
-  An existing `--out` file is refused (exit 2) unless you pass `--force`.
+- Output goes to stdout (always UTF-8 bytes, whatever the console codepage), or to `--out`, written to a private temp
+  file in the target directory and then linked or renamed into place, so a reader never sees half a file. An existing
+  `--out` file is refused (exit 2) unless you pass `--force`; the check is the exclusive create itself, so there is no race.
+- An unknown `--profile` selects nothing: the export is empty (header only for CSV).
 
 ## Privacy
 
@@ -29,7 +31,10 @@ output_tokens, cached_input_tokens, cache_write_tokens, reasoning_tokens, weight
 - Unknown is not zero: a NULL stays an empty CSV cell, or `null` in JSONL.
 - `input_tokens` already includes cached reads and writes (as everywhere in TokenScope).
 - `weighted` is the `diagnose` default-weights proxy (uncached 1, cache read 0.1, cache write 1.25, output 5). It is a
-  proxy, not billing; it is empty when the call has no token counts.
+  proxy, not billing; it is empty unless both input and output tokens are known (missing cache fields count as no cache
+  read or write).
+- CSV only: a text cell starting with `=`, `+`, `-`, `@`, tab or CR gets a leading `'` so a spreadsheet does not run it
+  as a formula. JSONL and OTLP keep values verbatim.
 
 ## OTLP/JSON
 

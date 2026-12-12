@@ -10,11 +10,12 @@ import io
 import json
 import os
 import sqlite3
+import tempfile
 from importlib import metadata
 
 from . import sources
 from .core import reader
-from .diagnose import DEFAULT_WEIGHTS, weighted
+from .diagnose import DEFAULT_WEIGHTS, usage_known, weighted
 
 # GenAI conventions moved out of semantic-conventions into their own repo; attribute names below follow this release.
 SEMCONV = 'open-telemetry/semantic-conventions-genai v0.1.0 (depends on semantic-conventions v1.45.0)'
@@ -54,16 +55,15 @@ def _short(value, raw):
 
 
 def record(row, include_ids=False):
-    """One flat export record. NULL stays None; weighted is None when no token count is known."""
+    """One flat export record. NULL stays None; weighted is None unless input and output tokens are known."""
     s, e = row['started_at'], row['ended_at']
-    known = any(row.get(k) is not None for k in TOKENS)
     return {'profile': row['profile'], 'event_id': _short(row['event_id'], include_ids),
             'session_id': _short(row['session_id'], include_ids), 'turn_id': _short(row['turn_id'], include_ids),
             **{k: row[k] for k in ('kind', 'outcome', 'provider', 'model', 'api_mode', 'aux_task')},
             'started_at': _iso(s), 'started_at_epoch': s, 'ended_at': _iso(e), 'ended_at_epoch': e,
             'duration_ms': None if s is None or e is None else round((e - s) * 1000),
             **{k: row[k] for k in ('retry_count', 'error_type', 'status_code', *TOKENS, 'reasoning_tokens')},
-            'weighted': round(sum(weighted(row, DEFAULT_WEIGHTS).values()), 3) if known else None}
+            'weighted': round(sum(weighted(row, DEFAULT_WEIGHTS).values()), 3) if usage_known(row) else None}
 
 
 def _hex(row, salt, n):
@@ -124,6 +124,11 @@ def otlp(rows, include_ids=False):
                                    'spans': [span(r, include_ids) for r in rows]}]}]}
 
 
+def _cell(v):
+    """CSV only: a string a spreadsheet would run as a formula gets a leading apostrophe."""
+    return "'" + v if isinstance(v, str) and v[:1] in ('=', '+', '-', '@', '\t', '\r') else v
+
+
 def render(rows, fmt, include_ids=False):
     if fmt == 'otlp-json':
         return json.dumps(otlp(rows, include_ids), indent=2) + '\n'
@@ -133,16 +138,28 @@ def render(rows, fmt, include_ids=False):
     buf = io.StringIO()
     w = csv.DictWriter(buf, COLUMNS, lineterminator='\n')
     w.writeheader()
-    w.writerows({k: '' if v is None else v for k, v in r.items()} for r in recs)
+    w.writerows({k: '' if v is None else _cell(v) for k, v in r.items()} for r in recs)
     return buf.getvalue()
 
 
-def write_atomic(path, text):
-    tmp = f'{path}.tmp{os.getpid()}'
+def write_atomic(path, text, force=False):
+    """Write via a private temp file in the target directory. Without `force` the final name is created exclusively
+    (FileExistsError if present), so there is no exists()/replace race and no pre-planted temp name to follow."""
+    path = os.fspath(path)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)), prefix='.export-', suffix='.tmp')
     try:
-        with open(tmp, 'w', encoding='utf-8', newline='') as f:
+        with os.fdopen(fd, 'w', encoding='utf-8', newline='') as f:
             f.write(text)
-        os.replace(tmp, path)
+        if force:
+            os.replace(tmp, path)
+            return
+        try:
+            os.link(tmp, path)
+        except FileExistsError:
+            raise
+        except OSError:  # no hard links on this filesystem: exclusive create instead
+            with open(path, 'x', encoding='utf-8', newline='') as f:
+                f.write(text)
     finally:
         if os.path.exists(tmp):
             os.remove(tmp)

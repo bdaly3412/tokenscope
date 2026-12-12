@@ -1,4 +1,5 @@
 import json
+import re
 import sqlite3
 
 import pytest
@@ -77,9 +78,9 @@ def test_zero_successes_is_undefined_not_zero(home, tmp_path, capsys):
     f.write_text(json.dumps({'id': 't', 'passed': False, 'session_id': 'b'}))
     code, d, _ = run(capsys, '--results', f, '--home', home)
     assert code == 0 and d['weighted_per_success'] is None and d['weighted_per_success_ci95'] is None
-    assert d['weighted_per_success_text'] == 'undefined: 0 successes' and d['pass_rate'] == 0.0
+    assert d['weighted_per_success_text'] == 'undefined: 0 joined successes' and d['pass_rate'] == 0.0
     main(['outcomes', '--results', str(f), '--home', str(home)])
-    assert 'undefined: 0 successes' in capsys.readouterr().out
+    assert 'undefined: 0 joined successes' in capsys.readouterr().out
 
 
 def test_junit_parsing(home, tmp_path, capsys):
@@ -159,7 +160,8 @@ def test_paired_baseline():
     assert p['paired_tasks'] == 4 and p['baseline_weighted_per_success'] == 133.33 and p['current_weighted_per_success'] == 66.67
     assert p['difference'] == -66.67 and p['ci95'][0] <= p['ci95'][1] and 'not proof' in p['note']
     none = outcomes.paired(synthetic([1, 1], [False, False]), synthetic([1, 1], [True, True]))
-    assert none['difference'] is None and 'undefined: 0 successes' in none['difference_text']
+    assert none['difference'] is None and 'undefined: 0 joined successes' in none['difference_text']
+    assert outcomes.paired(synthetic([1], [True]), [])['difference_text'] == 'no paired tasks'
 
 
 def test_cli_baseline_end_to_end(home, tmp_path, capsys):
@@ -169,3 +171,60 @@ def test_cli_baseline_end_to_end(home, tmp_path, capsys):
     code, d, _ = run(capsys, '--results', a, '--baseline', b, '--home', home, '--resamples', '100')
     assert code == 0 and d['baseline']['paired_tasks'] == 2
     assert d['baseline']['difference'] == -unit()
+
+
+def nousage(db, n, sid, start):
+    assert record(db, 'post_api_request', {'api_request_id': f'r{n}', 'session_id': sid, 'started_at': start,
+                                           'ended_at': start + 1, 'provider': 'p'})
+
+
+def test_profile_flag_keeps_cross_profile_session_join(home, tmp_path, capsys):
+    f = tmp_path / 'r.jsonl'
+    f.write_text(json.dumps({'id': 't', 'passed': True, 'session_id': 'a'}))  # a (root profile) + a-kid (coder)
+    assert run(capsys, '--results', f, '--home', home, '--profile', 'coder')[1]['total_weighted'] == 3 * unit()
+
+
+def test_unknown_usage_is_unjoined_or_partial_never_zero(home, tmp_path, capsys):
+    root = home / 'tokenscope' / 'ledger.sqlite3'
+    nousage(root, 20, 'u', NOW + 400)  # session u: no usage at all
+    nousage(root, 21, 'b', NOW + 120)  # session b: one known call (r4) + one unknown
+    f = tmp_path / 'r.jsonl'
+    f.write_text('\n'.join(json.dumps(o) for o in [
+        {'id': 'tu', 'passed': True, 'session_id': 'u'}, {'id': 'tb', 'passed': True, 'session_id': 'b'},
+        {'id': 'tw', 'passed': True, 'started_at': NOW + 395, 'ended_at': NOW + 405}]))
+    d = run(capsys, '--results', f, '--home', home)[1]
+    assert {x['id']: x['reason'] for x in d['unjoined_tasks']} == {'tu': 'usage not reported', 'tw': 'usage not reported'}
+    assert d['joined'] == 1 and d['partially_unknown'] == 1 and d['total_weighted'] == unit()
+    main(['outcomes', '--results', str(f), '--home', str(home)])
+    assert '1 joined tasks include calls with unknown usage' in capsys.readouterr().out
+
+
+def test_overlapping_tasks_count_each_call_once(home, tmp_path, capsys):
+    f = tmp_path / 'r.jsonl'
+    f.write_text('\n'.join(json.dumps(o) for o in [
+        {'id': 't1', 'passed': True, 'session_id': 'a'}, {'id': 't2', 'passed': True, 'session_id': 'a'},
+        {'id': 't3', 'passed': True, 'session_id': 'a-kid'}, {'id': 't4', 'passed': True, 'session_id': 'b'}]))
+    d = run(capsys, '--results', f, '--home', home)[1]
+    assert d['overlapping_tasks'] == 3 and d['total_weighted'] == 4 * unit()  # a-tree 3 calls once, b 1
+    assert d['weighted_per_success'] == unit()
+
+
+def test_junit_same_test_name_in_two_classes(tmp_path):
+    f = tmp_path / 'r.xml'
+    f.write_text('<testsuite><testcase classname="A" name="t"/><testcase classname="B" name="t"><failure/></testcase>'
+                 '<testcase name="t"/></testsuite>')
+    assert [t['id'] for t in outcomes.parse_file(f)] == ['A.t', 'B.t', 't']
+
+
+def test_junit_rejects_other_encodings_and_expat_guard(tmp_path, monkeypatch):
+    f = tmp_path / 'r.xml'
+    f.write_text('<?xml version="1.0" encoding="cp037"?><testsuite/>')
+    with pytest.raises(outcomes.InputError, match='encoding'):
+        outcomes.parse_file(f)
+    f.write_text('<?xml version="1.0" encoding="UTF-8"?><testsuite><testcase name="ok"/></testsuite>')
+    assert len(outcomes.parse_file(f)) == 1
+    monkeypatch.setattr(outcomes, '_DTD', re.compile('(?!x)x'))  # the regex sees nothing: expat must still refuse
+    for body in ('<!DOCTYPE x><testsuite/>', '<!DOCTYPE x [<!ENTITY a "b">]><testsuite/>'):
+        f.write_text(body)
+        with pytest.raises(outcomes.InputError, match='DOCTYPE'):
+            outcomes.parse_file(f)
