@@ -44,7 +44,7 @@ def _health(db_path, doctor=False):
 
 
 V2 = {'tools', 'projects', 'waste', 'windows', 'today', 'week', 'context', 'whatif', 'compress-audit', 'models', 'sessions', 'trend',
-      'anomalies'}
+      'anomalies', 'latency'}
 
 
 def _v2(args):
@@ -114,6 +114,12 @@ def _v2(args):
                                 min_baseline=args.min_baseline, recent_days=args.recent_days)
         print(json.dumps(data, indent=2) if args.json else anomalies.render(data))
         return 1 if args.fail_on_anomaly and anomalies.has_high(data) else 0
+    elif args.command == 'latency':
+        from . import latency
+
+        data = latency.report(sources.load_latency_rows(home, only, now - args.days * 86400), sources.load_sessions(home),
+                              args.by, mult, args.days)
+        text = latency.render(data)
     elif args.command == 'projects':
         data = attrib.projects_report(sources.load_requests(home, only, since), sources.load_sessions(home),
                                       multipliers=mult)
@@ -327,6 +333,7 @@ def main(argv=None):
                         ('models', 'per-model calls, tokens, cache share, latency'),
                         ('sessions', 'top sessions by weighted units'), ('trend', 'daily calls and weighted units'),
                         ('anomalies', 'days and sessions unusual against a trailing baseline'),
+                        ('latency', 'time to first chunk, output tokens/s and duration of main calls'),
                         ('today', 'last-24h summary'), ('week', 'last-7d summary')):
         sub = commands.add_parser(name, help=help_)
         sub.add_argument('--json', action='store_true')
@@ -334,12 +341,15 @@ def main(argv=None):
         sub.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
         if name in ('today', 'week'):
             sub.add_argument('--calendar', action='store_true', help='local calendar day / Mon-start week so far (default: rolling)')
-        if name in ('projects', 'windows', 'today', 'week', 'whatif', 'models', 'sessions', 'trend', 'anomalies'):
+        if name in ('projects', 'windows', 'today', 'week', 'whatif', 'models', 'sessions', 'trend', 'anomalies', 'latency'):
             sub.add_argument('--multipliers', type=_num_map, default={}, help='JSON model-substring multipliers, e.g. {"opus": 1.67}')
         if name == 'tools':
             sub.add_argument('--terminal', action='store_true', help='also list terminal calls by command family')
         if name in ('tools', 'projects', 'waste', 'compress-audit'):
             sub.add_argument('--days', type=_positive, help='only the last N days (default: all time)')
+        if name == 'latency':
+            sub.add_argument('--days', type=_positive_int, default=7, help='last N days (default 7)')
+            sub.add_argument('--by', choices=('model', 'provider', 'profile'), default='model', help='group by (default model)')
         if name in ('models', 'sessions', 'trend'):
             sub.add_argument('--days', type=_positive_int, default=14 if name == 'trend' else 7,
                              help=f"last N days (default {14 if name == 'trend' else 7})")
