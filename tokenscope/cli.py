@@ -395,6 +395,17 @@ def main(argv=None):
                        ('max-rebuilds-per-day', 'cache rebuilds (>=30K cache-write tokens) per day'),
                        ('max-waste-per-day', 'waste tokens per day')):
         ck.add_argument('--' + flag, help=f'{what}; overrides <home>/tokenscope/budgets.json')
+    bg = commands.add_parser('budgets', help='suggest a budgets.json for `check` from your own history, or show the current one')
+    bg.add_argument('action', choices=('suggest', 'show'))
+    bg.add_argument('--days', type=_positive_int, default=28, help='suggest: history window in days (default 28)')
+    bg.add_argument('--percentile', type=_positive, default=95, help='suggest: percentile of observed periods, <= 100 (default 95)')
+    bg.add_argument('--headroom', type=_positive, default=1.2, help='suggest: multiplier on that percentile (default 1.2)')
+    bg.add_argument('--write', action='store_true',
+                    help='suggest: write <home>/tokenscope/budgets.json (the ONLY write; explicit opt-in; exit 2 if it exists)')
+    bg.add_argument('--force', action='store_true', help='suggest --write: overwrite an existing budgets.json')
+    bg.add_argument('--json', action='store_true')
+    bg.add_argument('--profile', action='append', help='only these profiles (default: all)')
+    bg.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
     oc = commands.add_parser('outcomes', help='join pass/fail results (jsonl, junit, promptfoo) to weighted cost per verified success')
     oc.add_argument('--results', type=Path, action='append', required=True, help='result file (repeatable)')
     oc.add_argument('--baseline', type=Path, action='append', help='second result set for a paired comparison (repeatable)')
@@ -433,10 +444,12 @@ def main(argv=None):
         report = check(args.state_db, args.ledger, args.session, args.day, params, since=args.since)
         print(json.dumps(report, indent=2))
         return EXIT_CODES[report['verdict']]
-    if args.command in ('check', 'outcomes'):
-        from . import gate, outcomes
+    if args.command in ('check', 'outcomes', 'budgets'):
+        from . import budgets, gate, outcomes
 
-        return (gate if args.command == 'check' else outcomes).run(args)
+        if args.command == 'budgets' and not 0 < args.percentile <= 100:
+            parser.error('--percentile must be in (0, 100]')
+        return {'check': gate, 'outcomes': outcomes, 'budgets': budgets}[args.command].run(args)
     if args.command == 'alert':
         return _alert(args)
     if args.command == 'handoff':
