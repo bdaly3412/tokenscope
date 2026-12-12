@@ -152,8 +152,9 @@ def recommendations(home, only=None, days=7, now=None, context=True):
         recs[slot] = dict(kind=kind, title=title, evidence=evidence, action=action, confidence=confidence)
 
     proj = attrib.projects_report(rows, sources.load_sessions(home), top=50, multipliers=cfg.get('multipliers'))
-    total = sum(p['weighted'] for p in proj['projects'])
-    home_w = next((p['weighted'] for p in proj['projects'] if p['project'] == attrib.NO_PROJECT), 0)
+    # shares among calls with known usage; a project with none (weighted None) adds nothing to either side
+    total = sum(p['weighted'] or 0 for p in proj['projects'])
+    home_w = next((p['weighted'] or 0 for p in proj['projects'] if p['project'] == attrib.NO_PROJECT), 0)
     if total and home_w / total > 0.5:
         add('home_folder', 'home_folder', 'Most usage comes from chats opened in the home folder',
             {'home_folder_share_pct': round(100 * home_w / total), 'weighted_units': home_w, 'label': LABEL},

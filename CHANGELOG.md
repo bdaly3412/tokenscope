@@ -9,6 +9,12 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 - `tokenscope anomalies` (`--days`, `--threshold`, `--min-baseline`, `--recent-days`, `--local`, `--json`, `--profile`, `--home`, `--multipliers`; read-only): flags days (weighted units, calls, cache-read share) and recent sessions (weighted units, peak prompt and calls on a log scale; cache-rebuild rate per call) that are unusual compared with your recent baseline, by a robust modified z-score (median/MAD, mean-deviation fallback; no score for a flat baseline or fewer than `--min-baseline` values). Days with unknown-usage calls are left out of weighted scores and listed; days before the ledger's first row are ignored. `--fail-on-anomaly` exits 1 on any high anomaly (for cron). Descriptive only, not causal. Dashboard API: `/anomalies`. See `docs/anomalies.md`.
 - `tokenscope report --out FILE` (or `--stdout`): one self-contained HTML report of the ledger with a daily SVG chart, models, top sessions and a projects summary (`--days`, `--profile`, `--home`, `--multipliers`, `--force`). No JavaScript, no external requests, strict CSP, every name escaped. Days before the ledger starts are drawn hatched as unknown, never as zero; unknown usage is shown as `unknown` with the rows left out counted. Session ids are 8-character hashes unless `--include-session-ids`; project names are hidden unless `--include-projects`. Exit 3 when there is no ledger. See `docs/report.md`.
 
+### Fixed
+- Unknown usage is no longer summed as zero in `projects` (per project and delegation tree), `windows` (5h and
+  weekly totals), the `today`/`week` digest (model, profile and project shares) and the pinned digest metrics. Calls
+  whose usage is unknown are left out and counted (`unknown_usage_rows` / `unknown_usage_calls`); a project or tree
+  with no known call shows `weighted: null`, and the digest gives no change figure when either period has such calls.
+
 ## [0.4.0] - 2026-12-12
 
 ### Added

@@ -118,11 +118,13 @@ def _v2(args):
         data = attrib.projects_report(sources.load_requests(home, only, since), sources.load_sessions(home),
                                       multipliers=mult)
         text = '\n'.join([f"weighted units ({data['label']}); model multipliers: {mult or 'none configured'}"] +
-                         [f"{p['project']:<34} sessions {p['sessions']:>4}  raw {p['raw_tokens']:>12,}  weighted {p['weighted']:>12,}"
+                         [f"{p['project']:<34} sessions {p['sessions']:>4}  raw {_num(p['raw_tokens']):>12}  "
+                          f"weighted {_num(p['weighted']):>12}" + _left_out(p['unknown_usage_rows'])
                           for p in data['projects']] +
                          ([f"unmatched sessions: {data['unmatched_sessions']} (ledger rows whose session is not in any "
                            'state.db, so no project)'] if data['unmatched_sessions'] else []) + ['delegation trees (hub + children):'] +
-                         [f"  tree {t['tree']}  sessions {t['sessions']}  weighted {t['weighted']:,}" for t in data['delegation_trees']])
+                         [f"  tree {t['tree']}  sessions {t['sessions']}  weighted {_num(t['weighted'])}"
+                          + _left_out(t['unknown_usage_rows']) for t in data['delegation_trees']])
     elif args.command == 'waste':
         data = attrib.waste_report(sources.load_requests(home, only, since), sources.load_tool_results(home, only, since, args.threshold),
                                    args.threshold)
@@ -134,7 +136,7 @@ def _v2(args):
                                      meta=sources.load_sessions(home), route_limits=cfg.get('routes'))
         text = '\n'.join([f"weighted units ({data['label']}); reserve {data['interactive_reserve']:.0%} for interactive; "
                           'account not in ledgers, route = provider is the finest grain; limits from flags or limits.json, else unknown'] +
-                         [f"{route}: {n} used {w['used']:,} limit {w['limit']} pct {w['pct_of_limit']} peak {w['peak_in_data']:,}"
+                         [f"{route}: {n} used {w['used']:,}{_left_out(w['unknown_usage_calls'])} limit {w['limit']} pct {w['pct_of_limit']} peak {w['peak_in_data']:,}"
                           for route, ws in data['routes'].items() for n, w in ws.items()])
     print(json.dumps(data, indent=2) if args.json else text)
     return 0
@@ -285,6 +287,14 @@ def _alert(args):
             return 2
     print(json.dumps({'settings_file': str(path), **settings(data_dir)}, indent=2))
     return 0
+
+
+def _num(v):
+    return 'unknown' if v is None else f'{v:,}'
+
+
+def _left_out(n):
+    return f' ({n:,} calls with unknown usage left out)' if n else ''
 
 
 def main(argv=None):

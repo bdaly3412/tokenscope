@@ -5,7 +5,7 @@ import time
 from collections import defaultdict
 
 from .attrib import _weighted_total, projects_report, tools_report, waste_report, windows_report
-from .diagnose import DEFAULT_WEIGHTS, LABEL
+from .diagnose import DEFAULT_WEIGHTS, LABEL, usage_known
 from .diagnose import weighted as _weighted
 from .sources import latest_main, latest_main_by_profile, load_config, load_requests, load_sessions, load_tool_results, sid8
 
@@ -22,6 +22,8 @@ def _shares(d, top):
 def _weigh(rows, meta, multipliers=None):
     by = dict(model=defaultdict(float), profile=defaultdict(float))
     for r in rows:
+        if not usage_known(r):  # unknown is not zero: left out here, counted by the caller
+            continue
         w = _weighted_total(r, DEFAULT_WEIGHTS, multipliers, meta)
         by['model'][r['model'] or (meta.get(r['session_id']) or {}).get('model') or 'unknown'] += w
         by['profile'][r['profile']] += w
@@ -56,12 +58,15 @@ def build(home, only=None, days=1, now=None, home_dir=None, calendar=False, mult
     tools = tools_report(results, top=3)
     waste = waste_report(cur, results)
     total = sum(by['model'].values())
-    ptotal = sum(_weighted_total(r, DEFAULT_WEIGHTS, mult, meta) for r in prev)
+    ptotal = sum(_weighted_total(r, DEFAULT_WEIGHTS, mult, meta) for r in prev if usage_known(r))
+    unknown, punknown = sum(not usage_known(r) for r in cur), sum(not usage_known(r) for r in prev)
     return dict(label=LABEL, days=days, calendar=calendar, calls=len(cur), weighted=round(total),
+                unknown_usage_calls=unknown, prev_unknown_usage_calls=punknown,
                 prev_weighted=round(ptotal) if prev else None,
-                change_pct=round(100 * (total - ptotal) / ptotal) if ptotal else None,
+                # a change computed over partly unknown periods could be an artefact of what went unreported
+                change_pct=round(100 * (total - ptotal) / ptotal) if ptotal and not unknown and not punknown else None,
                 by_model=_shares(by['model'], 3), by_profile=_shares(by['profile'], 3),
-                by_project=[(p['project'], p['weighted']) for p in proj['projects'][:3]],
+                by_project=[(p['project'], p['weighted']) for p in proj['projects'][:3] if p['weighted'] is not None],
                 truncated=dict(by_model=len(by['model']) > 3, by_profile=len(by['profile']) > 3, by_project=len(proj['projects']) > 3),
                 tools=tools['tools'], waste=waste['findings'],
                 top_context=max((prompt_size(r) for r in cur if r['kind'] == 'main'), default=0),
@@ -83,8 +88,12 @@ def render(d, name):
     f = lambda xs: ', '.join(f'{k} {v}%' for k, v in xs) or 'n/a'
     span = ('this local day so far' if d['days'] == 1 else 'this local week so far (Mon start)') if d.get('calendar') else f"last {d['days']}d"
     chg = (f"{d['change_pct']:+d}% vs same span of previous period" if d.get('calendar') else
-           f"{d['change_pct']:+d}% vs previous {d['days']}d") if d['change_pct'] is not None else 'no previous period'
-    lines = [f"tokenscope {name}: {span}, {d['calls']:,} calls, {d['weighted']:,} weighted units "
+           f"{d['change_pct']:+d}% vs previous {d['days']}d") if d['change_pct'] is not None else (
+        'no change figure: some calls have unknown usage' if d.get('unknown_usage_calls') or d.get('prev_unknown_usage_calls')
+        else 'no previous period')
+    lines = [f"tokenscope {name}: {span}, {d['calls']:,} calls, {d['weighted']:,} weighted units"
+             + (f" ({d['unknown_usage_calls']:,} calls with unknown usage left out)" if d.get('unknown_usage_calls') else '')
+             + " "
              f"({d['label']}), {chg}",
              f"model:   {f(d['by_model'])}", f"profile: {f(d['by_profile'])}",
              f"project: {f([(k, round(100 * v / (d['weighted'] or 1))) for k, v in d['by_project']])}",
@@ -167,16 +176,22 @@ def digest_metrics(home, only, days, now):
     end = datetime.datetime.combine(end_day, datetime.time()).timestamp()
     rows = [r for r in load_requests(home, only, since=start) if r['started_at'] < end]
     day = defaultdict(float)
-    prof = defaultdict(lambda: dict(weighted=0.0, calls=0))
+    prof = defaultdict(lambda: dict(weighted=0.0, calls=0, unknown_usage_calls=0))
     for r in rows:
+        if not usage_known(r):  # unknown is not zero: counted, never summed as 0
+            prof[r['profile']]['calls'] += 1
+            prof[r['profile']]['unknown_usage_calls'] += 1
+            continue
         w = sum(_weighted(r, DEFAULT_WEIGHTS).values())
         day[datetime.datetime.fromtimestamp(r['started_at']).date()] += w
         prof[r['profile']]['weighted'] += w
         prof[r['profile']]['calls'] += 1
     daily = [day.get(first + datetime.timedelta(days=i), 0.0) for i in range(days)]
     return dict(label=LABEL, multipliers='none (default weights only)', start=start, end=end, days=days, calls=len(rows),
+                unknown_usage_calls=sum(v['unknown_usage_calls'] for v in prof.values()),
                 weighted=round(sum(daily)), daily_min=round(min(daily)), daily_max=round(max(daily)),
-                profiles={k: dict(weighted=round(v['weighted']), calls=v['calls']) for k, v in sorted(prof.items())})
+                profiles={k: dict(weighted=round(v['weighted']), calls=v['calls'],
+                                  unknown_usage_calls=v['unknown_usage_calls']) for k, v in sorted(prof.items())})
 
 
 def diff_metrics(base, cur):
