@@ -83,11 +83,12 @@ def whatif(rows, results, meta, days, weights=None, multipliers=None, summary=40
     weights = {**DEFAULT_WEIGHTS, **(weights or {})}
     profiles = {r['profile'] for r in rows}
     unknown = [r for r in rows if not usage_known(r)]
-    gone = {r['session_id'] for r in unknown if r['kind'] == 'main' and r['session_id']}
+    lost = [r for r in unknown if r['kind'] == 'main' and r['session_id']]
+    gone = {r['session_id'] for r in lost}
     kept = [r for r in rows if usage_known(r) and not (r['kind'] == 'main' and r['session_id'] in gone)]
     left_out = dict(unknown_usage_rows=len(unknown), unknown_usage_sessions=len(gone),
                     known_rows_in_those_sessions=len(rows) - len(unknown) - len(kept),
-                    session_profiles=sorted({r['profile'] for r in unknown if r['kind'] == 'main' and r['session_id']}))
+                    session_profiles=sorted({r['profile'] for r in lost}))
     rows = kept
     mains = defaultdict(list)
     for r in rows:

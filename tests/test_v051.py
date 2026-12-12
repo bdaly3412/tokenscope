@@ -53,9 +53,10 @@ def test_whatif_profile_with_only_unknown_rows_is_unknown_not_zero():
 
 def test_whatif_non_main_unknown_row_is_counted_but_keeps_the_session():
     aux = dict(unknown(mk(5, 15, 0, 0, 0)), kind='auxiliary')
-    d = run(BASE + [aux], RES)
+    no_sid = unknown(mk(6, 16, 0, 0, 0, sid=None))  # a main call without a session id is not part of any replay
+    d = run(BASE + [aux, no_sid], RES)
     assert d['baseline'] == run(BASE, RES)['baseline']
-    assert d['left_out'] == dict(unknown_usage_rows=1, unknown_usage_sessions=0, known_rows_in_those_sessions=0,
+    assert d['left_out'] == dict(unknown_usage_rows=2, unknown_usage_sessions=0, known_rows_in_those_sessions=0,
                                  session_profiles=[])
 
 
