@@ -38,7 +38,9 @@ using the same computation `check` uses, takes the `--percentile` (default 95, n
 and are excluded; periods whose usage is unknown are excluded and counted, never treated as 0. A rule with fewer than 7
 covered periods (2 for the weekly rule), or whose percentile is 0, gets no suggestion and the reason is printed; a
 budget of 0 is never suggested. `max_context_pct` (a current reading, not a per-period value) and per-route limits are
-not suggested: add them by hand. Weighted units are a proxy, not billing.
+not suggested: add them by hand. Weighted units are a proxy, not billing. There is one `budgets.json` for the whole Hermes home:
+a suggestion made with `--profile` is sized for those profiles, so run `check` with the same `--profile` (a plain
+`check` sums every profile and can breach limits sized for one).
 
 Without `--write` it only prints the per-rule explanation and the JSON. `--write` creates
 `<hermes home>/tokenscope/budgets.json` (the only file it ever writes; exactly the schema above, no extra keys). It
