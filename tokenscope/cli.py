@@ -365,6 +365,17 @@ def main(argv=None):
     ex.add_argument('--home', type=Path, help='Hermes home (default: as for the report commands)')
     ex.add_argument('--include-session-ids', action='store_true', help='export raw event/session/turn ids (default: short hashes)')
     ex.add_argument('--all-outcomes', action='store_true', help='include failed calls (default: successful only)')
+    rp = commands.add_parser('report', help='one self-contained offline HTML report (no JavaScript, no external requests)')
+    dest = rp.add_mutually_exclusive_group()
+    dest.add_argument('--out', type=Path, help='write the HTML here (atomic; refuses to overwrite without --force)')
+    dest.add_argument('--stdout', action='store_true', help='write UTF-8 HTML to stdout instead of --out')
+    rp.add_argument('--force', action='store_true', help='overwrite --out if it exists')
+    rp.add_argument('--days', type=_positive_int, default=14, help='last N days (default 14, at most 366)')
+    rp.add_argument('--profile', action='append', help='only these profiles (default: all)')
+    rp.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
+    rp.add_argument('--multipliers', type=_num_map, default={}, help='JSON model-substring multipliers, e.g. {"opus": 1.67}')
+    rp.add_argument('--include-session-ids', action='store_true', help='show full session ids (default: 8-character hashes)')
+    rp.add_argument('--include-projects', action='store_true', help='show project names (default: project 1..n)')
     xp = commands.add_parser('experiment', help='record a lever change and compare before/after (association, not proof)')
     xp.add_argument('--store', type=Path, default=None, help='experiments.json (default ~/Documents/TokenScope-Reports/experiments.json)')
     xp.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
@@ -477,6 +488,10 @@ def main(argv=None):
         return int(target is None)
     if args.command == 'export':
         return _export(args)
+    if args.command == 'report':
+        from . import report
+
+        return report.run(args)
     if args.command == 'experiment':
         return _experiment(args, parser)
     if args.command == 'cachebust' and args.action in ('on', 'off', 'status'):
