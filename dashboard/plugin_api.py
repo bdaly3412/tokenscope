@@ -207,6 +207,19 @@ def get_summary():
         return _reply("empty", out)
     return _reply("ok", out)
 
+@router.get("/cachebust")
+def get_cachebust():
+    """Cache-rebuild causes for this profile's ledger (docs/cache-bust.md). Keyed hashes only; no text."""
+    db = get_hermes_home() / "tokenscope" / "ledger.sqlite3"
+    if db.is_symlink() or not db.is_file():
+        return {"status": "missing"}
+    try:
+        from tokenscope.cachebust import report
+        return {"status": "ok", **report(db)}
+    except Exception as exc:  # health: allow BLE001 -- class name only
+        return {"status": "error", "issues": [f"cachebust raised {type(exc).__name__}"]}
+
+
 # ---- v2 routes: aggregates over every profile; nothing from the request reaches a path or SQL ----
 CACHE_TTL = 30  # seconds; keeps repeated page loads cheap
 _cache: dict = {}

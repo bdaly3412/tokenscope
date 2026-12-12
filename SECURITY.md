@@ -28,7 +28,7 @@ gh attestation verify tokenscope-0.3.0-py3-none-any.whl --bundle tokenscope-0.3.
 TokenScope's promises, so you know what counts as a vulnerability:
 
 - It opens **no network connections** and sends no data anywhere.
-- It **never stores** prompt text, response text, tool output text or credentials in its ledger.
+- It **never stores** prompt text, response text, tool output text or credentials in its ledger. The opt-in cache-bust feature stores only keyed hashes of the system prompt, tool set and history, plus tool names.
 - It **never changes** a Hermes response, route or setting, and never writes `config.yaml`. The only change to a request is the optional context note added to your next message when a chat gets large (`hermes tokenscope alert off` disables it).
 - It **never executes** code from the repositories it reads: no `git` subprocess and no shell.
 - The dashboard route is read-only and goes through Hermes' own dashboard authentication.

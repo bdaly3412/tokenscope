@@ -26,6 +26,14 @@ CREATE TABLE IF NOT EXISTS request_receipts (event_id TEXT PRIMARY KEY, retain_u
 CREATE INDEX IF NOT EXISTS request_receipts_expiry ON request_receipts(retain_until);
 CREATE TABLE IF NOT EXISTS ledger_retention (legacy_retain_until REAL);
 '''
+# Keyed hashes of request segments for cache-bust diagnosis (docs/cache-bust.md). Added after 0.2.x; no text.
+CACHE_FINGERPRINTS = '''CREATE TABLE IF NOT EXISTS cache_fingerprints (
+    session_id TEXT NOT NULL, api_request_id TEXT NOT NULL, started_at REAL, key_id TEXT,
+    system_hash TEXT, tools_hash TEXT, history_hash TEXT, history_prefix_hash TEXT,
+    message_count INTEGER, prev_message_count INTEGER, tool_count INTEGER, tools_diff TEXT,
+    retain_until REAL NOT NULL, PRIMARY KEY (session_id, api_request_id)
+)'''
+FINGERPRINT_INSERT = 'INSERT OR REPLACE INTO cache_fingerprints VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)'
 HEALTH_RESERVE = 32 * 1024
 TOKEN_FIELDS = ('input_tokens', 'output_tokens', 'cached_input_tokens', 'cache_write_tokens', 'reasoning_tokens')
 COVERAGE_FIELDS = ('with_usage', 'failed', 'auxiliary', 'stream_handoffs')
@@ -152,8 +160,12 @@ def writer_transaction(db):
         yield
 
 
+def _has_table(db, name):
+    return db.execute('SELECT 1 FROM sqlite_master WHERE name=?', (name,)).fetchone() is not None
+
+
 def _has_retention_schema(db):
-    return db.execute("SELECT 1 FROM sqlite_master WHERE name='ledger_retention'").fetchone() is not None
+    return _has_table(db, 'ledger_retention')
 
 
 def connect_writer(db_path, *, max_bytes=None, retention_seconds=None):
@@ -184,10 +196,18 @@ def connect_writer(db_path, *, max_bytes=None, retention_seconds=None):
                         SELECT CASE WHEN EXISTS (SELECT 1 FROM requests) THEN ? END''',
                                (time.time() + retention_seconds,))
                     admit(db, path, max_bytes)
+        if not _has_table(db, 'cache_fingerprints'):  # additive, so a ledger from any earlier release gains it
+            with writer_transaction(db):
+                db.execute(CACHE_FINGERPRINTS)
+                admit(db, path, max_bytes)
         return db
     except BaseException:
         db.close()
         raise
+
+
+def insert_fingerprint(db, row):
+    db.execute(FINGERPRINT_INSERT, row)
 
 
 def insert(db, row, retention_seconds):
@@ -237,6 +257,8 @@ def maintain(db, path, max_bytes):
             if not ids:
                 db.execute('UPDATE ledger_retention SET legacy_retain_until = NULL')
                 admit(db, path, max_bytes)
+        stale = db.execute('''DELETE FROM cache_fingerprints WHERE rowid IN
+            (SELECT rowid FROM cache_fingerprints WHERE retain_until < ? LIMIT 64)''', (now,)).rowcount
         if ids:
             db.executemany('DELETE FROM requests WHERE event_id = ?', ids)
             db.executemany('DELETE FROM request_receipts WHERE event_id = ?', ids)
@@ -244,7 +266,7 @@ def maintain(db, path, max_bytes):
             admit(db, path, max_bytes)
     if ids:
         blocked = wal_pressing(db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone())
-    return bool(ids or blocked)
+    return bool(ids or blocked or stale > 0)
 
 
 def record(db_path, hook, payload):

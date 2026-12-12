@@ -39,6 +39,18 @@ def register(ctx):
     for hook in HOOKS:
         ctx.register_hook(hook, worker.callback(hook))
 
+    try:  # opt-in (`hermes tokenscope cachebust on`): registering makes Hermes copy every request for us
+        from .tokenscope import cachebust
+
+        if cachebust.enabled(db_path.parent):
+            from .tokenscope.core import retention_window
+
+            key = cachebust.load_key(db_path.parent)
+            ctx.register_hook('pre_api_request', worker.fingerprint_callback(
+                cachebust.Fingerprinter(key, retention_window())))
+    except Exception:  # diagnosis must never stop the observer loading
+        pass
+
     try:
         from .tokenscope.alert import make_hook
 

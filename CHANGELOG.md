@@ -4,6 +4,9 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 
 ## [Unreleased]
 
+### Added
+- Cache-bust diagnosis (opt-in, `tokenscope cachebust on`): per-request keyed hashes of the system prompt, tool set and message history, plus a tool-name diff, name the segment (`system_prompt`, `tool_set`, `history_rewrite`, `idle_ttl` or `unknown`) behind each cache rebuild. `tokenscope cachebust [--json]` and `/api/plugins/tokenscope/cachebust` report it; the ledger gains an additive `cache_fingerprints` table. No text is stored; hook cost is measured in `docs/cache-bust.md`.
+
 ### Fixed
 - CI: the storage-envelope test gave the bounded expiry sweep a fixed 5 seconds, so a slow macOS runner failed it with rows still pending. It now allows one tick per pending batch (`core.PRUNE_BATCH`). A test stuck for 4 minutes now dumps every thread's stack, so an intermittent CI hang leaves evidence.
 - Lint: removed unused imports and a dead variable; `ruff` (syntax and pyflakes rules) now passes.

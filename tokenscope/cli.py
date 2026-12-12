@@ -306,6 +306,12 @@ def main(argv=None):
     dg.add_argument('--multipliers', type=_num_map, default={}, help='JSON model-substring multipliers, e.g. {"opus": 1.67}')
     dg.add_argument('--cap', type=int, default=200_000, help='flag sessions above this context with no compression')
     dg.add_argument('--rebuild-min', type=int, default=30_000, help='cache-write tokens that count as a rebuild')
+    cb = commands.add_parser('cachebust', help='name the segment behind each cache rebuild; on/off opts in to the hook')
+    cb.add_argument('action', nargs='?', choices=('report', 'on', 'off', 'status'), default='report')
+    cb.add_argument('--json', action='store_true')
+    cb.add_argument('--ttl', type=_positive, default=300, help='provider cache lifetime in seconds (default 300)')
+    cb.add_argument('--min-lost', type=_positive_int, default=1024,
+                    help='previously cached tokens a call must fail to read to count as a bust (default 1024)')
     pc = commands.add_parser('pilot-check')
     pc.add_argument('--state-db', type=Path, required=True)
     pc.add_argument('--ledger', type=Path, action='append', required=True,
@@ -345,6 +351,19 @@ def main(argv=None):
         return int(target is None)
     if args.command == 'experiment':
         return _experiment(args, parser)
+    if args.command == 'cachebust' and args.action in ('on', 'off', 'status'):
+        from . import cachebust
+
+        data_dir = (args.db or _default_db()).parent
+        if args.action != 'status':
+            try:
+                cachebust.set_enabled(data_dir, args.action == 'on')
+            except OSError as exc:
+                print(f'tokenscope: could not write {data_dir}: {exc}', file=sys.stderr)
+                return 2
+        print(json.dumps({'enabled': cachebust.enabled(data_dir), 'settings_dir': str(data_dir),
+                          'note': 'takes effect when Hermes next starts; off removes the hook, it does not delete stored hashes'}, indent=2))
+        return 0
     if args.command in V2 and getattr(args, 'action', None) != 'inspect':
         return _v2(args)
     try:
@@ -355,6 +374,13 @@ def main(argv=None):
             from .diagnose import diagnose
 
             data = diagnose(db, args.state_db, args.weights, args.multipliers, args.cap, args.rebuild_min)
+        elif args.command == 'cachebust':
+            from .cachebust import render, report
+
+            data = report(db, args.ttl, args.min_lost)
+            if not args.json:
+                print(render(data))
+                return 0
         elif args.command == 'context':
             from .context import inspect_fixture
 

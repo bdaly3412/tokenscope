@@ -15,7 +15,8 @@ import time
 from collections import Counter
 from pathlib import Path
 
-from .core import (HEALTH_RESERVE, LedgerFull, add_health, admit, connect_writer, insert,
+from .cachebust import Fingerprint
+from .core import (HEALTH_RESERVE, LedgerFull, add_health, admit, connect_writer, insert, insert_fingerprint,
                    maintain, max_ledger_bytes, project, retention_window, runtime_setting,
                    writer_transaction)
 
@@ -80,6 +81,29 @@ class Observer:
                     self._counts['dropped'] += 1
         return observe
 
+    def fingerprint_callback(self, fingerprinter):
+        """The pre_api_request callback. It hashes on the calling thread (measured in docs/cache-bust.md)
+        so a message Hermes mutates later cannot change what was hashed; the write is queued like any row."""
+        def observe(**payload):
+            if self._stop.is_set():
+                return
+            try:
+                row = fingerprinter.row(payload)
+                if row is None:
+                    raise ValueError
+            except Exception:  # never raise into the agent
+                with self._lock:
+                    self._counts['fingerprint_invalid'] += 1
+                return
+            with self._lock:
+                if self._stop.is_set():
+                    return
+                try:
+                    self.queue.put_nowait(row)
+                except queue.Full:
+                    self._counts['fingerprint_dropped'] += 1
+        return observe
+
     def close(self, timeout=3):
         """Stop accepting work and give the worker a bounded time to drain."""
         # The margin covers the one write attempt still in flight at the deadline and timer granularity.
@@ -101,7 +125,9 @@ class Observer:
             self.db_path = Path(self.db_path).resolve()
             self._db = connect_writer(self.db_path, max_bytes=self._max_bytes, retention_seconds=self._retention)
         with writer_transaction(self._db):
-            if row is not None and not insert(self._db, row, self._retention):
+            if type(row) is Fingerprint:
+                insert_fingerprint(self._db, row)
+            elif row is not None and not insert(self._db, row, self._retention):
                 with self._lock:
                     self._counts['duplicates'] += 1
                 return
