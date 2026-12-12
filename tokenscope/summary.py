@@ -4,8 +4,8 @@ import datetime
 import time
 from collections import defaultdict
 
-from .attrib import _weighted_total, projects_report, tools_report, waste_report, windows_report
-from .diagnose import DEFAULT_WEIGHTS, LABEL
+from .attrib import _weighted_total, pct_text, projects_report, tools_report, used_text, waste_report, windows_report
+from .diagnose import DEFAULT_WEIGHTS, LABEL, usage_known
 from .diagnose import weighted as _weighted
 from .sources import latest_main, latest_main_by_profile, load_config, load_requests, load_sessions, load_tool_results, sid8
 
@@ -22,6 +22,8 @@ def _shares(d, top):
 def _weigh(rows, meta, multipliers=None):
     by = dict(model=defaultdict(float), profile=defaultdict(float))
     for r in rows:
+        if not usage_known(r):  # unknown is not zero: left out here, counted by the caller
+            continue
         w = _weighted_total(r, DEFAULT_WEIGHTS, multipliers, meta)
         by['model'][r['model'] or (meta.get(r['session_id']) or {}).get('model') or 'unknown'] += w
         by['profile'][r['profile']] += w
@@ -56,12 +58,16 @@ def build(home, only=None, days=1, now=None, home_dir=None, calendar=False, mult
     tools = tools_report(results, top=3)
     waste = waste_report(cur, results)
     total = sum(by['model'].values())
-    ptotal = sum(_weighted_total(r, DEFAULT_WEIGHTS, mult, meta) for r in prev)
-    return dict(label=LABEL, days=days, calendar=calendar, calls=len(cur), weighted=round(total),
-                prev_weighted=round(ptotal) if prev else None,
-                change_pct=round(100 * (total - ptotal) / ptotal) if ptotal else None,
+    ptotal = sum(_weighted_total(r, DEFAULT_WEIGHTS, mult, meta) for r in prev if usage_known(r))
+    unknown, punknown = sum(not usage_known(r) for r in cur), sum(not usage_known(r) for r in prev)
+    return dict(label=LABEL, days=days, calendar=calendar, calls=len(cur),
+                weighted=None if cur and unknown == len(cur) else round(total),  # all calls unknown: unknown, not 0
+                unknown_usage_calls=unknown, prev_unknown_usage_calls=punknown,
+                prev_weighted=round(ptotal) if prev and punknown < len(prev) else None,
+                # a change computed over partly unknown periods could be an artefact of what went unreported
+                change_pct=round(100 * (total - ptotal) / ptotal) if ptotal and not unknown and not punknown else None,
                 by_model=_shares(by['model'], 3), by_profile=_shares(by['profile'], 3),
-                by_project=[(p['project'], p['weighted']) for p in proj['projects'][:3]],
+                by_project=[(p['project'], p['weighted']) for p in proj['projects'][:3] if p['weighted'] is not None],
                 truncated=dict(by_model=len(by['model']) > 3, by_profile=len(by['profile']) > 3, by_project=len(proj['projects']) > 3),
                 tools=tools['tools'], waste=waste['findings'],
                 top_context=max((prompt_size(r) for r in cur if r['kind'] == 'main'), default=0),
@@ -83,8 +89,13 @@ def render(d, name):
     f = lambda xs: ', '.join(f'{k} {v}%' for k, v in xs) or 'n/a'
     span = ('this local day so far' if d['days'] == 1 else 'this local week so far (Mon start)') if d.get('calendar') else f"last {d['days']}d"
     chg = (f"{d['change_pct']:+d}% vs same span of previous period" if d.get('calendar') else
-           f"{d['change_pct']:+d}% vs previous {d['days']}d") if d['change_pct'] is not None else 'no previous period'
-    lines = [f"tokenscope {name}: {span}, {d['calls']:,} calls, {d['weighted']:,} weighted units "
+           f"{d['change_pct']:+d}% vs previous {d['days']}d") if d['change_pct'] is not None else (
+        'no change figure: some calls have unknown usage' if d.get('unknown_usage_calls') or d.get('prev_unknown_usage_calls')
+        else 'no previous period')
+    wt = 'unknown' if d['weighted'] is None else f"{d['weighted']:,}"
+    lines = [f"tokenscope {name}: {span}, {d['calls']:,} calls, {wt} weighted units"
+             + (f" ({d['unknown_usage_calls']:,} calls with unknown usage left out)" if d.get('unknown_usage_calls') else '')
+             + " "
              f"({d['label']}), {chg}",
              f"model:   {f(d['by_model'])}", f"profile: {f(d['by_profile'])}",
              f"project: {f([(k, round(100 * v / (d['weighted'] or 1))) for k, v in d['by_project']])}",
@@ -93,14 +104,15 @@ def render(d, name):
     for route, w in d['windows'].items():
         if all(w[k]['limit'] == 'unknown' for k in ('5h', 'week')):  # no known limit: no budget text, show use vs own 7d peak
             def peak(k):  # peak_in_data is the highest rolling window total inside the loaded 7-day data, not an all-time peak
-                return 'no peak data' if w[k]['pct_of_peak'] == 'unknown' else f"{w[k]['pct_of_peak']}% of its peak {k} total in the last 7d of data"
+                return 'no peak data' if w[k]['pct_of_peak'] == 'unknown' else f"{pct_text(w[k], 'pct_of_peak')} of its peak {k} total in the last 7d of data"
             # only 7 days are loaded, so the rolling-week peak is that same week: no peak comparison is claimed for it
-            lines.append(f"window:  {route}: 5h {w['5h']['used']:,} = {peak('5h')}, "
-                         f"week {w['week']['used']:,} (only 7d of data loaded: no weekly peak comparison) (limits unknown)")
+            lines.append(f"window:  {route}: 5h {used_text(w['5h'])} = {peak('5h')}, "
+                         f"week {used_text(w['week'])} (only 7d of data loaded: no weekly peak comparison) (limits unknown)")
             continue
-        lines.append(f"window:  {route}: 5h {w['5h']['used']:,} (limit {w['5h']['limit']}), "
-                     f"week {w['week']['used']:,} (limit {w['week']['limit']}); "
-                     f"background budget used 5h {w['5h']['background_budget_pct']}% week {w['week']['background_budget_pct']}%")
+        lines.append(f"window:  {route}: 5h {used_text(w['5h'])} (limit {w['5h']['limit']}), "
+                     f"week {used_text(w['week'])} (limit {w['week']['limit']}); "
+                     f"background budget used 5h {pct_text(w['5h'], 'background_budget_pct')} "
+                     f"week {pct_text(w['week'], 'background_budget_pct')}")
     lines.append('FIRST: ' + first_action(d))
     return '\n'.join(lines)
 
@@ -166,25 +178,43 @@ def digest_metrics(home, only, days, now):
     start = datetime.datetime.combine(first, datetime.time()).timestamp()
     end = datetime.datetime.combine(end_day, datetime.time()).timestamp()
     rows = [r for r in load_requests(home, only, since=start) if r['started_at'] < end]
-    day = defaultdict(float)
-    prof = defaultdict(lambda: dict(weighted=0.0, calls=0))
+    day, day_calls = defaultdict(float), defaultdict(int)
+    prof = defaultdict(lambda: dict(weighted=0.0, calls=0, unknown_usage_calls=0))
     for r in rows:
-        w = sum(_weighted(r, DEFAULT_WEIGHTS).values())
-        day[datetime.datetime.fromtimestamp(r['started_at']).date()] += w
-        prof[r['profile']]['weighted'] += w
+        d = datetime.datetime.fromtimestamp(r['started_at']).date()
+        day_calls[d] += 1
         prof[r['profile']]['calls'] += 1
-    daily = [day.get(first + datetime.timedelta(days=i), 0.0) for i in range(days)]
+        if not usage_known(r):  # unknown is not zero: counted, never summed as 0
+            prof[r['profile']]['unknown_usage_calls'] += 1
+            continue
+        w = sum(_weighted(r, DEFAULT_WEIGHTS).values())
+        day[d] += w
+        prof[r['profile']]['weighted'] += w
+    # a day (or profile) with calls but none of known usage is None; a day with no calls at all stays 0 (whether such a
+    # day is covered by the ledger is not checked here)
+    daily = []
+    for i in range(days):
+        d = first + datetime.timedelta(days=i)
+        daily.append(day[d] if d in day else (None if day_calls.get(d) else 0.0))
+    known = [x for x in daily if x is not None]
+    unknown_usage_calls = sum(v['unknown_usage_calls'] for v in prof.values())
+    rnd = lambda f, xs: round(f(xs)) if xs else None
     return dict(label=LABEL, multipliers='none (default weights only)', start=start, end=end, days=days, calls=len(rows),
-                weighted=round(sum(daily)), daily_min=round(min(daily)), daily_max=round(max(daily)),
-                profiles={k: dict(weighted=round(v['weighted']), calls=v['calls']) for k, v in sorted(prof.items())})
+                unknown_usage_calls=unknown_usage_calls,
+                weighted=None if rows and len(rows) == unknown_usage_calls else round(sum(known)), daily_min=rnd(min, known), daily_max=rnd(max, known),
+                profiles={k: dict(weighted=None if v['unknown_usage_calls'] == v['calls'] else round(v['weighted']),
+                                  calls=v['calls'], unknown_usage_calls=v['unknown_usage_calls'])
+                          for k, v in sorted(prof.items())})
 
 
 def diff_metrics(base, cur):
     """Compare weighted units per day over the profile set present in both; report interval of the baseline days."""
-    common = sorted(set(base['profiles']) & set(cur['profiles']))
+    both = set(base['profiles']) & set(cur['profiles'])
+    common = sorted(p for p in both if base['profiles'][p]['weighted'] is not None and cur['profiles'][p]['weighted'] is not None)
     b = sum(base['profiles'][p]['weighted'] for p in common) / base['days']
     c = sum(cur['profiles'][p]['weighted'] for p in common) / cur['days']
     return dict(common_profiles=len(common), excluded=sorted(set(base['profiles']) ^ set(cur['profiles'])),
+                unknown_usage_profiles=sorted(both - set(common)),
                 baseline_per_day=round(b), current_per_day=round(c),
                 change_pct=round(100 * (c - b) / b) if b else None,
                 baseline_daily_range=[base['daily_min'], base['daily_max']],

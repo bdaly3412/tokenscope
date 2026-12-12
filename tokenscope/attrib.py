@@ -76,30 +76,43 @@ def _root(sid, meta):
 def projects_report(rows, meta, weights=None, home_dir=None, top=8, multipliers=None):
     weights = {**DEFAULT_WEIGHTS, **(weights or {})}
     home_dir = home_dir or Path.home()
-    per_session = defaultdict(lambda: [0, 0.0])
+    # unknown is not zero: only rows with known usage are summed; the others are counted and reported, and a project
+    # or tree with no known row has weighted/raw_tokens None
+    per_session = defaultdict(lambda: [0, 0.0, 0, 0])  # raw, weighted, known rows, unknown rows
     for r in rows:
         if r['session_id']:
             s = per_session[r['session_id']]
-            s[0] += (r['input_tokens'] or 0) + (r['output_tokens'] or 0)
-            s[1] += _weighted_total(r, weights, multipliers, meta)
-    proj, trees = defaultdict(lambda: dict(sessions=0, raw_tokens=0, weighted=0.0)), {}
-    for sid, (raw, w) in per_session.items():
-        p = proj[project_key(meta.get(sid), home_dir)]
-        p['sessions'] += 1
-        p['raw_tokens'] += raw
-        p['weighted'] += w
-        t = trees.setdefault(_root(sid, meta), dict(sessions=0, raw_tokens=0, weighted=0.0, children=0))
-        t['sessions'] += 1
-        t['raw_tokens'] += raw
-        t['weighted'] += w
+            if usage_known(r):
+                s[0] += r['input_tokens'] + r['output_tokens']
+                s[1] += _weighted_total(r, weights, multipliers, meta)
+                s[2] += 1
+            else:
+                s[3] += 1
+    new = lambda **kw: dict(sessions=0, raw_tokens=0, weighted=0.0, known_rows=0, unknown_usage_rows=0, **kw)
+    proj, trees = defaultdict(new), {}
+    for sid, (raw, w, known, unknown) in per_session.items():
+        for d in (proj[project_key(meta.get(sid), home_dir)], trees.setdefault(_root(sid, meta), new(children=0))):
+            d['sessions'] += 1
+            d['raw_tokens'] += raw
+            d['weighted'] += w
+            d['known_rows'] += known
+            d['unknown_usage_rows'] += unknown
     for root, t in trees.items():
         t['children'] = t['sessions'] - (root in per_session)
-    fmt = lambda d: {k: round(v) if isinstance(v, float) else v for k, v in d.items()}
+
+    def fmt(d):
+        out = {k: round(v) if isinstance(v, float) else v for k, v in d.items() if k != 'known_rows'}
+        if not d['known_rows']:
+            out['raw_tokens'] = out['weighted'] = None
+        return out
+
+    key = lambda kv: -kv[1]['weighted']  # an all-unknown entry sums 0.0 here only for ordering; fmt reports it as None
     unmatched = proj.get('unmatched (session not in state.db)', {}).get('sessions', 0)
     return {'label': LABEL, 'unmatched_sessions': unmatched,
-            'projects': [dict(project=k, **fmt(v)) for k, v in sorted(proj.items(), key=lambda kv: -kv[1]['weighted'])[:top]],
+            'unknown_usage_rows': sum(s[3] for s in per_session.values()),
+            'projects': [dict(project=k, **fmt(v)) for k, v in sorted(proj.items(), key=key)[:top]],
             'delegation_trees': [dict(tree=sid8(k), **fmt(v)) for k, v in
-                                 sorted(trees.items(), key=lambda kv: -kv[1]['weighted'])[:top] if v['sessions'] > 1]}
+                                 sorted(trees.items(), key=key)[:top] if v['sessions'] > 1]}
 
 
 HEURISTIC_NOTE = ('unreferenced large results are a heuristic: no later assistant text or tool arguments in the session '
@@ -154,6 +167,17 @@ def waste_report(rows, results, threshold_tokens=20_000, rebuild_min=30_000):
             'heuristic_note': HEURISTIC_NOTE}
 
 
+def used_text(w):
+    """A window's `used` for text output: 'unknown', 'at least N' (some calls left out) or 'N'."""
+    return 'unknown' if w['used'] is None else ('at least ' if w.get('lower_bound') else '') + f"{w['used']:,}"
+
+
+def pct_text(w, key):
+    """A percentage of a window: 'unknown' as is, 'at least N%' when the used total is a lower bound."""
+    v = w[key]
+    return 'unknown' if v == 'unknown' else ('at least ' if w.get('lower_bound') else '') + f'{v}%'
+
+
 def windows_report(rows, now, limits=None, reserve=0.25, weights=None, multipliers=None, meta=None, route_limits=None):
     """Weighted units in rolling 5h / 7d windows per route (ledger provider). Account is not recorded.
     limits: {'5h': units, 'week': units} for every route (CLI); route_limits: {route: {...}} (config file) is the
@@ -161,11 +185,15 @@ def windows_report(rows, now, limits=None, reserve=0.25, weights=None, multiplie
     weights, limits, route_limits = {**DEFAULT_WEIGHTS, **(weights or {})}, limits or {}, route_limits or {}
     spans, out = {'5h': 5 * 3600, 'week': 7 * 86400}, {}
     for route in sorted({r['provider'] or 'unknown' for r in rows}):
-        pts = [(r['started_at'], _weighted_total(r, weights, multipliers, meta)) for r in rows
-               if (r['provider'] or 'unknown') == route and r['started_at']]
+        mine = [r for r in rows if (r['provider'] or 'unknown') == route and r['started_at']]
+        # unknown is not zero: rows with unknown usage are left out of every sum and counted per window
+        pts = [(r['started_at'], _weighted_total(r, weights, multipliers, meta)) for r in mine if usage_known(r)]
+        unknown_ts = [r['started_at'] for r in mine if not usage_known(r)]
         entry = {}
         for name, span in spans.items():
-            used = sum(w for t, w in pts if now - span < t <= now)
+            known = [w for t, w in pts if now - span < t <= now]
+            left_out = sum(now - span < t <= now for t in unknown_ts)
+            used = None if left_out and not known else sum(known)  # only unknown calls: unknown, never 0
             peak, lo, cur = 0.0, 0, 0.0
             for hi, (t, w) in enumerate(pts):
                 cur += w
@@ -174,10 +202,12 @@ def windows_report(rows, now, limits=None, reserve=0.25, weights=None, multiplie
                     lo += 1
                 peak = max(peak, cur)
             lim = limits.get(name) or (route_limits.get(route) or {}).get(name)
-            entry[name] = dict(used=round(used), peak_in_data=round(peak),
-                               limit=lim if lim else 'unknown',
-                               pct_of_peak=round(100 * used / peak, 1) if peak else 'unknown',
-                               pct_of_limit=round(100 * used / lim, 1) if lim else 'unknown',
-                               background_budget_pct=round(100 * used / (lim * (1 - reserve)), 1) if lim else 'unknown')
+            ok = used is not None
+            entry[name] = dict(used=round(used) if ok else None, unknown_usage_calls=left_out, lower_bound=bool(known and left_out),
+                               # no known call in the loaded data but unknown ones: the peak is unknown, not 0
+                               peak_in_data=None if not pts and unknown_ts else round(peak), limit=lim if lim else 'unknown',
+                               pct_of_peak=round(100 * used / peak, 1) if ok and peak else 'unknown',
+                               pct_of_limit=round(100 * used / lim, 1) if ok and lim else 'unknown',
+                               background_budget_pct=round(100 * used / (lim * (1 - reserve)), 1) if ok and lim else 'unknown')
         out[route] = entry
     return {'label': LABEL, 'interactive_reserve': reserve, 'routes': out}

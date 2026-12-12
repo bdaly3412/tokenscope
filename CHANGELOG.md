@@ -4,6 +4,29 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 
 ## [Unreleased]
 
+### Added
+- `tokenscope budgets suggest` proposes a `budgets.json` for `tokenscope check` from your own history: per rule, the `--percentile` (default 95) of the observed rolling periods over `--days` (default 28) times `--headroom` (default 1.2), rounded up to 2 significant figures, computed with the same helpers `check` uses. Periods before the ledger's first row are excluded, periods with unknown usage are excluded and counted, a rule with fewer than 7 covered periods (2 weeks for the weekly rule) or an observed value of 0 gets no suggestion, and `max_context_pct` is never suggested. It only prints unless `--write`, which creates `<home>/tokenscope/budgets.json` and refuses to overwrite without `--force` (exit 2). `tokenscope budgets show` prints the effective file and its validation result (exit 3 when missing or invalid).
+- `tokenscope anomalies` (`--days`, `--threshold`, `--min-baseline`, `--recent-days`, `--local`, `--json`, `--profile`, `--home`, `--multipliers`; read-only): flags days (weighted units, calls, cache-read share) and recent sessions (weighted units, peak prompt and calls on a log scale; cache-rebuild rate per call) that are unusual compared with your recent baseline, by a robust modified z-score (median/MAD, mean-deviation fallback; no score for a flat baseline or fewer than `--min-baseline` values). Days with unknown-usage calls are left out of weighted scores and listed; days before the ledger's first row are ignored. `--fail-on-anomaly` exits 1 on any high anomaly (for cron). Descriptive only, not causal. Dashboard API: `/anomalies`. See `docs/anomalies.md`.
+- `tokenscope report --out FILE` (or `--stdout`): one self-contained HTML report of the ledger with a daily SVG chart, models, top sessions and a projects summary (`--days`, `--profile`, `--home`, `--multipliers`, `--force`). No JavaScript, no external requests, strict CSP, every name escaped. Days before the ledger starts are drawn hatched as unknown, never as zero; unknown usage is shown as `unknown` with the rows left out counted. Session ids are 8-character hashes unless `--include-session-ids`; project names are hidden unless `--include-projects`. Exit 3 when there is no ledger. See `docs/report.md`.
+
+### Fixed
+- Unknown usage is no longer summed as zero in `projects` (per project and delegation tree), `windows` (5h and
+  weekly totals), the `today`/`week` digest (model, profile and project shares) and the pinned digest metrics. Calls
+  whose usage is unknown are left out and counted (`unknown_usage_rows` / `unknown_usage_calls`); a project or tree
+  with no known call shows `weighted: null`, and the digest gives no change figure when either period has such calls.
+- `windows` (and the `today`/`week` digest and dashboard window cards) show a window whose calls all have unknown usage
+  as `unknown` (`used: null`, percentages `"unknown"`) instead of 0; a mixed window keeps its known total, flagged
+  `lower_bound: true` and printed as `at least N` (its percentages as `at least N%`); `peak_in_data` is `null` when the
+  loaded data has no known call. The digest's `weighted`, a day's value, a profile's value and
+  `prev_weighted` are `null` when every call in them has unknown usage, and such days are left out of `daily_min`/`daily_max`.
+- `budgets suggest`: a period containing any unknown-usage row is excluded and counted (no partial sums), an empty covered
+  period counts as 0 instead of unknown, and the percentile rank is computed exactly (float rounding could pick the next rank).
+  `budgets show` reports `valid: null` for a missing file and invalid for one that configures no rule, as `check` does.
+- `report`: the KPIs, models and sessions cover the same UTC calendar days as the chart and table (not a rolling
+  `days * 24h`); the CSP also sets `base-uri 'none'` and `form-action 'none'`. `anomalies`: the ledger's first (partial)
+  day is neither part of any baseline nor scored (`excluded.partial_start_day`), and the header says `no covered days` when there are none. The dashboard
+  recommendations' `home_folder` share uses known-usage sessions only.
+
 ## [0.4.0] - 2026-12-12
 
 ### Added

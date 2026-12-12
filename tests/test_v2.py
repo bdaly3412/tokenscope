@@ -399,3 +399,39 @@ def test_cmd_scan_stops_at_separator_and_secrets_never_leak():
         got = f(cmd)
         assert got in FAMILIES | {'other'} and 'sk-XXXX' not in json.dumps(got), cmd
     assert f('cmd /c sk-XXXX') == 'other' and f('cmd /c "sk-XXXX arg"') == 'other' and f('sudo -u sk-XXXX') == 'other' and f('env -S sk-XXXX') == 'other'
+
+
+def _unknown_call(db, n, sid, start):
+    # usage reports only input/output: cache fields (and so the weighted total) are unknown
+    assert record(db, 'post_api_request', {'api_request_id': f'u{n}', 'session_id': sid, 'started_at': start,
+                                           'ended_at': start + 1, 'usage': {'input_tokens': 9_000_000, 'output_tokens': 7},
+                                           'provider': 'p'})
+
+
+def test_unknown_usage_is_left_out_of_projects_windows_and_digests_not_summed_as_zero(tmp_path, capsys):
+    home = make_home(tmp_path)
+    db = home / 'tokenscope' / 'ledger.sqlite3'
+    known = run(capsys, home, 'projects')
+    _unknown_call(db, 1, 'hub', NOW - 300)
+    _unknown_call(db, 2, 'ghost', NOW - 290)  # a session whose only call has unknown usage
+    proj = run(capsys, home, 'projects')
+    assert proj['unknown_usage_rows'] == 2
+    hub_before = next(p for p in known['projects'] if p['sessions'] == 2)
+    hub = next(p for p in proj['projects'] if p['project'] == hub_before['project'])
+    # the known sums do not move (9M input is not added), and the left-out rows are counted
+    assert (hub['weighted'], hub['raw_tokens'], hub['unknown_usage_rows']) == (hub_before['weighted'],
+                                                                              hub_before['raw_tokens'], 1)
+    ghost = next(p for p in proj['projects'] if p['project'].startswith('unmatched'))
+    assert ghost['weighted'] is None and ghost['raw_tokens'] is None and ghost['unknown_usage_rows'] == 1
+    assert main(['projects', '--home', str(home)]) == 0
+    assert 'calls with unknown usage left out' in capsys.readouterr().out
+
+    win = run(capsys, home, 'windows')['routes']['p']['5h']
+    assert win['unknown_usage_calls'] == 2
+    d = build(home, days=1, now=NOW, home_dir=HOME_DIR)
+    assert d['unknown_usage_calls'] == 2 and d['change_pct'] is None
+    assert all(w is not None for _, w in d['by_project'])
+    tomorrow = NOW + 86400
+    m = digest_metrics(home, None, 2, tomorrow)
+    assert m['unknown_usage_calls'] == 2 and m['profiles']['default']['unknown_usage_calls'] == 2
+    assert m['weighted'] == digest_metrics(make_home(tmp_path / 'clean'), None, 2, tomorrow)['weighted']

@@ -43,7 +43,8 @@ def _health(db_path, doctor=False):
     return result
 
 
-V2 = {'tools', 'projects', 'waste', 'windows', 'today', 'week', 'context', 'whatif', 'compress-audit', 'models', 'sessions', 'trend'}
+V2 = {'tools', 'projects', 'waste', 'windows', 'today', 'week', 'context', 'whatif', 'compress-audit', 'models', 'sessions', 'trend',
+      'anomalies'}
 
 
 def _v2(args):
@@ -104,15 +105,26 @@ def _v2(args):
             data = bd.trend_report(rows, meta, int(args.days), now, mult, args.local,
                                 covered_from=sources.ledger_start(home, only))
         text = getattr(bd, f'render_{args.command}')(data)
+    elif args.command == 'anomalies':
+        from . import anomalies
+
+        rows = sources.load_requests(home, only, now - (args.days + anomalies.BASELINE_DAYS + 2) * 86400)
+        data = anomalies.report(rows, sources.load_sessions(home), now, args.days, mult, args.local,
+                                covered_from=sources.ledger_start(home, only), threshold=args.threshold,
+                                min_baseline=args.min_baseline, recent_days=args.recent_days)
+        print(json.dumps(data, indent=2) if args.json else anomalies.render(data))
+        return 1 if args.fail_on_anomaly and anomalies.has_high(data) else 0
     elif args.command == 'projects':
         data = attrib.projects_report(sources.load_requests(home, only, since), sources.load_sessions(home),
                                       multipliers=mult)
         text = '\n'.join([f"weighted units ({data['label']}); model multipliers: {mult or 'none configured'}"] +
-                         [f"{p['project']:<34} sessions {p['sessions']:>4}  raw {p['raw_tokens']:>12,}  weighted {p['weighted']:>12,}"
+                         [f"{p['project']:<34} sessions {p['sessions']:>4}  raw {_num(p['raw_tokens']):>12}  "
+                          f"weighted {_num(p['weighted']):>12}" + _left_out(p['unknown_usage_rows'])
                           for p in data['projects']] +
                          ([f"unmatched sessions: {data['unmatched_sessions']} (ledger rows whose session is not in any "
                            'state.db, so no project)'] if data['unmatched_sessions'] else []) + ['delegation trees (hub + children):'] +
-                         [f"  tree {t['tree']}  sessions {t['sessions']}  weighted {t['weighted']:,}" for t in data['delegation_trees']])
+                         [f"  tree {t['tree']}  sessions {t['sessions']}  weighted {_num(t['weighted'])}"
+                          + _left_out(t['unknown_usage_rows']) for t in data['delegation_trees']])
     elif args.command == 'waste':
         data = attrib.waste_report(sources.load_requests(home, only, since), sources.load_tool_results(home, only, since, args.threshold),
                                    args.threshold)
@@ -124,7 +136,7 @@ def _v2(args):
                                      meta=sources.load_sessions(home), route_limits=cfg.get('routes'))
         text = '\n'.join([f"weighted units ({data['label']}); reserve {data['interactive_reserve']:.0%} for interactive; "
                           'account not in ledgers, route = provider is the finest grain; limits from flags or limits.json, else unknown'] +
-                         [f"{route}: {n} used {w['used']:,} limit {w['limit']} pct {w['pct_of_limit']} peak {w['peak_in_data']:,}"
+                         [f"{route}: {n} used {attrib.used_text(w)}{_left_out(w['unknown_usage_calls'])} limit {w['limit']} pct {attrib.pct_text(w, 'pct_of_limit')} peak {_num(w['peak_in_data'])}"
                           for route, ws in data['routes'].items() for n, w in ws.items()])
     print(json.dumps(data, indent=2) if args.json else text)
     return 0
@@ -277,6 +289,14 @@ def _alert(args):
     return 0
 
 
+def _num(v):
+    return 'unknown' if v is None else f'{v:,}'
+
+
+def _left_out(n):
+    return f' ({n:,} calls with unknown usage left out)' if n else ''
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog='tokenscope')
     parser.add_argument('--db', type=Path, help='override profile ledger path')
@@ -306,6 +326,7 @@ def main(argv=None):
                         ('whatif', 'offline counterfactual simulation of re-read policies'),
                         ('models', 'per-model calls, tokens, cache share, latency'),
                         ('sessions', 'top sessions by weighted units'), ('trend', 'daily calls and weighted units'),
+                        ('anomalies', 'days and sessions unusual against a trailing baseline'),
                         ('today', 'last-24h summary'), ('week', 'last-7d summary')):
         sub = commands.add_parser(name, help=help_)
         sub.add_argument('--json', action='store_true')
@@ -313,7 +334,7 @@ def main(argv=None):
         sub.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
         if name in ('today', 'week'):
             sub.add_argument('--calendar', action='store_true', help='local calendar day / Mon-start week so far (default: rolling)')
-        if name in ('projects', 'windows', 'today', 'week', 'whatif', 'models', 'sessions', 'trend'):
+        if name in ('projects', 'windows', 'today', 'week', 'whatif', 'models', 'sessions', 'trend', 'anomalies'):
             sub.add_argument('--multipliers', type=_num_map, default={}, help='JSON model-substring multipliers, e.g. {"opus": 1.67}')
         if name == 'tools':
             sub.add_argument('--terminal', action='store_true', help='also list terminal calls by command family')
@@ -325,7 +346,13 @@ def main(argv=None):
         if name == 'sessions':
             sub.add_argument('--top', type=_positive_int, default=10, help='how many sessions (default 10)')
             sub.add_argument('--tree', action='store_true', help='group delegated children under their root session')
-        if name == 'trend':
+        if name == 'anomalies':
+            sub.add_argument('--days', type=_positive_int, default=28, help='days to check (default 28)')
+            sub.add_argument('--threshold', type=_positive, default=3.5, help='flag at |modified z| >= this (default 3.5)')
+            sub.add_argument('--min-baseline', type=_positive_int, default=7, help='baseline values needed to score (default 7)')
+            sub.add_argument('--recent-days', type=_positive_int, default=7, help='sessions active in the last N days (default 7)')
+            sub.add_argument('--fail-on-anomaly', action='store_true', help='exit 1 when a HIGH anomaly is flagged (for cron)')
+        if name in ('trend', 'anomalies'):
             sub.add_argument('--local', action='store_true', help='local-time days (default UTC)')
         if name == 'whatif':
             sub.add_argument('--days', type=_positive, default=14, help='last N days (default 14)')
@@ -348,6 +375,17 @@ def main(argv=None):
     ex.add_argument('--home', type=Path, help='Hermes home (default: as for the report commands)')
     ex.add_argument('--include-session-ids', action='store_true', help='export raw event/session/turn ids (default: short hashes)')
     ex.add_argument('--all-outcomes', action='store_true', help='include failed calls (default: successful only)')
+    rp = commands.add_parser('report', help='one self-contained offline HTML report (no JavaScript, no external requests)')
+    dest = rp.add_mutually_exclusive_group()
+    dest.add_argument('--out', type=Path, help='write the HTML here (atomic; refuses to overwrite without --force)')
+    dest.add_argument('--stdout', action='store_true', help='write UTF-8 HTML to stdout instead of --out')
+    rp.add_argument('--force', action='store_true', help='overwrite --out if it exists')
+    rp.add_argument('--days', type=_positive_int, default=14, help='last N days (default 14, at most 366)')
+    rp.add_argument('--profile', action='append', help='only these profiles (default: all)')
+    rp.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
+    rp.add_argument('--multipliers', type=_num_map, default={}, help='JSON model-substring multipliers, e.g. {"opus": 1.67}')
+    rp.add_argument('--include-session-ids', action='store_true', help='show full session ids (default: 8-character hashes)')
+    rp.add_argument('--include-projects', action='store_true', help='show project names (default: project 1..n)')
     xp = commands.add_parser('experiment', help='record a lever change and compare before/after (association, not proof)')
     xp.add_argument('--store', type=Path, default=None, help='experiments.json (default ~/Documents/TokenScope-Reports/experiments.json)')
     xp.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
@@ -395,6 +433,17 @@ def main(argv=None):
                        ('max-rebuilds-per-day', 'cache rebuilds (>=30K cache-write tokens) per day'),
                        ('max-waste-per-day', 'waste tokens per day')):
         ck.add_argument('--' + flag, help=f'{what}; overrides <home>/tokenscope/budgets.json')
+    bg = commands.add_parser('budgets', help='suggest a budgets.json for `check` from your own history, or show the current one')
+    bg.add_argument('action', choices=('suggest', 'show'))
+    bg.add_argument('--days', type=_positive_int, default=28, help='suggest: history window in days (default 28)')
+    bg.add_argument('--percentile', type=_positive, default=95, help='suggest: percentile of observed periods, <= 100 (default 95)')
+    bg.add_argument('--headroom', type=_positive, default=1.2, help='suggest: multiplier on that percentile (default 1.2)')
+    bg.add_argument('--write', action='store_true',
+                    help='suggest: write <home>/tokenscope/budgets.json (the ONLY write; explicit opt-in; exit 2 if it exists)')
+    bg.add_argument('--force', action='store_true', help='suggest --write: overwrite an existing budgets.json')
+    bg.add_argument('--json', action='store_true')
+    bg.add_argument('--profile', action='append', help='only these profiles (default: all)')
+    bg.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
     oc = commands.add_parser('outcomes', help='join pass/fail results (jsonl, junit, promptfoo) to weighted cost per verified success')
     oc.add_argument('--results', type=Path, action='append', required=True, help='result file (repeatable)')
     oc.add_argument('--baseline', type=Path, action='append', help='second result set for a paired comparison (repeatable)')
@@ -433,10 +482,12 @@ def main(argv=None):
         report = check(args.state_db, args.ledger, args.session, args.day, params, since=args.since)
         print(json.dumps(report, indent=2))
         return EXIT_CODES[report['verdict']]
-    if args.command in ('check', 'outcomes'):
-        from . import gate, outcomes
+    if args.command in ('check', 'outcomes', 'budgets'):
+        from . import budgets, gate, outcomes
 
-        return (gate if args.command == 'check' else outcomes).run(args)
+        if args.command == 'budgets' and not 0 < args.percentile <= 100:
+            parser.error('--percentile must be in (0, 100]')
+        return {'check': gate, 'outcomes': outcomes, 'budgets': budgets}[args.command].run(args)
     if args.command == 'alert':
         return _alert(args)
     if args.command == 'handoff':
@@ -447,6 +498,10 @@ def main(argv=None):
         return int(target is None)
     if args.command == 'export':
         return _export(args)
+    if args.command == 'report':
+        from . import report
+
+        return report.run(args)
     if args.command == 'experiment':
         return _experiment(args, parser)
     if args.command == 'cachebust' and args.action in ('on', 'off', 'status'):

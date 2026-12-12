@@ -40,7 +40,7 @@ def overview(home, only=None, days=7, now=None):
 
     def pick(d):  # by_project -> [[name, pct of weighted]], the same shape as by_model / by_profile
         total = d['weighted'] or 1
-        return {k: to_100([[n, round(100 * w / total)] for n, w in d[k]] if k == 'by_project' else d[k], d['truncated'][k] or (k == 'by_project' and sum(w for _, w in d[k]) < d['weighted']))  # left-out weight = cut
+        return {k: to_100([[n, round(100 * w / total)] for n, w in d[k]] if k == 'by_project' else d[k], d['truncated'][k] or (k == 'by_project' and sum(w for _, w in d[k]) < (d['weighted'] or 0)))  # left-out weight = cut
                 if k.startswith('by_') else d[k] for k in keep}
 
     return dict(label=LABEL, week_days=days, today=pick(summary.build(home, _only(only), 1, now)),
@@ -68,6 +68,12 @@ def sessions(home, only=None, days=7, now=None):
 def trend(home, only=None, days=14, now=None):
     rows, meta, mult, now = _breakdown(home, only, days, now, pad=1)
     return breakdown.trend_report(rows, meta, days, now, mult, covered_from=sources.ledger_start(home, _only(only)))
+
+
+def anomalies_report(home, only=None, days=28, now=None):
+    from . import anomalies
+    rows, meta, mult, now = _breakdown(home, only, days, now, pad=anomalies.BASELINE_DAYS + 2)
+    return anomalies.report(rows, meta, now, days, mult, covered_from=sources.ledger_start(home, _only(only)))
 
 
 def tools(home, only=None, days=7, now=None):
@@ -146,8 +152,9 @@ def recommendations(home, only=None, days=7, now=None, context=True):
         recs[slot] = dict(kind=kind, title=title, evidence=evidence, action=action, confidence=confidence)
 
     proj = attrib.projects_report(rows, sources.load_sessions(home), top=50, multipliers=cfg.get('multipliers'))
-    total = sum(p['weighted'] for p in proj['projects'])
-    home_w = next((p['weighted'] for p in proj['projects'] if p['project'] == attrib.NO_PROJECT), 0)
+    # shares among calls with known usage; a project with none (weighted None) adds nothing to either side
+    total = sum(p['weighted'] or 0 for p in proj['projects'])
+    home_w = next((p['weighted'] or 0 for p in proj['projects'] if p['project'] == attrib.NO_PROJECT), 0)
     if total and home_w / total > 0.5:
         add('home_folder', 'home_folder', 'Most usage comes from chats opened in the home folder',
             {'home_folder_share_pct': round(100 * home_w / total), 'weighted_units': home_w, 'label': LABEL},

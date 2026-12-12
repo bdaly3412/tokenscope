@@ -21,6 +21,32 @@ tokenscope only reads the file. With no budget at all, an empty route object, or
  "routes": {"anthropic": {"max_weighted_5h": 300000}}}
 ```
 
+### Getting started: `tokenscope budgets suggest --write`
+
+A fresh install has no `budgets.json`, so `check` exits 3. Let tokenscope propose one from your own history:
+
+```text
+tokenscope budgets suggest [--days N] [--percentile P] [--headroom F] [--profile P ...] [--home DIR]
+                           [--json] [--write] [--force]
+tokenscope budgets show [--profile P ...] [--home DIR] [--json]
+```
+
+For each rule with a per-period value (`weighted_5h`, `weighted_day`, `weighted_week`, `cache_rebuilds_per_day`,
+`waste_tokens_per_day`) it observes that value over rolling periods ending now across the last `--days` (default 28),
+using the same computation `check` uses, takes the `--percentile` (default 95, nearest rank), multiplies by
+`--headroom` (default 1.2) and rounds up to 2 significant figures. Periods before the ledger's first row are not covered
+and are excluded; periods whose usage is unknown are excluded and counted, never treated as 0. A rule with fewer than 7
+covered periods (2 for the weekly rule), or whose percentile is 0, gets no suggestion and the reason is printed; a
+budget of 0 is never suggested. `max_context_pct` (a current reading, not a per-period value) and per-route limits are
+not suggested: add them by hand. Weighted units are a proxy, not billing. There is one `budgets.json` for the whole Hermes home:
+a suggestion made with `--profile` is sized for those profiles, so run `check` with the same `--profile` (a plain
+`check` sums every profile and can breach limits sized for one).
+
+Without `--write` it only prints the per-rule explanation and the JSON. `--write` creates
+`<hermes home>/tokenscope/budgets.json` (the only file it ever writes; exactly the schema above, no extra keys). It
+exits 2 if the file exists unless `--force`, and 3 if no rule could be suggested. `budgets show` prints the file and
+whether `check` would accept it (exit 3 when missing or invalid).
+
 | Rule | Observed value |
 | --- | --- |
 | `weighted_5h` / `weighted_day` / `weighted_week` | weighted units in the rolling 5 h / 24 h / 7 d window (all routes; `routes` entries use one provider) |
