@@ -1,0 +1,4 @@
+# Release build toolchain (the release workflow installs the compiled .txt with --require-hashes).
+build==1.6.1
+setuptools
+wheel

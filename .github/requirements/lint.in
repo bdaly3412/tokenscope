@@ -1,0 +1,4 @@
+# CI lint tools.
+ruff==0.17.7
+actionlint-py==1.7.12.25
+zizmor==1.33.1
