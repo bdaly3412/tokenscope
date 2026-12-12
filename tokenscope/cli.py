@@ -480,8 +480,8 @@ def main(argv=None):
             o.add_argument('--score', help='quality score in [0, 1]')
             o.add_argument('--start', help='window start (epoch or ISO-8601) instead of --session')
             o.add_argument('--end', help='window end')
-            o.add_argument('--replace', action='store_true', help='overwrite an existing id (exit 2 without it)')
-        else:
+        o.add_argument('--replace', action='store_true', help='overwrite an existing id (exit 2 without it)')
+        if name == 'run':
             o.add_argument('cmd', nargs=argparse.REMAINDER, help='-- CMD [ARGS...]')
     pc = commands.add_parser('pilot-check')
     pc.add_argument('--state-db', type=Path, required=True)
