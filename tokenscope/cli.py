@@ -114,6 +114,9 @@ def _v2(args):
         except (gate.ConfigError, outcomes.InputError) as e:
             print(f'tokenscope anomalies: config error: {e}', file=sys.stderr)
             return gate.CONFIG
+        except RecursionError:  # exit 1 would read as an anomaly to cron
+            print('tokenscope anomalies: config error: input nested too deeply', file=sys.stderr)
+            return gate.CONFIG
         reach = anomalies.SEASONAL_WEEKS * 7 if args.seasonal else anomalies.BASELINE_DAYS
         rows = sources.load_requests(home, only, now - (args.days + reach + 2) * 86400)
         data = anomalies.report(rows, sources.load_sessions(home), now, args.days, mult, args.local,
