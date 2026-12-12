@@ -139,7 +139,8 @@ def test_upgrade_never_expires_rows_inside_their_window(tmp_path, monkeypatch):
         assert dict(db.execute('SELECT name, count FROM observer_health'))['pruned'] == OLD_ROWS
 
 
-# Ledgers written from 0.3: the retention schema plus the additive fingerprint table (core.CACHE_FINGERPRINTS).
+# First pre-release draft of the 0.3 fingerprint table (feat/cache-bust before review; never in a release). Kept
+# frozen: a ledger written by it gains the later columns and the expiry index in place.
 SCHEMA_CACHE_FINGERPRINTS = SCHEMA_RETENTION + '''CREATE TABLE IF NOT EXISTS cache_fingerprints (
     session_id TEXT NOT NULL, api_request_id TEXT NOT NULL, started_at REAL, key_id TEXT,
     system_hash TEXT, tools_hash TEXT, history_hash TEXT, history_prefix_hash TEXT,
@@ -163,7 +164,9 @@ def test_upgrade_adds_fingerprint_table_and_a_reader_of_the_old_schema_still_wor
     assert Observer(path).close(timeout=15)  # any new writer start migrates
     with core.reader(path) as db:
         columns = [r[1] for r in db.execute('PRAGMA table_info(cache_fingerprints)')]
-    assert columns[:3] == ['session_id', 'api_request_id', 'started_at'] and len(columns) == 13
+    assert tuple(columns) == core.FINGERPRINT_COLUMNS
+    with core.reader(path) as db:
+        assert core._has_table(db, 'cache_fingerprints_expiry')  # the expiry index
     assert set(rows) <= set(_snapshot(path)[0])
     # What an older plugin version does against a ledger that has the new table: it ignores it.
     with closing(sqlite3.connect(path)) as db:
@@ -178,3 +181,41 @@ def test_new_schema_ledger_reopens_unchanged(tmp_path):
     before = _snapshot(path)
     assert Observer(path).close(timeout=15)
     assert set(before[0]) <= set(_snapshot(path)[0])
+    with core.reader(path) as db:
+        assert tuple(r[1] for r in db.execute('PRAGMA table_info(cache_fingerprints)')) == core.FINGERPRINT_COLUMNS
+        assert core._has_table(db, 'cache_fingerprints_expiry')
+
+
+def test_ledger_over_budget_still_opens_after_upgrade_and_recovers(tmp_path, monkeypatch):
+    """The fingerprint migration is not gated by the disk budget, so a ledger over it (here: a WAL left behind by a
+    crash, which another open connection stops SQLite reclaiming on close) still opens. Housekeeping then
+    checkpoints and prunes, as it did before the table existed."""
+    path = tmp_path / 'ledger.sqlite3'
+    now = time.time()
+    _old_ledger(path, SCHEMA_RETENTION, now)
+    with closing(sqlite3.connect(path)) as db:
+        db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+        pages, page = db.execute('PRAGMA page_count').fetchone()[0], db.execute('PRAGMA page_size').fetchone()[0]
+    # admit()'s estimate for this ledger with an empty WAL, plus room for the migration and one prune batch
+    budget = core.ledger_bytes(path) + 2 * pages * (page + 24) + 96 * 1024 + 64 * 1024
+    with closing(sqlite3.connect(path, isolation_level=None)) as db:
+        db.execute('PRAGMA wal_autocheckpoint=0')
+        for i in range(60):  # rewrite pages and end where they started: only the WAL grows
+            db.execute('UPDATE requests SET model = ?', ('scratch' if i % 2 == 0 else 'claude-sonnet-5-5',))
+        wal = (tmp_path / 'ledger.sqlite3-wal').read_bytes()  # what a crash would leave behind
+    (tmp_path / 'ledger.sqlite3-wal').write_bytes(wal)
+    monkeypatch.setenv('TOKENSCOPE_MAX_BYTES', str(budget))
+    monkeypatch.setattr(time, 'time', lambda: now + 2 * 86400)  # every old row has expired
+    with closing(sqlite3.connect(path)) as other:  # e.g. an idle dashboard or CLI connection
+        assert other.execute('SELECT count(*) FROM requests').fetchone()[0] == OLD_ROWS
+        assert core.ledger_bytes(path) > budget
+        with pytest.raises(core.LedgerFull):  # what gating the new table on the budget refused
+            core.admit(other, path, budget)
+        for _ in range(3):
+            assert Observer(path).close(timeout=15)
+        assert core.ledger_bytes(path) <= budget
+    with core.reader(path) as db:
+        assert core._has_table(db, 'cache_fingerprints')
+        left = db.execute('SELECT count(*) FROM requests').fetchone()[0]
+        counts = dict(db.execute('SELECT name, count FROM observer_health'))
+    assert left < OLD_ROWS and counts['pruned'] == OLD_ROWS - left

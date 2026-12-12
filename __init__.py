@@ -21,6 +21,34 @@ def _cli_run(ns):
         return exc.code if isinstance(exc.code, int) else 0
 
 
+def _register_cachebust(ctx, worker, data_dir):
+    """Opt-in (`hermes tokenscope cachebust on`): registering makes Hermes copy every request for the hook, so it is
+    registered only when enabled. The outcome goes to cachebust-status.json for `cachebust status`."""
+    try:
+        from .tokenscope import cachebust
+    except Exception:  # diagnosis must never stop the observer loading
+        return False
+    try:
+        if not cachebust.enabled(data_dir):
+            cachebust.clear_status(data_dir)
+            return False
+        from .tokenscope.core import retention_window
+
+        fingerprinter = cachebust.Fingerprinter(cachebust.load_key(data_dir), retention_window())
+        ctx.register_hook('pre_api_request', worker.fingerprint_callback(fingerprinter))
+    except Exception as exc:  # health: allow BLE001 -- class name only; diagnosis must never stop the observer
+        try:
+            cachebust.write_status(data_dir, False, error=type(exc).__name__)
+        except Exception:  # health: allow BLE001 -- the status file is best effort
+            pass
+        return False
+    try:
+        cachebust.write_status(data_dir, True, key=fingerprinter.key_id)
+    except Exception:  # health: allow BLE001 -- the status file is best effort
+        pass
+    return True
+
+
 def register(ctx):
     from hermes_constants import get_hermes_home
 
@@ -39,17 +67,7 @@ def register(ctx):
     for hook in HOOKS:
         ctx.register_hook(hook, worker.callback(hook))
 
-    try:  # opt-in (`hermes tokenscope cachebust on`): registering makes Hermes copy every request for us
-        from .tokenscope import cachebust
-
-        if cachebust.enabled(db_path.parent):
-            from .tokenscope.core import retention_window
-
-            key = cachebust.load_key(db_path.parent)
-            ctx.register_hook('pre_api_request', worker.fingerprint_callback(
-                cachebust.Fingerprinter(key, retention_window())))
-    except Exception:  # diagnosis must never stop the observer loading
-        pass
+    _register_cachebust(ctx, worker, db_path.parent)
 
     try:
         from .tokenscope.alert import make_hook

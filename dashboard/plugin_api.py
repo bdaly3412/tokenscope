@@ -213,11 +213,20 @@ def get_cachebust():
     db = get_hermes_home() / "tokenscope" / "ledger.sqlite3"
     if db.is_symlink() or not db.is_file():
         return {"status": "missing"}
+    key = ("cachebust", str(db))
+    hit = _cache.get(key)
+    if hit and time.monotonic() - hit[0] < CACHE_TTL:  # same cache as the v2 routes
+        return hit[1]
     try:
         from tokenscope.cachebust import report
-        return {"status": "ok", **report(db)}
+    except Exception as exc:  # health: allow BLE001 -- class name only
+        return {"status": "unavailable", "issues": [f"tokenscope.cachebust could not be imported by the dashboard process ({type(exc).__name__})"]}
+    try:
+        out = {"status": "ok", **report(db)}
     except Exception as exc:  # health: allow BLE001 -- class name only
         return {"status": "error", "issues": [f"cachebust raised {type(exc).__name__}"]}
+    _cache[key] = (time.monotonic(), out)
+    return out
 
 
 # ---- v2 routes: aggregates over every profile; nothing from the request reaches a path or SQL ----

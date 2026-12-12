@@ -31,9 +31,25 @@ CACHE_FINGERPRINTS = '''CREATE TABLE IF NOT EXISTS cache_fingerprints (
     session_id TEXT NOT NULL, api_request_id TEXT NOT NULL, started_at REAL, key_id TEXT,
     system_hash TEXT, tools_hash TEXT, history_hash TEXT, history_prefix_hash TEXT,
     message_count INTEGER, prev_message_count INTEGER, tool_count INTEGER, tools_diff TEXT,
-    retain_until REAL NOT NULL, PRIMARY KEY (session_id, api_request_id)
+    retain_until REAL NOT NULL, prev_api_request_id TEXT, cache_ttl_s INTEGER,
+    PRIMARY KEY (session_id, api_request_id)
 )'''
-FINGERPRINT_INSERT = 'INSERT OR REPLACE INTO cache_fingerprints VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)'
+# Columns added after the first pre-release draft of the table; a draft table gains them in place.
+FINGERPRINT_ADDED = (('prev_api_request_id', 'TEXT'), ('cache_ttl_s', 'INTEGER'))
+FINGERPRINT_INDEX = 'CREATE INDEX IF NOT EXISTS cache_fingerprints_expiry ON cache_fingerprints(retain_until)'
+FINGERPRINT_COLUMNS = ('session_id', 'api_request_id', 'started_at', 'key_id', 'system_hash', 'tools_hash',
+                       'history_hash', 'history_prefix_hash', 'message_count', 'prev_message_count', 'tool_count',
+                       'tools_diff', 'retain_until', 'prev_api_request_id', 'cache_ttl_s')
+FINGERPRINT_INSERT = (f"INSERT OR REPLACE INTO cache_fingerprints ({', '.join(FINGERPRINT_COLUMNS)}) "
+                      f"VALUES ({','.join('?' for _ in FINGERPRINT_COLUMNS)})")
+
+
+class Fingerprint(tuple):
+    """A ``cache_fingerprints`` row on its way to the ledger (tells it apart from a ``requests`` row in the queue).
+
+    Defined here, not in ``cachebust``, so the observer imports nothing from the optional feature."""
+
+
 HEALTH_RESERVE = 32 * 1024
 TOKEN_FIELDS = ('input_tokens', 'output_tokens', 'cached_input_tokens', 'cache_write_tokens', 'reasoning_tokens')
 COVERAGE_FIELDS = ('with_usage', 'failed', 'auxiliary', 'stream_handoffs')
@@ -168,6 +184,13 @@ def _has_retention_schema(db):
     return _has_table(db, 'ledger_retention')
 
 
+def _fingerprint_schema_current(db):
+    if not _has_table(db, 'cache_fingerprints') or not _has_table(db, 'cache_fingerprints_expiry'):
+        return False
+    columns = {r[1] for r in db.execute('PRAGMA table_info(cache_fingerprints)')}
+    return all(name in columns for name, _ in FINGERPRINT_ADDED)
+
+
 def connect_writer(db_path, *, max_bytes=None, retention_seconds=None):
     max_bytes = max_ledger_bytes() if max_bytes is None else max_bytes
     retention_seconds = retention_window() if retention_seconds is None else retention_seconds
@@ -196,10 +219,17 @@ def connect_writer(db_path, *, max_bytes=None, retention_seconds=None):
                         SELECT CASE WHEN EXISTS (SELECT 1 FROM requests) THEN ? END''',
                                (time.time() + retention_seconds,))
                     admit(db, path, max_bytes)
-        if not _has_table(db, 'cache_fingerprints'):  # additive, so a ledger from any earlier release gains it
+        if not _fingerprint_schema_current(db):  # additive, so a ledger from any earlier release gains it
+            # Deliberately not gated by admit(): the table, its index and two columns take a few pages. Gating them
+            # would make a ledger already at its budget fail to open, so housekeeping could never prune it back
+            # under budget and every later request row would be lost, with the feature on or off.
             with writer_transaction(db):
                 db.execute(CACHE_FINGERPRINTS)
-                admit(db, path, max_bytes)
+                columns = {r[1] for r in db.execute('PRAGMA table_info(cache_fingerprints)')}
+                for name, kind in FINGERPRINT_ADDED:
+                    if name not in columns:
+                        db.execute(f'ALTER TABLE cache_fingerprints ADD COLUMN {name} {kind}')
+                db.execute(FINGERPRINT_INDEX)
         return db
     except BaseException:
         db.close()
@@ -257,8 +287,10 @@ def maintain(db, path, max_bytes):
             if not ids:
                 db.execute('UPDATE ledger_retention SET legacy_retain_until = NULL')
                 admit(db, path, max_bytes)
-        stale = db.execute('''DELETE FROM cache_fingerprints WHERE rowid IN
-            (SELECT rowid FROM cache_fingerprints WHERE retain_until < ? LIMIT 64)''', (now,)).rowcount
+        stale = 0
+        if _has_table(db, 'cache_fingerprints'):  # always true after connect_writer; cheap insurance
+            stale = db.execute('''DELETE FROM cache_fingerprints WHERE rowid IN
+                (SELECT rowid FROM cache_fingerprints WHERE retain_until < ? LIMIT 64)''', (now,)).rowcount
         if ids:
             db.executemany('DELETE FROM requests WHERE event_id = ?', ids)
             db.executemany('DELETE FROM request_receipts WHERE event_id = ?', ids)

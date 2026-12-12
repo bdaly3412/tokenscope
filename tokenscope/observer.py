@@ -15,8 +15,9 @@ import time
 from collections import Counter
 from pathlib import Path
 
-from .cachebust import Fingerprint
-from .core import (HEALTH_RESERVE, LedgerFull, add_health, admit, connect_writer, insert, insert_fingerprint,
+# Nothing from the optional cache-bust module: an error there must not stop request rows being recorded.
+from .core import (HEALTH_RESERVE, Fingerprint, LedgerFull, add_health, admit, connect_writer, insert,
+                   insert_fingerprint,
                    maintain, max_ledger_bytes, project, retention_window, runtime_setting,
                    writer_transaction)
 
@@ -29,6 +30,10 @@ MAINTAIN_IDLE_S = 60.0
 # At shutdown, wait at most this long for another writer to release the lock so the health counters
 # (including `dropped`) are saved rather than discarded. Always within the close() timeout.
 FINAL_FLUSH_S = 2.0
+# An optional fingerprint is queued only while the queue is under this fraction full, and written only while it
+# leaves this share of the disk budget free, so the diagnostic never costs a request row its place.
+FINGERPRINT_QUEUE_SHARE = 0.5
+FINGERPRINT_DISK_HEADROOM = 0.1
 
 
 def _busy(error):
@@ -83,7 +88,8 @@ class Observer:
 
     def fingerprint_callback(self, fingerprinter):
         """The pre_api_request callback. It hashes on the calling thread (measured in docs/cache-bust.md)
-        so a message Hermes mutates later cannot change what was hashed; the write is queued like any row."""
+        so a message Hermes mutates later cannot change what was hashed. The write is queued only while the queue
+        is less than half full, and its failures use ``fingerprint_*`` counters, never the request ones."""
         def observe(**payload):
             if self._stop.is_set():
                 return
@@ -97,6 +103,9 @@ class Observer:
                 return
             with self._lock:
                 if self._stop.is_set():
+                    return
+                if self.queue.qsize() >= self.queue.maxsize * FINGERPRINT_QUEUE_SHARE:
+                    self._counts['fingerprint_dropped'] += 1
                     return
                 try:
                     self.queue.put_nowait(row)
@@ -124,8 +133,9 @@ class Observer:
         if self._db is None:
             self.db_path = Path(self.db_path).resolve()
             self._db = connect_writer(self.db_path, max_bytes=self._max_bytes, retention_seconds=self._retention)
+        fingerprint = type(row) is Fingerprint
         with writer_transaction(self._db):
-            if type(row) is Fingerprint:
+            if fingerprint:
                 insert_fingerprint(self._db, row)
             elif row is not None and not insert(self._db, row, self._retention):
                 with self._lock:
@@ -133,11 +143,14 @@ class Observer:
                 return
             if pending:
                 add_health(self._db, pending)
-            admit(self._db, self.db_path, self._max_bytes, reserve=HEALTH_RESERVE if row is not None else 0)
+            reserve = 0 if row is None else HEALTH_RESERVE
+            if fingerprint:
+                reserve += int(self._max_bytes * FINGERPRINT_DISK_HEADROOM)
+            admit(self._db, self.db_path, self._max_bytes, reserve=reserve)
         with self._lock:
             self._counts.subtract(pending)
             self._counts = +self._counts
-        self._wrote = self._wrote or row is not None
+        self._wrote = self._wrote or (row is not None and not fingerprint)
         self._warned = False
         self._last_busy_s = 0.0  # the ledger accepted a write, so an earlier busy flush no longer predicts one
 
@@ -149,6 +162,9 @@ class Observer:
         the next one: it loses nothing and is not an error. Return False only for that deferral.
         """
         attempts = self._retries + 1 if row is not None else 1
+        # A fingerprint's failures are counted apart, so request coverage and the pilot's rollback counters
+        # (dropped, write_errors, ...) only ever describe request rows.
+        tag = 'fingerprint_' if type(row) is Fingerprint else ''
         for attempt in range(attempts):
             try:
                 self._write(row)
@@ -159,7 +175,7 @@ class Observer:
                     return False
                 if busy and attempt + 1 < attempts:
                     with self._lock:
-                        self._counts['retried'] += 1
+                        self._counts[tag + 'retried'] += 1
                     time.sleep(min(0.025 * 2**attempt, 0.1))
                     continue
                 disk = isinstance(error, LedgerFull)
@@ -168,10 +184,12 @@ class Observer:
                     self._db = None
                 with self._lock:
                     if row is not None:
-                        self._counts['dropped'] += 1
-                        self._counts['disk_dropped' if disk else 'retry_exhausted' if busy else 'permanent'] += 1
+                        self._counts[tag + 'dropped'] += 1
+                        self._counts[tag + ('disk_dropped' if disk else 'retry_exhausted' if busy else 'permanent')] += 1
                     if not disk and (row is not None or not self._warned):
-                        self._counts['write_errors'] += 1
+                        self._counts[tag + 'write_errors'] += 1
+                if tag and disk:
+                    return True  # only the diagnostic's headroom was reached; request rows are still admitted
                 if not self._warned:
                     logger.warning('TokenScope ledger %s; metadata may be lost',
                                    'disk budget exhausted' if disk else 'busy' if busy else 'unavailable')
