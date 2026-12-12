@@ -43,7 +43,8 @@ def _health(db_path, doctor=False):
     return result
 
 
-V2 = {'tools', 'projects', 'waste', 'windows', 'today', 'week', 'context', 'whatif', 'compress-audit', 'models', 'sessions', 'trend'}
+V2 = {'tools', 'projects', 'waste', 'windows', 'today', 'week', 'context', 'whatif', 'compress-audit', 'models', 'sessions', 'trend',
+      'anomalies'}
 
 
 def _v2(args):
@@ -104,6 +105,15 @@ def _v2(args):
             data = bd.trend_report(rows, meta, int(args.days), now, mult, args.local,
                                 covered_from=sources.ledger_start(home, only))
         text = getattr(bd, f'render_{args.command}')(data)
+    elif args.command == 'anomalies':
+        from . import anomalies
+
+        rows = sources.load_requests(home, only, now - (args.days + anomalies.BASELINE_DAYS + 2) * 86400)
+        data = anomalies.report(rows, sources.load_sessions(home), now, args.days, mult, args.local,
+                                covered_from=sources.ledger_start(home, only), threshold=args.threshold,
+                                min_baseline=args.min_baseline, recent_days=args.recent_days)
+        print(json.dumps(data, indent=2) if args.json else anomalies.render(data))
+        return 1 if args.fail_on_anomaly and anomalies.has_high(data) else 0
     elif args.command == 'projects':
         data = attrib.projects_report(sources.load_requests(home, only, since), sources.load_sessions(home),
                                       multipliers=mult)
@@ -306,6 +316,7 @@ def main(argv=None):
                         ('whatif', 'offline counterfactual simulation of re-read policies'),
                         ('models', 'per-model calls, tokens, cache share, latency'),
                         ('sessions', 'top sessions by weighted units'), ('trend', 'daily calls and weighted units'),
+                        ('anomalies', 'days and sessions unusual against a trailing baseline'),
                         ('today', 'last-24h summary'), ('week', 'last-7d summary')):
         sub = commands.add_parser(name, help=help_)
         sub.add_argument('--json', action='store_true')
@@ -313,7 +324,7 @@ def main(argv=None):
         sub.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
         if name in ('today', 'week'):
             sub.add_argument('--calendar', action='store_true', help='local calendar day / Mon-start week so far (default: rolling)')
-        if name in ('projects', 'windows', 'today', 'week', 'whatif', 'models', 'sessions', 'trend'):
+        if name in ('projects', 'windows', 'today', 'week', 'whatif', 'models', 'sessions', 'trend', 'anomalies'):
             sub.add_argument('--multipliers', type=_num_map, default={}, help='JSON model-substring multipliers, e.g. {"opus": 1.67}')
         if name == 'tools':
             sub.add_argument('--terminal', action='store_true', help='also list terminal calls by command family')
@@ -325,7 +336,13 @@ def main(argv=None):
         if name == 'sessions':
             sub.add_argument('--top', type=_positive_int, default=10, help='how many sessions (default 10)')
             sub.add_argument('--tree', action='store_true', help='group delegated children under their root session')
-        if name == 'trend':
+        if name == 'anomalies':
+            sub.add_argument('--days', type=_positive_int, default=28, help='days to check (default 28)')
+            sub.add_argument('--threshold', type=_positive, default=3.5, help='flag at |modified z| >= this (default 3.5)')
+            sub.add_argument('--min-baseline', type=_positive_int, default=7, help='baseline values needed to score (default 7)')
+            sub.add_argument('--recent-days', type=_positive_int, default=7, help='sessions active in the last N days (default 7)')
+            sub.add_argument('--fail-on-anomaly', action='store_true', help='exit 1 when a HIGH anomaly is flagged (for cron)')
+        if name in ('trend', 'anomalies'):
             sub.add_argument('--local', action='store_true', help='local-time days (default UTC)')
         if name == 'whatif':
             sub.add_argument('--days', type=_positive, default=14, help='last N days (default 14)')

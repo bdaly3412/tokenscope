@@ -1,7 +1,7 @@
 """TokenScope dashboard backend, mounted by Hermes at /api/plugins/tokenscope/.
 
 Read-only routes: GET /summary, plus the v2 routes /overview /tools /waste /context /windows
-/recommendations /models /sessions /trend (docs/dashboard-v2-api.md; ?all=1 wins over ?profile=). The host's auth middleware guards every
+/recommendations /models /sessions /trend /anomalies (docs/dashboard-v2-api.md; ?all=1 wins over ?profile=). The host's auth middleware guards every
 /api/plugins/* path; nothing here is public. The ledger is always
 ``<profile home>/tokenscope/ledger.sqlite3`` -- no id, path or query parameter
 from the request ever reaches the filesystem or the database.
@@ -303,6 +303,11 @@ def get_sessions(profile: str | None = None, all_profiles: AllProfiles = False, 
 @router.get("/trend")
 def get_trend(profile: str | None = None, all_profiles: AllProfiles = False, days: int = 14):
     return _v2("trend", profile, all_profiles, days, lambda d, h, o, n: d.trend(h, o, n))
+
+
+@router.get("/anomalies")
+def get_anomalies(profile: str | None = None, all_profiles: AllProfiles = False, days: int = 28):
+    return _v2("anomalies", profile, all_profiles, days, lambda d, h, o, n: d.anomalies_report(h, o, n))
 
 
 @router.get("/context")

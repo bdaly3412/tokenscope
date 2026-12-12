@@ -70,6 +70,12 @@ def trend(home, only=None, days=14, now=None):
     return breakdown.trend_report(rows, meta, days, now, mult, covered_from=sources.ledger_start(home, _only(only)))
 
 
+def anomalies_report(home, only=None, days=28, now=None):
+    from . import anomalies
+    rows, meta, mult, now = _breakdown(home, only, days, now, pad=anomalies.BASELINE_DAYS + 2)
+    return anomalies.report(rows, meta, now, days, mult, covered_from=sources.ledger_start(home, _only(only)))
+
+
 def tools(home, only=None, days=7, now=None):
     now = now or time.time()
     d = attrib.tools_report(sources.load_tool_results(home, _only(only), now - days * 86400), top=15)
