@@ -7,15 +7,18 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 ## [0.3.0] - 2026-12-12
 
 ### Added
-- Cache-bust diagnosis (opt-in, `tokenscope cachebust on`): per-request keyed hashes of the system prompt, tool set and message history, plus a tool-name diff, name the segment (`system_prompt`, `tool_set`, `history_rewrite`, `idle_ttl` or `unknown`) behind each cache rebuild. Cache markers are ignored where Hermes places them (key order and `cache_control` used as data are hashed), retries are compared with the state before them, and `idle_ttl` uses the shortest cache lifetime the request's markers asked for. The key id includes a hash-scheme version. `tokenscope cachebust [--json]` and `/api/plugins/tokenscope/cachebust` report it; `cachebust status` shows whether the hook is actually running; `cachebust off` deletes the key and the stored hashes, and a running Hermes stops its hook within 5 s (it never adopts a new key mid-run). Fingerprints use at most half the queue, get one write attempt, keep 10% of the disk budget free for request rows and have their own health counters. The ledger gains an additive `cache_fingerprints` table, created even when the ledger is at its disk budget; if that migration fails (disk full), the ledger still opens without it. No text is stored; hook cost is measured in `docs/cache-bust.md`.
-- Release automation: pushing a `vX.Y.Z` tag runs `scripts/release_check.py` (tag, versions and changelog agree), the tests, a build with a signed provenance attestation, and publishes the GitHub release. See CONTRIBUTING.md, "Releasing".
-- CI: SHA-pinned actions, lint (ruff, actionlint, zizmor), hash-locked dependencies for every CI and release install (`uv pip compile --generate-hashes`), Dependabot, and a single `ci-ok` check for branch protection.
-- Releases also carry the signed provenance as `tokenscope-<version>.sigstore.json`; SECURITY.md explains how to verify a download.
-- OpenSSF Scorecard runs weekly and on every push to `main`; its findings appear in code scanning and its score in the README.
+- Cache-bust diagnosis, opt-in and off by default: run `hermes tokenscope cachebust on`, restart Hermes, and `hermes tokenscope cachebust [--json]` (or `/api/plugins/tokenscope/cachebust`) names what made each prompt-cache rebuild: `system_prompt`, `tool_set`, `history_rewrite`, `idle_ttl` or `unknown`, with the added and removed tool names. Only keyed hashes are stored, never text. `cachebust status` shows whether the hook is running; `cachebust off` deletes the key and every stored hash, and a running Hermes stops within 5 s. The hook adds about 3-12 ms per model call, which is why it is off by default; `docs/cache-bust.md` has the measurements and the full contract.
+- Release automation: pushing a `vX.Y.Z` tag checks that the tag, versions and changelog agree, runs the tests, builds, attests and publishes the GitHub release. See CONTRIBUTING.md, "Releasing".
+
+### Changed
+- The ledger gains a `cache_fingerprints` table, added in place on first start, even when the ledger is at its disk budget. Downgrading to 0.2.1 is safe: it reads and writes the upgraded ledger, but it does not expire stored hashes, so run `hermes tokenscope cachebust off` before downgrading if you turned diagnosis on.
+
+### Security
+- Releases carry the signed build provenance as `tokenscope-<version>.sigstore.json` next to `SHA256SUMS`; SECURITY.md, "Verifying a release", shows how to check a download.
+- Every CI and release install is hash-locked, every GitHub Action is pinned to a commit, and OpenSSF Scorecard runs weekly (score badge in the README).
 
 ### Fixed
-- CI: the storage-envelope test gave the bounded expiry sweep a fixed 5 seconds, so a slow macOS runner failed it with rows still pending. It now allows one tick per pending batch (`core.PRUNE_BATCH`). A test stuck for 4 minutes now dumps every thread's stack, so an intermittent CI hang leaves evidence.
-- Lint: removed unused imports and a dead variable; `ruff` (syntax and pyflakes rules) now passes.
+- CI: a storage test that failed on slow macOS runners, and lint findings.
 
 ## [0.2.1] - 2026-12-11
 
