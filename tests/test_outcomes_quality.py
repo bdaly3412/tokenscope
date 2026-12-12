@@ -1,5 +1,8 @@
 import json
+import os
 import sys
+import threading
+import time
 
 import pytest
 
@@ -100,9 +103,11 @@ def test_outcomes_without_store_or_empty_exits_3(home, capsys):
 def test_since_filters_store_by_recorded_at(home, capsys):
     out_file(home).write_text('\n'.join(json.dumps(o) for o in [
         {'id': 'old', 'passed': True, 'session_id': 's1', 'recorded_at': '2000-01-01T00:00:00Z'},
-        {'id': 'new', 'passed': True, 'session_id': 's2', 'recorded_at': '2999-01-01T00:00:00Z'}]))
-    assert report(capsys, '--home', home)[1]['tasks'] == 2
-    assert report(capsys, '--home', home, '--since', '7')[1]['tasks'] == 1
+        {'id': 'new', 'passed': True, 'session_id': 's2', 'recorded_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())},
+        {'id': 'fut', 'passed': True, 'session_id': 's3', 'recorded_at': '2999-01-01T00:00:00Z'}]))
+    assert report(capsys, '--home', home)[1]['tasks'] == 3
+    d = report(capsys, '--home', home, '--since', '7')[1]
+    assert d['tasks'] == 1 and d['future_recorded_at'] == 1  # future rows are counted, not silently included
     assert report(capsys, '--home', home, '--since', '7', '--results', out_file(home))[0] == 3
 
 
@@ -131,8 +136,11 @@ def test_scores_jsonl_and_promptfoo(home, tmp_path, capsys):
     f = write_results(tmp_path, [{'id': 'a', 'passed': True, 'score': 0.75, 'kind': 'eval', 'labels': {'k': 'v'}}])
     assert outcomes.parse_jsonl(f.read_text())[0]['score'] == 0.75
     for bad in ({'score': 2}, {'score': True}, {'score': 'x'}, {'kind': 'z'}, {'labels': {'k': 'a b'}}, {'labels': []}):
-        g = write_results(tmp_path, [dict(id='a', passed=True, **bad)])
-        code, _, err = report(capsys, '--results', g, '--home', home)
+        g = write_results(tmp_path, [dict(id='a', passed=True, session_id='s1', **bad)])
+        code, d, _ = report(capsys, '--results', g, '--home', home)  # --results: ignored and counted
+        assert code == 0 and sum(d['ignored_fields'].values()) == 1 and d['scored_tasks'] == 0
+        out_file(home).write_text(g.read_text())  # the store stays strict
+        code, _, err = report(capsys, '--home', home)
         assert code == 3 and 'line 1' in err
     pf = tmp_path / 'p.json'
     pf.write_text(json.dumps({'results': [
@@ -178,16 +186,16 @@ def test_group_by_model_mixed_unjoined_and_unknown(home, tmp_path, capsys):
                                  {'id': 'u', 'passed': True, 'session_id': 's4'},  # usage unknown
                                  {'id': 'n', 'passed': True}])
     g = groups(report(capsys, '--results', f, '--home', home, '--group-by', 'model')[1])
-    assert set(g) == {'big', 'small', 'mixed', 'unjoined'}
+    assert set(g) == {'big', 'small', 'mixed', 'unjoined', 'unknown usage'}
     assert g['big']['weighted_per_success'] == U and g['big']['joined_successes'] == 1
     assert g['small']['joined_successes'] == 0 and g['small']['weighted_per_success'] is None  # undefined, not 0
     assert g['mixed']['tasks'] == 1 and g['mixed']['joined'] == 1
-    assert g['unjoined']['tasks'] == 2 and g['unjoined']['joined'] == 0 and g['unjoined']['weighted_per_success'] is None
+    assert g['unjoined']['tasks'] == 1 and g['unjoined']['joined'] == 0 and g['unjoined']['weighted_per_success'] is None
+    assert g['unknown usage']['tasks'] == 1 and g['unknown usage']['unknown_usage'] == 1 and g['unknown usage']['unjoined'] == 0
     assert report(capsys, '--results', f, '--home', home, '--group-by', 'model')[1]['group_by']['mixed_share_threshold'] == 0.8
     main(['outcomes', '--results', str(f), '--home', str(home), '--group-by', 'model'])
     out = capsys.readouterr().out
-    assert 'grouped by model' in out and '  big: tasks 1' in out and '  unjoined: tasks 2' in out
-    print(out)
+    assert 'grouped by model' in out and '  big: tasks 1' in out and '  unjoined: tasks 1' in out
 
 
 def test_group_by_profile_kind_label(home, tmp_path, capsys):
@@ -202,3 +210,127 @@ def test_group_by_profile_kind_label(home, tmp_path, capsys):
     assert set(g) == {'x', 'y', '(none)'}
     with pytest.raises(SystemExit):
         main(['outcomes', '--results', str(f), '--home', str(home), '--group-by', 'label:a b'])
+
+
+def test_group_by_kind_counts_unjoined_tasks_in_their_group(home, tmp_path, capsys):
+    f = write_results(tmp_path, [{'id': 'a', 'passed': True, 'session_id': 's1', 'kind': 'review', 'labels': {'t': 'x'}},
+                                 {'id': 'b', 'passed': False, 'kind': 'review', 'labels': {'t': 'x'}},  # unjoined
+                                 {'id': 'c', 'passed': True, 'session_id': 's4', 'kind': 'review', 'labels': {'t': 'x'}}])  # unknown usage
+    for by in ('kind', 'label:t'):
+        g = groups(report(capsys, '--results', f, '--home', home, '--group-by', by)[1])
+        r = g.get('review') or g['x']
+        assert (r['tasks'], r['joined'], r['unjoined'], r['unknown_usage']) == (3, 1, 1, 1)
+        assert r['pass_rate'] == round(2 / 3, 4) and r['joined_successes'] == 1 and r['weighted_per_success'] == U
+        assert 'unjoined' not in g
+
+
+def test_legacy_results_file_is_not_rejected(home, tmp_path, capsys):
+    f = write_results(tmp_path, [{'id': 'a', 'passed': True, 'session_id': 's1', 'score': 5, 'kind': 'unit', 'labels': ['x'],
+                                  'recorded_at': 'last tuesday'}, {'id': 'b', 'passed': True, 'session_id': 's2'}])
+    code, d, _ = report(capsys, '--results', f, '--home', home)
+    assert code == 0 and d['tasks'] == 2 and d['ignored_fields'] == dict(score=1, kind=1, labels=1, recorded_at=1)
+
+
+def test_run_existing_id_exits_2_before_running(home, tmp_path):
+    assert run_cmd(home, 'pass', '--id', 'x') == 0
+    marker = tmp_path / 'ran'
+    assert run_cmd(home, f'open({str(marker)!r}, "w")', '--id', 'x') == 2 and not marker.exists()
+    assert run_cmd(home, f'open({str(marker)!r}, "w")', '--id', 'x', '--replace') == 0 and marker.exists()
+
+
+def test_concurrent_writers_never_duplicate_an_id(home):
+    codes = []
+
+    def w():
+        try:
+            outcomes.record_outcome(home, 'same', True)
+            codes.append('ok')
+        except FileExistsError:
+            codes.append('dup')
+    ts = [threading.Thread(target=w) for _ in range(8)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert sorted(codes) == ['dup'] * 7 + ['ok'] and len(out_file(home).read_text().splitlines()) == 1
+
+
+def test_lock_timeout_is_exit_3(home, capsys, monkeypatch):
+    monkeypatch.setattr(outcomes, 'LOCK_WAIT', 0.2)
+    outcomes._prepare(outcomes.store_path(home))
+    with outcomes._locked(outcomes.store_path(home)):
+        code, err = rec(capsys, home, '--id', 'x', '--passed')
+    assert code == 3 and 'locked' in err
+    assert rec(capsys, home, '--id', 'x', '--passed')[0] == 0
+
+
+def test_store_reader_keeps_last_duplicate(home, capsys):
+    out_file(home).write_text('\n'.join(json.dumps(o) for o in [
+        {'id': 'd', 'passed': False, 'session_id': 's1'}, {'id': 'd', 'passed': True, 'session_id': 's1'},
+        {'id': 'e', 'passed': True, 'session_id': 's2'}]))
+    code, d, _ = report(capsys, '--home', home)
+    assert code == 0 and d['tasks'] == 2 and d['passed'] == 2 and d['duplicates_ignored'] == 1
+
+
+def test_batch_file_refused_on_windows(home, capsys, monkeypatch, tmp_path):
+    bat = tmp_path / 'x.bat'
+    bat.write_text('@echo hi')
+    monkeypatch.setattr(outcomes, '_is_windows', lambda: True)
+    monkeypatch.setattr(outcomes.shutil, 'which', lambda c: str(bat))
+    assert main(['outcome', 'run', '--home', str(home), '--id', 'b', '--', 'x.bat']) == 3
+    err = capsys.readouterr().err
+    assert 'cmd /c' in err and 'tokenscope outcome:' in err and not out_file(home).exists()
+
+
+def test_signals_map_to_shell_exit_codes(home, monkeypatch):
+    def kb(_):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(outcomes.subprocess, 'call', kb)
+    assert run_cmd(home, 'pass', '--id', 'k') == 130
+    monkeypatch.setattr(outcomes.subprocess, 'call', lambda _: -9)
+    assert run_cmd(home, 'pass', '--id', 'sig') == 137
+    rows = {r['id']: r for r in map(json.loads, out_file(home).read_text().splitlines())}
+    assert rows['k']['passed'] is False and rows['sig']['passed'] is False
+
+
+def test_store_dir_blocked_by_a_file_is_exit_3_not_duplicate(home, capsys):
+    (home / 'tokenscope' / 'ledger.sqlite3').unlink()
+    (home / 'tokenscope').rmdir()
+    (home / 'tokenscope').write_text('x')
+    code, err = rec(capsys, home, '--id', 'x', '--passed')
+    assert code == 3 and 'already recorded' not in err
+
+
+def test_torn_last_line_gets_a_newline_first(home, capsys):
+    out_file(home).write_text('{"id":"torn","pas')
+    assert rec(capsys, home, '--id', 'n', '--passed')[0] == 0
+    lines = out_file(home).read_text().splitlines()
+    assert lines[0] == '{"id":"torn","pas' and json.loads(lines[1])['id'] == 'n'
+
+
+def test_deeply_nested_json_is_input_error(home, tmp_path, capsys):
+    deep = '[' * 100_000
+    f = tmp_path / 'deep.jsonl'
+    f.write_text(deep)
+    assert report(capsys, '--results', f, '--home', home)[0] == 3
+    out_file(home).write_text(deep)
+    assert report(capsys, '--home', home)[0] == 3
+    f.write_text('{"results": ' + deep + '}')
+    assert report(capsys, '--results', f, '--home', home, '--format', 'promptfoo')[0] == 3
+
+
+def test_oversized_file_is_input_error(home, tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(outcomes, 'MAX_BYTES', 10)
+    f = write_results(tmp_path, [{'id': 'a', 'passed': True}])
+    code, _, err = report(capsys, '--results', f, '--home', home)
+    assert code == 3 and 'MiB' in err
+
+
+def test_dominant_of_nothing_is_unknown_and_repeated_label_rejected(home, capsys):
+    assert outcomes._dominant(dict(rowweights={}, rowmeta={}), 0) == 'unknown'
+    assert rec(capsys, home, '--id', 'x', '--passed', '--label', 'a=1', '--label', 'a=2')[0] == 3
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX permissions')
+def test_replace_keeps_private_mode(home, capsys):
+    assert rec(capsys, home, '--id', 'p', '--passed')[0] == 0
+    assert rec(capsys, home, '--id', 'p', '--failed', '--replace')[0] == 0
+    assert out_file(home).stat().st_mode & 0o777 == 0o600
