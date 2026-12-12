@@ -15,7 +15,7 @@ The source of truth for resuming work. Keep it short and current. Evidence links
 |---|---|---|
 | `post_api_request`, `api_request_error`, `post_auxiliary_call` | usage, ids, timings | ledger rows (in use) |
 | `pre_llm_call` | turn context | context alert (in use) |
-| `pre_api_request` (`agent/turn_api_request.py`) | system prompt, request messages, `request.body` incl. `tools` | not used. Registering it makes Hermes copy and sanitise every request: measure the cost before default-on |
+| `pre_api_request` (`agent/turn_api_request.py`) | system prompt, request messages, `request.body` incl. `tools` | opt-in cache-bust fingerprints (`tokenscope cachebust on`); measured 3-12 ms p95 on the agent thread (history over 2 MiB not hashed), so default off. Registering it makes Hermes copy and sanitise every request. Also used by the loopback fixture when its env var is set |
 | `post_tool_call` (`tools/calls.py`) | tool name, args, result, status, duration | not used (tool attribution is read from `state.db` instead) |
 | `subagent_start` / `subagent_stop` | parent/child session ids, role, status, duration | not used (delegation is read from `state.db`) |
 
@@ -39,7 +39,7 @@ The source of truth for resuming work. Keep it short and current. Evidence links
 |---|---|---|---|---|
 | 1 | Writer contention accounting (v0.2.1) | merged (`5c68408`) | none | full suite green; idle-contention regression test; no counted error without a lost row |
 | 2 | Upgrade path 0.1.0 → 0.2.x keeps ledgers | merged (`5c68408`) | 1 | `tests/test_upgrade.py` (frozen baseline + retention schemas, 200 rows, counters, bindings); README update section; live `hermes plugins update` run in a scratch home (see Decisions) |
-| 3 | **Cache-bust diagnosis** (proposed v0.3, pending owner choice) | proposed | 1 | per request, store only keyed hashes of the system prompt and tool set plus the tool-name diff. When a call writes cache where the previous one read it, name the segment that changed (system prompt, tool set, history rewrite or idle TTL) or say `unknown`. Hook cost measured |
+| 3 | **Cache-bust diagnosis** (v0.3) | built on `feat/cache-bust`, opt-in, default off (hook p95 3-12 ms); review findings 1-19 and second-round N1-N9 fixed (running hook stops after `off`, marker stripping only at Hermes positions, key order kept, scheme-versioned key id, min marker TTL) (canonical hashing of Anthropic-shaped requests, retry-aware state, per-request cache TTL, `off` deletes key and digests, separate queue share and counters, budget-free migration); not merged; see `docs/cache-bust.md` | 1 | per request, store only keyed hashes of the system prompt and tool set plus the tool-name diff. When a call writes cache where the previous one read it, name the segment that changed (system prompt, tool set, history rewrite or idle TTL) or say `unknown`. Hook cost measured |
 | 4 | Outcome join and `tokenscope check` CI gate (proposed v0.4) | proposed | 2 | ingest pass/fail from an existing runner (Harbor, Inspect or Promptfoo); paired cost per verified success with intervals; undefined when there are zero successes |
 | 5 | OTel GenAI export (optional) | backlog | 1 | `gen_ai.usage.*` incl. `cache_read`/`cache_write`; pin spec version (Development status) |
 | 6 | Cross-agent adapters | deferred | 4 | only with user demand; ccusage already covers usage |

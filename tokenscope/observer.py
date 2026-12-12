@@ -13,11 +13,13 @@ import sqlite3
 import threading
 import time
 from collections import Counter
+from contextlib import suppress
 from pathlib import Path
 
-from .core import (HEALTH_RESERVE, LedgerFull, add_health, admit, connect_writer, insert,
-                   maintain, max_ledger_bytes, project, retention_window, runtime_setting,
-                   writer_transaction)
+# Nothing from the optional cache-bust module: an error there must not stop request rows being recorded.
+from .core import (HEALTH_RESERVE, Fingerprint, FingerprintPurge, LedgerFull, add_health, admit, connect_writer,
+                   insert, insert_fingerprint, maintain, max_ledger_bytes, project, purge_fingerprints,
+                   retention_window, runtime_setting, writer_transaction)
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +30,13 @@ MAINTAIN_IDLE_S = 60.0
 # At shutdown, wait at most this long for another writer to release the lock so the health counters
 # (including `dropped`) are saved rather than discarded. Always within the close() timeout.
 FINAL_FLUSH_S = 2.0
+# An optional fingerprint is queued only while the queue is under this fraction full (so fingerprints use at most
+# half the queue), written in one attempt with no busy retries (so it never slows the drain of request rows), and
+# only while it leaves this share of the disk budget free.
+FINGERPRINT_QUEUE_SHARE = 0.5
+PURGE_TRIES = 3  # a stale key's purge is queued again after a failure, at most this many times in all
+PURGE_RETRY_S = 5.0  # and not sooner than this after it failed (the `off` that caused it may still hold the ledger)
+FINGERPRINT_DISK_HEADROOM = 0.1
 
 
 def _busy(error):
@@ -49,6 +58,11 @@ class Observer:
         self._wrote = False
         self._flush_deadline = None  # set by close(); None means FINAL_FLUSH_S from the end of the drain
         self._last_busy_s = 0.0  # duration of the last flush attempt if it found the ledger busy, else 0
+        self._fingerprinter = None  # set by fingerprint_callback; the writer re-checks its key while idle
+        self._purge_queued = False
+        self._purge_failures = 0
+        self._purge_retry_at = 0.0
+        self._purged = set()  # writer thread only: key ids purged, so a fingerprint queued after its purge is dropped
         try:
             self.queue = queue.Queue(maxsize=capacity or runtime_setting('TOKENSCOPE_QUEUE_CAPACITY', 512, 1, 8192))
             self._max_bytes = max_ledger_bytes()
@@ -80,6 +94,52 @@ class Observer:
                     self._counts['dropped'] += 1
         return observe
 
+    def fingerprint_callback(self, fingerprinter):
+        """The pre_api_request callback. It hashes on the calling thread (measured in docs/cache-bust.md)
+        so a message Hermes mutates later cannot change what was hashed. The write is queued only while the queue
+        is less than half full, and its failures use ``fingerprint_*`` counters, never the request ones.
+
+        ``fingerprinter.active()`` (rate-limited stat of the key and settings files) turns the hook into a no-op for
+        the rest of the process once `cachebust off` or a new key makes it stale; the first time, one purge of the
+        rows written under the stale key is queued."""
+        self._fingerprinter = fingerprinter
+
+        def observe(**payload):
+            if self._stop.is_set() or not self._fingerprints_live(fingerprinter):
+                return
+            try:
+                row = fingerprinter.row(payload)
+                if row is None:
+                    raise ValueError
+            except Exception:  # never raise into the agent
+                with self._lock:
+                    self._counts['fingerprint_invalid'] += 1
+                return
+            with self._lock:
+                if self._stop.is_set() or fingerprinter.stopped:  # another thread stopped it while this one hashed
+                    return
+                if self.queue.qsize() >= self.queue.maxsize * FINGERPRINT_QUEUE_SHARE:
+                    self._counts['fingerprint_dropped'] += 1
+                    return
+                try:
+                    self.queue.put_nowait(row)
+                except queue.Full:
+                    self._counts['fingerprint_dropped'] += 1
+        return observe
+
+    def _fingerprints_live(self, fingerprinter):
+        if fingerprinter.active():
+            return True
+        with self._lock:
+            if (fingerprinter.purge_stale and not self._purge_queued and not self._stop.is_set()
+                    and time.monotonic() >= self._purge_retry_at):
+                try:
+                    self.queue.put_nowait(FingerprintPurge((fingerprinter.key_id,)))
+                    self._purge_queued = True
+                except queue.Full:
+                    pass  # tried again on the next call or housekeeping pass
+        return False
+
     def close(self, timeout=3):
         """Stop accepting work and give the worker a bounded time to drain."""
         # The margin covers the one write attempt still in flight at the deadline and timer granularity.
@@ -100,18 +160,34 @@ class Observer:
         if self._db is None:
             self.db_path = Path(self.db_path).resolve()
             self._db = connect_writer(self.db_path, max_bytes=self._max_bytes, retention_seconds=self._retention)
+        fingerprint, purge = type(row) is Fingerprint, type(row) is FingerprintPurge
+        if purge:
+            # A privacy delete: no disk admission (it only frees pages) and no counters in the same transaction.
+            self._purged.add(row[0])
+            with writer_transaction(self._db):
+                purge_fingerprints(self._db, row[0])
+            with suppress(sqlite3.Error):
+                self._db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+            return
+        if fingerprint and row[3] in self._purged:
+            return  # hashed under a key that `cachebust off` deleted (a set lookup, so it costs nothing)
         with writer_transaction(self._db):
-            if row is not None and not insert(self._db, row, self._retention):
+            if fingerprint:
+                insert_fingerprint(self._db, row)
+            elif row is not None and not insert(self._db, row, self._retention):
                 with self._lock:
                     self._counts['duplicates'] += 1
                 return
             if pending:
                 add_health(self._db, pending)
-            admit(self._db, self.db_path, self._max_bytes, reserve=HEALTH_RESERVE if row is not None else 0)
+            reserve = 0 if row is None else HEALTH_RESERVE
+            if fingerprint:
+                reserve += int(self._max_bytes * FINGERPRINT_DISK_HEADROOM)
+            admit(self._db, self.db_path, self._max_bytes, reserve=reserve)
         with self._lock:
             self._counts.subtract(pending)
             self._counts = +self._counts
-        self._wrote = self._wrote or row is not None
+        self._wrote = self._wrote or (row is not None and not fingerprint)
         self._warned = False
         self._last_busy_s = 0.0  # the ledger accepted a write, so an earlier busy flush no longer predicts one
 
@@ -122,7 +198,13 @@ class Observer:
         Counters stay in memory when a write fails, so a busy counters-only flush is simply deferred to
         the next one: it loses nothing and is not an error. Return False only for that deferral.
         """
-        attempts = self._retries + 1 if row is not None else 1
+        # One attempt for a fingerprint: busy retries sleep on the writer thread, and request rows queued behind
+        # an optional diagnostic must not wait for it.
+        attempts = 1 if row is None or type(row) is Fingerprint else self._retries + 1
+        # A fingerprint's failures are counted apart, so request coverage and the pilot's rollback counters
+        # (dropped, write_errors, ...) only ever describe request rows.
+        tag = 'fingerprint_' if type(row) in (Fingerprint, FingerprintPurge) else ''
+        purge = type(row) is FingerprintPurge
         for attempt in range(attempts):
             try:
                 self._write(row)
@@ -133,19 +215,30 @@ class Observer:
                     return False
                 if busy and attempt + 1 < attempts:
                     with self._lock:
-                        self._counts['retried'] += 1
+                        self._counts[tag + 'retried'] += 1
                     time.sleep(min(0.025 * 2**attempt, 0.1))
                     continue
                 disk = isinstance(error, LedgerFull)
                 if not busy and not disk and self._db is not None:
                     self._db.close()
                     self._db = None
+                if purge:
+                    with self._lock:
+                        self._counts['fingerprint_purge_errors'] += 1
+                        self._purge_failures += 1
+                        # Queued again by the next model call or housekeeping pass; after that the rows expire with
+                        # retention (or go with the next `cachebust off`).
+                        self._purge_queued = self._purge_failures >= PURGE_TRIES
+                        self._purge_retry_at = time.monotonic() + PURGE_RETRY_S
+                    return True
                 with self._lock:
                     if row is not None:
-                        self._counts['dropped'] += 1
-                        self._counts['disk_dropped' if disk else 'retry_exhausted' if busy else 'permanent'] += 1
+                        self._counts[tag + 'dropped'] += 1
+                        self._counts[tag + ('disk_dropped' if disk else 'retry_exhausted' if busy else 'permanent')] += 1
                     if not disk and (row is not None or not self._warned):
-                        self._counts['write_errors'] += 1
+                        self._counts[tag + 'write_errors'] += 1
+                if tag and (disk or busy):
+                    return True  # a diagnostic's headroom or its single attempt; request rows are unaffected
                 if not self._warned:
                     logger.warning('TokenScope ledger %s; metadata may be lost',
                                    'disk budget exhausted' if disk else 'busy' if busy else 'unavailable')
@@ -211,6 +304,8 @@ class Observer:
                 now = time.monotonic()
                 if self._db is not None and now >= next_maintenance and not self._stop.is_set():
                     due_soon = self._maintain()
+                    if self._fingerprinter is not None and not self._stop.is_set():
+                        self._fingerprints_live(self._fingerprinter)  # notices `cachebust off` with no model calls
                     if not self._stop.is_set():  # close() may have landed during housekeeping
                         self._flush_health()
                     next_maintenance = time.monotonic() + (MAINTAIN_BUSY_S if due_soon else MAINTAIN_IDLE_S)

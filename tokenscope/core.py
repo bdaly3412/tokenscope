@@ -26,6 +26,35 @@ CREATE TABLE IF NOT EXISTS request_receipts (event_id TEXT PRIMARY KEY, retain_u
 CREATE INDEX IF NOT EXISTS request_receipts_expiry ON request_receipts(retain_until);
 CREATE TABLE IF NOT EXISTS ledger_retention (legacy_retain_until REAL);
 '''
+# Keyed hashes of request segments for cache-bust diagnosis (docs/cache-bust.md). Added after 0.2.x; no text.
+CACHE_FINGERPRINTS = '''CREATE TABLE IF NOT EXISTS cache_fingerprints (
+    session_id TEXT NOT NULL, api_request_id TEXT NOT NULL, started_at REAL, key_id TEXT,
+    system_hash TEXT, tools_hash TEXT, history_hash TEXT, history_prefix_hash TEXT,
+    message_count INTEGER, prev_message_count INTEGER, tool_count INTEGER, tools_diff TEXT,
+    retain_until REAL NOT NULL, prev_api_request_id TEXT, cache_ttl_s INTEGER, cache_ttl_min_s INTEGER,
+    PRIMARY KEY (session_id, api_request_id)
+)'''
+# Columns added after the first pre-release draft of the table; a draft table gains them in place.
+FINGERPRINT_ADDED = (('prev_api_request_id', 'TEXT'), ('cache_ttl_s', 'INTEGER'), ('cache_ttl_min_s', 'INTEGER'))
+FINGERPRINT_INDEX = 'CREATE INDEX IF NOT EXISTS cache_fingerprints_expiry ON cache_fingerprints(retain_until)'
+FINGERPRINT_COLUMNS = ('session_id', 'api_request_id', 'started_at', 'key_id', 'system_hash', 'tools_hash',
+                       'history_hash', 'history_prefix_hash', 'message_count', 'prev_message_count', 'tool_count',
+                       'tools_diff', 'retain_until', 'prev_api_request_id', 'cache_ttl_s', 'cache_ttl_min_s')
+FINGERPRINT_INSERT = (f"INSERT OR REPLACE INTO cache_fingerprints ({', '.join(FINGERPRINT_COLUMNS)}) "
+                      f"VALUES ({','.join('?' for _ in FINGERPRINT_COLUMNS)})")
+
+
+class Fingerprint(tuple):
+    """A ``cache_fingerprints`` row on its way to the ledger (tells it apart from a ``requests`` row in the queue).
+
+    Defined here, not in ``cachebust``, so the observer imports nothing from the optional feature."""
+
+
+class FingerprintPurge(tuple):
+    """``(key_id,)``: delete every fingerprint row hashed under that key. Queued once by a hook that stopped because
+    `cachebust off` (or a new key) made its key stale, so digests it wrote after the CLI's delete do not survive."""
+
+
 HEALTH_RESERVE = 32 * 1024
 TOKEN_FIELDS = ('input_tokens', 'output_tokens', 'cached_input_tokens', 'cache_write_tokens', 'reasoning_tokens')
 COVERAGE_FIELDS = ('with_usage', 'failed', 'auxiliary', 'stream_handoffs')
@@ -152,8 +181,19 @@ def writer_transaction(db):
         yield
 
 
+def _has_table(db, name):
+    return db.execute('SELECT 1 FROM sqlite_master WHERE name=?', (name,)).fetchone() is not None
+
+
 def _has_retention_schema(db):
-    return db.execute("SELECT 1 FROM sqlite_master WHERE name='ledger_retention'").fetchone() is not None
+    return _has_table(db, 'ledger_retention')
+
+
+def _fingerprint_schema_current(db):
+    if not _has_table(db, 'cache_fingerprints') or not _has_table(db, 'cache_fingerprints_expiry'):
+        return False
+    columns = {r[1] for r in db.execute('PRAGMA table_info(cache_fingerprints)')}
+    return all(name in columns for name, _ in FINGERPRINT_ADDED)
 
 
 def connect_writer(db_path, *, max_bytes=None, retention_seconds=None):
@@ -184,10 +224,48 @@ def connect_writer(db_path, *, max_bytes=None, retention_seconds=None):
                         SELECT CASE WHEN EXISTS (SELECT 1 FROM requests) THEN ? END''',
                                (time.time() + retention_seconds,))
                     admit(db, path, max_bytes)
+        if not _fingerprint_schema_current(db):  # additive, so a ledger from any earlier release gains it
+            # Deliberately not gated by admit(): the table, its index and the added columns take a few pages. Gating
+            # them would make a ledger already at its budget fail to open, so housekeeping could never prune it back
+            # under budget and every later request row would be lost, with the feature on or off.
+            try:
+                with writer_transaction(db):
+                    _migrate_fingerprints(db)
+            except sqlite3.Error as error:
+                if _busy_error(error):
+                    raise  # another writer: the caller retries the open, as for any busy write
+                # A full disk or an I/O error: the transaction rolled back, so the ledger is exactly as it was. Open
+                # it without the table, as before it existed: request rows still land, housekeeping skips the table
+                # (maintain() checks for it), a fingerprint write fails into its own counters, and the next open
+                # tries again.
         return db
     except BaseException:
         db.close()
         raise
+
+
+def _busy_error(error):
+    return (getattr(error, 'sqlite_errorcode', 0) & 255) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+
+
+def _migrate_fingerprints(db):
+    db.execute(CACHE_FINGERPRINTS)
+    columns = {r[1] for r in db.execute('PRAGMA table_info(cache_fingerprints)')}
+    for name, kind in FINGERPRINT_ADDED:
+        if name not in columns:
+            db.execute(f'ALTER TABLE cache_fingerprints ADD COLUMN {name} {kind}')
+    db.execute(FINGERPRINT_INDEX)
+
+
+def insert_fingerprint(db, row):
+    db.execute(FINGERPRINT_INSERT, row)
+
+
+def purge_fingerprints(db, key_id):
+    """Delete the rows hashed under ``key_id``; return how many. A ledger without the table has none."""
+    if not _has_table(db, 'cache_fingerprints'):
+        return 0
+    return db.execute('DELETE FROM cache_fingerprints WHERE key_id = ?', (key_id,)).rowcount
 
 
 def insert(db, row, retention_seconds):
@@ -237,6 +315,10 @@ def maintain(db, path, max_bytes):
             if not ids:
                 db.execute('UPDATE ledger_retention SET legacy_retain_until = NULL')
                 admit(db, path, max_bytes)
+        stale = 0
+        if _has_table(db, 'cache_fingerprints'):  # always true after connect_writer; cheap insurance
+            stale = db.execute('''DELETE FROM cache_fingerprints WHERE rowid IN
+                (SELECT rowid FROM cache_fingerprints WHERE retain_until < ? LIMIT 64)''', (now,)).rowcount
         if ids:
             db.executemany('DELETE FROM requests WHERE event_id = ?', ids)
             db.executemany('DELETE FROM request_receipts WHERE event_id = ?', ids)
@@ -244,7 +326,7 @@ def maintain(db, path, max_bytes):
             admit(db, path, max_bytes)
     if ids:
         blocked = wal_pressing(db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone())
-    return bool(ids or blocked)
+    return bool(ids or blocked or stale > 0)
 
 
 def record(db_path, hook, payload):
