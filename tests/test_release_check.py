@@ -82,9 +82,26 @@ def test_crlf_changelog_and_prerelease_tag(repo):
 
 
 def test_this_repository_is_consistent_with_itself():
-    """The real files agree, and the current version has notes unless it is still unreleased work."""
+    """plugin.yaml, pyproject.toml and the dashboard manifest carry one version."""
     found = set(release_check.versions().values())
     assert len(found) == 1, found
+
+
+def test_single_quoted_plugin_version(repo):
+    (repo / 'plugin.yaml').write_text("name: x\nversion: '1.2.0'\n", encoding='utf-8')
+    assert release_check.check('v1.2.0', repo) == ('1.2.0', [])
+
+
+def test_reference_link_inside_a_section_is_kept(repo):
+    text = CHANGELOG.replace('- The thing.', '- The thing, see [the docs][docs].\n\n[docs]: https://example.invalid/docs\n\n- More.')
+    (repo / 'CHANGELOG.md').write_text(text, encoding='utf-8')
+    assert release_check.notes('1.2.0', repo).endswith('[docs]: https://example.invalid/docs\n\n- More.')
+    assert release_check.notes('1.1.0', repo) == '- Older.'
+
+
+def test_root_flag(repo, tmp_path, capsys):
+    assert release_check.main(['v1.2.0', '--root', str(repo)]) == 0
+    assert capsys.readouterr().out.strip() == '1.2.0'
 
 
 def test_cli_writes_notes(repo, tmp_path, capsys):
