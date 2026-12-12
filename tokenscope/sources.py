@@ -59,6 +59,23 @@ def load_requests(home, only=None, since=None):
     return rows
 
 
+def ledger_start(home, only=None):
+    """Epoch of the earliest ledger row (any outcome) across the profiles, or None when there is no readable ledger.
+    Days before it are not covered by the ledger: report them as unknown, never as zero."""
+    starts = []
+    for _name, d in profile_dirs(home, only):
+        try:
+            with reader(d / 'tokenscope' / 'ledger.sqlite3') as db:
+                if db is None:
+                    continue
+                v = db.execute('SELECT MIN(started_at) FROM requests').fetchone()[0]
+                if v is not None:
+                    starts.append(v)
+        except (OSError, sqlite3.Error):
+            continue
+    return min(starts, default=None)
+
+
 def latest_main_by_profile(home, only=None):
     """[row]: the most recent successful main-call row of each profile (SQL ORDER BY/LIMIT), tagged with 'profile'."""
     out = []

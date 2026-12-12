@@ -43,7 +43,7 @@ def _health(db_path, doctor=False):
     return result
 
 
-V2 = {'tools', 'projects', 'waste', 'windows', 'today', 'week', 'context', 'whatif', 'compress-audit'}
+V2 = {'tools', 'projects', 'waste', 'windows', 'today', 'week', 'context', 'whatif', 'compress-audit', 'models', 'sessions', 'trend'}
 
 
 def _v2(args):
@@ -92,6 +92,18 @@ def _v2(args):
 
         data = compress.audit(sources.load_requests(home, only, since))
         text = compress.render(data)
+    elif args.command in ('models', 'sessions', 'trend'):
+        from . import breakdown as bd
+
+        rows, meta = sources.load_requests(home, only, now - (args.days + 1) * 86400), sources.load_sessions(home)
+        if args.command == 'models':
+            data = bd.models_report([r for r in rows if r['started_at'] >= since], meta, mult)
+        elif args.command == 'sessions':
+            data = bd.sessions_report([r for r in rows if r['started_at'] >= since], meta, mult, args.top, args.tree)
+        else:
+            data = bd.trend_report(rows, meta, int(args.days), now, mult, args.local,
+                                covered_from=sources.ledger_start(home, only))
+        text = getattr(bd, f'render_{args.command}')(data)
     elif args.command == 'projects':
         data = attrib.projects_report(sources.load_requests(home, only, since), sources.load_sessions(home),
                                       multipliers=mult)
@@ -115,6 +127,43 @@ def _v2(args):
                          [f"{route}: {n} used {w['used']:,} limit {w['limit']} pct {w['pct_of_limit']} peak {w['peak_in_data']:,}"
                           for route, ws in data['routes'].items() for n, w in ws.items()])
     print(json.dumps(data, indent=2) if args.json else text)
+    return 0
+
+
+def _export(args):
+    import datetime
+    import time
+
+    from . import export, sources
+
+    since = time.time() - args.days * 86400 if args.days else None
+    if args.since:
+        try:
+            dt = datetime.datetime.fromisoformat(args.since)
+        except ValueError:
+            print(f'tokenscope: --since must be an ISO-8601 date or time, got {args.since!r}', file=sys.stderr)
+            return 2
+        since = (dt if dt.tzinfo else dt.replace(tzinfo=datetime.timezone.utc)).timestamp()
+    rows = export.load_rows(sources.hermes_home(args.home), args.profile, since, args.all_outcomes)
+    text = export.render(rows, args.format, args.include_session_ids)
+    if not args.out:
+        out = getattr(sys.stdout, 'buffer', None)
+        if out is None:
+            sys.stdout.write(text)
+        else:  # UTF-8 bytes whatever the console codepage (a redirected Windows stdout is cp1252)
+            sys.stdout.flush()
+            out.write(text.encode('utf-8'))
+            out.flush()
+        return 0
+    try:
+        export.write_atomic(args.out, text, args.force)
+    except FileExistsError:
+        print(f'tokenscope: {args.out} exists; pass --force to overwrite', file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print(f'tokenscope: could not write {args.out}: {exc}', file=sys.stderr)
+        return 2
+    print(f'tokenscope: wrote {len(rows)} rows to {args.out}', file=sys.stderr)
     return 0
 
 
@@ -255,6 +304,8 @@ def main(argv=None):
                         ('windows', 'weighted use in rolling 5h / weekly windows'),
                         ('compress-audit', 'measured compression events per profile (read-only)'),
                         ('whatif', 'offline counterfactual simulation of re-read policies'),
+                        ('models', 'per-model calls, tokens, cache share, latency'),
+                        ('sessions', 'top sessions by weighted units'), ('trend', 'daily calls and weighted units'),
                         ('today', 'last-24h summary'), ('week', 'last-7d summary')):
         sub = commands.add_parser(name, help=help_)
         sub.add_argument('--json', action='store_true')
@@ -262,12 +313,20 @@ def main(argv=None):
         sub.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
         if name in ('today', 'week'):
             sub.add_argument('--calendar', action='store_true', help='local calendar day / Mon-start week so far (default: rolling)')
-        if name in ('projects', 'windows', 'today', 'week', 'whatif'):
+        if name in ('projects', 'windows', 'today', 'week', 'whatif', 'models', 'sessions', 'trend'):
             sub.add_argument('--multipliers', type=_num_map, default={}, help='JSON model-substring multipliers, e.g. {"opus": 1.67}')
         if name == 'tools':
             sub.add_argument('--terminal', action='store_true', help='also list terminal calls by command family')
         if name in ('tools', 'projects', 'waste', 'compress-audit'):
             sub.add_argument('--days', type=_positive, help='only the last N days (default: all time)')
+        if name in ('models', 'sessions', 'trend'):
+            sub.add_argument('--days', type=_positive_int, default=14 if name == 'trend' else 7,
+                             help=f"last N days (default {14 if name == 'trend' else 7})")
+        if name == 'sessions':
+            sub.add_argument('--top', type=_positive_int, default=10, help='how many sessions (default 10)')
+            sub.add_argument('--tree', action='store_true', help='group delegated children under their root session')
+        if name == 'trend':
+            sub.add_argument('--local', action='store_true', help='local-time days (default UTC)')
         if name == 'whatif':
             sub.add_argument('--days', type=_positive, default=14, help='last N days (default 14)')
             sub.add_argument('--summary-tokens', type=_positive_int, default=4000, help='assumed compression summary size')
@@ -278,6 +337,17 @@ def main(argv=None):
         if name == 'windows':
             sub.add_argument('--limit-5h', type=_positive_int, help='weighted units allowed per 5h (unknown if omitted)')
             sub.add_argument('--limit-week', type=_positive_int, help='weighted units allowed per week (unknown if omitted)')
+    ex = commands.add_parser('export', help='offline export of ledger rows: csv, jsonl or OTLP/JSON (OTel GenAI spans)')
+    ex.add_argument('--format', choices=('csv', 'jsonl', 'otlp-json'), required=True)
+    ex.add_argument('--out', type=Path, help='write here atomically (default: stdout)')
+    ex.add_argument('--force', action='store_true', help='overwrite --out if it exists')
+    when = ex.add_mutually_exclusive_group()
+    when.add_argument('--days', type=_positive, help='only the last N days')
+    when.add_argument('--since', help='only calls started at or after this ISO-8601 time (naive = UTC)')
+    ex.add_argument('--profile', action='append', help='only these profiles (default: all)')
+    ex.add_argument('--home', type=Path, help='Hermes home (default: as for the report commands)')
+    ex.add_argument('--include-session-ids', action='store_true', help='export raw event/session/turn ids (default: short hashes)')
+    ex.add_argument('--all-outcomes', action='store_true', help='include failed calls (default: successful only)')
     xp = commands.add_parser('experiment', help='record a lever change and compare before/after (association, not proof)')
     xp.add_argument('--store', type=Path, default=None, help='experiments.json (default ~/Documents/TokenScope-Reports/experiments.json)')
     xp.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
@@ -313,6 +383,27 @@ def main(argv=None):
                     help='cache lifetime in seconds when a request carried no cache marker (default 300)')
     cb.add_argument('--min-lost', type=_positive_int, default=1024,
                     help='previously cached tokens a call must fail to read to count as a bust (default 1024)')
+    ck = commands.add_parser('check', help='budget gate for CI/cron: exit 0 ok, 1 breach, 3 config error, 4 unknown with --strict')
+    ck.add_argument('--json', action='store_true')
+    ck.add_argument('--strict', action='store_true', help='exit 4 when nothing breached but a rule is unknown')
+    ck.add_argument('--context-max-age-hours', type=_positive, default=24,
+                    help='context rule is unknown when the latest main call is older than this (default 24)')
+    ck.add_argument('--profile', action='append', help='only these profiles (default: all)')
+    ck.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
+    for flag, what in (('max-5h', 'weighted units per rolling 5h'), ('max-day', 'weighted units per rolling day'),
+                       ('max-week', 'weighted units per rolling week'), ('max-context-pct', 'context %% of the meter cap'),
+                       ('max-rebuilds-per-day', 'cache rebuilds (>=30K cache-write tokens) per day'),
+                       ('max-waste-per-day', 'waste tokens per day')):
+        ck.add_argument('--' + flag, help=f'{what}; overrides <home>/tokenscope/budgets.json')
+    oc = commands.add_parser('outcomes', help='join pass/fail results (jsonl, junit, promptfoo) to weighted cost per verified success')
+    oc.add_argument('--results', type=Path, action='append', required=True, help='result file (repeatable)')
+    oc.add_argument('--baseline', type=Path, action='append', help='second result set for a paired comparison (repeatable)')
+    oc.add_argument('--format', choices=('auto', 'jsonl', 'junit', 'promptfoo'), default='auto')
+    oc.add_argument('--seed', type=int, default=0, help='bootstrap seed (default 0)')
+    oc.add_argument('--resamples', type=_positive_int, default=2000, help='bootstrap resamples (default 2000)')
+    oc.add_argument('--json', action='store_true')
+    oc.add_argument('--profile', action='append', help='only these profiles for time-window joins; session joins always follow delegation across profiles (default: all)')
+    oc.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
     pc = commands.add_parser('pilot-check')
     pc.add_argument('--state-db', type=Path, required=True)
     pc.add_argument('--ledger', type=Path, action='append', required=True,
@@ -342,6 +433,10 @@ def main(argv=None):
         report = check(args.state_db, args.ledger, args.session, args.day, params, since=args.since)
         print(json.dumps(report, indent=2))
         return EXIT_CODES[report['verdict']]
+    if args.command in ('check', 'outcomes'):
+        from . import gate, outcomes
+
+        return (gate if args.command == 'check' else outcomes).run(args)
     if args.command == 'alert':
         return _alert(args)
     if args.command == 'handoff':
@@ -350,6 +445,8 @@ def main(argv=None):
         target = write_auto(args.cwd)
         print(target if target else 'handoff: cwd is not a directory')
         return int(target is None)
+    if args.command == 'export':
+        return _export(args)
     if args.command == 'experiment':
         return _experiment(args, parser)
     if args.command == 'cachebust' and args.action in ('on', 'off', 'status'):

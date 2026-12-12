@@ -3,7 +3,7 @@
 from collections import defaultdict
 from pathlib import Path
 
-from .diagnose import DEFAULT_WEIGHTS, LABEL, _bucket, _multiplier
+from .diagnose import DEFAULT_WEIGHTS, LABEL, _bucket, _multiplier, usage_known
 from .diagnose import weighted as _weighted
 from .sources import sid8
 
@@ -47,6 +47,11 @@ def _weighted_total(row, weights, multipliers=None, meta=None):
     """Weighted units of one ledger row; model (ledger, else state.db session) picks the multiplier."""
     model = row.get('model') or ((meta or {}).get(row.get('session_id')) or {}).get('model')
     return sum(_weighted(row, weights, _multiplier(model, multipliers)).values())
+
+
+def weighted_or_none(row, weights, multipliers=None, meta=None):
+    """_weighted_total, or None when diagnose.usage_known says the row's usage is unknown."""
+    return _weighted_total(row, weights, multipliers, meta) if usage_known(row) else None
 
 
 def project_key(meta, home_dir):

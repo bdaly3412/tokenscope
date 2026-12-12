@@ -1,7 +1,7 @@
 """TokenScope dashboard backend, mounted by Hermes at /api/plugins/tokenscope/.
 
 Read-only routes: GET /summary, plus the v2 routes /overview /tools /waste /context /windows
-/recommendations (docs/dashboard-v2-api.md; ?all=1 wins over ?profile=). The host's auth middleware guards every
+/recommendations /models /sessions /trend (docs/dashboard-v2-api.md; ?all=1 wins over ?profile=). The host's auth middleware guards every
 /api/plugins/* path; nothing here is public. The ledger is always
 ``<profile home>/tokenscope/ledger.sqlite3`` -- no id, path or query parameter
 from the request ever reaches the filesystem or the database.
@@ -288,6 +288,21 @@ def get_tools(profile: str | None = None, all_profiles: AllProfiles = False, day
 @router.get("/waste")
 def get_waste(profile: str | None = None, all_profiles: AllProfiles = False, days: int = 7):
     return _v2("waste", profile, all_profiles, days, lambda d, h, o, n: d.waste(h, o, n))
+
+
+@router.get("/models")
+def get_models(profile: str | None = None, all_profiles: AllProfiles = False, days: int = 7):
+    return _v2("models", profile, all_profiles, days, lambda d, h, o, n: d.models(h, o, n))
+
+
+@router.get("/sessions")
+def get_sessions(profile: str | None = None, all_profiles: AllProfiles = False, days: int = 7):
+    return _v2("sessions", profile, all_profiles, days, lambda d, h, o, n: d.sessions(h, o, n))
+
+
+@router.get("/trend")
+def get_trend(profile: str | None = None, all_profiles: AllProfiles = False, days: int = 14):
+    return _v2("trend", profile, all_profiles, days, lambda d, h, o, n: d.trend(h, o, n))
 
 
 @router.get("/context")
