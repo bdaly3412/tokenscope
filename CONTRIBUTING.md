@@ -17,8 +17,9 @@ These keep TokenScope safe to install. Pull requests that break them will be ask
 
 ```bash
 git clone https://github.com/bdaly3412/tokenscope && cd tokenscope
-python -m pip install pytest fastapi httpx
+python -m pip install -r tests/requirements.txt
 python -m pytest -q
+python -m pip install ruff && ruff check .
 ```
 
 To check against a real Hermes install (Hermes v1.0+), set `TOKENSCOPE_HERMES_SOURCE` to the Hermes source folder and `TOKENSCOPE_HERMES_PYTHON` to its Python before running pytest; otherwise those tests skip. Also run:
@@ -41,3 +42,16 @@ hermes plugins validate .
 ## Pull requests
 
 Keep them small and focused, add a test for any behaviour change, and add a line to `CHANGELOG.md` under an `Unreleased` heading.
+
+`main` is protected: changes land through a pull request, and the `ci-ok` check must pass. It passes only when lint (ruff, actionlint, zizmor, version agreement) and the test matrix (Linux, macOS and Windows on Python 3.11, 3.13 and 3.14) all pass. Workflow actions are pinned to commit SHAs; Dependabot proposes updates weekly. Changes to `.github/` go in their own pull request.
+
+## Releasing
+
+1. On a branch, set the new version in `pyproject.toml`, `plugin.yaml` and `dashboard/manifest.json`, and rename `## [Unreleased]` in `CHANGELOG.md` to `## [X.Y.Z] - YYYY-MM-DD` (add a fresh empty `## [Unreleased]` above it and update the links at the bottom). `python scripts/release_check.py vX.Y.Z` must print the version.
+2. Merge the pull request once `ci-ok` passes.
+3. Tag the merge commit on `main` and push the tag: `git tag -a vX.Y.Z -m "TokenScope X.Y.Z" <sha> && git push origin vX.Y.Z`.
+4. The `release` workflow checks that the tag is on `main` and matches the versions and changelog, runs the tests on Linux and Windows, builds the sdist, wheel and plugin zip with a SHA256SUMS file and a signed build-provenance attestation, then publishes the GitHub release with the changelog section as its notes. Tags `v*` cannot be moved or deleted.
+5. To rebuild the release for an existing tag, run the workflow by hand: `gh workflow run release.yml -f tag=vX.Y.Z`.
+
+Check a downloaded asset with `gh attestation verify <file> --repo bdaly3412/tokenscope`.
+
