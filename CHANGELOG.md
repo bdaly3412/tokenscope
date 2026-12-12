@@ -4,6 +4,9 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 
 ## [Unreleased]
 
+### Added
+- `tokenscope report --out FILE` (or `--stdout`): one self-contained HTML report of the ledger with a daily SVG chart, models, top sessions and a projects summary (`--days`, `--profile`, `--home`, `--multipliers`, `--force`). No JavaScript, no external requests, strict CSP, every name escaped. Days before the ledger starts are drawn hatched as unknown, never as zero; unknown usage is shown as `unknown` with the rows left out counted. Session ids are 8-character hashes unless `--include-session-ids`; project names are hidden unless `--include-projects`. Exit 3 when there is no ledger. See `docs/report.md`.
+
 ## [0.4.0] - 2026-12-12
 
 ### Added

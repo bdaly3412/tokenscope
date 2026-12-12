@@ -1,0 +1,38 @@
+# Report
+
+`tokenscope report` writes one self-contained HTML file from your ledger. It is offline (no network, no model calls) and
+read-only over the ledgers.
+
+```text
+tokenscope report (--out PATH | --stdout) [--force] [--days N] [--profile P ...] [--home H]
+                  [--multipliers JSON] [--include-session-ids] [--include-projects]
+```
+
+## What it shows
+
+- Header: generation time (UTC), window, profiles, where the ledger's coverage starts, and "Weighted units are a proxy,
+  not billing."
+- Daily trend as an inline SVG bar chart, with the same data in a table. Days before the ledger's first row are drawn
+  as hatched boxes labelled "not covered by the ledger (unknown)", never as zero-height bars. A dot marks a day with
+  calls whose usage is unknown; those calls are left out of the bar and counted.
+- Models, top sessions (up to 10) and a projects summary. The numbers come from the same code as `models`, `sessions`
+  and `trend`. Anything the ledger did not record is shown as `unknown`, with the count of rows left out.
+
+## Offline guarantee
+
+The file has no `<script>`, `<link>`, web fonts or images, no JavaScript at all, and a `<meta>` Content-Security-Policy
+(`default-src 'none'; style-src 'unsafe-inline'; img-src data:`). It renders the same from disk with no connection.
+Every model, profile and project name is HTML-escaped. The layout reads at 390 px wide (tables scroll sideways) and
+follows the system light or dark setting.
+
+## Privacy defaults
+
+No file paths, working directories, prompts or message text are written. Session ids are 8-character hashes unless you
+pass `--include-session-ids`. Project names are hidden (`project 1`, `project 2`, ...) unless you pass
+`--include-projects`. Model and profile names are always shown. Treat the file as private: timings and model names still
+reveal how you work.
+
+## Output and exit codes
+
+`--out` is written through a private temp file and never overwrites without `--force`. `--stdout` writes UTF-8 bytes
+whatever the console codepage. Exit 0 ok; 2 usage error or `--out` exists; 3 no ledger found.
