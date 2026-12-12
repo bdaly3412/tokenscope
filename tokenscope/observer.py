@@ -35,6 +35,7 @@ FINAL_FLUSH_S = 2.0
 # only while it leaves this share of the disk budget free.
 FINGERPRINT_QUEUE_SHARE = 0.5
 PURGE_TRIES = 3  # a stale key's purge is queued again after a failure, at most this many times in all
+PURGE_RETRY_S = 5.0  # and not sooner than this after it failed (the `off` that caused it may still hold the ledger)
 FINGERPRINT_DISK_HEADROOM = 0.1
 
 
@@ -60,6 +61,7 @@ class Observer:
         self._fingerprinter = None  # set by fingerprint_callback; the writer re-checks its key while idle
         self._purge_queued = False
         self._purge_failures = 0
+        self._purge_retry_at = 0.0
         self._purged = set()  # writer thread only: key ids purged, so a fingerprint queued after its purge is dropped
         try:
             self.queue = queue.Queue(maxsize=capacity or runtime_setting('TOKENSCOPE_QUEUE_CAPACITY', 512, 1, 8192))
@@ -129,7 +131,8 @@ class Observer:
         if fingerprinter.active():
             return True
         with self._lock:
-            if fingerprinter.purge_stale and not self._purge_queued and not self._stop.is_set():
+            if (fingerprinter.purge_stale and not self._purge_queued and not self._stop.is_set()
+                    and time.monotonic() >= self._purge_retry_at):
                 try:
                     self.queue.put_nowait(FingerprintPurge((fingerprinter.key_id,)))
                     self._purge_queued = True
@@ -226,6 +229,7 @@ class Observer:
                         # Queued again by the next model call or housekeeping pass; after that the rows expire with
                         # retention (or go with the next `cachebust off`).
                         self._purge_queued = self._purge_failures >= PURGE_TRIES
+                        self._purge_retry_at = time.monotonic() + PURGE_RETRY_S
                     return True
                 with self._lock:
                     if row is not None:

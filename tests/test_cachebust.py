@@ -858,6 +858,7 @@ def test_a_failed_purge_is_retried_then_left_to_retention(tmp_path, monkeypatch)
         calls.append(key)
         raise sqlite3.OperationalError('disk I/O error')
     monkeypatch.setattr(observer_mod, 'purge_fingerprints', failing)
+    monkeypatch.setattr(observer_mod, 'PURGE_RETRY_S', 0.0)
     clock, path = [0.0], tmp_path / 'l.sqlite3'
     fp = _guarded(tmp_path, clock)
     obs = Observer(path)
@@ -881,6 +882,15 @@ def test_housekeeping_alone_notices_off_and_purges(tmp_path, monkeypatch):
     from tokenscope import observer as observer_mod
     monkeypatch.setattr(observer_mod, 'MAINTAIN_BUSY_S', 0.05)
     monkeypatch.setattr(observer_mod, 'MAINTAIN_IDLE_S', 0.05)
+    monkeypatch.setattr(observer_mod, 'PURGE_RETRY_S', 0.1)
+    real, calls = observer_mod.purge_fingerprints, []
+
+    def failing_once(db, key):  # e.g. the `off` that caused the purge still holds the ledger the first time
+        calls.append(time.monotonic())
+        if len(calls) == 1:
+            raise sqlite3.OperationalError('disk I/O error')
+        return real(db, key)
+    monkeypatch.setattr(observer_mod, 'purge_fingerprints', failing_once)
     clock, path = [0.0], tmp_path / 'l.sqlite3'
     fp = _guarded(tmp_path, clock)
     obs = Observer(path)
@@ -896,8 +906,24 @@ def test_housekeeping_alone_notices_off_and_purges(tmp_path, monkeypatch):
     while time.monotonic() < deadline and (fp.stopped is None or fingerprints(path)):
         time.sleep(0.05)
     assert fp.stopped == 'key_deleted' and fingerprints(path) == {}
+    assert len(calls) == 2 and calls[1] - calls[0] >= 0.1  # retried by housekeeping alone, after the back-off
     assert obs.close(timeout=15)
-    assert core.summary(path)['requests'] == 1
+    assert core.summary(path)['requests'] == 1 and health(path)['fingerprint_purge_errors'] == 1
+
+
+def test_a_key_file_that_exists_but_cannot_be_opened_never_reads_as_deleted(tmp_path, monkeypatch):
+    clock = [0.0]
+    fp = _guarded(tmp_path, clock)
+    key_file = tmp_path / cachebust.KEY_FILE
+    key = key_file.read_bytes()
+    time.sleep(0.02)
+    key_file.write_bytes(key)  # same key, new signature, so the next check reads it
+
+    def sharing_violation(path):
+        raise PermissionError(13, 'sharing violation', str(path))
+    monkeypatch.setattr(cachebust, '_read', sharing_violation)
+    clock[0] += cachebust.CHECK_INTERVAL_S
+    assert not fp.active() and fp.stopped == 'key_unreadable' and not fp.purge_stale
 
 
 def test_a_purge_still_queued_at_close_runs_and_counts_nothing_against_requests(tmp_path):
