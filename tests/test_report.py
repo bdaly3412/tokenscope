@@ -38,11 +38,54 @@ def test_self_contained_and_accessible(home):
 
 def test_uncovered_days_are_unknown_not_zero(home):
     out = page(home)
-    # ledger starts 3 days before T0: 14-day window has 10 uncovered days, each a hatched box + an 'unknown' table row
-    assert out.count('class="unk"') == 10 and out.count(report.NOT_COVERED) >= 10 + 1  # + legend
+    # ledger starts 3 days before T0: 14-day window has 10 uncovered days, each an 'unknown' table row
     assert out.count(f'<td>{report.NOT_COVERED}</td>') == 10
     assert 'Ledger coverage starts' in out and 'class="mark"' in out  # a covered day has calls with unknown usage
     assert 'unknown' in out
+
+
+def svg_chart(out):
+    return re.search(r'<svg class="chart".*?</svg>', out, re.S).group(0)
+
+
+def test_uncovered_days_are_a_background_band_not_value_bars(home):
+    svg = svg_chart(page(home))
+    bars = re.findall(r'<rect class="bar" [^>]*height="([\d.]+)"', svg)
+    assert 0 < len(bars) <= 4  # only covered days are drawn as bars (14 days, 10 uncovered)
+    assert 'class="unk"' not in svg and 'stroke-dasharray="3 2"' not in svg
+    assert svg.count('<rect class="gap"') >= 1 and 'not covered</text>' in svg
+    band = re.search(r'<rect class="gap" x="([\d.]+)" y="\d+" width="([\d.]+)"', svg)
+    assert float(band.group(1)) == 46.0  # the band starts at the plot's left edge and spans the uncovered days
+    assert all(float(h) >= 2 for h in bars)  # non-zero bars keep a visible minimum height
+
+
+def test_partial_start_day_is_covered_in_chart_and_table(home):
+    out = page(home)
+    assert out.count('<td>covered from ') == 1 and out.count('<td>covered</td>') == 3  # same day rule as trend_report
+    assert 'ledger covers this day from' in out
+
+
+def test_legend_icons_are_sized_and_conditional(home):
+    out = page(home)
+    legend = re.search(r'<ul class="legend">.*?</ul>', out, re.S).group(0)
+    svgs = re.findall(r'<svg [^>]*>', legend)
+    assert len(svgs) >= 3 and all('width="14"' in s and 'height="14"' in s for s in svgs)
+    assert 'weighted units (known usage)' in legend and 'unknown-usage day' not in legend  # no such day here
+    assert report.legend([dict(day='2026-12-01', covered=True, weighted=None, weighted_unknown_rows=2, calls=2)]).count('<svg') == 2
+
+
+def test_chart_text_is_at_least_11px_and_axis_is_compact(home):
+    svg = svg_chart(page(home))
+    sizes = [float(s) for s in re.findall(r'font-size[:=]"?(\d+(?:\.\d+)?)', svg)]
+    sizes += [float(s) for s in re.findall(r'\.chart text\{[^}]*font-size:(\d+)px', report.CSS)]
+    assert sizes and min(sizes) >= 11
+    assert re.search(r'width="(\d+)"', svg) and int(re.search(r'<svg class="chart" width="(\d+)"', svg).group(1)) >= 500
+    assert re.search(r'>\d+(\.\d)?[kMB]?</text>', svg) and re.search(r'>\d\d-\d\d</text>', svg)
+
+
+def test_summary_row_and_profiles_disclosure(home):
+    out = page(home)
+    assert 'class="stats"' in out and 'calls in window' in out and '<details><summary>' in out and 'white-space:nowrap' in out
 
 
 def test_deterministic(home):

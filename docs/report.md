@@ -10,11 +10,15 @@ tokenscope report (--out PATH | --stdout) [--force] [--days N] [--profile P ...]
 
 ## What it shows
 
-- Header: generation time (UTC), window, profiles, where the ledger's coverage starts, and "Weighted units are a proxy,
-  not billing."
-- Daily trend as an inline SVG bar chart, with the same data in a table. Days before the ledger's first row are drawn
-  as hatched boxes labelled "not covered by the ledger (unknown)", never as zero-height bars. A dot marks a day with
-  calls whose usage is unknown; those calls are left out of the bar and counted.
+- Header: "Weighted units are a proxy, not billing.", a summary row (calls in window, known weighted units, calls with
+  unknown usage left out), then generation time (UTC), window, where the ledger's coverage starts, and the profile
+  count (names in a collapsible `<details>`).
+- Daily trend as an inline SVG bar chart, with the same data in a table. The chart is drawn 1:1 (12 px text) and
+  scrolls sideways on narrow screens, opening on the latest days. Days before the ledger's first row are a pale hatched
+  background band labelled "not covered", never a bar or a zero. The day holding the ledger start is covered, as in
+  `trend`; only the hours before the start are banded, and the table says "covered from HH:MM UTC". A dot marks a day
+  with calls whose usage is unknown; those calls are left out of the bar and counted. A day where every call lacks
+  usage shows "?". Non-zero days keep a 2 px minimum bar; exact values are in the table.
 - Models, top sessions (up to 10) and a projects summary. The numbers come from the same code as `models`, `sessions`
   and `trend`. Anything the ledger did not record is shown as `unknown`, with the count of rows left out.
 
