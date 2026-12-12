@@ -4,16 +4,18 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-12
+
 ### Added
 - Cache-bust diagnosis (opt-in, `tokenscope cachebust on`): per-request keyed hashes of the system prompt, tool set and message history, plus a tool-name diff, name the segment (`system_prompt`, `tool_set`, `history_rewrite`, `idle_ttl` or `unknown`) behind each cache rebuild. Cache markers are ignored where Hermes places them (key order and `cache_control` used as data are hashed), retries are compared with the state before them, and `idle_ttl` uses the shortest cache lifetime the request's markers asked for. The key id includes a hash-scheme version. `tokenscope cachebust [--json]` and `/api/plugins/tokenscope/cachebust` report it; `cachebust status` shows whether the hook is actually running; `cachebust off` deletes the key and the stored hashes, and a running Hermes stops its hook within 5 s (it never adopts a new key mid-run). Fingerprints use at most half the queue, get one write attempt, keep 10% of the disk budget free for request rows and have their own health counters. The ledger gains an additive `cache_fingerprints` table, created even when the ledger is at its disk budget; if that migration fails (disk full), the ledger still opens without it. No text is stored; hook cost is measured in `docs/cache-bust.md`.
+- Release automation: pushing a `vX.Y.Z` tag runs `scripts/release_check.py` (tag, versions and changelog agree), the tests, a build with a signed provenance attestation, and publishes the GitHub release. See CONTRIBUTING.md, "Releasing".
+- CI: SHA-pinned actions, lint (ruff, actionlint, zizmor), hash-locked dependencies for every CI and release install (`uv pip compile --generate-hashes`), Dependabot, and a single `ci-ok` check for branch protection.
+- Releases also carry the signed provenance as `tokenscope-<version>.sigstore.json`; SECURITY.md explains how to verify a download.
+- OpenSSF Scorecard runs weekly and on every push to `main`; its findings appear in code scanning and its score in the README.
 
 ### Fixed
 - CI: the storage-envelope test gave the bounded expiry sweep a fixed 5 seconds, so a slow macOS runner failed it with rows still pending. It now allows one tick per pending batch (`core.PRUNE_BATCH`). A test stuck for 4 minutes now dumps every thread's stack, so an intermittent CI hang leaves evidence.
 - Lint: removed unused imports and a dead variable; `ruff` (syntax and pyflakes rules) now passes.
-
-### Added
-- Release automation: pushing a `vX.Y.Z` tag runs `scripts/release_check.py` (tag, versions and changelog agree), the tests, a build with a signed provenance attestation, and publishes the GitHub release. See CONTRIBUTING.md, "Releasing".
-- CI: SHA-pinned actions, lint (ruff, actionlint, zizmor), pinned test dependencies (`tests/requirements.txt`), Dependabot, and a single `ci-ok` check for branch protection.
 
 ## [0.2.1] - 2026-12-11
 
@@ -54,7 +56,8 @@ First public, self-installable release.
 
 - Observe-only ledger, reporting CLI, dashboard tab, desktop tab and context alert, validated in a three-day live pilot (2,214 of 2,214 calls captured). Manual-copy install only.
 
-[Unreleased]: https://github.com/bdaly3412/tokenscope/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/bdaly3412/tokenscope/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/bdaly3412/tokenscope/releases/tag/v0.3.0
 [0.2.1]: https://github.com/bdaly3412/tokenscope/releases/tag/v0.2.1
 [0.2.0]: https://github.com/bdaly3412/tokenscope/releases/tag/v0.2.0
 [0.1.0]: https://github.com/bdaly3412/tokenscope/commits/main
