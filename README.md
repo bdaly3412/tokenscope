@@ -100,6 +100,9 @@ All commands are read-only and cover every profile. Add `--json` for machine-rea
 | `hermes tokenscope tools` | Which tools and MCP servers return the biggest results, and how much they are re-read |
 | `hermes tokenscope projects` | Usage per project folder and per delegated child agent |
 | `hermes tokenscope waste` | Repeated file reads, oversized results, caches rebuilt after idle gaps |
+| `hermes tokenscope models` | Per-model calls, tokens, cache-read share, weighted share and latency |
+| `hermes tokenscope sessions` | Top sessions by weighted units (`--top`, `--tree` for delegation trees) |
+| `hermes tokenscope trend` | Daily calls and weighted units with a sparkline (`--days`, `--local`) |
 | `hermes tokenscope windows` | Use in rolling 5-hour and weekly windows, against limits if you set them |
 | `hermes tokenscope status` / `doctor` | Is the ledger healthy? Any rows dropped? |
 | `hermes tokenscope help` | Everything else (experiments, what-if simulation, pilot check) |

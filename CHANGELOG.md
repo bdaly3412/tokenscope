@@ -4,6 +4,9 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 
 ## [Unreleased]
 
+### Added
+- `tokenscope models`, `sessions` and `trend` (`--days N`, `--json`, `--profile`, `--home`, `--multipliers`; read-only): per-model calls, tokens, cache-read share, weighted share and p50/p95 latency; top sessions by weighted units (`--top`, `--tree` groups delegated children; 8-char session ids only); daily buckets with a sparkline and last-7-days vs previous-7 change (`--local` for local-time days). Unreported token fields stay unknown, never zero. Dashboard API: `/models`, `/sessions`, `/trend`.
+
 ## [0.3.0] - 2026-12-12
 
 ### Added

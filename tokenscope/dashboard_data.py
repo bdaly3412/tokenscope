@@ -3,10 +3,11 @@ replies, arguments or raw session IDs). Weighted units are proxy, not billing; n
 
 import time
 
-from . import attrib, sources, summary
+from . import attrib, breakdown, sources, summary
 from .diagnose import LABEL
 
 MAX_RECS = 5
+TOP_SESSIONS = 10
 
 
 def _only(only):
@@ -44,6 +45,29 @@ def overview(home, only=None, days=7, now=None):
 
     return dict(label=LABEL, week_days=days, today=pick(summary.build(home, _only(only), 1, now)),
                 week=pick(summary.build(home, _only(only), days, now)))
+
+
+def _breakdown(home, only, days, now, pad=0):
+    """(rows from the last `days` (+pad) days, session meta, config multipliers) for the breakdown routes."""
+    now = now or time.time()
+    cfg = sources.load_config(home)
+    return (sources.load_requests(home, _only(only), now - (days + pad) * 86400), sources.load_sessions(home),
+            cfg.get('multipliers'), now)
+
+
+def models(home, only=None, days=7, now=None):
+    rows, meta, mult, now = _breakdown(home, only, days, now)
+    return dict(breakdown.models_report(rows, meta, mult), days=days)
+
+
+def sessions(home, only=None, days=7, now=None):
+    rows, meta, mult, now = _breakdown(home, only, days, now)
+    return dict(breakdown.sessions_report(rows, meta, mult, TOP_SESSIONS), days=days)
+
+
+def trend(home, only=None, days=14, now=None):
+    rows, meta, mult, now = _breakdown(home, only, days, now, pad=1)
+    return breakdown.trend_report(rows, meta, days, now, mult)
 
 
 def tools(home, only=None, days=7, now=None):
