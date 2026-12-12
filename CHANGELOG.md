@@ -4,6 +4,8 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-12
+
 ### Added
 - `tokenscope models`, `sessions` and `trend` (`--days N`, `--json`, `--profile`, `--home`, `--multipliers`; read-only): per-model calls, tokens, cache-read share, weighted share and p50/p95 latency; top sessions by weighted units (`--top`, `--tree` groups delegated children; 8-char session ids only); daily buckets with a sparkline and last-7-days vs previous-7 change (days before the ledger's first row are unknown, not zero, and block the change figure; at most 366 days) (`--local` for local-time days; the sparkline falls back to ASCII when stdout cannot encode it). A row's weighted units are known only when its input and output tokens are; other rows are left out and counted, never added as zero. Dashboard API: `/models`, `/sessions`, `/trend`.
 - `tokenscope export --format csv|jsonl|otlp-json`: offline export of ledger rows, with ids hashed unless `--include-session-ids`. CSV cells starting with `= + - @` or a tab/CR get a leading `'` (spreadsheet formulas); `--out` is written through a private temp file and never overwrites without `--force`; stdout is always UTF-8. The OTLP/JSON output is one GenAI span per call using `gen_ai.usage.*` (including cache read and write), pinned to semantic-conventions-genai v0.1.0 (Development status). See `docs/export.md`.
@@ -65,7 +67,8 @@ First public, self-installable release.
 
 - Observe-only ledger, reporting CLI, dashboard tab, desktop tab and context alert, validated in a three-day live pilot (2,214 of 2,214 calls captured). Manual-copy install only.
 
-[Unreleased]: https://github.com/bdaly3412/tokenscope/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/bdaly3412/tokenscope/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/bdaly3412/tokenscope/releases/tag/v0.4.0
 [0.3.0]: https://github.com/bdaly3412/tokenscope/releases/tag/v0.3.0
 [0.2.1]: https://github.com/bdaly3412/tokenscope/releases/tag/v0.2.1
 [0.2.0]: https://github.com/bdaly3412/tokenscope/releases/tag/v0.2.0
