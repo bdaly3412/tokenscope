@@ -367,7 +367,8 @@ def main(argv=None):
                 print(f'tokenscope: could not write {data_dir}: {exc}', file=sys.stderr)
                 return 2
         out = {**cachebust.status(data_dir), 'settings_dir': str(data_dir), **out,
-               'note': 'on/off take effect when Hermes next starts; off also deletes the key and the stored digests'}
+               'note': 'on takes effect when Hermes next starts. off deletes the key and the stored digests; a running '
+                       'Hermes stops its hook within 5 s and deletes the digests it wrote since'}
         print(json.dumps(out, indent=2))
         return 0
     if args.command in V2 and getattr(args, 'action', None) != 'inspect':

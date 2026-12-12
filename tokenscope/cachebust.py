@@ -30,6 +30,11 @@ MAX_NAMES = 50
 # in docs/cache-bust.md (serialising and hashing cost about 3.5 ms per MiB), it bounds the hook on a history that
 # carries images or attachments.
 MAX_HISTORY_BYTES = 2 * 1024**2
+# Bump whenever canonicalisation or hashing changes: it is folded into the key id, so rows hashed under an older
+# scheme carry a different key id and are never compared with new ones (they read as `unknown`).
+HASH_SCHEME = b'v2'
+# How often a running hook re-checks (os.stat) the key and settings files, so `cachebust off` stops it mid-run.
+CHECK_INTERVAL_S = 5.0
 
 
 # ---- key, settings and status files (beside the ledger, never in it) ----
@@ -41,8 +46,8 @@ def _read(path):
         return None
 
 
-def key_id(key):
-    return hmac.digest(key, b'key-id', 'sha256')[:4].hex()
+def key_id(key, scheme=None):
+    return hmac.digest(key, b'key-id:' + (HASH_SCHEME if scheme is None else scheme), 'sha256')[:4].hex()
 
 
 def load_key(data_dir, create=True):
@@ -51,6 +56,11 @@ def load_key(data_dir, create=True):
     The key is written to a temporary file and hard-linked into place, so the final name only ever holds a whole
     key and two starts racing to create it agree on one. A file of the wrong length (a crash under an earlier
     build) is re-read briefly, then moved aside to ``cachebust.key.invalid`` and replaced.
+
+    That recovery has one race: two starts that both read the short file can both move it aside, so the second
+    moves aside the key the first just placed and links its own. The first then holds a key that is not on disk.
+    Its ``Fingerprinter`` reads the file back at construction and on every check (``CHECK_INTERVAL_S``), sees a
+    different key id and stops, so only the key on disk is ever used for stored rows.
     """
     path = Path(data_dir) / KEY_FILE
     for _ in range(3):
@@ -117,10 +127,11 @@ def set_enabled(data_dir, on):
         load_key(data_dir)
 
 
-def write_status(data_dir, registered, key=None, error=None):
-    """Written by the plugin at load, so `cachebust status` reports what the running hook actually did."""
-    _write_json(Path(data_dir) / STATUS, {'hook_registered': bool(registered), 'key_id': key,
-                                          'error': error, 'at': round(time.time(), 3)})
+def write_status(data_dir, registered, key=None, error=None, stopped=None):
+    """Written by the plugin at load, and by a hook that stops (``stopped``: why), so `cachebust status` reports
+    what the running hook actually did."""
+    _write_json(Path(data_dir) / STATUS, {'hook_registered': bool(registered), 'key_id': key, 'error': error,
+                                          'stopped': stopped, 'at': round(time.time(), 3)})
 
 
 def clear_status(data_dir):
@@ -138,7 +149,7 @@ def status(data_dir):
     current = key_id(key) if key else None
     return {'enabled': enabled(data_dir), 'key_valid': key is not None, 'key_id': current, 'hook': hook,
             'hook_uses_current_key': None if not hook or not current
-            else hook.get('hook_registered') is True and hook.get('key_id') == current}
+            else hook.get('hook_registered') is True and not hook.get('stopped') and hook.get('key_id') == current}
 
 
 def delete_fingerprints(db_path, wait_s=2.0):
@@ -156,7 +167,9 @@ def delete_fingerprints(db_path, wait_s=2.0):
         try:
             with closing(connect_writer(path)) as db:
                 with writer_transaction(db):
-                    deleted = db.execute('DELETE FROM cache_fingerprints').rowcount
+                    # The migration can be skipped (disk full): a ledger without the table has nothing to delete.
+                    deleted = (db.execute('DELETE FROM cache_fingerprints').rowcount
+                               if _has_table(db, 'cache_fingerprints') else 0)
                 with suppress(sqlite3.Error):
                     db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
                 return deleted, None
@@ -200,50 +213,78 @@ class _TooBig(Exception):
     pass
 
 
-class _Canon:
-    """Removes request-local cache decoration, so it never looks like a content change.
+# Request-local cache decoration is removed only where Hermes puts it (agent/prompt_caching.py and the Anthropic
+# adapter): the top level of each tool, each system block, each message, and each block of a message's content.
+# A `cache_control` key anywhere else (a tool parameter, a tool_use input, a tool result) is user data and hashed.
 
-    Drops every ``cache_control`` key (recording its TTL) and turns a list that is exactly one plain text part into
-    that string: Hermes sends a marked string message as ``[{'type': 'text', 'text': s, 'cache_control': m}]`` and
-    the same message unmarked as ``s``. Multi-part content (a scaffold split) stays a list: it is different
-    provider content. ``limit`` bounds the characters visited, so an oversized history is abandoned early.
-    """
+def _marker_ttl(marker, ttls):
+    ttl = marker.get('ttl') if type(marker) is dict else False
+    seconds = MARKER_TTL_S.get(ttl) if ttl is None or type(ttl) is str else None
+    if seconds:  # an unrecognised ttl is not guessed
+        ttls.add(seconds)
 
-    def __init__(self, ttls, limit=None):
-        self.ttls, self.left = ttls, limit
 
-    def __call__(self, value):
-        t = type(value)
-        if t is str:
-            if self.left is not None:
-                self.left -= len(value)
-                if self.left < 0:
-                    raise _TooBig
-            return value
-        if t is dict:
-            out = {}
-            for k, v in value.items():
-                if k == 'cache_control':
-                    ttl = v.get('ttl') if type(v) is dict else False
-                    seconds = MARKER_TTL_S.get(ttl) if ttl is None or type(ttl) is str else None
-                    if seconds:  # an unrecognised ttl is not guessed
-                        self.ttls.add(seconds)
-                    continue
-                out[k] = self(v)
-            return out
-        if t is list or t is tuple:
-            items = [self(v) for v in value]
-            if len(items) == 1:
-                part = items[0]
-                if type(part) is dict and len(part) == 2 and part.get('type') == 'text' and type(part.get('text')) is str:
-                    return part['text']
-            return items
+def _unmark(value, ttls):
+    """``value`` without its own top-level ``cache_control`` (recording the marker's TTL). Key order is kept."""
+    if type(value) is not dict or 'cache_control' not in value:
         return value
+    _marker_ttl(value['cache_control'], ttls)
+    return {k: v for k, v in value.items() if k != 'cache_control'}
+
+
+def _blocks(value, ttls):
+    """A system or message-content block list, unmarked. Exactly one plain text part becomes that string: Hermes
+    sends a marked string as ``[{'type': 'text', 'text': s, 'cache_control': m}]`` and the same string unmarked as
+    ``s``. Multi-part content (a scaffold split) stays a list: it is different provider content."""
+    if type(value) not in (list, tuple):
+        return value
+    items = [_unmark(v, ttls) for v in value]
+    if len(items) == 1:
+        part = items[0]
+        if type(part) is dict and len(part) == 2 and part.get('type') == 'text' and type(part.get('text')) is str:
+            return part['text']
+    return items
+
+
+def _message(value, ttls):
+    value = _unmark(value, ttls)
+    if type(value) is dict and type(value.get('content')) in (list, tuple):
+        value = {**value, 'content': _blocks(value['content'], ttls)}  # 'content' keeps its place in key order
+    return value
+
+
+def _within(value, left):
+    """Characters left after ``value``'s strings, raising ``_TooBig`` once below zero. Visits each node once and
+    copies nothing, so an oversized message is abandoned before it is serialised."""
+    stack = [value]
+    while stack:
+        v = stack.pop()
+        t = type(v)
+        if t is str:
+            left -= len(v)
+            if left < 0:
+                raise _TooBig
+        elif t is dict:
+            stack.extend(v.values())
+        elif t is list or t is tuple:
+            stack.extend(v)
+    return left
 
 
 def _json(value):
-    # No `default=`: an object that cannot be serialised must not hash to something unstable.
-    return json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode('utf-8', 'surrogatepass')
+    # Keys keep their insertion order: it is part of the rendered prompt, so a reordered schema can bust the cache
+    # and must hash differently. No `default=`: an object that cannot be serialised must not hash to something
+    # unstable.
+    return json.dumps(value, separators=(',', ':'), ensure_ascii=False).encode('utf-8', 'surrogatepass')
+
+
+def _signature(path):
+    """(inode, mtime, size) of ``path``, or None when it does not exist. One os.stat, no read."""
+    try:
+        st = os.stat(path)
+    except FileNotFoundError:
+        return None
+    return st.st_ino, st.st_mtime_ns, st.st_size
 
 
 class Fingerprinter:
@@ -251,9 +292,15 @@ class Fingerprinter:
 
     Delegated subagents run on other threads and share one instance: the session map is guarded by a lock, the
     hashing is not.
+
+    With ``data_dir`` (the plugin passes it), ``active()`` re-checks the key and settings files at most every
+    ``check_interval`` seconds of ``clock``: one ``os.stat`` each, and a read only when a file changed. If the key
+    file is gone or now holds another key, or the settings no longer say enabled, the hook stops for the rest of the
+    process and drops its session state. It never adopts a new key mid-run; the next Hermes start does.
     """
 
-    def __init__(self, key, retention_seconds, max_sessions=64, max_history_bytes=MAX_HISTORY_BYTES):
+    def __init__(self, key, retention_seconds, max_sessions=64, max_history_bytes=MAX_HISTORY_BYTES, *,
+                 data_dir=None, clock=time.monotonic, check_interval=CHECK_INTERVAL_S):
         if type(key) is not bytes or len(key) != KEY_BYTES:
             raise ValueError('cache-bust key must be 32 bytes')
         self._key = key
@@ -265,23 +312,86 @@ class Fingerprinter:
         self._lock = threading.Lock()
         self._max = max_sessions
         self._max_history = max_history_bytes
+        self.stopped = None  # why the hook stopped, once it has
+        self._dir = None if data_dir is None else Path(data_dir)
+        self._clock, self._interval = clock, check_interval
+        self._check_lock = threading.Lock()
+        if self._dir is not None:
+            # Signatures first, then the contents: a file replaced in between differs from its signature at the
+            # first check, so it is read again then.
+            self._key_sig, self._settings_sig = _signature(self._dir / KEY_FILE), _signature(self._dir / SETTINGS)
+            self._next_check = clock() + check_interval
+            reason = self._stale(_read(self._dir / KEY_FILE), enabled(self._dir))
+            if reason:
+                self._stop(reason)
+
+    def _stale(self, key, on):
+        if key is None:
+            return 'key_deleted'
+        if len(key) != KEY_BYTES or key_id(key) != self.key_id:
+            return 'key_changed'
+        return None if on else 'disabled'
+
+    def active(self):
+        """False once the hook has stopped. Cheap: a clock read, and every ``check_interval`` two ``os.stat``."""
+        if self.stopped:
+            return False
+        if self._dir is None or self._clock() < self._next_check:
+            return True
+        if not self._check_lock.acquire(blocking=False):
+            return True  # another thread is checking right now
+        try:
+            now = self._clock()
+            if self.stopped or now < self._next_check:
+                return not self.stopped
+            self._next_check = now + self._interval
+            reason = None
+            try:
+                key_sig, settings_sig = _signature(self._dir / KEY_FILE), _signature(self._dir / SETTINGS)
+                if key_sig is None:
+                    reason = 'key_deleted'
+                elif key_sig != self._key_sig:
+                    reason = self._stale(_read(self._dir / KEY_FILE), True)
+                    self._key_sig = key_sig
+                if reason is None and settings_sig != self._settings_sig:
+                    reason = None if enabled(self._dir) else 'disabled'
+                    self._settings_sig = settings_sig
+            except OSError:
+                reason = 'key_unreadable'  # cannot confirm the key is still current: fail closed
+            if reason:
+                self._stop(reason)
+            return not self.stopped
+        finally:
+            self._check_lock.release()
+
+    def _stop(self, reason):
+        self.stopped = reason
+        with self._lock:
+            self._prev.clear()
+        try:  # report it, unless the status file now describes another process's key
+            current = json.loads((self._dir / STATUS).read_text(encoding='utf-8'))
+            if type(current) is dict and current.get('key_id') == self.key_id:
+                write_status(self._dir, True, key=self.key_id, stopped=reason)
+        except (OSError, ValueError):
+            pass
 
     def _h(self, label, data):
         # The label separates segments, so equal bytes in two segments never give equal digests.
         return hmac.digest(self._key, label + b'\0' + data, 'sha256')[:16].hex()
 
-    def _segment(self, label, value, ttls):
+    def _segment(self, label, value):
         try:
-            return self._h(label, _json(_Canon(ttls)(value)))
+            return self._h(label, _json(value))
         except (TypeError, ValueError, RecursionError):
             return None
 
     def _history(self, messages, ttls):
-        canon, left = _Canon(ttls, self._max_history), self._max_history
+        chars = left = self._max_history
         out = []
         try:
             for m in messages:
-                data = _json(canon(m))
+                chars = _within(m, chars)
+                data = _json(_message(m, ttls))
                 left -= len(data)
                 if left < 0:
                     return None
@@ -296,11 +406,12 @@ class Fingerprinter:
             return None
         ttls = set()
         system = payload.get('system_prompt')  # a str, or (native Anthropic) a list of text blocks
-        system_hash = self._segment(b'system', system, ttls) if type(system) in (str, list) else None
+        system_hash = self._segment(b'system', _blocks(system, ttls)) if type(system) in (str, list) else None
         body = payload.get('request')
         body = body.get('body') if type(body) is dict else None
         tools = body.get('tools', []) if type(body) is dict else None
-        tools_hash = self._segment(b'tools', tools, ttls) if type(tools) is list else None
+        tools_hash = (self._segment(b'tools', [_unmark(t, ttls) for t in tools]) if type(tools) is list
+                      else None)
         names = _names(tools) if tools_hash else None
         messages = payload.get('request_messages')
         history = None
@@ -338,7 +449,7 @@ class Fingerprinter:
         return Fingerprint((session, request, started, self.key_id, system_hash, tools_hash, full, prefix,
                             state[2], base_count if prefix is not None else None,
                             len(tools) if tools_hash else None, diff, time.time() + self._retention,
-                            base_id, max(ttls) if ttls else None))
+                            base_id, max(ttls) if ttls else None, min(ttls) if ttls else None))
 
 
 # ---- read side ----
@@ -375,11 +486,13 @@ def _changed(a, b):
 
 def cache_ttl(a, b, ttl=TTL_S):
     """Cache lifetime for the pair: the earlier call's markers (they set how long its entries live), else the later
-    call's, else ``ttl``. Returns (seconds, 'request' | 'default')."""
+    call's, else ``ttl``. Returns (shortest, longest, 'request' | 'default'). With mixed markers (say a 1h system
+    prompt and a 5m message tail) the shortest is when part of the cached prefix starts to expire."""
     for row in (a, b):
-        if row.get('cache_ttl_s'):
-            return row['cache_ttl_s'], 'request'
-    return ttl, 'default'
+        longest = row.get('cache_ttl_s')
+        if longest:
+            return row.get('cache_ttl_min_s') or longest, longest, 'request'
+    return ttl, ttl, 'default'
 
 
 def classify(a, b, ttl=TTL_S):
@@ -394,7 +507,8 @@ def classify(a, b, ttl=TTL_S):
 
 
 FINGERPRINT_FIELDS = ('key_id', 'system_hash', 'tools_hash', 'history_hash', 'history_prefix_hash', 'message_count',
-                      'prev_message_count', 'tool_count', 'tools_diff', 'prev_api_request_id', 'cache_ttl_s')
+                      'prev_message_count', 'tool_count', 'tools_diff', 'prev_api_request_id', 'cache_ttl_s',
+                      'cache_ttl_min_s')
 
 
 def report(db_path, ttl=TTL_S, min_lost=MIN_LOST, limit=50):
@@ -436,17 +550,22 @@ def report(db_path, ttl=TTL_S, min_lost=MIN_LOST, limit=50):
                 skipped['below_threshold'] += 1
                 continue
             cause, also, gap = classify(a, b, ttl)
-            used_ttl, ttl_source = cache_ttl(a, b, ttl)
+            used_ttl, longest_ttl, ttl_source = cache_ttl(a, b, ttl)
             by_cause[cause]['calls'] += 1
             by_cause[cause]['write_tokens'] += b['cache_write_tokens']
             diff = None
             if b['tools_diff'] and _chained(a, b):  # a diff taken against another call would mislead
                 with suppress(ValueError):
                     diff = json.loads(b['tools_diff'])
+            note = None
+            if cause == 'idle_ttl' and gap <= longest_ttl:
+                note = (f'past the {used_ttl}s markers but within the {longest_ttl}s ones: segments marked '
+                        f'{longest_ttl}s may still have been read from cache')
             busts.append({'session': _sid(sid), 'request_id': b['request_id'], 'started_at': b['started_at'],
                           'model': b['model'], 'cause': cause, 'also_changed': also,
                           'gap_s': None if gap is None else round(gap, 1), 'ttl_s': used_ttl,
-                          'ttl_source': ttl_source, 'lost_read_tokens': lost,
+                          'ttl_max_s': longest_ttl, 'ttl_source': ttl_source, 'ttl_note': note,
+                          'lost_read_tokens': lost,
                           'cache_write_tokens': b['cache_write_tokens'], 'tool_diff': diff})
     busts.sort(key=lambda x: -x['cache_write_tokens'])
     return {'label': 'diagnosis from keyed hashes; a cause is named only with evidence',

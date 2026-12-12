@@ -23,7 +23,8 @@ def _cli_run(ns):
 
 def _register_cachebust(ctx, worker, data_dir):
     """Opt-in (`hermes tokenscope cachebust on`): registering makes Hermes copy every request for the hook, so it is
-    registered only when enabled. The outcome goes to cachebust-status.json for `cachebust status`."""
+    registered only when enabled. The outcome goes to cachebust-status.json for `cachebust status`. The hook
+    re-checks the key and settings files every few seconds and stops itself after `cachebust off`."""
     try:
         from .tokenscope import cachebust
     except Exception:  # diagnosis must never stop the observer loading
@@ -34,7 +35,7 @@ def _register_cachebust(ctx, worker, data_dir):
             return False
         from .tokenscope.core import retention_window
 
-        fingerprinter = cachebust.Fingerprinter(cachebust.load_key(data_dir), retention_window())
+        fingerprinter = cachebust.Fingerprinter(cachebust.load_key(data_dir), retention_window(), data_dir=data_dir)
         ctx.register_hook('pre_api_request', worker.fingerprint_callback(fingerprinter))
     except Exception as exc:  # health: allow BLE001 -- class name only; diagnosis must never stop the observer
         try:
@@ -43,7 +44,7 @@ def _register_cachebust(ctx, worker, data_dir):
             pass
         return False
     try:
-        cachebust.write_status(data_dir, True, key=fingerprinter.key_id)
+        cachebust.write_status(data_dir, True, key=fingerprinter.key_id, stopped=fingerprinter.stopped)
     except Exception:  # health: allow BLE001 -- the status file is best effort
         pass
     return True

@@ -189,12 +189,12 @@ def hermes_messages(n, edit=None):
     return msgs
 
 
-def anthropic_pre(i, n, ttl=None, edit=None, system_text='dynamic suffix', session='s1'):
+def anthropic_pre(i, n, ttl=None, edit=None, system_text='dynamic suffix', session='s1', msg_ttl=False):
     """A native-Anthropic pre_api_request payload as Hermes builds it: system is a list of blocks, rolling
-    breakpoints on the last two messages, and the last tool marked."""
+    breakpoints on the last two messages, and the last tool marked. ``msg_ttl`` overrides the messages' marker ttl."""
     msgs = hermes_messages(n, edit)
     for j in (n - 2, n - 1):
-        msgs[j] = {**msgs[j], 'content': marked(msgs[j]['content'], ttl)}
+        msgs[j] = {**msgs[j], 'content': marked(msgs[j]['content'], ttl if msg_ttl is False else msg_ttl)}
     system = [{'type': 'text', 'text': 'static prefix', 'cache_control': marker(ttl)},
               {'type': 'text', 'text': system_text, 'cache_control': marker(ttl)}]
     tools = [{'name': 'read_file', 'input_schema': {}}, {'name': 'terminal', 'input_schema': {}, 'cache_control': marker(ttl)}]
@@ -244,9 +244,10 @@ def test_same_content_with_or_without_marker_hashes_equal():
     fp = Fingerprinter(b'k' * 32, 60)
     plain = [{'type': 'text', 'text': 'static prefix'}, {'type': 'text', 'text': 'tail'}]
     deco = [{**plain[0], 'cache_control': marker()}, {**plain[1], 'cache_control': marker('1h')}]
-    a = fp.row({'session_id': 'x', 'api_request_id': 'a', 'system_prompt': plain, 'request_messages': ['hi']})
+    a = fp.row({'session_id': 'x', 'api_request_id': 'a', 'system_prompt': plain,
+                'request_messages': [{'role': 'user', 'content': 'hi'}]})
     b = fp.row({'session_id': 'y', 'api_request_id': 'b', 'system_prompt': deco,
-                'request_messages': [[{'type': 'text', 'text': 'hi', 'cache_control': marker()}]]})
+                'request_messages': [{'role': 'user', 'content': [{'type': 'text', 'text': 'hi', 'cache_control': marker()}]}]})
     assert a[4] == b[4] and a[6] == b[6]
     # a multi-part split is different provider content and stays distinct
     c = fp.row({'session_id': 'z', 'api_request_id': 'c', 'system_prompt': plain[:1] + plain[1:] + plain[1:]})
@@ -369,8 +370,8 @@ def test_concurrent_sessions_from_many_threads(tmp_path):
     assert len(fp._prev) <= 8 and 'fingerprint_invalid' not in health(path)
 
 
-# 2
-def test_fingerprints_never_take_a_request_rows_place(tmp_path):
+# 2 (and N2): fingerprints use at most half the queue
+def test_fingerprints_use_at_most_half_the_queue(tmp_path):
     import threading
     path = tmp_path / 'l.sqlite3'
     obs = Observer(path, capacity=8)
@@ -597,3 +598,230 @@ def test_status_reports_a_hook_that_failed_to_register(tmp_path, monkeypatch, ca
     status = json.loads(capsys.readouterr().out)
     assert status['enabled'] is True and status['hook']['hook_registered'] is False
     assert status['hook']['error'] == 'ValueError' and status['hook_uses_current_key'] is False
+
+
+# ---- second review round (N1-N9) ----
+
+def _guarded(data_dir, clock, **kw):
+    """A hook as the plugin builds it: enabled, a key on disk, the status file written at load."""
+    cachebust.set_enabled(data_dir, True)
+    fp = Fingerprinter(cachebust.load_key(data_dir), 3600, data_dir=data_dir, clock=lambda: clock[0], **kw)
+    cachebust.write_status(data_dir, True, key=fp.key_id, stopped=fp.stopped)
+    return fp
+
+
+def _stalled_observer(path):
+    """An observer whose writer holds one request row and waits, so every later put stays countable in the queue."""
+    import threading
+    obs = Observer(path)
+    release, persist, took = threading.Event(), obs._persist, threading.Event()
+
+    def stalled(row=None):
+        took.set()
+        release.wait(10)
+        return persist(row)
+    obs._persist = stalled
+    obs.callback('post_api_request')(**post(99, 0, 0, 99))
+    assert took.wait(10) and obs.queue.qsize() == 0
+    return obs, release
+
+
+# N1: `cachebust off` stops a running hook within one check interval, and its stale rows are purged
+def test_off_stops_a_running_hook_within_one_interval(tmp_path):
+    clock = [1000.0]
+    path = tmp_path / 'l.sqlite3'
+    fp = _guarded(tmp_path, clock)
+    obs, release = _stalled_observer(path)
+    hook = obs.fingerprint_callback(fp)
+    hook(**pre(0))
+    assert obs.queue.qsize() == 1
+    cachebust.set_enabled(tmp_path, False)
+    cachebust.forget(tmp_path, path, wait_s=0.2)
+    hook(**pre(1))  # inside the interval: still written (the documented window)
+    assert obs.queue.qsize() == 2
+    clock[0] += cachebust.CHECK_INTERVAL_S + 0.01
+    hook(**pre(2))
+    hook(**pre(3))
+    # no new fingerprint: only the one purge of the stale key's rows was queued
+    assert obs.queue.qsize() == 3 and type(obs.queue.queue[-1]) is core.FingerprintPurge
+    assert fp.stopped == 'key_deleted' and not fp._prev and not fp.active()
+    hook_status = cachebust.status(tmp_path)
+    assert hook_status['hook']['stopped'] == 'key_deleted' and hook_status['hook_uses_current_key'] is None
+    release.set()
+    assert obs.close(timeout=15)
+    assert fingerprints(path) == {}  # what the hook wrote after `off` deleted the rows is purged too
+    assert core.summary(path)['requests'] == 1
+
+
+def test_off_then_on_without_restart_never_adopts_the_new_key(tmp_path):
+    clock = [0.0]
+    path = tmp_path / 'l.sqlite3'
+    fp = _guarded(tmp_path, clock)
+    old = fp.key_id
+    obs, release = _stalled_observer(path)
+    other = core.Fingerprint(Fingerprinter(b'o' * 32, 3600).row(pre(0, session='other')))  # another key's row
+    obs.queue.put_nowait(other)
+    hook = obs.fingerprint_callback(fp)
+    cachebust.set_enabled(tmp_path, False)
+    cachebust.forget(tmp_path, path, wait_s=0.2)
+    cachebust.set_enabled(tmp_path, True)  # a fresh key, while this process still holds the old one
+    clock[0] += cachebust.CHECK_INTERVAL_S
+    hook(**pre(0))
+    assert obs.queue.qsize() == 2 and type(obs.queue.queue[-1]) is core.FingerprintPurge  # no fingerprint row
+    assert fp.stopped == 'key_changed' and fp.key_id == old and not fp.active()
+    status = cachebust.status(tmp_path)
+    assert status['key_id'] != old and status['hook']['stopped'] == 'key_changed'
+    assert status['hook_uses_current_key'] is False
+    release.set()
+    assert obs.close(timeout=15)
+    assert set(fingerprints(path)) == {'r0'} and fingerprints(path)['r0']['session_id'] == 'other'
+
+
+def test_key_and_settings_are_checked_at_most_once_per_interval(tmp_path, monkeypatch):
+    clock = [0.0]
+    fp = _guarded(tmp_path, clock)
+    stats, reads, real, read = [], [], cachebust._signature, cachebust._read
+    monkeypatch.setattr(cachebust, '_signature', lambda path: stats.append(path.name) or real(path))
+    monkeypatch.setattr(cachebust, '_read', lambda path: reads.append(path.name) or read(path))
+    for _ in range(100):
+        assert fp.active()
+    assert stats == []
+    clock[0] = cachebust.CHECK_INTERVAL_S - 0.01
+    assert fp.active() and stats == []
+    clock[0] = cachebust.CHECK_INTERVAL_S
+    for _ in range(100):
+        assert fp.active()
+    assert sorted(stats) == sorted([cachebust.KEY_FILE, cachebust.SETTINGS]) and reads == []  # one stat each
+    cachebust._write_json(tmp_path / cachebust.SETTINGS, {'enabled': False})  # off, with the key left in place
+    clock[0] += cachebust.CHECK_INTERVAL_S
+    assert not fp.active() and fp.stopped == 'disabled'
+
+
+# N9: a start that lost the bad-key recovery race holds a key that is not on disk, and stops at once
+def test_a_key_that_is_not_on_disk_stops_the_hook_at_construction(tmp_path):
+    cachebust.set_enabled(tmp_path, True)
+    cachebust.load_key(tmp_path)
+    fp = Fingerprinter(b'x' * 32, 3600, data_dir=tmp_path)
+    assert fp.stopped == 'key_changed' and not fp.active()
+
+
+# N2: a fingerprint gets one attempt, so a busy ledger never makes request rows wait behind it
+def test_fingerprint_write_is_one_attempt_with_no_busy_sleep(tmp_path, monkeypatch):
+    from tokenscope import observer as observer_module
+    path = tmp_path / 'l.sqlite3'
+    obs = Observer(path)
+    assert obs.close(timeout=15)
+    obs._db = None
+    calls, sleeps = [], []
+
+    def busy(db, row):
+        calls.append(row)
+        error = sqlite3.OperationalError('database is locked')
+        error.sqlite_errorcode = sqlite3.SQLITE_BUSY
+        raise error
+    monkeypatch.setattr(observer_module, 'insert_fingerprint', busy)
+    monkeypatch.setattr(observer_module.time, 'sleep', sleeps.append)
+    assert obs._persist(Fingerprinter(b'k' * 32, 3600).row(pre(0))) is True
+    assert len(calls) == 1 and sleeps == []
+    assert obs._counts['fingerprint_retry_exhausted'] == 1 and not obs._counts['fingerprint_retried']
+    assert not obs._counts['dropped'] and not obs._counts['write_errors']
+    obs._db.close()
+
+
+# N3: key order is part of the rendered prompt
+def test_reordered_schema_properties_change_the_tools_hash():
+    fp = Fingerprinter(b'k' * 32, 60)
+    props = {'path': {'type': 'string'}, 'mode': {'type': 'string'}}
+    tool = {'name': 'read_file', 'input_schema': {'type': 'object', 'properties': props}}
+    again = {'name': 'read_file', 'input_schema': {'type': 'object', 'properties': dict(reversed(props.items()))}}
+    a = fp.row({'session_id': 'a', 'api_request_id': 'a', 'request': {'body': {'tools': [tool]}}})
+    b = fp.row({'session_id': 'b', 'api_request_id': 'b', 'request': {'body': {'tools': [again]}}})
+    assert a[5] != b[5]
+
+
+# N4: cache_control is stripped only where Hermes puts markers; elsewhere it is user data
+def test_cache_control_as_user_data_is_hashed():
+    fp = Fingerprinter(b'k' * 32, 60)
+
+    def tools_hash(value):
+        tool = {'name': 't', 'input_schema': {'type': 'object', 'properties': {'cache_control': {'type': value}}}}
+        return fp.row({'session_id': value, 'api_request_id': 'r', 'request': {'body': {'tools': [tool]}}})[5]
+
+    def history_hash(value):
+        use = {'type': 'tool_use', 'id': 't1', 'name': 'x', 'input': {'cache_control': value}}
+        return fp.row({'session_id': value, 'api_request_id': 'r',
+                       'request_messages': [{'role': 'assistant', 'content': [use, {'type': 'text', 'text': 'ok'}]}]})[6]
+    assert tools_hash('string') != tools_hash('integer')
+    assert history_hash('a') != history_hash('b')
+    # a marker where Hermes puts one is still ignored, at each known position
+    plain = {'session_id': 's', 'api_request_id': 'r', 'system_prompt': [{'type': 'text', 'text': 'a'}],
+             'request_messages': [{'role': 'tool', 'content': 'x'}], 'request': {'body': {'tools': [{'name': 't'}]}}}
+    deco = {'session_id': 's2', 'api_request_id': 'r', 'system_prompt': [{'type': 'text', 'text': 'a', 'cache_control': marker()}],
+            'request_messages': [{'role': 'tool', 'content': 'x', 'cache_control': marker()}],
+            'request': {'body': {'tools': [{'name': 't', 'cache_control': marker()}]}}}
+    assert fp.row(plain)[4:7] == fp.row(deco)[4:7]
+
+
+# N5: a migration that fails for a reason other than a busy ledger does not block request rows
+def test_failed_fingerprint_migration_still_opens_the_ledger(tmp_path, monkeypatch):
+    def full(db):
+        db.execute(core.CACHE_FINGERPRINTS)  # part of the migration lands, then the disk fills
+        error = sqlite3.OperationalError('database or disk is full')
+        error.sqlite_errorcode = sqlite3.SQLITE_FULL
+        raise error
+    monkeypatch.setattr(core, '_migrate_fingerprints', full)
+    path = tmp_path / 'l.sqlite3'
+    obs = Observer(path)
+    obs.fingerprint_callback(Fingerprinter(b'k' * 32, 3600))(**pre(0))
+    obs.callback('post_api_request')(**post(0, 0, 10, 100))
+    assert obs.close(timeout=15)
+    with core.reader(path) as db:
+        assert not core._has_table(db, 'cache_fingerprints')  # rolled back as a whole
+    counts = health(path)
+    assert core.summary(path)['requests'] == 1 and counts['fingerprint_dropped'] == 1
+    assert not any(counts.get(k) for k in ('dropped', 'write_errors'))
+    assert cachebust.report(path)['main_calls'] == 1 and cachebust.delete_fingerprints(path) == (0, None)
+
+    def busy(db):
+        error = sqlite3.OperationalError('database is locked')
+        error.sqlite_errorcode = sqlite3.SQLITE_BUSY
+        raise error
+    monkeypatch.setattr(core, '_migrate_fingerprints', busy)
+    with pytest.raises(sqlite3.OperationalError):
+        core.connect_writer(path)
+
+
+# N7: the hash scheme is part of the key id
+def test_key_id_depends_on_the_hash_scheme(monkeypatch):
+    import hmac
+    key = b'k' * 32
+    assert cachebust.key_id(key) == hmac.digest(key, b'key-id:' + cachebust.HASH_SCHEME, 'sha256')[:4].hex()
+    before = Fingerprinter(key, 60).key_id
+    monkeypatch.setattr(cachebust, 'HASH_SCHEME', b'v3')
+    assert Fingerprinter(key, 60).key_id != before and cachebust.key_id(key, b'v2') == before
+
+
+# N8: with mixed marker lifetimes the shortest one decides when part of the prefix expired
+def test_mixed_marker_ttls_use_the_shortest(tmp_path):
+    fp = Fingerprinter(b'k' * 32, 60)
+    row = dict(zip(core.FINGERPRINT_COLUMNS, fp.row(anthropic_pre(0, 4, ttl='1h', msg_ttl=None))))
+    assert row['cache_ttl_s'] == 3600 and row['cache_ttl_min_s'] == 300
+    path = tmp_path / 'l.sqlite3'
+    run(path, [(anthropic_pre(0, 4, ttl='1h', msg_ttl=None), post(0, 0, 50_000, 100)),
+               (anthropic_pre(1, 6, ttl='1h', msg_ttl=None), post(1, 50_000, 100, 110)),
+               (anthropic_pre(2, 8, ttl='1h', msg_ttl=None), post(2, 0, 60_000, 120 + 900))])
+    top, = cachebust.report(path)['top']
+    assert top['cause'] == 'idle_ttl' and top['ttl_s'] == 300 and top['ttl_max_s'] == 3600
+    assert '3600s' in top['ttl_note']
+
+
+def test_a_fingerprint_queued_after_its_keys_purge_is_dropped(tmp_path):
+    path = tmp_path / 'l.sqlite3'
+    obs, release = _stalled_observer(path)
+    fp = Fingerprinter(b'k' * 32, 3600)
+    obs.queue.put_nowait(core.FingerprintPurge((fp.key_id,)))
+    obs.queue.put_nowait(core.Fingerprint(fp.row(pre(0))))  # a thread that was hashing when another one stopped
+    obs.queue.put_nowait(core.Fingerprint(Fingerprinter(b'o' * 32, 3600).row(pre(1, session='other'))))
+    release.set()
+    assert obs.close(timeout=15)
+    assert set(fingerprints(path)) == {'r1'}

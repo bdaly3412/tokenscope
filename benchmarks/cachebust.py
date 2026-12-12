@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tokenscope import cachebust  # noqa: E402
 from tokenscope.cachebust import Fingerprinter  # noqa: E402
 from tokenscope.observer import Observer  # noqa: E402
 
@@ -41,7 +42,8 @@ def payload(i, system_chars, tools, history, images=0):
 def run(calls=60, system_chars=120_000, tools=80, history=100, images=0):
     with tempfile.TemporaryDirectory() as d:
         obs = Observer(Path(d) / 'ledger.sqlite3')
-        fingerprinter = Fingerprinter(b'k' * 32, 3600)
+        cachebust.set_enabled(d, True)  # as the plugin builds it: a key on disk, re-checked every CHECK_INTERVAL_S
+        fingerprinter = Fingerprinter(cachebust.load_key(d), 3600, data_dir=d)
         fp = obs.fingerprint_callback(fingerprinter)
         payloads = [payload(i, system_chars, tools, history, images) for i in range(calls)]
         sizes = {'system_chars': system_chars, 'tools': tools, 'tools_json_bytes': len(json.dumps(payloads[0]['request'])),
@@ -59,11 +61,22 @@ def run(calls=60, system_chars=120_000, tools=80, history=100, images=0):
             'p95_ms': round(ms[int(.95 * calls) - 1], 3), 'max_ms': round(ms[-1], 3)}
 
 
+def key_check(n=2000):
+    """Cost of one full key/settings re-check (two os.stat calls), forced on every call with interval 0."""
+    with tempfile.TemporaryDirectory() as d:
+        cachebust.set_enabled(d, True)
+        fp = Fingerprinter(cachebust.load_key(d), 3600, data_dir=d, check_interval=0)
+        start = time.perf_counter_ns()
+        for _ in range(n):
+            fp.active()
+        return {'key_check_us': round((time.perf_counter_ns() - start) / n / 1e3, 1)}
+
+
 if __name__ == '__main__':
     ap = argparse.ArgumentParser()
     ap.add_argument('--calls', type=int, default=60)
     args = ap.parse_args()
-    print(json.dumps({'light (30 msgs)': run(args.calls, history=30), 'realistic (100 msgs)': run(args.calls),
+    print(json.dumps({**key_check(), 'light (30 msgs)': run(args.calls, history=30), 'realistic (100 msgs)': run(args.calls),
                       'heavy (400 msgs)': run(args.calls, history=400),
                       '100 msgs + 1 image (1.5 MB, under the cap)': run(args.calls, images=1),
                       '100 msgs + 3 images (4.5 MB, over the cap)': run(args.calls, images=3)}, indent=2))
