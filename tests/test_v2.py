@@ -12,7 +12,7 @@ import pytest
 from tokenscope.attrib import project_key
 from tokenscope.cli import main
 from tokenscope.core import record
-from tokenscope.summary import build, calendar_bounds, context_meter, diff_metrics, digest_metrics, render
+from tokenscope.summary import build, calendar_bounds, context_meter, diff_metrics, digest_metrics
 
 NOW = time.time()
 ROOT = Path(__file__).resolve().parents[1]

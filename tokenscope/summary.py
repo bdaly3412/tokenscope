@@ -4,7 +4,7 @@ import datetime
 import time
 from collections import defaultdict
 
-from .attrib import _weighted_total, projects_report, tool_group, tools_report, waste_report, windows_report
+from .attrib import _weighted_total, projects_report, tools_report, waste_report, windows_report
 from .diagnose import DEFAULT_WEIGHTS, LABEL
 from .diagnose import weighted as _weighted
 from .sources import latest_main, latest_main_by_profile, load_config, load_requests, load_sessions, load_tool_results, sid8

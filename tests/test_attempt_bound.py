@@ -135,11 +135,10 @@ def test_pins_reach_the_agent_and_formula_constants(tmp_path):
 
 def test_attempt_bound_cases(tmp_path):
     rows = []
-    bound = None
     # Multi-call tool turn followed by a second user turn.
     run = _run(tmp_path, 'tools', [_tool('t1'), _text('t2'), _text('t3')], prompts=('one', 'two'), tool=True)
     assert (run['upstream'], run['S'], run['T']) == (3, 3, 2)
-    bound = _report(rows, 'multi-call tool turn + second turn', run)
+    _report(rows, 'multi-call tool turn + second turn', run)
     # Recovered retry: 429 then success.
     run = _run(tmp_path, 'retry', [_error('rate_limit_error', 429), _text('r')])
     assert (run['upstream'], run['S'], run['T']) == (2, 1, 1)

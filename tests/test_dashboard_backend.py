@@ -7,7 +7,7 @@ import types
 
 import pytest
 
-from test_dashboard_support import DASHBOARD, FIXTURE, FIXTURE_EDGE, core, make_ledger, snapshot
+from test_dashboard_support import DASHBOARD, FIXTURE_EDGE, core, make_ledger, snapshot
 
 
 @pytest.fixture

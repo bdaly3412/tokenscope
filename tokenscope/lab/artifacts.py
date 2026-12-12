@@ -2,7 +2,6 @@
 An instance is bound to a caller-authorised (project, profile, task). Never expose as an HTTP route.
 """
 import csv
-import hashlib
 import hmac
 import io
 import json

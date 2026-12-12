@@ -33,3 +33,20 @@ tokenscope = "tokenscope.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["tokenscope*"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+# Correctness only (syntax errors and pyflakes); style is not gated.
+select = ["E9", "F"]
+
+[tool.ruff.lint.per-file-ignores]
+# pytest fixtures imported for re-export are redefined as test parameters by design.
+"tests/test_dashboard_render.py" = ["F811"]
+
+[tool.pytest.ini_options]
+# A test stuck this long dumps every thread's stack (it is not killed), so an intermittent CI hang
+# leaves evidence in the log instead of a silent job timeout.
+faulthandler_timeout = 240

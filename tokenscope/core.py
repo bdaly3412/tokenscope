@@ -203,6 +203,10 @@ def add_health(db, counts):
         ON CONFLICT(name) DO UPDATE SET count = count + excluded.count''', counts.items())
 
 
+# Expired rows pruned per housekeeping pass, so one pass holds the write lock only briefly.
+PRUNE_BATCH = 32
+
+
 def maintain(db, path, max_bytes):
     """Checkpoint and prune one bounded batch of expired rows.
 
@@ -225,11 +229,11 @@ def maintain(db, path, max_bytes):
     now = time.time()
     with writer_transaction(db):
         ids = db.execute('''SELECT event_id FROM request_receipts WHERE retain_until < ?
-                            ORDER BY retain_until LIMIT 32''', (now,)).fetchall()
+                            ORDER BY retain_until LIMIT ?''', (now, PRUNE_BATCH)).fetchall()
         legacy, = db.execute('SELECT legacy_retain_until FROM ledger_retention').fetchone()
         if not ids and legacy is not None and legacy < now:
             ids = db.execute('''SELECT r.event_id FROM requests r WHERE NOT EXISTS
-                (SELECT 1 FROM request_receipts a WHERE a.event_id = r.event_id) LIMIT 32''').fetchall()
+                (SELECT 1 FROM request_receipts a WHERE a.event_id = r.event_id) LIMIT ?''', (PRUNE_BATCH,)).fetchall()
             if not ids:
                 db.execute('UPDATE ledger_retention SET legacy_retain_until = NULL')
                 admit(db, path, max_bytes)
