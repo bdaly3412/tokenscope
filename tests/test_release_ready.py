@@ -16,7 +16,7 @@ def test_repo_root_is_a_hermes_plugin():
     manifest = (ROOT / 'plugin.yaml').read_text(encoding='utf-8')
     assert re.search(r'^name: tokenscope\s*$', manifest, re.M)
     hooks = set(re.findall(r'^  - (\w+)\s*$', manifest, re.M))
-    assert {'post_api_request', 'api_request_error', 'post_auxiliary_call', 'pre_llm_call'} <= hooks
+    assert {'post_api_request', 'api_request_error', 'post_auxiliary_call', 'pre_llm_call', 'pre_api_request'} <= hooks
     assert 'def register(ctx)' in (ROOT / '__init__.py').read_text(encoding='utf-8')
     assert (ROOT / 'dashboard' / 'manifest.json').is_file() and (ROOT / 'desktop' / 'plugin.js').is_file()
 
