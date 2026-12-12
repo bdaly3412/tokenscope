@@ -10,13 +10,17 @@ tokenscope report (--out PATH | --stdout) [--force] [--days N] [--profile P ...]
 
 ## What it shows
 
-- Header: "Weighted units are a proxy, not billing.", a summary row (calls in window, known weighted units, calls with
-  unknown usage left out), then generation time (UTC), window, where the ledger's coverage starts, and the profile
-  count (names in a collapsible `<details>`).
-- Daily trend as an inline SVG bar chart, with the same data in a table. The chart is drawn 1:1 (12 px text) and
-  scrolls sideways on narrow screens, opening on the latest days. Days before the ledger's first row are a pale hatched
-  background band labelled "not covered", never a bar or a zero. The day holding the ledger start is covered, as in
-  `trend`; only the hours before the start are banded, and the table says "covered from HH:MM UTC". A dot marks a day
+- Header: "Weighted units are a proxy, not billing.", a summary row, then generation time (UTC), window, where the
+  ledger's coverage starts, and the profile count (names in a collapsible `<details>`). The summary is scoped: when
+  part of the window precedes the ledger it reads "recorded calls since ledger start (...)", "of the N recorded calls
+  have unknown usage, left out" and "K of N days not covered by the ledger (unknown, not zero)".
+- Daily trend as an inline SVG bar chart, with the same data in a table. The y-axis (titled "weighted units", with
+  headroom above the tallest bar) is a fixed column beside the chart, so it stays visible when the plot scrolls
+  sideways on narrow screens (it opens on the latest days). Text is 12 px. Days before the ledger's first row are a
+  clearly hatched background band labelled "not covered", never a bar or a zero. The day holding the ledger start is
+  covered, as in `trend`; only the hours before the start are banded (a line marks where coverage begins). Partial days
+  (the ledger-start day and the day still running) are outlined bars labelled "partial" under the date and
+  "partial: from HH:MM UTC" / "partial: to HH:MM UTC" in the table. A dot marks a day
   with calls whose usage is unknown; those calls are left out of the bar and counted. A day where every call lacks
   usage shows "?". Non-zero days keep a 2 px minimum bar; exact values are in the table.
 - Models, top sessions (up to 10) and a projects summary. The numbers come from the same code as `models`, `sessions`
