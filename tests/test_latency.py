@@ -85,7 +85,9 @@ def test_older_ledger_gains_the_table_and_reads_as_not_recorded(tmp_path):
         c.commit()
     loaded = sources.load_latency_rows(_home(tmp_path, db))
     assert [r['timed'] for r in loaded] == [0]
-    assert latency.report(loaded, {})['total']['timing']['not_recorded'] == 1
+    d = latency.report(loaded, {})
+    assert d['total']['timing']['not_recorded'] == 1 and d['groups'][0]['ttfc_s']['n'] == 0
+    assert 'TTFC no timing' in latency.render(d) and 'no stream timing recorded yet' in latency.render(d)
     core.connect_writer(db).close()  # any writer open migrates
     with closing(sqlite3.connect(db)) as c:
         assert c.execute("SELECT 1 FROM sqlite_master WHERE name='request_timing'").fetchone()

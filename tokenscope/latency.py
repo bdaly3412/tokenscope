@@ -173,10 +173,12 @@ def render(d):
              f"{t['not_recorded']} not recorded (before 0.6 or no first_chunk_at), {t['invalid']} invalid"]
     for g in d['groups']:
         f, tp, fa = g['ttfc_s'], g['output_tokens_per_s'], g['failed_attempts']
-        lines.append(f"{g['group']:<34} calls {g['calls']:>5}  TTFC p50 {_s(f['p50'])}{_ci(f['p50_ci95'])} p95 "
-                     f"{_s(f['p95'])} (n {f['n']}{', small sample' if g['small_sample'] else ''})  out/s p50 "
-                     f"{'n/a' if tp['p50'] is None else format(tp['p50'], ',.0f')} p10 "
-                     f"{'n/a' if tp['p10'] is None else format(tp['p10'], ',.0f')}  total p50 "
+        ttfc = ('TTFC no timing' if not f['n'] else
+                f"TTFC p50 {_s(f['p50'])}{_ci(f['p50_ci95'])} p95 {_s(f['p95'])} (n {f['n']}"
+                f"{', small sample' if g['small_sample'] else ''})  out/s p50 "
+                f"{'n/a' if tp['p50'] is None else format(tp['p50'], ',.0f')} p10 "
+                f"{'n/a' if tp['p10'] is None else format(tp['p10'], ',.0f')}")
+        lines.append(f"{g['group']:<34} calls {g['calls']:>5}  {ttfc}  total p50 "
                      f"{_s(g['duration_s']['p50'])}  weighted/call "
                      f"{'unknown' if g['weighted_per_call'] is None else format(g['weighted_per_call'], ',.0f')}"
                      + (f"  failed attempts {fa['attempts']} (429 {fa['rate_limited']}, 5xx {fa['server_error']})"
@@ -186,4 +188,6 @@ def render(d):
             lines.append('    TTFC p50 by prompt/cache: ' + ', '.join(cells))
     if not d['groups']:
         lines.append('no main calls in the window')
+    elif not t['ok'] + t['retried'] + t['not_streamed'] + t['invalid']:
+        lines.append('no stream timing recorded yet: TokenScope 0.6+ records it from new calls (Hermes first_chunk_at)')
     return '\n'.join(lines + d['notes'][:1])
