@@ -15,7 +15,7 @@ from . import breakdown as bd, export, sources
 from .attrib import NO_PROJECT
 
 UTC = datetime.timezone.utc
-CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:"
+CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'"
 NOT_COVERED = 'not covered by the ledger (unknown)'
 SESSIONS = 10
 CSS = """
@@ -266,8 +266,10 @@ def build(home, only=None, days=14, now=None, multipliers=None, include_session_
     days = max(1, min(int(days), bd.MAX_DAYS))
     rows, meta = sources.load_requests(home, only, now - (days + 1) * 86400), sources.load_sessions(home)
     start = sources.ledger_start(home, only)
-    recent = [r for r in rows if r['started_at'] >= now - days * 86400]
     trend = bd.trend_report(rows, meta, days, now, mult, covered_from=start)
+    # the KPIs, models and sessions cover the same calendar span as the chart: from UTC midnight of its first day
+    first_day = datetime.datetime.fromisoformat(trend['buckets'][0]['day']).replace(tzinfo=UTC).timestamp()
+    recent = [r for r in rows if r['started_at'] >= first_day]
     models = bd.models_report(recent, meta, mult)
     sess = bd.sessions_report(recent, meta, mult, 10**9)
     ids = {sources.sid8(r['session_id']): r['session_id'] for r in recent if r['session_id']}

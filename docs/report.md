@@ -43,4 +43,4 @@ reveal how you work.
 ## Output and exit codes
 
 `--out` is written through a private temp file and never overwrites without `--force`. `--stdout` writes UTF-8 bytes
-whatever the console codepage. Exit 0 ok; 2 usage error or `--out` exists; 3 no ledger found.
+whatever the console codepage. Exit 0 ok; 2 usage error, `--out` exists or `--out` cannot be written; 3 no ledger found.

@@ -1,5 +1,6 @@
 """tokenscope report: self-contained HTML, escaping, unknown days, privacy defaults, file/stdout handling."""
 import io
+import os
 import re
 import sqlite3
 import sys
@@ -7,6 +8,7 @@ import sys
 import pytest
 
 from test_breakdown import T0, home_with
+from test_budgets import call as bcall
 from test_v2 import call
 from tokenscope import report
 from tokenscope.cli import main
@@ -29,7 +31,7 @@ def test_self_contained_and_accessible(home):
     out = page(home)
     for bad in ('http://', 'https://', '<script', '<link', ' src=', 'url(http', '@import', '<img', '<iframe'):
         assert bad not in out
-    assert "default-src 'none'; style-src 'unsafe-inline'; img-src data:" in out
+    assert "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'" in out
     assert 'Weighted units are a proxy, not billing.' in out and 'Generated' in out and '2026-12-10 12:00 UTC' in out
     assert out.count('<caption>') == 4 and '<th scope="col"' in out and '<svg' in out and '<title id="ct">' in out
     assert 'prefers-color-scheme:dark' in out and 'font-variant-numeric:tabular-nums' in out and 'overflow-x:auto' in out
@@ -186,3 +188,25 @@ def test_cli_stdout_is_utf8_bytes_on_cp1252(home, monkeypatch):
 def test_narrow_screen_scroll_hint_is_css_only(home):
     out = page(home)
     assert 'class="hint"' in out and '@media (max-width:940px){.hint{display:block}}' in out and '<script' not in out
+
+
+def test_report_kpis_cover_the_same_calendar_span_as_the_chart(home):
+    def kpi_calls(out):
+        m = re.search(r'<dt>(?:recorded calls[^<]*|calls in window)</dt><dd>([\d,]+)</dd>', out)
+        assert m, out[:300]
+        return int(m.group(1).replace(',', ''))
+    before = kpi_calls(page(home, days=2))
+    # 2026-12-08 18:00 UTC: inside a rolling 48h window from T0 (12-10 12:00) but before the chart's first day (12-09)
+    bcall(home / 'tokenscope' / 'ledger.sqlite3', 778, T0 - 42 * 3600)
+    assert kpi_calls(page(home, days=2)) == before
+
+
+def test_report_out_failure_exits_2_and_leaves_no_temp_file(home, tmp_path, capsys):
+    sub = tmp_path / 'sub'
+    sub.mkdir()
+    (sub / 'taken').mkdir()  # the final name is a directory: the replace fails after the temp file was written
+    listing = sorted(os.listdir(sub))
+    assert main(['report', '--home', str(home), '--out', str(sub / 'taken'), '--force']) == 2
+    assert 'could not write' in capsys.readouterr().err and sorted(os.listdir(sub)) == listing
+    assert main(['report', '--home', str(home), '--out', str(sub / 'missing' / 'r.html')]) == 2
+    assert sorted(os.listdir(sub)) == listing

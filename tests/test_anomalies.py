@@ -82,7 +82,7 @@ def test_mad_zero_falls_back_to_mean_deviation(tmp_path):
     home = home_of(tmp_path, oldest=12, extra=[(5, 10_000)] * 1 + [(1, 10_000)] * 7)  # day 5: 2 calls; day 1: 8 calls
     c = day(rep(home, days=1), 'calls')
     assert c['value'] == 8 and c['baseline_median'] == 1 and c['flagged'] and c['direction'] == 'high'
-    assert c['score'] == pytest.approx(7 / (1.2533 / 11), abs=0.01)
+    assert c['score'] == pytest.approx(7 / (1.2533 / 10), abs=0.01)  # 10 values: the ledger's partial first day is not baseline
 
 
 def test_not_enough_history(tmp_path):
@@ -181,3 +181,9 @@ def test_dashboard_route(api):
     r = api.get_anomalies()
     assert r['status'] == 'ok' and r['scope'] == {'mode': 'all', 'profile': None} and r['summary']['days_flagged'] == 1
     assert api.get_anomalies(days=3)['window']['days'] == 3 and api.get_anomalies(profile='nope')['status'] == 'error'
+
+
+def test_dashboard_anomalies_days_are_clamped(api):
+    assert api.get_anomalies(days=0)['window']['days'] == 1
+    assert api.get_anomalies(days=-5)['window']['days'] == 1
+    assert api.get_anomalies(days=1000)['window']['days'] == 90  # the route clamps to 1..90

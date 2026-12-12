@@ -67,12 +67,13 @@ def report(rows, meta, now, days=BASELINE_DAYS, multipliers=None, local=False, *
     t = breakdown.trend_report(rows, meta, days + BASELINE_DAYS + 1, now, multipliers, local, covered_from=covered_from)
     bs = t['buckets'][:-1]
     out_days, uncovered, unknown_days = [], [], []
+    start_day = None if covered_from is None else breakdown._day(covered_from, local).isoformat()  # partial: no baseline
     for i in range(len(bs) - days, len(bs)):
         b = bs[i]
         if not b['covered']:
             uncovered.append(b['day'])
             continue
-        prior = [p for p in bs[max(i - BASELINE_DAYS, 0):i] if p['covered']]
+        prior = [p for p in bs[max(i - BASELINE_DAYS, 0):i] if p['covered'] and p['day'] != start_day]
         metrics = {}
         for name, key in DAY_METRICS:
             x = _dayval(b, key)
@@ -156,7 +157,8 @@ def _line(who, name, m):
 
 def render(d):
     w = d['window']
-    lines = [f"anomalies ({d['label']}): {w['days']} days {w['from']}..{w['to']} ({w['timezone']}), {d['method']}, "
+    span = f"{w['from']}..{w['to']}" if w['from'] else 'no covered days'
+    lines = [f"anomalies ({d['label']}): {w['days']} days {span} ({w['timezone']}), {d['method']}, "
              f"flag at |score| >= {d['threshold']:g}, baseline = previous {w['baseline_days']} days (min {d['min_baseline']})"]
     flags = [_line(x['day'], n, m) for x in d['days'] for n, m in x['metrics'].items() if m['flagged']]
     flags += [_line(f"session {s['session']}", n, m) for s in d['sessions'] for n, m in s['metrics'].items()]

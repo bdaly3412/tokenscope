@@ -14,6 +14,17 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
   weekly totals), the `today`/`week` digest (model, profile and project shares) and the pinned digest metrics. Calls
   whose usage is unknown are left out and counted (`unknown_usage_rows` / `unknown_usage_calls`); a project or tree
   with no known call shows `weighted: null`, and the digest gives no change figure when either period has such calls.
+- `windows` (and the `today`/`week` digest and dashboard window cards) show a window whose calls all have unknown usage
+  as `unknown` (`used: null`, percentages `"unknown"`) instead of 0; a mixed window keeps its known total, flagged
+  `lower_bound: true` and printed as `at least N`. The digest's `weighted`, a day's value, a profile's value and
+  `prev_weighted` are `null` when every call in them has unknown usage, and such days are left out of `daily_min`/`daily_max`.
+- `budgets suggest`: a period containing any unknown-usage row is excluded and counted (no partial sums), an empty covered
+  period counts as 0 instead of unknown, and the percentile rank is computed exactly (float rounding could pick the next rank).
+  `budgets show` reports `valid: null` for a missing file and invalid for one that configures no rule, as `check` does.
+- `report`: the KPIs, models and sessions cover the same UTC calendar days as the chart and table (not a rolling
+  `days * 24h`); the CSP also sets `base-uri 'none'` and `form-action 'none'`. `anomalies`: the ledger's first (partial)
+  day is no longer part of any baseline, and the header says `no covered days` when there are none. The dashboard
+  recommendations' `home_folder` share uses known-usage sessions only.
 
 ## [0.4.0] - 2026-12-12
 
