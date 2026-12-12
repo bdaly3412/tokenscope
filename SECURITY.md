@@ -6,9 +6,22 @@ Only the latest release receives fixes.
 
 ## Reporting a vulnerability
 
-Please **do not open a public issue**. Use GitHub's private reporting instead: the repository's **Security** tab, then **Report a vulnerability**. Include the version, your OS and Hermes version, and the steps to reproduce.
+Please **do not open a public issue**. Use GitHub's private reporting instead: [report a vulnerability](https://github.com/bdaly3412/tokenscope/security/advisories/new) (the repository's **Security** tab, then **Report a vulnerability**). Include the version, your OS and Hermes version, and the steps to reproduce.
 
 You should get a reply within 7 days. Once a fix ships, the report is credited in the changelog unless you ask otherwise.
+
+## Verifying a release
+
+Each [release](https://github.com/bdaly3412/tokenscope/releases) is built by the release workflow from a tag on `main` and carries a `SHA256SUMS` file and a signed build-provenance attestation, also attached as `tokenscope-<version>.sigstore.json`. To check a downloaded file:
+
+```
+sha256sum -c --ignore-missing SHA256SUMS
+gh attestation verify tokenscope-0.3.0-py3-none-any.whl --repo bdaly3412/tokenscope \
+  --signer-workflow bdaly3412/tokenscope/.github/workflows/release.yml
+# or with the attached bundle instead of the attestations API:
+gh attestation verify tokenscope-0.3.0-py3-none-any.whl --bundle tokenscope-0.3.0.sigstore.json \
+  --repo bdaly3412/tokenscope --signer-workflow bdaly3412/tokenscope/.github/workflows/release.yml
+```
 
 ## Scope
 

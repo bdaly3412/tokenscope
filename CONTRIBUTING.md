@@ -17,9 +17,9 @@ These keep TokenScope safe to install. Pull requests that break them will be ask
 
 ```bash
 git clone https://github.com/bdaly3412/tokenscope && cd tokenscope
-python -m pip install -r tests/requirements.txt
+python -m pip install --require-hashes -r tests/requirements.txt
 python -m pytest -q
-python -m pip install ruff && ruff check .
+python -m pip install --require-hashes -r .github/requirements/lint.txt && ruff check .
 ```
 
 To check against a real Hermes install (Hermes v1.0+), set `TOKENSCOPE_HERMES_SOURCE` to the Hermes source folder and `TOKENSCOPE_HERMES_PYTHON` to its Python before running pytest; otherwise those tests skip. Also run:
@@ -43,7 +43,7 @@ hermes plugins validate .
 
 Keep them small and focused, add a test for any behaviour change, and add a line to `CHANGELOG.md` under an `Unreleased` heading.
 
-`main` is protected: changes land through a pull request, and the `ci-ok` check must pass. It passes only when lint (ruff, actionlint, zizmor, version agreement) and the test matrix (Linux, macOS and Windows on Python 3.11, 3.13 and 3.14) all pass. Workflow actions are pinned to commit SHAs; Dependabot proposes updates weekly. Changes to `.github/` go in their own pull request.
+`main` is protected: changes land through a pull request, and the `ci-ok` check must pass. It passes only when lint (ruff, actionlint, zizmor, version agreement) and the test matrix (Linux, macOS and Windows on Python 3.11, 3.13 and 3.14) all pass. Workflow actions are pinned to commit SHAs, and every `pip install` in the workflows uses `--require-hashes` with a lock file compiled from a `.in` file with `uv pip compile --universal --generate-hashes` (the command is in each lock file's header). Dependabot proposes updates to both weekly. Changes to `.github/` go in their own pull request.
 
 ## Releasing
 

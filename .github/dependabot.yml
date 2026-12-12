@@ -11,9 +11,10 @@ updates:
     commit-message:
       prefix: ci
 
-  # Test-only dependencies. TokenScope itself has no runtime dependencies.
+  # Test-only dependencies and the CI/release toolchains: `uv pip compile` lock files with hashes
+  # (tests/requirements.txt, .github/requirements/*.txt). TokenScope itself has no runtime dependencies.
   - package-ecosystem: pip
-    directory: /tests
+    directories: [/tests, /.github/requirements]
     schedule:
       interval: weekly
     groups:

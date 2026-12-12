@@ -49,7 +49,7 @@ jobs:
           git merge-base --is-ancestor "refs/tags/$TAG" origin/main \
             || { echo "::error::$TAG is not on main"; exit 1; }
           mkdir -p tooling
-          for file in scripts/release_check.py tests/requirements.txt .github/release-build-requirements.txt; do
+          for file in scripts/release_check.py tests/requirements.txt .github/requirements/release-build.txt; do
             git show "origin/main:$file" > "tooling/$(basename "$file")"
           done
           # main's checker, reading the tag's own files.
@@ -107,8 +107,9 @@ jobs:
         shell: bash
         run: |
           pins=tests/requirements.txt
-          [ -f "$pins" ] || pins="$RUNNER_TEMP/tooling/requirements.txt"
-          python -m pip install -r "$pins"
+          # A tag whose own pins are missing or not hash-locked uses main's lock.
+          grep -qs -- '--hash=' "$pins" || pins="$RUNNER_TEMP/tooling/requirements.txt"
+          python -m pip install --require-hashes -r "$pins"
       - run: python -m pytest -q -p no:cacheprovider
         timeout-minutes: 12
 
@@ -134,7 +135,7 @@ jobs:
         env:
           VERSION: ${{ needs.verify.outputs.version }}
         run: |
-          python -m pip install --require-hashes --only-binary :all: -r "$RUNNER_TEMP/tooling/release-build-requirements.txt"
+          python -m pip install --require-hashes --only-binary :all: -r "$RUNNER_TEMP/tooling/release-build.txt"
           SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
           export SOURCE_DATE_EPOCH
           python -m build --no-isolation --outdir dist .
@@ -163,8 +164,15 @@ jobs:
           name: dist
           path: dist
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        id: attest
         with:
           subject-path: dist/*
+      # The signed Sigstore bundle also ships as a release asset, so the provenance can be checked offline
+      # (`gh attestation verify --bundle`) and by tools that look for it next to the files.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: provenance
+          path: ${{ steps.attest.outputs.bundle-path }}
 
   publish:
     needs: [verify, attest]
@@ -185,18 +193,24 @@ jobs:
           LATEST: ${{ needs.verify.outputs.latest }}
         run: |
           flags=("--latest=$LATEST")
+          bundles=(artifacts/provenance/*)
+          [ "${#bundles[@]}" -eq 1 ] && [ -f "${bundles[0]}" ] || { echo "::error::expected one provenance bundle"; exit 1; }
+          jq -se 'length == 1' "${bundles[0]}" > /dev/null || { echo "::error::the provenance bundle is not one JSON document"; exit 1; }
+          mv "${bundles[0]}" "artifacts/dist/tokenscope-$VERSION.sigstore.json"
           case "$VERSION" in *-*) flags+=(--prerelease) ;; esac
           if gh release view "$TAG" >/dev/null 2>&1; then
-            # A re-run refreshes the notes and adds missing assets. Published assets are never replaced (the sdist
-            # is not byte-reproducible), so checksums users recorded keep matching.
+            # A re-run refreshes the notes, publishes a draft, and uploads assets to a release that has none.
+            # Published assets are never replaced, so checksums users recorded keep matching.
             published=$(gh release view "$TAG" --json assets --jq '.assets[].name')
             missing=()
             for file in artifacts/dist/*; do
               grep -qxF "$(basename "$file")" <<< "$published" || missing+=("$file")
             done
-            # A published SHA256SUMS lists the first build's bytes; adding a rebuilt file next to it would not match.
-            if [ "${#missing[@]}" -gt 0 ] && grep -qxF SHA256SUMS <<< "$published"; then
-              echo "::error::$TAG has SHA256SUMS but lacks ${missing[*]}; delete the release and re-run"
+            # Published files are first-build bytes. A rebuilt file, SHA256SUMS or provenance bundle added next to
+            # them would not match (the sdist is not byte-reproducible), so a partial release is never topped up.
+            all=(artifacts/dist/*)
+            if [ "${#missing[@]}" -gt 0 ] && [ "${#missing[@]}" -lt "${#all[@]}" ]; then
+              echo "::error::$TAG lacks ${missing[*]} but has other assets; delete the release and re-run"
               exit 1
             fi
             [ "${#missing[@]}" -eq 0 ] || gh release upload "$TAG" "${missing[@]}"
