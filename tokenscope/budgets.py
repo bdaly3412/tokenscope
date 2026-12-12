@@ -5,11 +5,13 @@ rolling period ending at now, now - span, now - 2 span, ... Weighted units are a
 `suggest --write` to <home>/tokenscope/budgets.json (explicit opt-in, never overwrites without --force).
 """
 
+import bisect
 import json
 import math
 import sys
 import time
 from decimal import ROUND_CEILING, Decimal
+from fractions import Fraction
 from pathlib import Path
 
 from . import attrib, export, gate, sources
@@ -32,9 +34,9 @@ def round_up_2sf(x, integer=False):
 
 
 def percentile(values, p):
-    """Nearest-rank percentile: an observed value."""
+    """Nearest-rank percentile: an observed value. The rank is computed exactly (no float rounding)."""
     xs = sorted(values)
-    return xs[max(math.ceil(p / 100 * len(xs)), 1) - 1]
+    return xs[max(math.ceil(Fraction(str(p)) * len(xs) / 100), 1) - 1]
 
 
 def observe(home, only, now, days, multipliers=None):
@@ -42,7 +44,9 @@ def observe(home, only, now, days, multipliers=None):
     start = sources.ledger_start(home, only)
     rows = sources.load_requests(home, only, since=now - days * 86400)
     meta = sources.load_sessions(home)
-    w = [(r, attrib.weighted_or_none(r, DEFAULT_WEIGHTS, multipliers, meta)) for r in rows if r['started_at'] <= now]
+    w = sorted(((r, attrib.weighted_or_none(r, DEFAULT_WEIGHTS, multipliers, meta)) for r in rows if r['started_at'] <= now),
+               key=lambda x: x[0]['started_at'])
+    times = [r['started_at'] for r, _ in w]
     results = None
     out = {}
     for key, span in SPAN.items():
@@ -52,16 +56,19 @@ def observe(home, only, now, days, multipliers=None):
             if start is None or end - span < start:
                 uncovered += 1
                 continue
-            day = [r for r, _ in w if end - span < r['started_at'] <= end]
+            part = w[bisect.bisect_right(times, end - span):bisect.bisect_right(times, end)]  # (end - span, end]
             if key.startswith('max_weighted'):
-                v = gate.window_used(w, end, span)[0] if w else None
+                # unlike `check` (which evaluates a mixed window on its known rows), a period with any unknown row is
+                # excluded: a partial sum would bias the percentile down. An empty covered period is a genuine 0.
+                v = None if any(x is None for _, x in part) else sum(x for _, x in part)
             elif key == 'max_cache_rebuilds_per_day':
+                day = [r for r, _ in part]
                 n, known = gate.rebuild_count(day)
                 v = n if known == len(day) else None
             else:
                 if results is None:
                     results = sources.load_tool_results(home, only, since=now - days * 86400)
-                v = gate.waste_tokens(day, [x for x in results if end - span < (x['ts'] or 0) <= end])
+                v = gate.waste_tokens([r for r, _ in part], [x for x in results if end - span < (x['ts'] or 0) <= end])
             if v is None:
                 unknown += 1
             else:
@@ -144,7 +151,12 @@ def _show(args):
     doc = dict(path=str(path), exists=False, valid=None, budgets=None, error=None)
     try:
         budgets = gate.load_budgets(home)
-        doc.update(exists=path.exists(), valid=True, budgets=budgets or None)
+        if not path.exists():  # nothing to validate
+            pass
+        elif not any(k in budgets for k in gate.KEYS) and not budgets.get('routes'):  # `check` exits 3 on this too
+            doc.update(exists=True, valid=False, error='no rule configured')
+        else:
+            doc.update(exists=True, valid=True, budgets=budgets)
     except gate.ConfigError as e:
         doc.update(exists=True, valid=False, error=str(e))
     code = gate.OK if doc['valid'] and doc['exists'] else gate.CONFIG

@@ -167,6 +167,11 @@ def waste_report(rows, results, threshold_tokens=20_000, rebuild_min=30_000):
             'heuristic_note': HEURISTIC_NOTE}
 
 
+def used_text(w):
+    """A window's `used` for text output: 'unknown', 'at least N' (some calls left out) or 'N'."""
+    return 'unknown' if w['used'] is None else ('at least ' if w.get('lower_bound') else '') + f"{w['used']:,}"
+
+
 def windows_report(rows, now, limits=None, reserve=0.25, weights=None, multipliers=None, meta=None, route_limits=None):
     """Weighted units in rolling 5h / 7d windows per route (ledger provider). Account is not recorded.
     limits: {'5h': units, 'week': units} for every route (CLI); route_limits: {route: {...}} (config file) is the
@@ -180,8 +185,9 @@ def windows_report(rows, now, limits=None, reserve=0.25, weights=None, multiplie
         unknown_ts = [r['started_at'] for r in mine if not usage_known(r)]
         entry = {}
         for name, span in spans.items():
-            used = sum(w for t, w in pts if now - span < t <= now)
+            known = [w for t, w in pts if now - span < t <= now]
             left_out = sum(now - span < t <= now for t in unknown_ts)
+            used = None if left_out and not known else sum(known)  # only unknown calls: unknown, never 0
             peak, lo, cur = 0.0, 0, 0.0
             for hi, (t, w) in enumerate(pts):
                 cur += w
@@ -190,10 +196,11 @@ def windows_report(rows, now, limits=None, reserve=0.25, weights=None, multiplie
                     lo += 1
                 peak = max(peak, cur)
             lim = limits.get(name) or (route_limits.get(route) or {}).get(name)
-            entry[name] = dict(used=round(used), unknown_usage_calls=left_out, peak_in_data=round(peak),
-                               limit=lim if lim else 'unknown',
-                               pct_of_peak=round(100 * used / peak, 1) if peak else 'unknown',
-                               pct_of_limit=round(100 * used / lim, 1) if lim else 'unknown',
-                               background_budget_pct=round(100 * used / (lim * (1 - reserve)), 1) if lim else 'unknown')
+            ok = used is not None
+            entry[name] = dict(used=round(used) if ok else None, unknown_usage_calls=left_out, lower_bound=bool(known and left_out),
+                               peak_in_data=round(peak), limit=lim if lim else 'unknown',
+                               pct_of_peak=round(100 * used / peak, 1) if ok and peak else 'unknown',
+                               pct_of_limit=round(100 * used / lim, 1) if ok and lim else 'unknown',
+                               background_budget_pct=round(100 * used / (lim * (1 - reserve)), 1) if ok and lim else 'unknown')
         out[route] = entry
     return {'label': LABEL, 'interactive_reserve': reserve, 'routes': out}

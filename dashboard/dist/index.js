@@ -292,7 +292,7 @@
     const pc = isNum(w.pct_of_limit) ? w.pct_of_limit : null;
     return h("div", { className: "ts-win" },
       h("div", { className: "ts-win-top" }, h("span", { className: "ts-win-name" }, WIN[k] || k),
-        h("span", { className: "ts-win-used" }, compact(w.used), lim ? " of " + compact(w.limit) : "", pc != null ? " (" + Math.round(pc) + "%)" : "")),
+        h("span", { className: "ts-win-used" }, w.used == null ? "unknown" : (w.lower_bound ? "at least " : "") + compact(w.used), lim ? " of " + compact(w.limit) : "", pc != null ? " (" + Math.round(pc) + "%)" : "")),
       lim && pc != null ? h("div", { className: "ts-meter ts-meter-s", role: "meter", "aria-label": (WIN[k] || k) + " used", "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": Math.min(100, pc), "aria-valuetext": Math.round(pc) + "% of the limit" },
         h("span", { className: "ts-meter-fill", style: { width: Math.min(100, pc) + "%" } }),
         isNum(reserve) ? h("span", { className: "ts-tick", style: { left: (100 * (1 - reserve)) + "%" }, "aria-hidden": "true" }) : null) : null,

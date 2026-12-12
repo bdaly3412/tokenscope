@@ -117,9 +117,10 @@ def test_write_refuses_existing_unless_force(tmp_path, capsys):
     path.write_text('{"max_weighted_day": 1}')
     code, _, err = run(capsys, 'suggest', '--home', str(home), '--write')
     assert code == 2 and '--force' in err and path.read_text() == '{"max_weighted_day": 1}'
+    listing = sorted(p.name for p in (home / 'tokenscope').iterdir())
     code, _, _ = run(capsys, 'suggest', '--home', str(home), '--write', '--force')
     assert code == 0 and json.loads(path.read_text())['max_weighted_day'] > 1
-    assert not list((home / 'tokenscope').glob('.export-*'))  # no stray temp file
+    assert sorted(p.name for p in (home / 'tokenscope').iterdir()) == listing  # nothing new: no stray temp file
 
 
 def test_suggest_without_write_writes_nothing_and_explains(tmp_path, capsys):
