@@ -72,8 +72,9 @@ in `partially_unknown`.
 
 **Overlap.** Tasks that share calls (the same session twice, a task on a session and another on its delegated child, or
 overlapping windows) are counted in `overlapping_tasks`. Each ledger call counts once in `total_weighted` and in weighted
-per success, but each task's own cost (mean per task and the bootstrap resamples) includes the shared calls, so with
-overlap the interval need not bracket the point value.
+per success, but each task's own cost (mean per task) includes the shared calls. A bootstrap over those per-task costs
+would not describe the deduplicated total, so when any tasks overlap no interval is reported
+(`weighted_per_success_ci95: null`, text `no interval: tasks share calls`).
 
 **Report.** Tasks, passed, failed, unjoined; total and mean weighted units over joined tasks; **weighted per verified
 success = total / successes**, which is `null` with text `undefined: 0 joined successes` when there are none (the same

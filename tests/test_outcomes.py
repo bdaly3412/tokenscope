@@ -207,6 +207,9 @@ def test_overlapping_tasks_count_each_call_once(home, tmp_path, capsys):
     d = run(capsys, '--results', f, '--home', home)[1]
     assert d['overlapping_tasks'] == 3 and d['total_weighted'] == 4 * unit()  # a-tree 3 calls once, b 1
     assert d['weighted_per_success'] == unit()
+    assert d['weighted_per_success_ci95'] is None  # per-task costs double count shared calls: no interval
+    main(['outcomes', '--results', str(f), '--home', str(home)])
+    assert 'no interval: tasks share calls' in capsys.readouterr().out
 
 
 def test_junit_same_test_name_in_two_classes(tmp_path):

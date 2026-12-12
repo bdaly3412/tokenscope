@@ -278,7 +278,9 @@ def report(tasks, seed=0, resamples=2000):
     total = sum(rw.values()) if rw else sum(t['cost'] for t in joined)
     overlap = sum(any(uses[k] > 1 for k in t.get('rowweights') or ()) for t in joined)
     cps = total / succ if succ else None
-    ci, skipped = (_interval(_ratio, joined, seed, resamples) if cps is not None else (None, 0))
+    # The bootstrap resamples tasks with their own costs; when tasks share calls those costs double count, so an interval
+    # would not describe the deduplicated point estimate. Withhold it rather than print one that need not contain it.
+    ci, skipped = (_interval(_ratio, joined, seed, resamples) if cps is not None and not overlap else (None, 0))
     return dict(label=LABEL, note='weighted proxy units, not money; association, not proof of cause',
                 tasks=len(tasks), passed=passed, failed=len(tasks) - passed, unjoined=len(tasks) - len(joined),
                 unjoined_tasks=[dict(id=t['id'], reason=t['unjoined']) for t in tasks if t['cost'] is None],
@@ -327,6 +329,7 @@ def render(r, base=None):
              f"weighted per verified success: {r['weighted_per_success_text']}" + (
                  f" (bootstrap 95% {r['weighted_per_success_ci95'][0]:,}-{r['weighted_per_success_ci95'][1]:,}, "
                  f"seed {r['bootstrap']['seed']}, {r['bootstrap']['resamples']} resamples)" if r['weighted_per_success_ci95']
+                 else ' (no interval: tasks share calls)' if r['weighted_per_success'] is not None and r['overlapping_tasks']
                  else ' (no interval: fewer than 2 joined tasks or undefined)' if r['weighted_per_success'] is not None else '')]
     if r['partially_unknown'] or r['overlapping_tasks']:
         lines.append(f"{r['partially_unknown']} joined tasks include calls with unknown usage (left out); "
