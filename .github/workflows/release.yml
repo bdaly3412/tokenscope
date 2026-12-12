@@ -195,7 +195,7 @@ jobs:
           flags=("--latest=$LATEST")
           bundles=(artifacts/provenance/*)
           [ "${#bundles[@]}" -eq 1 ] && [ -f "${bundles[0]}" ] || { echo "::error::expected one provenance bundle"; exit 1; }
-          jq -e . "${bundles[0]}" > /dev/null || { echo "::error::the provenance bundle is not one JSON document"; exit 1; }
+          jq -se 'length == 1' "${bundles[0]}" > /dev/null || { echo "::error::the provenance bundle is not one JSON document"; exit 1; }
           mv "${bundles[0]}" "artifacts/dist/tokenscope-$VERSION.sigstore.json"
           case "$VERSION" in *-*) flags+=(--prerelease) ;; esac
           if gh release view "$TAG" >/dev/null 2>&1; then
