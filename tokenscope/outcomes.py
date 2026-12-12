@@ -215,7 +215,7 @@ def _read_text(path, encoding):
         data = f.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
         raise InputError(f'{path}: larger than {MAX_BYTES >> 20} MiB')
-    return data.decode(encoding)
+    return data.decode(encoding).replace('\r\n', '\n').replace('\r', '\n')  # as text-mode open() did
 
 
 def parse_file(path, fmt='auto', strict=False):
@@ -276,7 +276,7 @@ def load_store(home, since_days=None):
     if not path.is_file():
         raise InputError(f'no outcome store at {path}; record outcomes with `tokenscope outcome record|run` or pass --results')
     try:
-        lines = _read_text(path, 'utf-8').splitlines()
+        lines = _read_text(path, 'utf-8-sig').split('\n')  # not splitlines(): U+2028 etc. are not line ends
     except (OSError, UnicodeDecodeError) as e:
         raise InputError(f'cannot read {path} ({type(e).__name__})') from None
     # A line that is not JSON at all is a torn write (a crash mid-append): skip and count it, keeping line numbers, so
