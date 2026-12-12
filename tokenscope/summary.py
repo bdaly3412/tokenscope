@@ -192,7 +192,8 @@ def digest_metrics(home, only, days, now):
         day[d] += w
         prof[r['profile']]['weighted'] += w
     # a day (or profile) with calls but none of known usage is None; a day with no calls is 0 only when the ledger
-    # covers it (on or after the local day of the ledger's first row), else None: not covered is unknown, not zero
+    # covers it (on or after the local day of the ledger's first row), else None: not covered is unknown, not zero.
+    # Coverage is ledger-wide (earliest row across the selected profiles), as in breakdown.trend_report.
     covered_from = ledger_start(home, only)
     first_covered = None if covered_from is None else datetime.datetime.fromtimestamp(covered_from).date()
     daily, uncovered = [], 0

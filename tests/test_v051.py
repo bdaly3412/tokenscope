@@ -1,10 +1,15 @@
 """v0.5.1: unknown is not zero in `whatif`, and digest days the ledger did not cover are unknown, not zero."""
 import datetime
+import json
+from pathlib import Path
 
 from test_budgets import DAY, call
+from test_v05_review import unknown_call
+from test_v2 import digest
 from test_whatif import BASE, RES, mk, pol, run
 from tokenscope import summary
 from tokenscope import whatif as wi
+from tokenscope.cli import main
 
 # local noon today: digest windows are full local days, so calls at noon k days ago land on day -k whatever the DST
 NOON = datetime.datetime.combine(datetime.date.today(), datetime.time(12)).timestamp()
@@ -23,8 +28,11 @@ def test_whatif_leaves_out_a_main_session_with_any_unknown_call_whole():
     alone = run(BASE, RES)
     assert d['baseline'] == alone['baseline'] and d['policies'] == alone['policies']
     assert d['baseline']['total'] < clean['baseline']['total']
-    assert d['left_out'] == dict(unknown_usage_rows=1, unknown_usage_sessions=1, known_rows_in_those_sessions=3)
-    assert clean['left_out'] == dict(unknown_usage_rows=0, unknown_usage_sessions=0, known_rows_in_those_sessions=0)
+    assert d['left_out'] == dict(unknown_usage_rows=1, unknown_usage_sessions=1, known_rows_in_those_sessions=3,
+                                 session_profiles=['p'])
+    assert clean['left_out'] == dict(unknown_usage_rows=0, unknown_usage_sessions=0, known_rows_in_those_sessions=0,
+                                     session_profiles=[])
+    assert 'profiles p: partial' in wi.render(d)
     assert 'left out: 1 calls with unknown usage' in wi.render(d) and 'left out' not in wi.render(clean)
 
 
@@ -47,7 +55,8 @@ def test_whatif_non_main_unknown_row_is_counted_but_keeps_the_session():
     aux = dict(unknown(mk(5, 15, 0, 0, 0)), kind='auxiliary')
     d = run(BASE + [aux], RES)
     assert d['baseline'] == run(BASE, RES)['baseline']
-    assert d['left_out'] == dict(unknown_usage_rows=1, unknown_usage_sessions=0, known_rows_in_those_sessions=0)
+    assert d['left_out'] == dict(unknown_usage_rows=1, unknown_usage_sessions=0, known_rows_in_those_sessions=0,
+                                 session_profiles=[])
 
 
 def test_digest_days_before_the_ledger_are_unknown_not_zero(tmp_path):
@@ -79,3 +88,28 @@ def test_diff_uses_covered_days_and_gives_no_change_with_uncovered_days(tmp_path
     assert summary.diff_metrics(old_cover, old_cover)['change_pct'] == 0
     nothing = summary.digest_metrics(tmp_path / 'nowhere', None, 2, NOON)
     assert summary.diff_metrics(nothing, nothing)['baseline_per_day'] is None
+
+
+def test_whatif_cli_with_unknown_usage(tmp_path, capsys):
+    home = tmp_path / 'hermes'
+    db = home / 'tokenscope' / 'ledger.sqlite3'
+    call(db, 1, NOON - 600)
+    unknown_call(db, 2, NOON - 500, sid='u')
+    assert main(['whatif', '--home', str(home), '--json']) == 0
+    d = json.loads(capsys.readouterr().out)
+    assert d['left_out']['unknown_usage_rows'] == 1 and d['baseline']['total'] > 0
+    assert main(['whatif', '--home', str(home)]) == 0
+    assert 'left out: 1 calls with unknown usage' in capsys.readouterr().out
+    assert main(['whatif', '--home', str(home), '--profile', 'nobody']) == 0  # nothing at all: no crash
+    assert 'total unknown' in capsys.readouterr().out
+
+
+def test_digest_script_without_a_ledger_says_unknown(tmp_path):
+    home, out = tmp_path / 'nowhere', tmp_path / 'reports'
+    assert digest('--home', str(home), '--out', str(out), '--pin').returncode == 0
+    pinned = json.loads((out / 'baseline.json').read_text(encoding='utf-8'))
+    assert pinned['weighted'] is None and pinned['uncovered_days'] == 7
+    r = digest('--home', str(home), '--out', str(out))
+    assert r.returncode == 0, r.stderr
+    text = Path(r.stdout.strip()).read_text(encoding='utf-8')
+    assert '"uncovered_days": [' in text and '"change_pct": null' in text and '"baseline_per_day": null' in text

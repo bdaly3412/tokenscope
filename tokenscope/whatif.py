@@ -86,7 +86,8 @@ def whatif(rows, results, meta, days, weights=None, multipliers=None, summary=40
     gone = {r['session_id'] for r in unknown if r['kind'] == 'main' and r['session_id']}
     kept = [r for r in rows if usage_known(r) and not (r['kind'] == 'main' and r['session_id'] in gone)]
     left_out = dict(unknown_usage_rows=len(unknown), unknown_usage_sessions=len(gone),
-                    known_rows_in_those_sessions=len(rows) - len(unknown) - len(kept))
+                    known_rows_in_those_sessions=len(rows) - len(unknown) - len(kept),
+                    session_profiles=sorted({r['profile'] for r in unknown if r['kind'] == 'main' and r['session_id']}))
     rows = kept
     mains = defaultdict(list)
     for r in rows:
@@ -149,7 +150,8 @@ def render(d):
     if lo['unknown_usage_rows']:
         lines.append(f"left out: {lo['unknown_usage_rows']:,} calls with unknown usage, never counted as 0; "
                      f"{lo['unknown_usage_sessions']:,} main sessions with such a call left out whole "
-                     f"(+{lo['known_rows_in_those_sessions']:,} known calls)")
+                     f"(+{lo['known_rows_in_those_sessions']:,} known calls"
+                     + (f"; profiles {', '.join(lo['session_profiles'])}: partial" if lo['session_profiles'] else '') + ')')
     lines.append(f"{'policy':<34}{'total':>14}{'%':>8}  by profile (%)")
     for p in d['policies']:
         lines.append(f"{p['policy']:<34}{'unknown' if p['total'] is None else format(p['total'], '+,'):>14}{pct(p['total'], tot):>8}  " +

@@ -32,7 +32,7 @@ Base = the smallest prompt seen in that session. Result size = chars/4. Result-t
 - Unknown usage is never counted as 0. A call without reported input/output tokens is left out of the baseline, and a
   `main` session with any such call is left out whole (baseline, policies, base prompt and 1M rows), because the replay
   needs every prompt size in order. The counts are in `left_out` (`unknown_usage_rows`, `unknown_usage_sessions`,
-  `known_rows_in_those_sessions`) and on a `left out:` line. A profile with no call left shows `unknown` (`null`).
+  `known_rows_in_those_sessions`, and `session_profiles`: the profiles whose rows are now partial) and on a `left out:` line. A profile with no call left shows `unknown` (`null`).
 - Rows are sensitive to the compression assumption: with the base prompt cached, lower caps save; with `--rewrite-base`
   the same caps can cost more. Always run both before acting.
 
