@@ -21,8 +21,12 @@ that is 0 as well the baseline is flat and **no score** is given. A value is fla
   covered days. Fewer than `--min-baseline` (default 7) baseline values: `not enough history`, no score.
 - **Sessions**: sessions with a call in the last `--recent-days` (default 7) are compared with every session that
   started in the window (8-character ids, as in `sessions`) on weighted units, peak prompt tokens and call count; only
-  `high` outliers are listed. A session with at least 3 cache rebuilds (cache writes of 30,000+ tokens) that is high on
-  rebuilds is the "cache rebuild storm" case.
+  `high` outliers are listed. Session usage is heavy-tailed (it spans orders of magnitude), so these three are scored
+  on a `log1p` scale; values and medians are still shown in raw units. On the raw scale a 3.5 threshold flagged about
+  one session in six on a real ledger, nearly all of them merely long.
+- **Cache rebuild storms**: a session's rebuild *rate* (cache rebuilds, i.e. cache writes of 30,000+ tokens, per call)
+  is compared with the rates of sessions in the window that have at least 10 calls. It is flagged only when it also has
+  at least 3 rebuilds. A raw rebuild count mostly tracks session length, so it is not used.
 
 ## Unknown is not zero
 

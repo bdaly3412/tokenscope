@@ -66,7 +66,7 @@ def test_spike_flagged_high_dip_low(tmp_path):
     assert m['flagged'] and m['direction'] == 'high' and m['score'] > 3.5 and m['baseline_days'] >= 7
     low = next(x for x in d['days'] if x['metrics']['weighted_units']['direction'] == 'low' and x['metrics']['weighted_units']['flagged'])
     assert low['day'] == (datetime.datetime.fromtimestamp(NOW - 3 * DAY, datetime.timezone.utc)).date().isoformat()
-    assert d['method'] == 'modified z (median/MAD)' and d['summary']['days_flagged'] == 2
+    assert d['method'] == anomalies.METHOD and d['summary']['days_flagged'] == 2
     assert 'unusual compared with your recent baseline' in anomalies.render(d)
     assert 'waste' not in anomalies.render(d).lower() and '$' not in anomalies.render(d)
 
@@ -116,6 +116,37 @@ def test_session_outlier_flagged(tmp_path):
     s = d['sessions'][0]
     assert s['metrics']['weighted_units']['flagged'] and len(s['session']) == 8 and 's2-' not in json.dumps(d)
     assert d['summary']['sessions_flagged'] == 1
+
+
+def test_rebuild_storm_is_a_rate_not_a_long_session(tmp_path):
+    home = home_of(tmp_path)
+    db = home / 'tokenscope' / 'ledger.sqlite3'
+    rebuild = {'input_tokens': 10_000, 'output_tokens': 10, 'cache_read_tokens': 0, 'cache_write_tokens': 40_000,
+               'prompt_tokens': 50_000}  # prompt = uncached + read + write, or the observer rejects the usage
+    for i in range(20):  # baseline: 20 sessions of 12 calls, no rebuilds
+        for _ in range(12):
+            add(db, 1 + i % 20, 10_000, sid=f'base{i}')
+    for j in range(200):  # long session: 6 rebuilds in 200 calls (3%)
+        add(db, 2, 10_000, sid='long', usage=rebuild if j < 6 else None)
+    for j in range(12):  # short storm: 4 rebuilds in 12 calls (33%)
+        add(db, 2, 10_000, sid='storm', usage=rebuild if j < 4 else None)
+    d = rep(home)
+    flagged = {s['session']: s['metrics'] for s in d['sessions'] if 'cache_rebuild_rate' in s['metrics']}
+    assert len(flagged) == 1
+    (m,) = (x['cache_rebuild_rate'] for x in flagged.values())
+    assert m['cache_rebuilds'] == 4 and m['value'] == pytest.approx(4 / 12, abs=1e-4) and m['direction'] == 'high'
+    # every session in the window is a baseline value only with at least RATE_MIN_CALLS calls
+    assert m['baseline_days'] == 22
+
+
+def test_session_scores_use_a_log_scale(tmp_path):
+    # heavy tail: 60 sessions spread log-uniformly over 2k..200k input. On the raw scale about a quarter of them would
+    # score past 3.5; on the log scale only the 2,000x session does, and 4x the median does not.
+    spread = [(1 + i % 20, round(2_000 * 10 ** (i / 59 * 2))) for i in range(60)]
+    home = home_of(tmp_path, extra=spread + [(2, 45_000), (1, 20_000_000)])
+    flagged = [s['metrics']['weighted_units']['value'] for s in rep(home)['sessions'] if 'weighted_units' in s['metrics']]
+    assert len(flagged) == 1 and flagged[0] > 19_000_000
+    assert anomalies.METHOD.endswith('sessions on a log1p scale')
 
 
 def test_cli_json_shape_and_fail_on_anomaly(tmp_path, capsys):

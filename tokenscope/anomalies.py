@@ -3,18 +3,20 @@ score). Descriptive only: a flag says a value is far from its baseline, never wh
 Unknown is not zero: a day or session with any unknown-usage row has no weighted value and is listed, never scored."""
 
 import datetime
+import math
 import statistics
 
 from . import breakdown
 from .diagnose import LABEL
 
-METHOD = 'modified z (median/MAD)'
+METHOD = 'modified z (median/MAD); sessions on a log1p scale'
 BASELINE_DAYS = 28
 MAD_K, MEANAD_K = 0.6745, 1.2533
 STORM_MIN = 3  # cache rebuilds in one session before it can count as a rebuild storm
 DAY_METRICS = (('weighted_units', 'weighted'), ('calls', 'calls'), ('cache_read_share', 'cache_read_share'))
 SESSION_METRICS = (('weighted_units', 'weighted'), ('peak_prompt_tokens', 'peak_prompt_tokens'), ('calls', 'calls'),
-                   ('cache_rebuilds', 'cache_rebuilds'))
+                   ('cache_rebuild_rate', 'cache_rebuild_rate'))
+RATE_MIN_CALLS = 10  # a rebuild rate over fewer calls is too noisy to score or to be baseline
 
 
 def score(x, base):
@@ -29,14 +31,20 @@ def score(x, base):
     return (med, (x - med) / (MEANAD_K * mean)) if mean else (med, None)
 
 
-def _metric(x, base, threshold, min_baseline, floor=None):
-    """One metric entry: value, baseline median/size, score, direction, flagged, reason when not scored."""
+def _metric(x, base, threshold, min_baseline, floor=None, log=False):
+    """One metric entry: value, baseline median/size, score, direction, flagged, reason when not scored.
+    log=True scores log1p(value) against log1p(baseline): per-session usage is heavy-tailed (spans orders of magnitude),
+    and a raw-scale MAD flags most of the long tail. Value and baseline median stay in raw units."""
     out = dict(value=x, baseline_median=None, baseline_days=len(base), score=None, direction=None, flagged=False,
                reason=None)
     if len(base) < min_baseline:
         out['reason'] = 'not enough history'
         return out
-    med, s = score(x, base)
+    if log:
+        _, s = score(math.log1p(x), [math.log1p(b) for b in base])
+        med = statistics.median(base)
+    else:
+        med, s = score(x, base)
     out['baseline_median'] = round(med, 3)
     if s is None:
         out['reason'] = 'flat baseline'
@@ -83,6 +91,9 @@ def report(rows, meta, now, days=BASELINE_DAYS, multipliers=None, local=False, *
     for s in srep:
         if s['weighted_unknown_rows']:
             s['weighted'] = None  # a partial sum is withheld
+        # a raw rebuild count mostly tracks session length; a storm is a high rebuild RATE
+        s['cache_rebuild_rate'] = (round(s['cache_rebuilds'] / s['calls'], 4) if s['cache_rebuilds'] is not None
+                                   and s['calls'] >= RATE_MIN_CALLS else None)
     recent = [s for s in srep if s['last_call'] >= _iso(now - recent_days * 86400)]
     out_sessions, unscored = [], 0
     for s in recent:
@@ -91,7 +102,12 @@ def report(rows, meta, now, days=BASELINE_DAYS, multipliers=None, local=False, *
             if s[key] is None:
                 continue
             base = [o[key] for o in srep if o[key] is not None]
-            m = _metric(s[key], base, threshold, min_baseline, STORM_MIN if key == 'cache_rebuilds' else None)
+            if key == 'cache_rebuild_rate':  # bounded 0..1: raw scale; flag only with STORM_MIN rebuilds or more
+                m = _metric(s[key], base, threshold, min_baseline)
+                m['flagged'] = m['flagged'] and s['cache_rebuilds'] >= STORM_MIN
+                m['cache_rebuilds'] = s['cache_rebuilds']
+            else:
+                m = _metric(s[key], base, threshold, min_baseline, log=True)
             metrics[name] = m
         unscored += not any(m['score'] is not None for m in metrics.values())
         if any(m['flagged'] and m['direction'] == 'high' for m in metrics.values()):
@@ -129,7 +145,7 @@ def has_high(d):
 
 
 def _val(name, v):
-    return f'{v:.0%}' if name == 'cache_read_share' else f'{v:,.0f}' if abs(v) >= 100 else f'{v:g}'
+    return f'{v:.0%}' if name in ('cache_read_share', 'cache_rebuild_rate') else f'{v:,.0f}' if abs(v) >= 100 else f'{v:g}'
 
 
 def _line(who, name, m):
