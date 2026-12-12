@@ -34,6 +34,7 @@ FINAL_FLUSH_S = 2.0
 # half the queue), written in one attempt with no busy retries (so it never slows the drain of request rows), and
 # only while it leaves this share of the disk budget free.
 FINGERPRINT_QUEUE_SHARE = 0.5
+PURGE_TRIES = 3  # a stale key's purge is queued again after a failure, at most this many times in all
 FINGERPRINT_DISK_HEADROOM = 0.1
 
 
@@ -58,6 +59,7 @@ class Observer:
         self._last_busy_s = 0.0  # duration of the last flush attempt if it found the ledger busy, else 0
         self._fingerprinter = None  # set by fingerprint_callback; the writer re-checks its key while idle
         self._purge_queued = False
+        self._purge_failures = 0
         self._purged = set()  # writer thread only: key ids purged, so a fingerprint queued after its purge is dropped
         try:
             self.queue = queue.Queue(maxsize=capacity or runtime_setting('TOKENSCOPE_QUEUE_CAPACITY', 512, 1, 8192))
@@ -127,7 +129,7 @@ class Observer:
         if fingerprinter.active():
             return True
         with self._lock:
-            if not self._purge_queued and not self._stop.is_set():
+            if fingerprinter.purge_stale and not self._purge_queued and not self._stop.is_set():
                 try:
                     self.queue.put_nowait(FingerprintPurge((fingerprinter.key_id,)))
                     self._purge_queued = True
@@ -220,7 +222,11 @@ class Observer:
                 if purge:
                     with self._lock:
                         self._counts['fingerprint_purge_errors'] += 1
-                    return True  # the stale rows expire with retention
+                        self._purge_failures += 1
+                        # Queued again by the next model call or housekeeping pass; after that the rows expire with
+                        # retention (or go with the next `cachebust off`).
+                        self._purge_queued = self._purge_failures >= PURGE_TRIES
+                    return True
                 with self._lock:
                     if row is not None:
                         self._counts[tag + 'dropped'] += 1

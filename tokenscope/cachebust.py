@@ -102,11 +102,18 @@ def load_key(data_dir, create=True):
 
 
 def enabled(data_dir):
+    return _settings_state(data_dir) is True
+
+
+def _settings_state(data_dir):
+    """True or False as the settings file says (a missing file is False), or None when it cannot be read."""
     try:
         raw = json.loads((Path(data_dir) / SETTINGS).read_text(encoding='utf-8'))
-        return raw.get('enabled') is True
-    except (OSError, ValueError, AttributeError):
+    except FileNotFoundError:
         return False
+    except (OSError, ValueError):
+        return None
+    return type(raw) is dict and raw.get('enabled') is True
 
 
 def _write_json(path, data):
@@ -278,6 +285,10 @@ def _json(value):
     return json.dumps(value, separators=(',', ':'), ensure_ascii=False).encode('utf-8', 'surrogatepass')
 
 
+# Stop reasons that prove this process's key is no longer the current one, so its rows may be purged.
+CONFIRMED_STOPS = frozenset({'key_deleted', 'key_changed', 'disabled'})
+
+
 def _signature(path):
     """(inode, mtime, size) of ``path``, or None when it does not exist. One os.stat, no read."""
     try:
@@ -313,6 +324,10 @@ class Fingerprinter:
         self._max = max_sessions
         self._max_history = max_history_bytes
         self.stopped = None  # why the hook stopped, once it has
+        # True only when the stop is confirmed (key gone or replaced, or settings read and say off): then the rows
+        # written under this key may be purged. A file that could not be read stops the hook but purges nothing,
+        # because the key may still be current for another Hermes process.
+        self.purge_stale = False
         self._dir = None if data_dir is None else Path(data_dir)
         self._clock, self._interval = clock, check_interval
         self._check_lock = threading.Lock()
@@ -321,7 +336,7 @@ class Fingerprinter:
             # first check, so it is read again then.
             self._key_sig, self._settings_sig = _signature(self._dir / KEY_FILE), _signature(self._dir / SETTINGS)
             self._next_check = clock() + check_interval
-            reason = self._stale(_read(self._dir / KEY_FILE), enabled(self._dir))
+            reason = self._stale(_read(self._dir / KEY_FILE), _settings_state(self._dir))
             if reason:
                 self._stop(reason)
 
@@ -330,6 +345,8 @@ class Fingerprinter:
             return 'key_deleted'
         if len(key) != KEY_BYTES or key_id(key) != self.key_id:
             return 'key_changed'
+        if on is None:
+            return 'settings_unreadable'
         return None if on else 'disabled'
 
     def active(self):
@@ -354,7 +371,7 @@ class Fingerprinter:
                     reason = self._stale(_read(self._dir / KEY_FILE), True)
                     self._key_sig = key_sig
                 if reason is None and settings_sig != self._settings_sig:
-                    reason = None if enabled(self._dir) else 'disabled'
+                    reason = self._stale(self._key, _settings_state(self._dir))
                     self._settings_sig = settings_sig
             except OSError:
                 reason = 'key_unreadable'  # cannot confirm the key is still current: fail closed
@@ -365,6 +382,7 @@ class Fingerprinter:
             self._check_lock.release()
 
     def _stop(self, reason):
+        self.purge_stale = reason in CONFIRMED_STOPS
         self.stopped = reason
         with self._lock:
             self._prev.clear()

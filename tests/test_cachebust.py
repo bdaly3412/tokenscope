@@ -825,3 +825,93 @@ def test_a_fingerprint_queued_after_its_keys_purge_is_dropped(tmp_path):
     release.set()
     assert obs.close(timeout=15)
     assert set(fingerprints(path)) == {'r1'}
+
+
+# third review round: an unconfirmed stop never purges, a failed purge is retried, housekeeping alone notices `off`
+def test_an_unreadable_key_or_settings_file_stops_the_hook_but_purges_nothing(tmp_path, monkeypatch):
+    for broken in ('key', 'settings'):
+        data, clock = tmp_path / broken, [0.0]
+        path = data / 'l.sqlite3'
+        fp = _guarded(data, clock)
+        obs, release = _stalled_observer(path)
+        hook = obs.fingerprint_callback(fp)
+        if broken == 'key':
+            def denied(p):
+                raise PermissionError(13, 'sharing violation', str(p))
+            monkeypatch.setattr(cachebust, '_signature', denied)
+        else:
+            (data / cachebust.SETTINGS).write_text('{"enabled": tr', encoding='utf-8')  # unreadable, not "off"
+        clock[0] += cachebust.CHECK_INTERVAL_S
+        hook(**pre(0))
+        assert fp.stopped == ('key_unreadable' if broken == 'key' else 'settings_unreadable')
+        assert not fp.purge_stale and obs.queue.qsize() == 0  # fail closed, but another Hermes may still use the key
+        monkeypatch.undo()
+        release.set()
+        assert obs.close(timeout=15)
+
+
+def test_a_failed_purge_is_retried_then_left_to_retention(tmp_path, monkeypatch):
+    from tokenscope import observer as observer_mod
+    calls = []
+
+    def failing(db, key):
+        calls.append(key)
+        raise sqlite3.OperationalError('disk I/O error')
+    monkeypatch.setattr(observer_mod, 'purge_fingerprints', failing)
+    clock, path = [0.0], tmp_path / 'l.sqlite3'
+    fp = _guarded(tmp_path, clock)
+    obs = Observer(path)
+    hook = obs.fingerprint_callback(fp)
+    hook(**pre(0))
+    obs.queue.join()
+    cachebust.set_enabled(tmp_path, False)
+    cachebust.forget(tmp_path, path, wait_s=0.2)
+    clock[0] += cachebust.CHECK_INTERVAL_S
+    for i in range(1, 8):
+        hook(**pre(i))
+        obs.queue.join()
+    assert fp.stopped == 'key_deleted' and calls == [fp.key_id] * observer_mod.PURGE_TRIES
+    assert obs.close(timeout=15)
+    counters = health(path)
+    assert counters['fingerprint_purge_errors'] == observer_mod.PURGE_TRIES
+    assert not {'dropped', 'write_errors', 'retry_exhausted', 'permanent'} & set(counters)  # request counters clean
+
+
+def test_housekeeping_alone_notices_off_and_purges(tmp_path, monkeypatch):
+    from tokenscope import observer as observer_mod
+    monkeypatch.setattr(observer_mod, 'MAINTAIN_BUSY_S', 0.05)
+    monkeypatch.setattr(observer_mod, 'MAINTAIN_IDLE_S', 0.05)
+    clock, path = [0.0], tmp_path / 'l.sqlite3'
+    fp = _guarded(tmp_path, clock)
+    obs = Observer(path)
+    hook = obs.fingerprint_callback(fp)
+    hook(**pre(0))
+    obs.callback('post_api_request')(**post(0, 0, 0, 100))
+    obs.queue.join()
+    assert set(fingerprints(path)) == {'r0'}
+    cachebust.set_enabled(tmp_path, False)
+    (tmp_path / cachebust.KEY_FILE).unlink()  # the key goes; the rows stay for the running hook's purge to remove
+    clock[0] += cachebust.CHECK_INTERVAL_S  # no model call from here on
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and (fp.stopped is None or fingerprints(path)):
+        time.sleep(0.05)
+    assert fp.stopped == 'key_deleted' and fingerprints(path) == {}
+    assert obs.close(timeout=15)
+    assert core.summary(path)['requests'] == 1
+
+
+def test_a_purge_still_queued_at_close_runs_and_counts_nothing_against_requests(tmp_path):
+    clock, path = [0.0], tmp_path / 'l.sqlite3'
+    fp = _guarded(tmp_path, clock)
+    obs, release = _stalled_observer(path)
+    hook = obs.fingerprint_callback(fp)
+    hook(**pre(0))
+    cachebust.set_enabled(tmp_path, False)
+    (tmp_path / cachebust.KEY_FILE).unlink()
+    clock[0] += cachebust.CHECK_INTERVAL_S
+    hook(**pre(1))
+    assert [type(r) for r in obs.queue.queue] == [core.Fingerprint, core.FingerprintPurge]
+    release.set()
+    assert obs.close(timeout=15)
+    assert fingerprints(path) == {} and core.summary(path)['requests'] == 1
+    assert not {'dropped', 'write_errors', 'fingerprint_purge_errors'} & set(health(path))
