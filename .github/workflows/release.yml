@@ -1,0 +1,209 @@
+name: release
+
+# Pushing a tag vX.Y.Z publishes a GitHub release for it. To (re)publish an existing tag, run this
+# workflow by hand from main with that tag (`gh workflow run release.yml -f tag=vX.Y.Z`).
+# The checker, test pins and build toolchain always come from main, so old tags release the same way.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to release, e.g. v0.2.1
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      sha: ${{ steps.check.outputs.sha }}
+      latest: ${{ steps.check.outputs.latest }}
+    steps:
+      - name: tag name is a release version
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]] \
+            || { echo "::error::$TAG is not vMAJOR.MINOR.PATCH[-alpha|beta|rc.N]"; exit 1; }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: tag is on main; tag, versions and changelog agree
+        id: check
+        run: |
+          git merge-base --is-ancestor "refs/tags/$TAG" origin/main \
+            || { echo "::error::$TAG is not on main"; exit 1; }
+          mkdir -p tooling
+          for file in scripts/release_check.py tests/requirements.txt .github/release-build-requirements.txt; do
+            git show "origin/main:$file" > "tooling/$(basename "$file")"
+          done
+          # main's checker, reading the tag's own files.
+          version=$(python tooling/release_check.py "$TAG" --root . --notes notes.md)
+          sha=$(git rev-parse "refs/tags/$TAG^{commit}")
+          # Only the highest stable tag becomes "Latest", so backfilling an older release never demotes a newer one.
+          highest=$(git tag --list 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
+          latest=false
+          [ "$TAG" = "$highest" ] && latest=true
+          {
+            echo "version=$version"
+            echo "sha=$sha"
+            echo "latest=$latest"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo
+            echo "## Install"
+            echo
+            echo '```bash'
+            echo "hermes plugins install bdaly3412/tokenscope --enable                    # tracks main"
+            echo "hermes plugins install bdaly3412/tokenscope --ref $sha --enable  # exactly this release"
+            echo '```'
+            echo
+            echo "Verify a downloaded asset: \`gh attestation verify <file> --repo ${GITHUB_REPOSITORY}\`."
+            echo "Full history: [CHANGELOG.md](https://github.com/${GITHUB_REPOSITORY}/blob/$TAG/CHANGELOG.md)."
+          } >> notes.md
+          mv notes.md tooling/
+          cat tooling/notes.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tooling
+          path: tooling/
+
+  test:
+    needs: verify
+    strategy:
+      fail-fast: true
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tooling
+          path: ${{ runner.temp }}/tooling
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: install the tag's own test pins (main's for tags older than tests/requirements.txt)
+        shell: bash
+        run: |
+          pins=tests/requirements.txt
+          [ -f "$pins" ] || pins="$RUNNER_TEMP/tooling/requirements.txt"
+          python -m pip install -r "$pins"
+      - run: python -m pytest -q -p no:cacheprovider
+        timeout-minutes: 12
+
+  build:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tooling
+          path: ${{ runner.temp }}/tooling
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: build the sdist and wheel (the `tokenscope` CLI), and the plugin archive
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          python -m pip install --require-hashes --only-binary :all: -r "$RUNNER_TEMP/tooling/release-build-requirements.txt"
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          export SOURCE_DATE_EPOCH
+          python -m build --no-isolation --outdir dist .
+          git archive --format=zip --prefix=tokenscope/ -o "dist/tokenscope-plugin-$VERSION.zip" HEAD
+          (cd dist && sha256sum -- * > SHA256SUMS)
+          ls -l dist && cat dist/SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+
+  # Signing is its own job: it holds the OIDC token, runs no third-party build code, and only sees the built files.
+  attest:
+    needs: [build, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # The environment only admits runs from main or a v* tag, so a workflow edited on another branch cannot sign.
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*
+
+  publish:
+    needs: [verify, attest]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: artifacts
+      - name: create or update the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          LATEST: ${{ needs.verify.outputs.latest }}
+        run: |
+          flags=("--latest=$LATEST")
+          case "$VERSION" in *-*) flags+=(--prerelease) ;; esac
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            # A re-run refreshes the notes and adds missing assets. Published assets are never replaced (the sdist
+            # is not byte-reproducible), so checksums users recorded keep matching.
+            published=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+            missing=()
+            for file in artifacts/dist/*; do
+              grep -qxF "$(basename "$file")" <<< "$published" || missing+=("$file")
+            done
+            # A published SHA256SUMS lists the first build's bytes; adding a rebuilt file next to it would not match.
+            if [ "${#missing[@]}" -gt 0 ] && grep -qxF SHA256SUMS <<< "$published"; then
+              echo "::error::$TAG has SHA256SUMS but lacks ${missing[*]}; delete the release and re-run"
+              exit 1
+            fi
+            [ "${#missing[@]}" -eq 0 ] || gh release upload "$TAG" "${missing[@]}"
+            gh release edit "$TAG" --draft=false --title "TokenScope $VERSION" \
+              --notes-file artifacts/tooling/notes.md "${flags[@]}"
+          else
+            gh release create "$TAG" artifacts/dist/* --verify-tag --title "TokenScope $VERSION" \
+              --notes-file artifacts/tooling/notes.md "${flags[@]}"
+          fi
+          gh release view "$TAG" --json url,isPrerelease,assets --jq '{url, isPrerelease, assets: [.assets[].name]}'

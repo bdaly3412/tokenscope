@@ -1,0 +1,5 @@
+# Test-only dependencies (TokenScope itself is standard library only). Pinned for reproducible CI;
+# Dependabot proposes updates. Playwright is optional: browser tests skip without it.
+pytest==9.2.0
+fastapi==0.168.0
+httpx==0.29.0

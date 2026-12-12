@@ -8,6 +8,10 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 - CI: the storage-envelope test gave the bounded expiry sweep a fixed 5 seconds, so a slow macOS runner failed it with rows still pending. It now allows one tick per pending batch (`core.PRUNE_BATCH`). A test stuck for 4 minutes now dumps every thread's stack, so an intermittent CI hang leaves evidence.
 - Lint: removed unused imports and a dead variable; `ruff` (syntax and pyflakes rules) now passes.
 
+### Added
+- Release automation: pushing a `vX.Y.Z` tag runs `scripts/release_check.py` (tag, versions and changelog agree), the tests, a build with a signed provenance attestation, and publishes the GitHub release. See CONTRIBUTING.md, "Releasing".
+- CI: SHA-pinned actions, lint (ruff, actionlint, zizmor), pinned test dependencies (`tests/requirements.txt`), Dependabot, and a single `ci-ok` check for branch protection.
+
 ## [0.2.1] - 2026-12-11
 
 ### Fixed
