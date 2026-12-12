@@ -41,7 +41,7 @@ The source of truth for resuming work. Keep it short and current. Evidence links
 | 2 | Upgrade path 0.1.0 → 0.2.x keeps ledgers | merged (`5c68408`) | 1 | `tests/test_upgrade.py` (frozen baseline + retention schemas, 200 rows, counters, bindings); README update section; live `hermes plugins update` run in a scratch home (see Decisions) |
 | 3 | **Cache-bust diagnosis** (v0.3) | released in 0.3.0 (PR #21 `74dd688`, tag `v0.3.0` on `18293ff`, release run 48920056167): opt-in, default off (hook p95 3-12 ms); four independent Opus review rounds, all findings fixed or verified | 1 | per request, store only keyed hashes of the system prompt, tool set and message history plus the tool-name diff. When a call writes cache where the previous one read it, name the segment that changed (system prompt, tool set, history rewrite or idle TTL) or say `unknown`. Hook cost measured |
 | 4 | Outcome join and `tokenscope check` CI gate (proposed v0.4) | proposed | 2 | ingest pass/fail from an existing runner (Harbor, Inspect or Promptfoo); paired cost per verified success with intervals; undefined when there are zero successes |
-| 5 | OTel GenAI export (optional) | backlog | 1 | `gen_ai.usage.*` incl. `cache_read`/`cache_write`; pin spec version (Development status) |
+| 5 | OTel GenAI export (optional) | done | 1 | `gen_ai.usage.*` incl. `cache_read`/`cache_write`; pin spec version (Development status); `tokenscope export`, docs/export.md, tests/test_export.py |
 | 6 | Cross-agent adapters | deferred | 4 | only with user demand; ccusage already covers usage |
 
 ## Open issues

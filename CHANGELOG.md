@@ -6,6 +6,7 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 
 ### Added
 - `tokenscope models`, `sessions` and `trend` (`--days N`, `--json`, `--profile`, `--home`, `--multipliers`; read-only): per-model calls, tokens, cache-read share, weighted share and p50/p95 latency; top sessions by weighted units (`--top`, `--tree` groups delegated children; 8-char session ids only); daily buckets with a sparkline and last-7-days vs previous-7 change (`--local` for local-time days). Unreported token fields stay unknown, never zero. Dashboard API: `/models`, `/sessions`, `/trend`.
+- `tokenscope export --format csv|jsonl|otlp-json`: offline export of ledger rows, with ids hashed unless `--include-session-ids`. The OTLP/JSON output is one GenAI span per call using `gen_ai.usage.*` (including cache read and write), pinned to semantic-conventions-genai v0.1.0 (Development status). See `docs/export.md`.
 
 ## [0.3.0] - 2026-12-12
 

@@ -104,6 +104,7 @@ All commands are read-only and cover every profile. Add `--json` for machine-rea
 | `hermes tokenscope sessions` | Top sessions by weighted units (`--top`, `--tree` for delegation trees) |
 | `hermes tokenscope trend` | Daily calls and weighted units with a sparkline (`--days`, `--local`) |
 | `hermes tokenscope windows` | Use in rolling 5-hour and weekly windows, against limits if you set them |
+| `hermes tokenscope export --format csv\|jsonl\|otlp-json` | Offline export of ledger rows (ids hashed by default; OTLP spans follow the OTel GenAI conventions, see [docs/export.md](docs/export.md)) |
 | `hermes tokenscope status` / `doctor` | Is the ledger healthy? Any rows dropped? |
 | `hermes tokenscope help` | Everything else (experiments, what-if simulation, pilot check) |
 

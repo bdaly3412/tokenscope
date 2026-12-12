@@ -129,6 +129,37 @@ def _v2(args):
     return 0
 
 
+def _export(args):
+    import datetime
+    import time
+
+    from . import export, sources
+
+    since = time.time() - args.days * 86400 if args.days else None
+    if args.since:
+        try:
+            dt = datetime.datetime.fromisoformat(args.since)
+        except ValueError:
+            print(f'tokenscope: --since must be an ISO-8601 date or time, got {args.since!r}', file=sys.stderr)
+            return 2
+        since = (dt if dt.tzinfo else dt.replace(tzinfo=datetime.timezone.utc)).timestamp()
+    if args.out and args.out.exists() and not args.force:
+        print(f'tokenscope: {args.out} exists; pass --force to overwrite', file=sys.stderr)
+        return 2
+    rows = export.load_rows(sources.hermes_home(args.home), args.profile, since, args.all_outcomes)
+    text = export.render(rows, args.format, args.include_session_ids)
+    if not args.out:
+        sys.stdout.write(text)
+        return 0
+    try:
+        export.write_atomic(args.out, text)
+    except OSError as exc:
+        print(f'tokenscope: could not write {args.out}: {exc}', file=sys.stderr)
+        return 2
+    print(f'tokenscope: wrote {len(rows)} rows to {args.out}', file=sys.stderr)
+    return 0
+
+
 def _experiment(args, parser):
     import time
 
@@ -299,6 +330,17 @@ def main(argv=None):
         if name == 'windows':
             sub.add_argument('--limit-5h', type=_positive_int, help='weighted units allowed per 5h (unknown if omitted)')
             sub.add_argument('--limit-week', type=_positive_int, help='weighted units allowed per week (unknown if omitted)')
+    ex = commands.add_parser('export', help='offline export of ledger rows: csv, jsonl or OTLP/JSON (OTel GenAI spans)')
+    ex.add_argument('--format', choices=('csv', 'jsonl', 'otlp-json'), required=True)
+    ex.add_argument('--out', type=Path, help='write here atomically (default: stdout)')
+    ex.add_argument('--force', action='store_true', help='overwrite --out if it exists')
+    when = ex.add_mutually_exclusive_group()
+    when.add_argument('--days', type=_positive, help='only the last N days')
+    when.add_argument('--since', help='only calls started at or after this ISO-8601 time (naive = UTC)')
+    ex.add_argument('--profile', action='append', help='only these profiles (default: all)')
+    ex.add_argument('--home', type=Path, help='Hermes home (default: as for the report commands)')
+    ex.add_argument('--include-session-ids', action='store_true', help='export raw event/session/turn ids (default: short hashes)')
+    ex.add_argument('--all-outcomes', action='store_true', help='include failed calls (default: successful only)')
     xp = commands.add_parser('experiment', help='record a lever change and compare before/after (association, not proof)')
     xp.add_argument('--store', type=Path, default=None, help='experiments.json (default ~/Documents/TokenScope-Reports/experiments.json)')
     xp.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
@@ -371,6 +413,8 @@ def main(argv=None):
         target = write_auto(args.cwd)
         print(target if target else 'handoff: cwd is not a directory')
         return int(target is None)
+    if args.command == 'export':
+        return _export(args)
     if args.command == 'experiment':
         return _experiment(args, parser)
     if args.command == 'cachebust' and args.action in ('on', 'off', 'status'):
