@@ -181,3 +181,8 @@ def test_cli_stdout_is_utf8_bytes_on_cp1252(home, monkeypatch):
     sys.stdout.flush()
     assert 'mod\u00e9l\u20ac' in buf.getvalue().decode('utf-8')
     assert re.search(rb'<meta charset="utf-8">', buf.getvalue())
+
+
+def test_narrow_screen_scroll_hint_is_css_only(home):
+    out = page(home)
+    assert 'class="hint"' in out and '@media (max-width:940px){.hint{display:block}}' in out and '<script' not in out

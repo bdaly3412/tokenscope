@@ -40,7 +40,7 @@ th[scope=col].n,td.n{text-align:right}
 .note,.legend{color:var(--mute);font-size:.9rem}.legend{display:flex;flex-wrap:wrap;gap:.3rem 1.2rem;padding:0;margin:.5rem 0;list-style:none}
 .legend li{display:flex;align-items:center;gap:.4rem}.legend svg{flex:none;width:14px;height:14px}
 .cw{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:start}.cw>svg{display:block}
-.cs{direction:rtl}.cs svg{direction:ltr;margin-right:auto}.legend .gap{stroke:var(--hatch)}
+.hint{display:none;color:var(--mute);font-size:.875rem;margin:.25rem 0 0}@media (max-width:940px){.hint{display:block}}.cs{direction:rtl}.cs svg{direction:ltr;margin-right:auto}.legend .gap{stroke:var(--hatch)}
 svg.chart{display:block;max-width:none}.chart text{fill:var(--mute);font-size:12px}
 .gap{fill:var(--band)}.pill{fill:var(--bg);stroke:var(--hatch)}.chart .lbl{fill:var(--fg)}
 .bar,.sw{fill:var(--bar)}.part{fill:var(--bar);fill-opacity:.25;stroke:var(--bar);stroke-width:1.5}
@@ -205,7 +205,9 @@ def chart(buckets, start=None, now=None):
             f'<svg class="chart" width="{w}" height="{h}" viewBox="0 0 {w} {h}" font-size="12" role="img" aria-labelledby="ct">'
             f'<title id="ct">{e(label)}</title><defs>{_hatch("hatch")}</defs>{grid}'
             f'<line class="axis" x1="0" y1="{top + ph}" x2="{w - right}" y2="{top + ph}"/>'
-            f'{"".join(parts)}{ticks}</svg></div></div>')
+            f'{"".join(parts)}{ticks}</svg></div></div>'
+            # no JS: on a narrow screen the chart opens on the latest day, so say that earlier days are a scroll away
+            f'<p class="hint">The chart opens on the latest day: scroll it sideways for earlier days.</p>')
 
 
 def _sw(inner):
