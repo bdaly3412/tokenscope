@@ -4,18 +4,28 @@ weighted units are a proxy, not money."""
 import datetime
 import json
 import math
+import os
 import random
 import re
+import secrets
+import subprocess
 import sys
+import time
 import xml.etree.ElementTree as ET
 from xml.parsers import expat
 from collections import defaultdict
 
-from . import attrib, sources
+from . import attrib, export, sources
+from .core import identifier
 from .diagnose import DEFAULT_WEIGHTS, LABEL
 
 Z95 = 1.959963984540054
 UNDEFINED = 'undefined: 0 joined successes'
+MIN_RELIABLE_N = 30  # rule of thumb for "enough joined tasks", not a statistical test
+MIXED_SHARE = 0.8  # a task belongs to a model/profile only if it carries at least this share of its known weighted units
+KINDS = ('test', 'exit', 'review', 'user', 'eval')
+MAX_LABELS = 16
+STORE = ('tokenscope', 'outcomes.jsonl')
 _DTD = re.compile(r'<!\s*(DOCTYPE|ENTITY)', re.I)
 _ENCODING = re.compile(r'^\s*<\?xml[^>]*?encoding\s*=\s*["\']([^"\']+)', re.I)
 
@@ -40,8 +50,30 @@ def _ts(v):
     return t
 
 
-def _task(id_, passed, sid=None, start=None, end=None):
-    t = dict(id=id_, passed=passed, session_id=sid if isinstance(sid, str) and sid else None, start=None, end=None)
+def _score(v):
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or not 0 <= v <= 1:
+        raise ValueError('score must be a finite number in [0, 1]')
+    return float(v)
+
+
+def _extras(score=None, kind=None, labels=None):
+    """Validated (score, kind, labels) for the store and JSONL parser; ValueError says why not."""
+    if score is not None:
+        score = _score(score)
+    if kind is not None and kind not in KINDS:
+        raise ValueError('kind must be one of ' + '|'.join(KINDS))
+    if labels is not None:
+        if not isinstance(labels, dict) or len(labels) > MAX_LABELS:
+            raise ValueError(f'labels must be an object of at most {MAX_LABELS} string pairs')
+        if any(not identifier(k) or not identifier(v) for k, v in labels.items()):
+            raise ValueError('label keys and values must be identifiers (letters, digits, _.:/@+-; no free text)')
+        labels = dict(labels)
+    return score, kind, labels
+
+
+def _task(id_, passed, sid=None, start=None, end=None, score=None, kind=None, labels=None):
+    t = dict(id=id_, passed=passed, session_id=sid if isinstance(sid, str) and sid else None, start=None, end=None,
+             score=score, kind=kind, labels=labels, score_out_of_range=False)
     if start is not None and end is not None:
         try:
             t['start'], t['end'] = _ts(start), _ts(end)
@@ -71,6 +103,11 @@ def parse_jsonl(text):
                 raise ValueError
         except ValueError:
             raise InputError(f'line {n}: bad started_at/ended_at') from None
+        try:
+            t['score'], t['kind'], t['labels'] = _extras(o.get('score'), o.get('kind'), o.get('labels'))
+            t['recorded_at'] = _ts(o['recorded_at']) if 'recorded_at' in o else None
+        except ValueError as e:
+            raise InputError(f'line {n}: {e}') from None
         out.append(t)
     return out
 
@@ -127,7 +164,14 @@ def parse_promptfoo(data):
                 sid = d['hermes_session_id']
                 break
         id_ = it.get('id') or it.get('description') or tc.get('description') or f'test-{it.get("testIdx", i)}'
-        out.append(_task(str(id_), it['success'], sid))
+        t = _task(str(id_), it['success'], sid)
+        sc = it.get('score')
+        if isinstance(sc, (int, float)) and not isinstance(sc, bool):  # promptfoo scores can exceed 1: not clamped
+            try:
+                t['score'] = _score(sc)
+            except ValueError:
+                t['score_out_of_range'] = True
+        out.append(t)
     return out
 
 
@@ -176,6 +220,23 @@ def load_tasks(paths, fmt='auto'):
     return tasks
 
 
+def store_path(home):
+    return home.joinpath(*STORE)
+
+
+def load_store(home, since_days=None):
+    path = store_path(home)
+    if not path.is_file():
+        raise InputError(f'no outcome store at {path}; record outcomes with `tokenscope outcome record|run` or pass --results')
+    tasks = parse_file(path, 'jsonl')
+    if since_days is not None:
+        cut = time.time() - since_days * 86400
+        tasks = [t for t in tasks if t.get('recorded_at') is not None and t['recorded_at'] >= cut]
+    if not tasks:
+        raise InputError(f'no outcomes in {path}' + (f' recorded in the last {since_days:g} days' if since_days is not None else ''))
+    return tasks
+
+
 def _key(r):
     return (r['profile'], r['event_id'])
 
@@ -210,6 +271,7 @@ def join(tasks, rows, meta, multipliers=None, window_profiles=None):
     """Copy of tasks with 'cost' (weighted units) or None plus 'unjoined' reason. Never assigns a cost it cannot tie.
     Session joins follow delegation across every profile; `window_profiles` only limits time-window joins."""
     tree = subtree_rows(rows, meta, multipliers)
+    info = {_key(r): (r.get('model') or (meta.get(r['session_id']) or {}).get('model') or 'unknown', r['profile']) for r in rows}
     wrows = [(r['started_at'], _key(r), attrib.weighted_or_none(r, DEFAULT_WEIGHTS, multipliers, meta)) for r in rows
              if not window_profiles or r['profile'] in window_profiles]
     out = []
@@ -228,6 +290,7 @@ def join(tasks, rows, meta, multipliers=None, window_profiles=None):
                 t['unjoined'] = 'no ledger calls in the time window'
         else:
             t['unjoined'] = 'no session id or time window'
+        t['rowmeta'] = {k: info[k] for k in t.get('rowweights') or ()}  # key -> (model, profile)
         out.append(t)
     return out
 
@@ -244,6 +307,11 @@ def wilson(k, n):
 def _ratio(tasks):
     s = sum(t['passed'] for t in tasks)
     return sum(t['cost'] for t in tasks) / s if s else None
+
+
+def _qratio(tasks):
+    s = sum(t['score'] for t in tasks)
+    return sum(t['cost'] for t in tasks) / s if s > 0 else None
 
 
 def _percentile(xs, q):
@@ -278,6 +346,12 @@ def report(tasks, seed=0, resamples=2000):
     total = sum(rw.values()) if rw else sum(t['cost'] for t in joined)
     overlap = sum(any(uses[k] > 1 for k in t.get('rowweights') or ()) for t in joined)
     cps = total / succ if succ else None
+    scored = [t for t in joined if t.get('score') is not None]
+    ssum = sum(t['score'] for t in scored)
+    qtotal = sum({k: w for t in scored for k, w in (t.get('rowweights') or {}).items()}.values()) if any(
+        t.get('rowweights') for t in scored) else sum(t['cost'] for t in scored)
+    qpp = qtotal / ssum if scored and ssum > 0 else None
+    qci = _interval(_qratio, scored, seed, resamples)[0] if qpp is not None and not _overlap(scored) else None
     # The bootstrap resamples tasks with their own costs; when tasks share calls those costs double count, so an interval
     # would not describe the deduplicated point estimate. Withhold it rather than print one that need not contain it.
     ci, skipped = (_interval(_ratio, joined, seed, resamples) if cps is not None and not overlap else (None, 0))
@@ -291,8 +365,51 @@ def report(tasks, seed=0, resamples=2000):
                 weighted_per_success_text=UNDEFINED if cps is None else f'{cps:,.1f}',
                 weighted_per_success_ci95=None if ci is None else [round(x, 2) for x in ci],
                 bootstrap=dict(method='percentile', seed=seed, resamples=resamples, undefined_resamples=skipped),
+                scored_tasks=len(scored), score_out_of_range=sum(bool(t.get('score_out_of_range')) for t in tasks),
+                weighted_per_quality_point=None if qpp is None else round(qpp, 2),
+                weighted_per_quality_point_text=('undefined: no scored tasks' if not scored else 'undefined: scores sum to 0')
+                if qpp is None else f'{qpp:,.1f}',
+                weighted_per_quality_point_ci95=None if qci is None else [round(x, 2) for x in qci],
+                small_sample=len(joined) < MIN_RELIABLE_N, min_reliable_n=MIN_RELIABLE_N,
                 pass_rate=round(passed / len(tasks), 4) if tasks else None,
                 pass_rate_wilson95=None if not tasks else [round(x, 4) for x in wilson(passed, len(tasks))])
+
+
+def _dominant(t, i):
+    """Model (i=0) or profile (i=1) carrying the largest share of the task's known weighted units, else 'mixed'."""
+    by = defaultdict(float)
+    for k, w in t['rowweights'].items():
+        by[t['rowmeta'][k][i]] += w
+    total = sum(by.values())
+    name = max(sorted(by), key=by.get)
+    return name if (by[name] / total if total > 0 else 1 / len(by)) >= MIXED_SHARE else 'mixed'
+
+
+def group_of(t, by):
+    if t['cost'] is None:
+        return 'unjoined'
+    if by in ('model', 'profile'):
+        return _dominant(t, by == 'profile')
+    if by == 'kind':
+        return t.get('kind') or 'unspecified'
+    return (t.get('labels') or {}).get(by[6:]) or '(none)'
+
+
+def grouped(tasks, by, seed=0, resamples=2000):
+    """Per-group report blocks. Unjoined tasks are their own group, with no cost."""
+    gs = defaultdict(list)
+    for t in tasks:
+        gs[group_of(t, by)].append(t)
+    keys = ('tasks', 'passed', 'joined', 'joined_successes', 'weighted_per_success', 'weighted_per_success_text',
+            'weighted_per_success_ci95', 'scored_tasks', 'weighted_per_quality_point', 'weighted_per_quality_point_text',
+            'weighted_per_quality_point_ci95', 'overlapping_tasks', 'small_sample', 'pass_rate', 'pass_rate_wilson95')
+    out = []
+    for g in sorted(gs, key=lambda g: (g in ('unjoined', 'mixed', 'unspecified', '(none)'), -len(gs[g]), g)):
+        r = report(gs[g], seed, resamples)
+        out.append(dict(group=g, successes=r['passed'], **{k: r[k] for k in keys}))
+    return dict(by=by, groups=out, mixed_share_threshold=MIXED_SHARE if by in ('model', 'profile') else None,
+                note='a task is grouped by the model/profile carrying >= the threshold share of its known weighted units, else mixed; '
+                     'tasks with no join are group unjoined (counted, no cost)')
 
 
 def paired(base, cur, seed=0, resamples=2000):
@@ -344,10 +461,33 @@ def render(r, base=None):
                  f"seed {r['bootstrap']['seed']}, {r['bootstrap']['resamples']} resamples)" if r['weighted_per_success_ci95']
                  else ' (no interval: tasks share calls)' if r['weighted_per_success'] is not None and r['overlapping_tasks']
                  else ' (no interval: fewer than 2 joined tasks or undefined)' if r['weighted_per_success'] is not None else '')]
+    lines.append(f"weighted per quality point: {r['weighted_per_quality_point_text']}" + (
+        f" over {r['scored_tasks']} scored tasks of {r['joined']} joined" if r['weighted_per_quality_point'] is not None
+        else f" ({r['scored_tasks']} scored of {r['joined']} joined)") + (
+        f" (bootstrap 95% {r['weighted_per_quality_point_ci95'][0]:,}-{r['weighted_per_quality_point_ci95'][1]:,})"
+        if r['weighted_per_quality_point_ci95'] else ''))
+    if r['score_out_of_range']:
+        lines.append(f"{r['score_out_of_range']} promptfoo scores outside [0, 1] left out (not clamped)")
+    if r['small_sample']:
+        lines.append(f"WARNING small sample: {r['joined']} joined tasks < {r['min_reliable_n']} (rule of thumb, not a test); "
+                     'read intervals and ratios as indicative')
     if r['partially_unknown'] or r['overlapping_tasks']:
         lines.append(f"{r['partially_unknown']} joined tasks include calls with unknown usage (left out); "
                      f"{r['overlapping_tasks']} tasks share calls with another task (each call counted once in the total)")
     lines += [f"unjoined: {u['id']} ({u['reason']})" for u in r['unjoined_tasks']]
+    if r.get('group_by'):
+        g = r['group_by']
+        lines.append(f"grouped by {g['by']}" + (f" (task goes to 'mixed' if no {g['by']} has >= {g['mixed_share_threshold']:.0%} of its known weighted units)"
+                                              if g['mixed_share_threshold'] else ''))
+        for b in g['groups']:
+            ci, qci = b['weighted_per_success_ci95'], b['weighted_per_quality_point_ci95']
+            lines.append(f"  {b['group']}: tasks {b['tasks']}, joined {b['joined']}, successes {b['successes']}"
+                         f" (joined {b['joined_successes']}), pass {b['pass_rate']:.1%} "
+                         f"(Wilson {b['pass_rate_wilson95'][0]:.1%}-{b['pass_rate_wilson95'][1]:.1%}); "
+                         f"per success {b['weighted_per_success_text']} (n={b['joined_successes']}"
+                         + (f', 95% {ci[0]:,}-{ci[1]:,}' if ci else '') + f"); per quality point {b['weighted_per_quality_point_text']}"
+                         f" (n={b['scored_tasks']} scored" + (f', 95% {qci[0]:,}-{qci[1]:,}' if qci else '') + ')'
+                         + (' [small sample]' if b['small_sample'] and b['group'] != 'unjoined' else ''))
     if base:
         ci = base['ci95']
         lines.append(f"vs baseline over {base['paired_tasks']} paired tasks: {base['difference_text']} weighted per success"
@@ -356,10 +496,127 @@ def render(r, base=None):
     return '\n'.join(lines)
 
 
+def _store_lines(path):
+    try:
+        with open(path, encoding='utf-8') as f:
+            return f.read().splitlines()
+    except FileNotFoundError:
+        return []
+
+
+def _line_id(line):
+    try:
+        o = json.loads(line)
+    except ValueError:
+        return None
+    return o.get('id') if isinstance(o, dict) else None
+
+
+def record_outcome(home, id_, passed, score=None, kind=None, labels=None, session=None, start=None, end=None, replace=False):
+    """Append (or with `replace`, swap) one outcome in the store. ValueError = invalid input, FileExistsError = duplicate id."""
+    if not identifier(id_):
+        raise ValueError('id must be an identifier (letters, digits, _.:/@+-; no free text)')
+    score, kind, labels = _extras(score, kind, labels)
+    if session is not None and (start is not None or end is not None):
+        raise ValueError('use --session or --start/--end, not both')
+    if session is not None and not identifier(session):
+        raise ValueError('session must be an identifier')
+    o = dict(id=id_, passed=passed)
+    if session is not None:
+        o['session_id'] = session
+    if (start is None) != (end is None):
+        raise ValueError('--start and --end go together')
+    if start is not None:
+        try:
+            o['started_at'], o['ended_at'] = _ts(start), _ts(end)
+        except ValueError:
+            raise ValueError('bad --start/--end (epoch seconds or ISO-8601)') from None
+        if o['ended_at'] < o['started_at']:
+            raise ValueError('--end is before --start')
+    for k, v in (('score', score), ('kind', kind), ('labels', labels)):
+        if v is not None:
+            o[k] = v
+    o['recorded_at'] = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
+    line = json.dumps(o, separators=(',', ':'))
+    path = store_path(home)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    keep = _store_lines(path)
+    if any(_line_id(x) == id_ for x in keep):
+        if not replace:
+            raise FileExistsError(id_)
+        export.write_atomic(path, '\n'.join([x for x in keep if x.strip() and _line_id(x) != id_] + [line]) + '\n', force=True)
+        return o
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    with os.fdopen(fd, 'a', encoding='utf-8', newline='\n') as f:
+        f.write(line + '\n')
+    return o
+
+
+def _labels(pairs):
+    out = {}
+    for p in pairs or ():
+        k, sep, v = p.partition('=')
+        if not sep:
+            raise ValueError(f'label {p!r}: expected KEY=VALUE')
+        out[k] = v
+    return out
+
+
+def run_outcome(args):
+    """`tokenscope outcome record|run`: the only writes are to <home>/tokenscope/outcomes.jsonl."""
+    home = sources.hermes_home(args.home)
+    rec = dict(kind=args.kind, session=args.session)
+    try:
+        rec['labels'] = _labels(args.label) or None
+        if args.outcome == 'record':
+            rec.update(score=args.score, start=args.start, end=args.end, replace=args.replace)
+            if args.score is not None:
+                try:
+                    rec['score'] = float(args.score)
+                except ValueError:
+                    raise ValueError('score must be a finite number in [0, 1]') from None
+            o = record_outcome(home, args.id, args.passed, **rec)
+            print(f"recorded {o['id']}: {'passed' if o['passed'] else 'failed'}")
+            return 0
+        cmd = args.cmd[1:] if args.cmd[:1] == ['--'] else args.cmd
+        if not cmd:
+            raise ValueError('no command given: tokenscope outcome run [options] -- CMD [ARGS...]')
+        id_ = args.id or f"run-{datetime.datetime.now(datetime.timezone.utc):%Y%m%dT%H%M%SZ}-{secrets.token_hex(4)}"
+        _extras(None, rec['kind'], rec['labels'])  # fail before running anything
+        if not identifier(id_) or (args.session and not identifier(args.session)):
+            raise ValueError('id and session must be identifiers')
+    except ValueError as e:
+        print(f'tokenscope outcome: {e}', file=sys.stderr)
+        return 3
+    except FileExistsError:
+        print(f'tokenscope outcome: id {args.id!r} already recorded; use --replace to overwrite it', file=sys.stderr)
+        return 2
+    except OSError as e:
+        print(f'tokenscope outcome: cannot write the store ({type(e).__name__})', file=sys.stderr)
+        return 3
+    start = time.time()
+    try:
+        code = subprocess.call(cmd)
+    except FileNotFoundError:
+        print(f'tokenscope outcome: command not found: {cmd[0]}', file=sys.stderr)
+        code = 127
+    except OSError as e:
+        print(f'tokenscope outcome: cannot run {cmd[0]}: {type(e).__name__}', file=sys.stderr)
+        code = 126
+    try:
+        win = {} if args.session else dict(start=start, end=time.time())
+        record_outcome(home, id_, code == 0, **win, **rec)
+    except (ValueError, FileExistsError, OSError) as e:  # the command's own exit code still wins
+        print(f'tokenscope outcome: result not recorded ({type(e).__name__}: {e})', file=sys.stderr)
+    return code
+
+
 def run(args):
     home = sources.hermes_home(args.home)
     try:
-        tasks = load_tasks(args.results, args.format)
+        if args.since is not None and args.results:
+            raise InputError('--since filters the outcome store; it cannot be combined with --results')
+        tasks = load_tasks(args.results, args.format) if args.results else load_store(home, args.since)
         base_tasks = load_tasks(args.baseline, args.format) if args.baseline else None
     except InputError as e:
         print(f'tokenscope outcomes: {e}', file=sys.stderr)
@@ -370,5 +627,7 @@ def run(args):
     data = report(cur, args.seed, args.resamples)
     if base_tasks:
         data['baseline'] = paired(join(base_tasks, rows, meta, mult, args.profile), cur, args.seed, args.resamples)
+    if args.group_by:
+        data['group_by'] = grouped(cur, args.group_by, args.seed, args.resamples)
     print(json.dumps(data, indent=2) if args.json else render(data, data.get('baseline')))
     return 0
