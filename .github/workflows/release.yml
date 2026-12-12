@@ -103,8 +103,12 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
-      - run: python -m pip install -r "$RUNNER_TEMP/tooling/requirements.txt"
+      - name: install the tag's own test pins (main's for tags older than tests/requirements.txt)
         shell: bash
+        run: |
+          pins=tests/requirements.txt
+          [ -f "$pins" ] || pins="$RUNNER_TEMP/tooling/requirements.txt"
+          python -m pip install -r "$pins"
       - run: python -m pytest -q -p no:cacheprovider
         timeout-minutes: 12
 
@@ -112,6 +116,8 @@ jobs:
     needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -145,6 +151,8 @@ jobs:
     needs: [build, test]
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # The environment only admits runs from main or a v* tag, so a workflow edited on another branch cannot sign.
+    environment: release
     permissions:
       contents: read
       id-token: write
@@ -162,6 +170,7 @@ jobs:
     needs: [verify, attest]
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    environment: release
     permissions:
       contents: write
     steps:
@@ -180,11 +189,19 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             # A re-run refreshes the notes and adds missing assets. Published assets are never replaced (the sdist
             # is not byte-reproducible), so checksums users recorded keep matching.
-            gh release edit "$TAG" --title "TokenScope $VERSION" --notes-file artifacts/tooling/notes.md "${flags[@]}"
             published=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+            missing=()
             for file in artifacts/dist/*; do
-              grep -qxF "$(basename "$file")" <<< "$published" || gh release upload "$TAG" "$file"
+              grep -qxF "$(basename "$file")" <<< "$published" || missing+=("$file")
             done
+            # A published SHA256SUMS lists the first build's bytes; adding a rebuilt file next to it would not match.
+            if [ "${#missing[@]}" -gt 0 ] && grep -qxF SHA256SUMS <<< "$published"; then
+              echo "::error::$TAG has SHA256SUMS but lacks ${missing[*]}; delete the release and re-run"
+              exit 1
+            fi
+            [ "${#missing[@]}" -eq 0 ] || gh release upload "$TAG" "${missing[@]}"
+            gh release edit "$TAG" --draft=false --title "TokenScope $VERSION" \
+              --notes-file artifacts/tooling/notes.md "${flags[@]}"
           else
             gh release create "$TAG" artifacts/dist/* --verify-tag --title "TokenScope $VERSION" \
               --notes-file artifacts/tooling/notes.md "${flags[@]}"

@@ -99,7 +99,12 @@ def test_reference_link_inside_a_section_is_kept(repo):
     assert release_check.notes('1.1.0', repo) == '- Older.'
 
 
-def test_root_flag(repo, tmp_path, capsys):
+def test_trailing_blank_line_after_link_references(repo):
+    (repo / 'CHANGELOG.md').write_text(CHANGELOG + '\n\n', encoding='utf-8')
+    assert release_check.notes('1.1.0', repo) == '- Older.'
+
+
+def test_root_flag(repo, capsys):
     assert release_check.main(['v1.2.0', '--root', str(repo)]) == 0
     assert capsys.readouterr().out.strip() == '1.2.0'
 

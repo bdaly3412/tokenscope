@@ -31,7 +31,7 @@ def notes(version, root=ROOT):
     text = (root / 'CHANGELOG.md').read_text(encoding='utf-8').replace('\r\n', '\n')
     # A section ends at the next "## [" heading, or at the link-reference block that closes the file; a
     # reference-style link inside a section is part of it.
-    match = re.search(rf'^## \[{re.escape(version)}\][^\n]*\n(.*?)(?=^## \[|(?:^\[[^\]]+\]: [^\n]*\n?)+\Z|\Z)',
+    match = re.search(rf'^## \[{re.escape(version)}\][^\n]*\n(.*?)(?=^## \[|(?:^\[[^\]]+\]: [^\n]*\n?)+\s*\Z|\Z)',
                       text, re.M | re.S)
     if not match:
         return None
