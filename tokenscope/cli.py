@@ -106,12 +106,22 @@ def _v2(args):
                                 covered_from=sources.ledger_start(home, only))
         text = getattr(bd, f'render_{args.command}')(data)
     elif args.command == 'anomalies':
-        from . import anomalies
+        from . import anomalies, gate, outcomes
 
-        rows = sources.load_requests(home, only, now - (args.days + anomalies.BASELINE_DAYS + 2) * 86400)
+        try:
+            cfg = anomalies.load_config(home)
+            tasks = outcomes.load_tasks(args.outcomes) if args.outcomes else None
+        except (gate.ConfigError, outcomes.InputError) as e:
+            print(f'tokenscope anomalies: config error: {e}', file=sys.stderr)
+            return gate.CONFIG
+        reach = anomalies.SEASONAL_WEEKS * 7 if args.seasonal else anomalies.BASELINE_DAYS
+        rows = sources.load_requests(home, only, now - (args.days + reach + 2) * 86400)
         data = anomalies.report(rows, sources.load_sessions(home), now, args.days, mult, args.local,
-                                covered_from=sources.ledger_start(home, only), threshold=args.threshold,
-                                min_baseline=args.min_baseline, recent_days=args.recent_days)
+                                covered_from=sources.ledger_start(home, only),
+                                threshold=args.threshold or cfg.get('threshold', 3.5),
+                                min_baseline=args.min_baseline or cfg.get('min_baseline'), recent_days=args.recent_days,
+                                seasonal=args.seasonal, by_project=args.by_project, project_cfg=cfg, tasks=tasks,
+                                include_projects=args.include_projects)
         print(json.dumps(data, indent=2) if args.json else anomalies.render(data))
         return 1 if args.fail_on_anomaly and anomalies.has_high(data) else 0
     elif args.command == 'projects':
@@ -348,8 +358,14 @@ def main(argv=None):
             sub.add_argument('--tree', action='store_true', help='group delegated children under their root session')
         if name == 'anomalies':
             sub.add_argument('--days', type=_positive_int, default=28, help='days to check (default 28)')
-            sub.add_argument('--threshold', type=_positive, default=3.5, help='flag at |modified z| >= this (default 3.5)')
-            sub.add_argument('--min-baseline', type=_positive_int, default=7, help='baseline values needed to score (default 7)')
+            sub.add_argument('--threshold', type=_positive, help='flag at |modified z| >= this (default 3.5, or anomalies.json)')
+            sub.add_argument('--min-baseline', type=_positive_int,
+                             help='baseline values needed to score (default 7; 4 with --seasonal; or anomalies.json)')
+            sub.add_argument('--seasonal', action='store_true', help='baseline = same weekday over the previous 8 weeks')
+            sub.add_argument('--by-project', action='store_true', help='also score daily weighted units per project against its own baseline')
+            sub.add_argument('--include-projects', action='store_true', help='show project names (default: 8-character hashes)')
+            sub.add_argument('--outcomes', type=Path, action='append',
+                             help='result file (as for `outcomes`, repeatable): pass rate on flagged days vs baseline days')
             sub.add_argument('--recent-days', type=_positive_int, default=7, help='sessions active in the last N days (default 7)')
             sub.add_argument('--fail-on-anomaly', action='store_true', help='exit 1 when a HIGH anomaly is flagged (for cron)')
         if name in ('trend', 'anomalies'):
