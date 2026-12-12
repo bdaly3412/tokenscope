@@ -376,6 +376,25 @@ def main(argv=None):
                     help='cache lifetime in seconds when a request carried no cache marker (default 300)')
     cb.add_argument('--min-lost', type=_positive_int, default=1024,
                     help='previously cached tokens a call must fail to read to count as a bust (default 1024)')
+    ck = commands.add_parser('check', help='budget gate for CI/cron: exit 0 ok, 1 breach, 2 unknown with --strict, 3 config error')
+    ck.add_argument('--json', action='store_true')
+    ck.add_argument('--strict', action='store_true', help='exit 2 when nothing breached but a rule is unknown')
+    ck.add_argument('--profile', action='append', help='only these profiles (default: all)')
+    ck.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
+    for flag, what in (('max-5h', 'weighted units per rolling 5h'), ('max-day', 'weighted units per rolling day'),
+                       ('max-week', 'weighted units per rolling week'), ('max-context-pct', 'context %% of the meter cap'),
+                       ('max-rebuilds-per-day', 'cache rebuilds (>=30K cache-write tokens) per day'),
+                       ('max-waste-per-day', 'waste tokens per day')):
+        ck.add_argument('--' + flag, help=f'{what}; overrides <home>/tokenscope/budgets.json')
+    oc = commands.add_parser('outcomes', help='join pass/fail results (jsonl, junit, promptfoo) to weighted cost per verified success')
+    oc.add_argument('--results', type=Path, action='append', required=True, help='result file (repeatable)')
+    oc.add_argument('--baseline', type=Path, action='append', help='second result set for a paired comparison (repeatable)')
+    oc.add_argument('--format', choices=('auto', 'jsonl', 'junit', 'promptfoo'), default='auto')
+    oc.add_argument('--seed', type=int, default=0, help='bootstrap seed (default 0)')
+    oc.add_argument('--resamples', type=_positive_int, default=2000, help='bootstrap resamples (default 2000)')
+    oc.add_argument('--json', action='store_true')
+    oc.add_argument('--profile', action='append', help='only these profiles for window joins (default: all)')
+    oc.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
     pc = commands.add_parser('pilot-check')
     pc.add_argument('--state-db', type=Path, required=True)
     pc.add_argument('--ledger', type=Path, action='append', required=True,
@@ -405,6 +424,10 @@ def main(argv=None):
         report = check(args.state_db, args.ledger, args.session, args.day, params, since=args.since)
         print(json.dumps(report, indent=2))
         return EXIT_CODES[report['verdict']]
+    if args.command in ('check', 'outcomes'):
+        from . import gate, outcomes
+
+        return (gate if args.command == 'check' else outcomes).run(args)
     if args.command == 'alert':
         return _alert(args)
     if args.command == 'handoff':

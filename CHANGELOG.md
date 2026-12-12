@@ -7,6 +7,8 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 ### Added
 - `tokenscope models`, `sessions` and `trend` (`--days N`, `--json`, `--profile`, `--home`, `--multipliers`; read-only): per-model calls, tokens, cache-read share, weighted share and p50/p95 latency; top sessions by weighted units (`--top`, `--tree` groups delegated children; 8-char session ids only); daily buckets with a sparkline and last-7-days vs previous-7 change (`--local` for local-time days). Unreported token fields stay unknown, never zero. Dashboard API: `/models`, `/sessions`, `/trend`.
 - `tokenscope export --format csv|jsonl|otlp-json`: offline export of ledger rows, with ids hashed unless `--include-session-ids`. The OTLP/JSON output is one GenAI span per call using `gen_ai.usage.*` (including cache read and write), pinned to semantic-conventions-genai v0.1.0 (Development status). See `docs/export.md`.
+- `tokenscope check`: budget gate for CI and cron. Limits on weighted units per 5 h / day / week (optionally per route), context percent, cache rebuilds per day and waste tokens per day, from flags and/or a read-only `budgets.json`. Each rule is ok, breach or unknown; exit 0 ok, 1 breach, 2 unknown with `--strict`, 3 config error.
+- `tokenscope outcomes`: ingest pass/fail from JSONL, JUnit XML or promptfoo JSON and join it to the ledger by session (including delegated children) or time window. Reports weighted cost per verified success (undefined with zero successes) with a bootstrap interval, a Wilson interval for the pass rate, unjoined tasks, and an optional paired `--baseline` comparison. See `docs/outcomes.md`.
 
 ## [0.3.0] - 2026-12-12
 

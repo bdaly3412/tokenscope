@@ -6,6 +6,7 @@
 - [ledger-pilot.md](ledger-pilot.md): per-profile settings, retention, disk admission, named-profile and rollback evidence.
 - [dashboard.md](dashboard.md): dashboard tab, install, what each figure means.
 - [pilot-check.md](pilot-check.md): daily reconciliation check.
+- [outcomes.md](outcomes.md): `check` budget gate and `outcomes` cost per verified success.
 - [v2-attribution.md](v2-attribution.md): tools, projects, waste, windows, today/week, context meter, weekly digest.
 - [subscription-pilot.md](subscription-pilot.md): designed, not run, not approved.
 - [directsdk-route.md](directsdk-route.md): offline DirectSDK route replay.

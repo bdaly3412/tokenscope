@@ -1,0 +1,171 @@
+import json
+import sqlite3
+
+import pytest
+
+from tokenscope import outcomes
+from tokenscope.cli import main
+from tokenscope.core import record
+
+NOW = 1_800_000_000.0
+
+
+def call(db, n, sid, start, out=1000):
+    usage = {'input_tokens': 0, 'cache_read_tokens': 0, 'cache_write_tokens': 0, 'output_tokens': out, 'prompt_tokens': 0}
+    assert record(db, 'post_api_request', {'api_request_id': f'r{n}', 'session_id': sid, 'started_at': start,
+                                           'ended_at': start + 1, 'usage': usage, 'provider': 'p'})
+
+
+@pytest.fixture
+def home(tmp_path):
+    h = tmp_path / 'hermes'
+    (h / 'profiles' / 'coder').mkdir(parents=True)
+    root = h / 'tokenscope' / 'ledger.sqlite3'
+    kid = h / 'profiles' / 'coder' / 'tokenscope' / 'ledger.sqlite3'
+    call(root, 1, 'a', NOW + 10)
+    call(root, 2, 'a', NOW + 20)
+    call(kid, 3, 'a-kid', NOW + 30)  # delegated child of a, other profile
+    call(root, 4, 'b', NOW + 110)
+    call(root, 5, 'c', NOW + 210)
+    call(root, 6, 'd', NOW + 310)
+    with sqlite3.connect(h / 'state.db') as c:
+        c.execute('CREATE TABLE sessions (id, model, cwd, git_repo_root, parent_session_id)')
+        c.executemany('INSERT INTO sessions VALUES (?,?,?,?,?)', [(i, None, None, None, p) for i, p in (
+            ('a', None), ('a-kid', 'a'), ('b', None), ('c', None), ('d', None))])
+    return h
+
+
+def unit():
+    from tokenscope.diagnose import DEFAULT_WEIGHTS
+    return 1000 * DEFAULT_WEIGHTS['output']
+
+
+def run(capsys, *args):
+    code = main(['outcomes', '--json', *map(str, args)])
+    cap = capsys.readouterr()
+    return code, (json.loads(cap.out) if cap.out.strip() else None), cap.err
+
+
+def test_jsonl_session_tree_join_and_unjoined(home, tmp_path, capsys):
+    f = tmp_path / 'r.jsonl'
+    f.write_text('\n'.join(json.dumps(o) for o in [
+        {'id': 't1', 'passed': True, 'session_id': 'a'},  # a (2 calls) + delegated child (1 call)
+        {'id': 't2', 'passed': False, 'session_id': 'b'},
+        {'id': 't3', 'passed': True, 'session_id': 'nope'},
+        {'id': 't4', 'passed': True},
+        {'id': 't5', 'passed': True, 'started_at': NOW + 200, 'ended_at': NOW + 250},  # window join: only c
+        {'id': 't6', 'passed': False, 'started_at': '2000-01-01T00:00:00Z', 'ended_at': '2000-01-01T00:01:00Z'}]) + '\n\n')
+    code, d, _ = run(capsys, '--results', f, '--home', home)
+    u = unit()
+    assert code == 0 and (d['tasks'], d['passed'], d['failed'], d['unjoined']) == (6, 4, 2, 3)
+    assert d['total_weighted'] == 5 * u  # a-tree 3, b 1, c 1
+    assert d['mean_weighted_per_task'] == round(5 * u / 3, 2) and d['joined_successes'] == 2
+    assert d['weighted_per_success'] == 2.5 * u
+    assert {x['id'] for x in d['unjoined_tasks']} == {'t3', 't4', 't6'}
+    assert d['label'] == 'proxy, not billing'
+
+
+def test_profile_flag_limits_window_join(home, tmp_path, capsys):
+    f = tmp_path / 'r.jsonl'
+    f.write_text(json.dumps({'id': 'w', 'passed': True, 'started_at': NOW, 'ended_at': NOW + 60}))
+    assert run(capsys, '--results', f, '--home', home)[1]['total_weighted'] == 3 * unit()
+    assert run(capsys, '--results', f, '--home', home, '--profile', 'coder')[1]['total_weighted'] == unit()
+
+
+def test_zero_successes_is_undefined_not_zero(home, tmp_path, capsys):
+    f = tmp_path / 'r.jsonl'
+    f.write_text(json.dumps({'id': 't', 'passed': False, 'session_id': 'b'}))
+    code, d, _ = run(capsys, '--results', f, '--home', home)
+    assert code == 0 and d['weighted_per_success'] is None and d['weighted_per_success_ci95'] is None
+    assert d['weighted_per_success_text'] == 'undefined: 0 successes' and d['pass_rate'] == 0.0
+    main(['outcomes', '--results', str(f), '--home', str(home)])
+    assert 'undefined: 0 successes' in capsys.readouterr().out
+
+
+def test_junit_parsing(home, tmp_path, capsys):
+    f = tmp_path / 'r.xml'
+    f.write_text('''<?xml version="1.0"?><testsuites><testsuite name="s">
+      <testcase name="ok"><properties><property name="hermes_session_id" value="a"/></properties></testcase>
+      <testcase name="bad"><failure message="x"/><properties><property name="hermes_session_id" value="b"/></properties></testcase>
+      <testcase name="err"><error/></testcase>
+      <testcase name="skip"><skipped/></testcase>
+      <testcase name="win" timestamp="1970-01-01T00:00:00+00:00" time="1"/>
+    </testsuite></testsuites>''')
+    tasks = outcomes.parse_file(f)
+    assert [(t['id'], t['passed'], t['session_id']) for t in tasks] == [('ok', True, 'a'), ('bad', False, 'b'),
+                                                                        ('err', False, None), ('win', True, None)]
+    assert tasks[3]['start'] == 0 and tasks[3]['end'] == 1 and tasks[2]['start'] is None
+    code, d, _ = run(capsys, '--results', f, '--home', home)
+    assert (d['tasks'], d['passed'], d['unjoined']) == (4, 2, 2)
+
+
+@pytest.mark.parametrize('body', ['<!DOCTYPE x [<!ENTITY a "b">]><testsuite><testcase name="t">&a;</testcase></testsuite>',
+                                  '<!doctype x><testsuite/>', '<testsuite><!ENTITY y "z"></testsuite>'])
+def test_junit_rejects_doctype_and_entities(tmp_path, capsys, body):
+    f = tmp_path / 'r.xml'
+    f.write_text(body)
+    code, d, err = run(capsys, '--results', f, '--home', tmp_path)
+    assert code == 3 and d is None and 'DOCTYPE' in err
+
+
+def test_promptfoo_parsing(home, tmp_path, capsys):
+    f = tmp_path / 'p.json'
+    f.write_text(json.dumps({'results': {'results': [
+        {'id': 'p1', 'success': True, 'metadata': {'hermes_session_id': 'a'}},
+        {'description': 'p2', 'success': False, 'testCase': {'vars': {'hermes_session_id': 'b'}}},
+        {'success': True, 'testIdx': 7}]}}))
+    tasks = outcomes.parse_file(f)
+    assert [(t['id'], t['passed'], t['session_id']) for t in tasks] == [('p1', True, 'a'), ('p2', False, 'b'), ('test-7', True, None)]
+    code, d, _ = run(capsys, '--results', f, '--home', home, '--format', 'promptfoo')
+    assert d['unjoined'] == 1 and d['total_weighted'] == 4 * unit()
+
+
+@pytest.mark.parametrize('text', ['{"id": "x"}', 'not json', '{"id": "x", "passed": 1}',
+                                  '{"id": "x", "passed": true, "started_at": 1}', '',
+                                  '{"id": "x", "passed": true}\n{"id": "x", "passed": false}'])
+def test_bad_inputs_exit_3(tmp_path, capsys, text):
+    f = tmp_path / 'r.jsonl'
+    f.write_text(text)
+    assert run(capsys, '--results', f, '--home', tmp_path)[0] == 3
+    assert run(capsys, '--results', tmp_path / 'missing', '--home', tmp_path)[0] == 3
+
+
+def test_wilson_known_values():
+    lo, hi = outcomes.wilson(8, 10)
+    assert round(lo, 4) == 0.4902 and round(hi, 4) == 0.9433
+    lo, hi = outcomes.wilson(0, 10)
+    assert lo == 0 and round(hi, 4) == 0.2775
+    assert outcomes.wilson(10, 10)[1] == pytest.approx(1.0) and outcomes.wilson(0, 0) is None
+
+
+def synthetic(costs, passes):
+    return [dict(id=f't{i}', passed=p, cost=c, unjoined=None) for i, (c, p) in enumerate(zip(costs, passes))]
+
+
+def test_bootstrap_is_deterministic_and_brackets_point():
+    t = synthetic([10, 20, 30, 40, 50, 60], [True, True, False, True, True, False])
+    a, b = outcomes.report(t, seed=3, resamples=500), outcomes.report(t, seed=3, resamples=500)
+    assert a == b and a['weighted_per_success'] == 52.5
+    lo, hi = a['weighted_per_success_ci95']
+    assert lo <= 52.5 <= hi and lo < hi
+    assert outcomes.report(t, seed=4, resamples=500)['weighted_per_success_ci95'] != a['weighted_per_success_ci95']
+    assert outcomes.report(synthetic([5], [True]))['weighted_per_success_ci95'] is None  # one task: no interval
+
+
+def test_paired_baseline():
+    base = synthetic([100, 100, 100, 100], [True, True, True, False])
+    cur = synthetic([50, 50, 50, 50, 70], [True, True, True, False, True])  # t4 only in current
+    p = outcomes.paired(base, cur, seed=0, resamples=300)
+    assert p['paired_tasks'] == 4 and p['baseline_weighted_per_success'] == 133.33 and p['current_weighted_per_success'] == 66.67
+    assert p['difference'] == -66.67 and p['ci95'][0] <= p['ci95'][1] and 'not proof' in p['note']
+    none = outcomes.paired(synthetic([1, 1], [False, False]), synthetic([1, 1], [True, True]))
+    assert none['difference'] is None and 'undefined: 0 successes' in none['difference_text']
+
+
+def test_cli_baseline_end_to_end(home, tmp_path, capsys):
+    a, b = tmp_path / 'cur.jsonl', tmp_path / 'base.jsonl'
+    a.write_text('\n'.join(json.dumps({'id': i, 'passed': True, 'session_id': s}) for i, s in (('x', 'b'), ('y', 'c'))))
+    b.write_text('\n'.join(json.dumps({'id': i, 'passed': True, 'session_id': s}) for i, s in (('x', 'a'), ('y', 'd'))))
+    code, d, _ = run(capsys, '--results', a, '--baseline', b, '--home', home, '--resamples', '100')
+    assert code == 0 and d['baseline']['paired_tasks'] == 2
+    assert d['baseline']['difference'] == -unit()
