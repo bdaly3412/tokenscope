@@ -109,13 +109,17 @@ def _day(t, local):
 
 
 def sparkline(values):
-    hi = max(values, default=0)
-    return ''.join(BARS[round(v / hi * (len(BARS) - 1))] if hi else BARS[0] for v in values)
+    """One bar per value; None (a day the ledger does not cover) is a blank, not a zero bar."""
+    hi = max((v for v in values if v is not None), default=0)
+    return ''.join(' ' if v is None else BARS[round(v / hi * (len(BARS) - 1))] if hi else BARS[0] for v in values)
 
 
-def trend_report(rows, meta, days=14, now=0, multipliers=None, local=False):
+def trend_report(rows, meta, days=14, now=0, multipliers=None, local=False, covered_from=0):
+    """Daily buckets. `covered_from` is the epoch of the earliest ledger row (sources.ledger_start); None means no
+    ledger. Days before it are unknown (calls/weighted/tokens None, covered False), and change_pct needs all 14 days."""
     today = _day(now, local)
     dates = [today - datetime.timedelta(days=days - 1 - i) for i in range(days)]
+    first = None if covered_from is None else _day(covered_from, local)
     by = {d: [] for d in dates}
     for r in rows:
         if r['started_at'] is not None and _day(r['started_at'], local) in by:
@@ -123,12 +127,17 @@ def trend_report(rows, meta, days=14, now=0, multipliers=None, local=False):
     out = []
     for d in dates:
         rs = by[d]
+        if not rs and (first is None or d < first):
+            out.append(dict(day=d.isoformat(), covered=False, calls=None, weighted=None, input_tokens=None,
+                            output_tokens=None, cache_read_share=None))
+            continue
         sums, _ = _sums(rs)
-        out.append(dict(day=d.isoformat(), calls=len(rs), weighted=round(sum(_w(r, meta, multipliers) for r in rs)),
+        out.append(dict(day=d.isoformat(), covered=True, calls=len(rs),
+                        weighted=round(sum(_w(r, meta, multipliers) for r in rs)),
                         input_tokens=sums['input_tokens'] if rs else 0, output_tokens=sums['output_tokens'] if rs else 0,
                         cache_read_share=_cache_share(rs)))
     change = None
-    if days >= 14:
+    if days >= 14 and all(b['covered'] for b in out[-14:]):
         last, prev = (sum(sum(_w(r, meta, multipliers) for r in by[d]) for d in dates[a:b]) for a, b in
                       ((-7, days), (-14, -7)))
         change = round(100 * (last - prev) / prev) if prev else None
@@ -167,5 +176,6 @@ def render_sessions(d):
 def render_trend(d):
     chg = '' if d['change_pct'] is None else f"; last 7d vs previous 7d {d['change_pct']:+d}%"
     return '\n'.join([f"trend ({d['label']}), {d['days']} days ({d['timezone']}){chg}", d['sparkline']] + [
+        f"{b['day']}  not covered by the ledger (unknown)" if not b['covered'] else
         f"{b['day']}  calls {b['calls']:>5,}  weighted {b['weighted']:>10,}  in {_n(b['input_tokens'])}  "
         f"out {_n(b['output_tokens'])}  cache-read {_share(b['cache_read_share'])}" for b in d['buckets']])

@@ -101,7 +101,7 @@ def _v2(args):
         elif args.command == 'sessions':
             data = bd.sessions_report([r for r in rows if r['started_at'] >= since], meta, mult, args.top, args.tree)
         else:
-            data = bd.trend_report(rows, meta, int(args.days), now, mult, args.local)
+            data = bd.trend_report(rows, meta, int(args.days), now, mult, args.local, sources.ledger_start(home, only))
         text = getattr(bd, f'render_{args.command}')(data)
     elif args.command == 'projects':
         data = attrib.projects_report(sources.load_requests(home, only, since), sources.load_sessions(home),

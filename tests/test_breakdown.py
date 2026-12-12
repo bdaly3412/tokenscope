@@ -96,7 +96,8 @@ def test_trend_zero_days_sparkline_and_change(tmp_path):
     assert len(d['buckets']) == 14 and d['buckets'][-1]['day'] == '2026-12-10' and d['timezone'] == 'UTC'
     today, empty = days['2026-12-10'], days['2026-12-08']
     assert today['calls'] == 4 and days['2026-12-07']['calls'] == 2
-    assert empty == dict(day='2026-12-08', calls=0, weighted=0, input_tokens=0, output_tokens=0, cache_read_share=None)
+    assert empty == dict(day='2026-12-08', covered=True, calls=0, weighted=0, input_tokens=0, output_tokens=0,
+                         cache_read_share=None)
     assert len(d['sparkline']) == 14 and d['sparkline'][-1] == '█' and d['sparkline'][0] == '▁'
     assert d['change_pct'] is None  # nothing in the previous 7 days
     assert breakdown.trend_report(rows, meta, 7, T0)['change_pct'] is None
@@ -113,7 +114,27 @@ def test_empty_home(tmp_path, capsys):
         assert main([name, '--home', str(tmp_path / 'empty'), '--json']) == 0
         assert json.loads(capsys.readouterr().out)['label'] == 'proxy, not billing'
     assert main(['trend', '--home', str(tmp_path / 'empty'), '--days', '3']) == 0
-    assert 'calls     0' in capsys.readouterr().out
+    assert 'not covered by the ledger (unknown)' in capsys.readouterr().out  # no ledger: unknown, never zero
+
+
+def test_trend_days_before_the_ledger_are_unknown_and_block_change(tmp_path):
+
+    home = home_with(tmp_path)
+    rows, meta = load(home)
+    start = sources.ledger_start(home)
+    assert start is not None and start == min(r['started_at'] for r in rows)
+    d = breakdown.trend_report(rows, meta, 14, T0, covered_from=start)
+    first = datetime.datetime.fromtimestamp(start, datetime.timezone.utc).date().isoformat()
+    for b in d['buckets']:
+        if b['day'] < first:
+            assert b == dict(day=b['day'], covered=False, calls=None, weighted=None, input_tokens=None,
+                             output_tokens=None, cache_read_share=None)
+        else:
+            assert b['covered'] is True and b['calls'] is not None
+    assert d['change_pct'] is None and ' ' in d['sparkline'] and 'not covered' in breakdown.render_trend(d)
+    none = breakdown.trend_report([], {}, 3, T0, covered_from=None)
+    assert [b['covered'] for b in none['buckets']] == [False] * 3 and none['sparkline'] == '   '
+    assert sources.ledger_start(tmp_path / 'nowhere') is None
 
 
 def test_cli_json_roundtrip_and_text(tmp_path, capsys):
@@ -125,7 +146,7 @@ def test_cli_json_roundtrip_and_text(tmp_path, capsys):
     assert len(sessions['sessions']) == 2 and '"hub"' not in json.dumps(sessions)
     assert run(capsys, home, 'sessions', '--tree')['tree'] is True
     trend = run(capsys, home, 'trend', '--days', '3', '--local')
-    assert len(trend['buckets']) == 3 and trend['timezone'] == 'local' and sum(b['calls'] for b in trend['buckets']) == 4
+    assert len(trend['buckets']) == 3 and trend['timezone'] == 'local' and sum(b['calls'] for b in trend['buckets'] if b['covered']) == 4
     for cmd in ('models', 'sessions', 'trend'):
         assert main([cmd, '--home', str(home)]) == 0
         out = capsys.readouterr().out
@@ -150,6 +171,6 @@ def test_dashboard_routes(api):
     assert (m['status'], s['status'], t['status']) == ('ok',) * 3 and m['scope'] == {'mode': 'all', 'profile': None}
     assert sum(x['calls'] for x in m['models']) == 4 and m['days'] == 7
     assert len(s['sessions']) == 3 and not any(r in json.dumps(s) for r in ('"hub"', '"kid"', '"solo"'))
-    assert t['days'] == 14 and len(t['buckets']) == 14 and sum(b['calls'] for b in t['buckets']) == 4
+    assert t['days'] == 14 and len(t['buckets']) == 14 and sum(b['calls'] for b in t['buckets'] if b['covered']) == 4
     assert sum(x['calls'] for x in api.get_models(profile='coder')['models']) == 2
     assert api.get_trend(days=3)['days'] == 3 and api.get_models(profile='nope')['status'] == 'error'

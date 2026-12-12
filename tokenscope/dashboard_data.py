@@ -67,7 +67,7 @@ def sessions(home, only=None, days=7, now=None):
 
 def trend(home, only=None, days=14, now=None):
     rows, meta, mult, now = _breakdown(home, only, days, now, pad=1)
-    return breakdown.trend_report(rows, meta, days, now, mult)
+    return breakdown.trend_report(rows, meta, days, now, mult, covered_from=sources.ledger_start(home, only))
 
 
 def tools(home, only=None, days=7, now=None):
