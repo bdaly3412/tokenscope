@@ -164,6 +164,16 @@ def test_paired_baseline():
     assert outcomes.paired(synthetic([1], [True]), [])['difference_text'] == 'no paired tasks'
 
 
+def test_paired_baseline_withholds_the_interval_when_tasks_share_calls():
+    base = synthetic([100, 100, 100], [True, True, True])
+    cur = synthetic([50, 50, 50], [True, True, True])
+    for i, t in enumerate(cur):
+        t['rowweights'] = {('p', 'shared'): 50} if i < 2 else {('p', f'own{i}'): 50}
+    p = outcomes.paired(base, cur, seed=0, resamples=100)
+    assert p['difference'] is not None and p['overlapping_tasks'] == 2 and p['ci95'] is None
+    assert 'tasks share calls' in outcomes.render(outcomes.report(cur), p)
+
+
 def test_cli_baseline_end_to_end(home, tmp_path, capsys):
     a, b = tmp_path / 'cur.jsonl', tmp_path / 'base.jsonl'
     a.write_text('\n'.join(json.dumps({'id': i, 'passed': True, 'session_id': s}) for i, s in (('x', 'b'), ('y', 'c'))))

@@ -157,9 +157,9 @@ def write_atomic(path, text, force=False):
             os.link(tmp, path)
         except FileExistsError:
             raise
-        except OSError:  # no hard links on this filesystem: exclusive create instead
-            with open(path, 'x', encoding='utf-8', newline='') as f:
-                f.write(text)
+        except OSError:  # no hard links on this filesystem: claim the name exclusively, then replace it whole
+            open(path, 'x').close()
+            os.replace(tmp, path)
     finally:
         if os.path.exists(tmp):
             os.remove(tmp)

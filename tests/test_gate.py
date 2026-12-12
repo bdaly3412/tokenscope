@@ -97,6 +97,13 @@ def test_invalid_budgets_json_exits_3(tmp_path, capsys, content):
     assert code == 3 and data is None and 'config error' in err
 
 
+def test_budgets_that_evaluate_no_rule_exit_3(tmp_path, capsys, monkeypatch):
+    from tokenscope import gate
+    monkeypatch.setattr(gate, 'evaluate', lambda *a, **k: [])
+    code, data, err = check(capsys, make_home(tmp_path), '--max-day', '5')
+    assert code == 3 and data is None and 'no rule to evaluate' in err
+
+
 def test_bad_flag_and_no_budgets_exit_3_and_file_untouched(tmp_path, capsys):
     home = make_home(tmp_path)
     assert check(capsys, home, '--max-5h', 'abc')[0] == 3

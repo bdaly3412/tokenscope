@@ -12,7 +12,7 @@ tokenscope export --format {csv,jsonl,otlp-json} [--out PATH] [--force] [--days 
 - Default rows: successful calls from every profile. `--all-outcomes` adds failed calls.
 - `--days N` / `--since ISO` (ISO-8601; no zone means UTC) limit by call start time.
 - Output goes to stdout (always UTF-8 bytes, whatever the console codepage), or to `--out`, written to a private temp
-  file in the target directory and then linked or renamed into place, so a reader never sees half a file. An existing
+  file in the target directory and then linked or renamed into place, so a reader never sees half a file (on filesystems without hard links the final name is claimed empty first and then replaced whole). The file is created owner-only (mode 0600 on POSIX). An existing
   `--out` file is refused (exit 2) unless you pass `--force`; the check is the exclusive create itself, so there is no race.
 - An unknown `--profile` selects nothing: the export is empty (header only for CSV).
 

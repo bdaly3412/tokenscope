@@ -166,6 +166,18 @@ def test_write_atomic_is_exclusive_without_force(tmp_path):
     assert target.read_text() == 'b' and list(tmp_path.glob('.export-*')) == [] and [p.name for p in tmp_path.iterdir()] == ['o.csv']
 
 
+def test_write_atomic_without_hard_links_still_replaces_whole(tmp_path, monkeypatch):
+    def no_link(*a):
+        raise OSError('hard links not supported')
+    monkeypatch.setattr(export.os, 'link', no_link)
+    target = tmp_path / 'o.csv'
+    export.write_atomic(target, 'a,b\n')
+    assert target.read_bytes() == b'a,b\n' and [p.name for p in tmp_path.iterdir()] == ['o.csv']
+    with pytest.raises(FileExistsError):
+        export.write_atomic(target, 'c')
+    assert target.read_bytes() == b'a,b\n' and [p.name for p in tmp_path.iterdir()] == ['o.csv']
+
+
 def test_stdout_is_utf8_even_when_the_console_is_not(tmp_path, monkeypatch):
     home = tmp_path / 'hermes'
     call(home / 'profiles' / 'pr\u00f2' / 'tokenscope' / 'ledger.sqlite3', 1, 's', NOW - 60, NOW - 59, 100)

@@ -309,10 +309,23 @@ def paired(base, cur, seed=0, resamples=2000):
         return out
     out['difference'] = round(cs - bs, 2)
     out['difference_text'] = f'{cs - bs:+,.1f}'
+    out['overlapping_tasks'] = _overlap([p[0] for p in pairs]) + _overlap([p[1] for p in pairs])
+    if out['overlapping_tasks']:  # per-task costs double count shared calls; see report()
+        out['ci_note'] = 'no interval: tasks share calls'
+        return out
     ci, skipped = _interval(lambda ps: _diff(ps), pairs, seed, resamples)
     out['ci95'] = None if ci is None else [round(x, 2) for x in ci]
     out['undefined_resamples'] = skipped
     return out
+
+
+def _overlap(tasks):
+    """Number of tasks that share at least one ledger row with another task in the same set."""
+    uses = defaultdict(int)
+    for t in tasks:
+        for k in t.get('rowweights') or ():
+            uses[k] += 1
+    return sum(any(uses[k] > 1 for k in t.get('rowweights') or ()) for t in tasks)
 
 
 def _diff(ps):
@@ -338,7 +351,8 @@ def render(r, base=None):
     if base:
         ci = base['ci95']
         lines.append(f"vs baseline over {base['paired_tasks']} paired tasks: {base['difference_text']} weighted per success"
-                     + (f' (bootstrap 95% {ci[0]:,}-{ci[1]:,})' if ci else '') + '; ' + base['note'])
+                     + (f' (bootstrap 95% {ci[0]:,}-{ci[1]:,})' if ci else f" ({base['ci_note']})" if base.get('ci_note')
+                        else '') + '; ' + base['note'])
     return '\n'.join(lines)
 
 

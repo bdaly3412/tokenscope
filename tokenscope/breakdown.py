@@ -82,13 +82,14 @@ def _session(sid, rs, meta, mult, home_dir):
     m = meta.get(sid)
     last = max(r['ended_at'] or r['started_at'] for r in rs)
     first = min(r['started_at'] for r in rs)
-    w = _wsum(rs, meta, mult)[0]
+    w, w_unknown = _wsum(rs, meta, mult)
     peaks = [r['input_tokens'] for r in rs if r['input_tokens'] is not None]
     writes = [r['cache_write_tokens'] for r in rs if r['cache_write_tokens'] is not None]
     return dict(session=sid8(sid), profile=rs[0]['profile'], model=next((r['model'] for r in rs if r['model']), None)
                 or (m or {}).get('model') or 'unknown',
                 project=project_key(m, home_dir) if m else 'unmatched', calls=len(rs),
-                weighted=None if w is None else round(w), peak_prompt_tokens=max(peaks, default=None),
+                weighted=None if w is None else round(w), weighted_unknown_rows=w_unknown,
+                peak_prompt_tokens=max(peaks, default=None),
                 first_call=_iso(first), last_call=_iso(last), duration_s=round(max(last - first, 0), 1),
                 cache_rebuilds=sum(x >= REBUILD_MIN for x in writes) if writes else None,
                 delegated=bool(m and m['parent']))
@@ -144,17 +145,18 @@ def trend_report(rows, meta, days=14, now=0, multipliers=None, local=False, *, c
     for d in dates:
         rs = by[d]
         if not rs and (first is None or d < first):
-            out.append(dict(day=d.isoformat(), covered=False, calls=None, weighted=None, input_tokens=None,
-                            output_tokens=None, cache_read_share=None))
+            out.append(dict(day=d.isoformat(), covered=False, calls=None, weighted=None, weighted_unknown_rows=None,
+                            input_tokens=None, output_tokens=None, cache_read_share=None))
             continue
         sums, _ = _sums(rs)
-        w = _wsum(rs, meta, multipliers)[0] if rs else 0
+        w, w_unknown = _wsum(rs, meta, multipliers) if rs else (0, 0)
         out.append(dict(day=d.isoformat(), covered=True, calls=len(rs),
-                        weighted=None if w is None else round(w),
+                        weighted=None if w is None else round(w), weighted_unknown_rows=w_unknown,
                         input_tokens=sums['input_tokens'] if rs else 0, output_tokens=sums['output_tokens'] if rs else 0,
                         cache_read_share=_cache_share(rs)))
     change = None
-    if days >= 14 and all(b['weighted'] is not None for b in out[-14:]):
+    # a change figure compares full sums only: every one of the 14 days covered, and no call with unknown usage
+    if days >= 14 and all(b['weighted'] is not None and not b['weighted_unknown_rows'] for b in out[-14:]):
         last, prev = (sum(_wsum(by[d], meta, multipliers)[0] or 0 for d in dates[a:b]) for a, b in
                       ((-7, days), (-14, -7)))
         change = round(100 * (last - prev) / prev) if prev else None
