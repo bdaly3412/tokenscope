@@ -107,7 +107,8 @@ jobs:
         shell: bash
         run: |
           pins=tests/requirements.txt
-          [ -f "$pins" ] || pins="$RUNNER_TEMP/tooling/requirements.txt"
+          # A tag whose own pins are missing or not hash-locked uses main's lock.
+          grep -qs -- '--hash=' "$pins" || pins="$RUNNER_TEMP/tooling/requirements.txt"
           python -m pip install --require-hashes -r "$pins"
       - run: python -m pytest -q -p no:cacheprovider
         timeout-minutes: 12
@@ -194,20 +195,22 @@ jobs:
           flags=("--latest=$LATEST")
           bundles=(artifacts/provenance/*)
           [ "${#bundles[@]}" -eq 1 ] && [ -f "${bundles[0]}" ] || { echo "::error::expected one provenance bundle"; exit 1; }
+          jq -e . "${bundles[0]}" > /dev/null || { echo "::error::the provenance bundle is not one JSON document"; exit 1; }
           mv "${bundles[0]}" "artifacts/dist/tokenscope-$VERSION.sigstore.json"
           case "$VERSION" in *-*) flags+=(--prerelease) ;; esac
           if gh release view "$TAG" >/dev/null 2>&1; then
-            # A re-run refreshes the notes and adds missing assets. Published assets are never replaced (the sdist
-            # is not byte-reproducible), so checksums users recorded keep matching.
+            # A re-run refreshes the notes, publishes a draft, and uploads assets to a release that has none.
+            # Published assets are never replaced, so checksums users recorded keep matching.
             published=$(gh release view "$TAG" --json assets --jq '.assets[].name')
             missing=()
             for file in artifacts/dist/*; do
               grep -qxF "$(basename "$file")" <<< "$published" || missing+=("$file")
             done
-            # A published SHA256SUMS lists the first build's bytes; adding a rebuilt file (or a bundle signing the
-            # rebuilt bytes) next to it would not match.
-            if [ "${#missing[@]}" -gt 0 ] && grep -qxF SHA256SUMS <<< "$published"; then
-              echo "::error::$TAG has SHA256SUMS but lacks ${missing[*]}; delete the release and re-run"
+            # Published files are first-build bytes. A rebuilt file, SHA256SUMS or provenance bundle added next to
+            # them would not match (the sdist is not byte-reproducible), so a partial release is never topped up.
+            all=(artifacts/dist/*)
+            if [ "${#missing[@]}" -gt 0 ] && [ "${#missing[@]}" -lt "${#all[@]}" ]; then
+              echo "::error::$TAG lacks ${missing[*]} but has other assets; delete the release and re-run"
               exit 1
             fi
             [ "${#missing[@]}" -eq 0 ] || gh release upload "$TAG" "${missing[@]}"

@@ -12,11 +12,15 @@ You should get a reply within 7 days. Once a fix ships, the report is credited i
 
 ## Verifying a release
 
-Each [release](https://github.com/bdaly3412/tokenscope/releases) is built by the release workflow from a tag on `main` and carries a `SHA256SUMS` file and a signed build-provenance attestation (also attached as `tokenscope-<version>.sigstore.json` from 0.3.0 on). To check a downloaded file:
+Each [release](https://github.com/bdaly3412/tokenscope/releases) is built by the release workflow from a tag on `main` and carries a `SHA256SUMS` file and a signed build-provenance attestation, also attached as `tokenscope-<version>.sigstore.json`. To check a downloaded file:
 
 ```
-sha256sum -c SHA256SUMS
-gh attestation verify tokenscope-0.3.0-py3-none-any.whl --repo bdaly3412/tokenscope
+sha256sum -c --ignore-missing SHA256SUMS
+gh attestation verify tokenscope-0.3.0-py3-none-any.whl --repo bdaly3412/tokenscope \
+  --signer-workflow bdaly3412/tokenscope/.github/workflows/release.yml
+# offline, with the attached bundle:
+gh attestation verify tokenscope-0.3.0-py3-none-any.whl --bundle tokenscope-0.3.0.sigstore.json \
+  --repo bdaly3412/tokenscope --signer-workflow bdaly3412/tokenscope/.github/workflows/release.yml
 ```
 
 ## Scope

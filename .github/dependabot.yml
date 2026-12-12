@@ -13,7 +13,7 @@ updates:
 
   # Test-only dependencies and the CI/release toolchains: `uv pip compile` lock files with hashes
   # (tests/requirements.txt, .github/requirements/*.txt). TokenScope itself has no runtime dependencies.
-  - package-ecosystem: uv
+  - package-ecosystem: pip
     directories: [/tests, /.github/requirements]
     schedule:
       interval: weekly
