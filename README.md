@@ -261,7 +261,7 @@ python -m pytest -q                      # needs pytest; dashboard tests also us
 hermes plugins validate .                # the same check the plugin catalog runs
 ```
 
-Installed-host tests skip unless `TOKENSCOPE_HERMES_SOURCE` and `TOKENSCOPE_HERMES_PYTHON` are set. Layout: `__init__.py` and `plugin.yaml` (the Hermes plugin entry), `tokenscope/` (core, CLI, reports), `dashboard/` (dashboard tab), `desktop/` (desktop-app tab), `docs/`, `tests/`, `benchmarks/`. Contributing: [CONTRIBUTING.md](CONTRIBUTING.md). Changes: [CHANGELOG.md](CHANGELOG.md).
+Installed-host tests skip unless `TOKENSCOPE_HERMES_SOURCE` and `TOKENSCOPE_HERMES_PYTHON` are set. Layout: `__init__.py` and `plugin.yaml` (the Hermes plugin entry), `tokenscope/` (core, CLI, reports), `dashboard/` (dashboard tab), `desktop/` (desktop-app tab), `docs/`, `tests/`, `benchmarks/`. Contributing: [CONTRIBUTING.md](CONTRIBUTING.md). Changes: [CHANGELOG.md](CHANGELOG.md). Direction: [ROADMAP.md](ROADMAP.md).
 
 ## Licence
 
