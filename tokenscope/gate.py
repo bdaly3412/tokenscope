@@ -87,6 +87,27 @@ def _rule(rule, limit, observed, why_unknown, route=None, note=''):
     return r
 
 
+def window_used(w, now, span, route=None):
+    """(sum of known weights or None if every row in the window is unknown, note about unknown rows) for the
+    (row, weighted_or_none) pairs in `w` inside (now - span, now]; `route` limits it to one provider."""
+    xs = [x for r, x in w if now - span < r['started_at'] <= now and (route is None or (r['provider'] or 'unknown') == route)]
+    known = [x for x in xs if x is not None]
+    note = f' ({len(xs) - len(known)} rows with unknown usage not counted)' if known and len(known) < len(xs) else ''
+    return (sum(known) if known or not xs else None), note
+
+
+def rebuild_count(day):
+    """(calls with >= REBUILD_MIN cache-write tokens, calls with a known cache_write_tokens)."""
+    known = [r for r in day if r['cache_write_tokens'] is not None]
+    return sum(r['cache_write_tokens'] >= REBUILD_MIN for r in known), len(known)
+
+
+def waste_tokens(day, results):
+    """Non-heuristic waste finding tokens (findings can overlap: an upper bound)."""
+    rep = attrib.waste_report(day, results, rebuild_min=REBUILD_MIN)
+    return sum(f['tokens'] for f in rep['findings'] if not f.get('heuristic'))
+
+
 def evaluate(home, only, budgets, now, multipliers=None, context_max_age_h=CONTEXT_MAX_AGE_H):
     """List of rule results (status ok / breach / unknown) for the configured budgets. Rows whose usage is unknown
     (diagnose.usage_known) are never counted as 0: a window of only such rows is unknown, a mixed window is
@@ -97,11 +118,7 @@ def evaluate(home, only, budgets, now, multipliers=None, context_max_age_h=CONTE
     out = []
 
     def used(span, route=None):
-        """(sum of known weights or None if every row in the window is unknown, note about unknown rows)."""
-        xs = [x for r, x in w if now - span < r['started_at'] and (route is None or (r['provider'] or 'unknown') == route)]
-        known = [x for x in xs if x is not None]
-        note = f' ({len(xs) - len(known)} rows with unknown usage not counted)' if known and len(known) < len(xs) else ''
-        return (sum(known) if known or not xs else None), note
+        return window_used(w, now, span, route)
 
     def weighted_rule(key, route=None, present=True):
         obs, note = used(SPANS[key.rsplit('_', 1)[1]], route) if present else (None, '')
@@ -126,18 +143,16 @@ def evaluate(home, only, budgets, now, multipliers=None, context_max_age_h=CONTE
                          f'latest main call is older than {context_max_age_h:g}h (context unknown)' if stale
                          else 'no ledger rows (context unknown)'))
     if 'max_cache_rebuilds_per_day' in budgets:
-        known = [r for r in day if r['cache_write_tokens'] is not None]
-        rebuilds = sum(r['cache_write_tokens'] >= REBUILD_MIN for r in known)
+        rebuilds, known = rebuild_count(day)
         # a quiet day is 0; any row without the field could be a rebuild, so it is unknown unless known rows already breach
-        measurable = bool(w) and (len(known) == len(day) or rebuilds > budgets['max_cache_rebuilds_per_day'])
+        measurable = bool(w) and (known == len(day) or rebuilds > budgets['max_cache_rebuilds_per_day'])
         why = ('no ledger rows in the last 7 days' if not w
-               else f'cache_write_tokens not recorded for {len(day) - len(known)} of {len(day)} calls in the last day')
+               else f'cache_write_tokens not recorded for {len(day) - known} of {len(day)} calls in the last day')
         out.append(_rule('cache_rebuilds_per_day', budgets['max_cache_rebuilds_per_day'], rebuilds if measurable else None, why,
-                         note='' if len(known) == len(day) else f' ({len(day) - len(known)} calls without cache_write_tokens not counted)'))
+                         note='' if known == len(day) else f' ({len(day) - known} calls without cache_write_tokens not counted)'))
     if 'max_waste_tokens_per_day' in budgets:
         results = sources.load_tool_results(home, only, since=now - SPANS['day'])
-        rep = attrib.waste_report(day, results, rebuild_min=REBUILD_MIN)
-        tokens = sum(f['tokens'] for f in rep['findings'] if not f.get('heuristic'))
+        tokens = waste_tokens(day, results)
         out.append(_rule('waste_tokens_per_day', budgets['max_waste_tokens_per_day'], tokens if w or results else None,
                          'no ledger rows or tool results to measure'))
     return out

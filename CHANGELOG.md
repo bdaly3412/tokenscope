@@ -4,6 +4,9 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 
 ## [Unreleased]
 
+### Added
+- `tokenscope budgets suggest` proposes a `budgets.json` for `tokenscope check` from your own history: per rule, the `--percentile` (default 95) of the observed rolling periods over `--days` (default 28) times `--headroom` (default 1.2), rounded up to 2 significant figures, computed with the same helpers `check` uses. Periods before the ledger's first row are excluded, periods with unknown usage are excluded and counted, a rule with fewer than 7 covered periods (2 weeks for the weekly rule) or an observed value of 0 gets no suggestion, and `max_context_pct` is never suggested. It only prints unless `--write`, which creates `<home>/tokenscope/budgets.json` and refuses to overwrite without `--force` (exit 2). `tokenscope budgets show` prints the effective file and its validation result (exit 3 when missing or invalid).
+
 ## [0.4.0] - 2026-12-12
 
 ### Added
