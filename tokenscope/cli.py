@@ -240,6 +240,14 @@ def _positive_int(text):
     return int(value)
 
 
+def _group_by(text):
+    from .core import identifier
+
+    if text in ('model', 'profile', 'kind') or (text.startswith('label:') and identifier(text[6:])):
+        return text
+    raise argparse.ArgumentTypeError('must be model, profile, kind or label:KEY')
+
+
 def _num_map(text, allowed=None):
     try:
         value = json.loads(text)
@@ -455,14 +463,36 @@ def main(argv=None):
     bg.add_argument('--profile', action='append', help='only these profiles (default: all)')
     bg.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
     oc = commands.add_parser('outcomes', help='join pass/fail results (jsonl, junit, promptfoo) to weighted cost per verified success')
-    oc.add_argument('--results', type=Path, action='append', required=True, help='result file (repeatable)')
+    oc.add_argument('--results', type=Path, action='append', help='result file (repeatable); default: the outcome store written by `tokenscope outcome`')
     oc.add_argument('--baseline', type=Path, action='append', help='second result set for a paired comparison (repeatable)')
     oc.add_argument('--format', choices=('auto', 'jsonl', 'junit', 'promptfoo'), default='auto')
     oc.add_argument('--seed', type=int, default=0, help='bootstrap seed (default 0)')
     oc.add_argument('--resamples', type=_positive_int, default=2000, help='bootstrap resamples (default 2000)')
     oc.add_argument('--json', action='store_true')
+    oc.add_argument('--since', type=_positive, metavar='DAYS', help='store only: rows recorded in the last DAYS days')
+    oc.add_argument('--group-by', type=_group_by, metavar='model|profile|kind|label:KEY', help='per-group blocks (see docs/outcomes.md)')
     oc.add_argument('--profile', action='append', help='only these profiles for time-window joins; session joins always follow delegation across profiles (default: all)')
     oc.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
+    ot = commands.add_parser('outcome', help='record outcomes (tests, exit codes, reviews) in the outcome store').add_subparsers(
+        dest='outcome', required=True)
+    for name, hlp in (('record', 'append one outcome to <home>/tokenscope/outcomes.jsonl'),
+                      ('run', 'run a command and record whether it exited 0 (time-window join: may include concurrent work)')):
+        o = ot.add_parser(name, help=hlp)
+        o.add_argument('--id', required=name == 'record', help='task id' + ('' if name == 'record' else ' (default run-<UTC time>-<8 hex>)'))
+        o.add_argument('--kind', default='exit' if name == 'run' else None, help='test|exit|review|user|eval')
+        o.add_argument('--label', action='append', metavar='KEY=VALUE', help='identifier labels, max 16 (repeatable)')
+        o.add_argument('--session', help='Hermes session id to join to')
+        o.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
+        if name == 'record':
+            g = o.add_mutually_exclusive_group(required=True)
+            g.add_argument('--passed', dest='passed', action='store_true')
+            g.add_argument('--failed', dest='passed', action='store_false')
+            o.add_argument('--score', help='quality score in [0, 1]')
+            o.add_argument('--start', help='window start (epoch or ISO-8601) instead of --session')
+            o.add_argument('--end', help='window end')
+            o.add_argument('--replace', action='store_true', help='overwrite an existing id (exit 2 without it)')
+        else:
+            o.add_argument('cmd', nargs=argparse.REMAINDER, help='-- CMD [ARGS...]')
     pc = commands.add_parser('pilot-check')
     pc.add_argument('--state-db', type=Path, required=True)
     pc.add_argument('--ledger', type=Path, action='append', required=True,
@@ -492,6 +522,10 @@ def main(argv=None):
         report = check(args.state_db, args.ledger, args.session, args.day, params, since=args.since)
         print(json.dumps(report, indent=2))
         return EXIT_CODES[report['verdict']]
+    if args.command == 'outcome':
+        from . import outcomes
+
+        return outcomes.run_outcome(args)
     if args.command in ('check', 'outcomes', 'budgets'):
         from . import budgets, gate, outcomes
 
