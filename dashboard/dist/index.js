@@ -223,9 +223,9 @@
         h("p", { className: "ts-fine" }, "Showing the " + win + (isNum(p.prev_weighted) ? ", compared with " + before : "") + "."),
         h("dl", { className: "ts-stats" },
           h("div", null, h("dd", null, full(p.calls)), h("dt", null, "model calls")),
-          h("div", null, h("dd", null, compact(p.weighted)), h("dt", null, "weighted units ", h("span", { className: "ts-tag" }, "proxy, not billing"))),
+          h("div", null, h("dd", null, p.weighted == null ? "unknown" : compact(p.weighted)), h("dt", null, "weighted units ", h("span", { className: "ts-tag" }, "proxy, not billing"))),
           h("div", null, h("dd", { className: "ts-change" }, change),
-            h("dt", null, isNum(p.prev_weighted) ? "change: " + compact(p.weighted) + " vs " + compact(p.prev_weighted) + " in " + before : "no earlier data to compare"))),
+            h("dt", null, isNum(p.prev_weighted) && isNum(p.weighted) ? "change: " + compact(p.weighted) + " vs " + compact(p.prev_weighted) + " in " + before : isNum(p.prev_weighted) ? "no change figure: usage unknown" : "no earlier data to compare"))),
         h("div", { className: "ts-bars-grid" },
           h(Bars, { title: "By model", rows: p.by_model || [], fmt: pctText }),
           h(Bars, { title: "By profile", rows: p.by_profile || [], fmt: pctText }),
@@ -292,13 +292,13 @@
     const pc = isNum(w.pct_of_limit) ? w.pct_of_limit : null;
     return h("div", { className: "ts-win" },
       h("div", { className: "ts-win-top" }, h("span", { className: "ts-win-name" }, WIN[k] || k),
-        h("span", { className: "ts-win-used" }, w.used == null ? "unknown" : (w.lower_bound ? "at least " : "") + compact(w.used), lim ? " of " + compact(w.limit) : "", pc != null ? " (" + Math.round(pc) + "%)" : "")),
-      lim && pc != null ? h("div", { className: "ts-meter ts-meter-s", role: "meter", "aria-label": (WIN[k] || k) + " used", "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": Math.min(100, pc), "aria-valuetext": Math.round(pc) + "% of the limit" },
+        h("span", { className: "ts-win-used" }, w.used == null ? "unknown" : (w.lower_bound ? "at least " : "") + compact(w.used), lim ? " of " + compact(w.limit) : "", pc != null ? " (" + (w.lower_bound ? "at least " : "") + Math.round(pc) + "%)" : "")),
+      lim && pc != null ? h("div", { className: "ts-meter ts-meter-s", role: "meter", "aria-label": (WIN[k] || k) + " used", "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": Math.min(100, pc), "aria-valuetext": (w.lower_bound ? "at least " : "") + Math.round(pc) + "% of the limit" },
         h("span", { className: "ts-meter-fill", style: { width: Math.min(100, pc) + "%" } }),
         isNum(reserve) ? h("span", { className: "ts-tick", style: { left: (100 * (1 - reserve)) + "%" }, "aria-hidden": "true" }) : null) : null,
       lim ? h("p", { className: "ts-fine" }, (isNum(reserve) ? Math.round(reserve * 100) + "% is reserved for interactive use" : "Interactive reserve not reported") +
         (isNum(w.background_budget_pct) ? "; background work may use up to " + Math.round(w.background_budget_pct) + "%" : "") + ".")
-        : h("p", { className: "ts-fine" }, "Highest seen in the last 7 days: " + compact(w.peak_in_data) + (isNum(w.pct_of_peak) ? "; now " + Math.round(w.pct_of_peak) + "% of that peak" : "") + "."));
+        : h("p", { className: "ts-fine" }, "Highest seen in the last 7 days: " + (w.peak_in_data == null ? "unknown" : compact(w.peak_in_data)) + (isNum(w.pct_of_peak) ? "; now " + Math.round(w.pct_of_peak) + "% of that peak" : "") + "."));
   }
   function Windows({ res }) {
     return h(Async, { res, label: "subscription windows" }, (d) => {

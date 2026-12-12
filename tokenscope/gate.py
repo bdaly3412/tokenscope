@@ -164,11 +164,16 @@ def exit_code(rules, strict):
     return UNKNOWN_STRICT if strict and any(r['status'] == 'unknown' for r in rules) else OK
 
 
+def has_rules(budgets):
+    """True when a budgets dict sets at least one rule (shared by `check` and `budgets show`)."""
+    return any(k in budgets for k in KEYS) or bool(budgets.get('routes'))
+
+
 def run(args):
     home, now = sources.hermes_home(args.home), time.time()
     try:
         budgets = merge(load_budgets(home), args)
-        if not any(k in budgets for k in KEYS) and not budgets.get('routes'):
+        if not has_rules(budgets):
             raise ConfigError(f'no budgets: pass --max-* flags or create {home / "tokenscope" / "budgets.json"}')
     except ConfigError as e:
         print(f'tokenscope check: config error: {e}', file=sys.stderr)

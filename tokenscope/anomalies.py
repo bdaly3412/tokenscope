@@ -66,12 +66,15 @@ def report(rows, meta, now, days=BASELINE_DAYS, multipliers=None, local=False, *
     days = max(1, min(int(days), breakdown.MAX_DAYS - BASELINE_DAYS - 1))
     t = breakdown.trend_report(rows, meta, days + BASELINE_DAYS + 1, now, multipliers, local, covered_from=covered_from)
     bs = t['buckets'][:-1]
-    out_days, uncovered, unknown_days = [], [], []
+    out_days, uncovered, unknown_days, partial = [], [], [], []
     start_day = None if covered_from is None else breakdown._day(covered_from, local).isoformat()  # partial: no baseline
     for i in range(len(bs) - days, len(bs)):
         b = bs[i]
         if not b['covered']:
             uncovered.append(b['day'])
+            continue
+        if b['day'] == start_day:  # the ledger started part-way through it: a low total would be an artefact
+            partial.append(b['day'])
             continue
         prior = [p for p in bs[max(i - BASELINE_DAYS, 0):i] if p['covered'] and p['day'] != start_day]
         metrics = {}
@@ -124,7 +127,7 @@ def report(rows, meta, now, days=BASELINE_DAYS, multipliers=None, local=False, *
                        'to': out_days[-1]['day'] if out_days else None, 'timezone': 'local' if local else 'UTC',
                        'baseline_days': BASELINE_DAYS, 'recent_days': recent_days},
             'days': out_days, 'sessions': out_sessions,
-            'excluded': {'uncovered': uncovered,
+            'excluded': {'uncovered': uncovered, 'partial_start_day': partial[0] if partial else None,
                          'unknown_usage': {'days': sorted(set(unknown_days)),
                                            'sessions': sum(bool(s['weighted_unknown_rows']) for s in recent)}},
             'summary': {'metrics_scored': sum(m['score'] is not None for m in scored),
@@ -169,6 +172,8 @@ def render(d):
                  + f"; sessions considered {s['sessions_considered']} (unscored {s['sessions_unscored']})")
     if ex['uncovered']:
         lines.append(f"not covered by the ledger (ignored): {len(ex['uncovered'])} days, {ex['uncovered'][0]}..{ex['uncovered'][-1]}")
+    if ex.get('partial_start_day'):
+        lines.append(f"ledger started part-way through {ex['partial_start_day']}: that day is not scored")
     if ex['unknown_usage']['days'] or ex['unknown_usage']['sessions']:
         lines.append(f"left out of weighted scores (some calls lack usage): days {', '.join(ex['unknown_usage']['days']) or 'none'}; "
                      f"{ex['unknown_usage']['sessions']} sessions")

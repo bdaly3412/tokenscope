@@ -153,7 +153,7 @@ def _show(args):
         budgets = gate.load_budgets(home)
         if not path.exists():  # nothing to validate
             pass
-        elif not any(k in budgets for k in gate.KEYS) and not budgets.get('routes'):  # `check` exits 3 on this too
+        elif not gate.has_rules(budgets):  # `check` exits 3 on this too
             doc.update(exists=True, valid=False, error='no rule configured')
         else:
             doc.update(exists=True, valid=True, budgets=budgets)

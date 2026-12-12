@@ -172,6 +172,12 @@ def used_text(w):
     return 'unknown' if w['used'] is None else ('at least ' if w.get('lower_bound') else '') + f"{w['used']:,}"
 
 
+def pct_text(w, key):
+    """A percentage of a window: 'unknown' as is, 'at least N%' when the used total is a lower bound."""
+    v = w[key]
+    return 'unknown' if v == 'unknown' else ('at least ' if w.get('lower_bound') else '') + f'{v}%'
+
+
 def windows_report(rows, now, limits=None, reserve=0.25, weights=None, multipliers=None, meta=None, route_limits=None):
     """Weighted units in rolling 5h / 7d windows per route (ledger provider). Account is not recorded.
     limits: {'5h': units, 'week': units} for every route (CLI); route_limits: {route: {...}} (config file) is the
@@ -198,7 +204,8 @@ def windows_report(rows, now, limits=None, reserve=0.25, weights=None, multiplie
             lim = limits.get(name) or (route_limits.get(route) or {}).get(name)
             ok = used is not None
             entry[name] = dict(used=round(used) if ok else None, unknown_usage_calls=left_out, lower_bound=bool(known and left_out),
-                               peak_in_data=round(peak), limit=lim if lim else 'unknown',
+                               # no known call in the loaded data but unknown ones: the peak is unknown, not 0
+                               peak_in_data=None if not pts and unknown_ts else round(peak), limit=lim if lim else 'unknown',
                                pct_of_peak=round(100 * used / peak, 1) if ok and peak else 'unknown',
                                pct_of_limit=round(100 * used / lim, 1) if ok and lim else 'unknown',
                                background_budget_pct=round(100 * used / (lim * (1 - reserve)), 1) if ok and lim else 'unknown')

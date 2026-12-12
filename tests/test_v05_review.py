@@ -68,6 +68,11 @@ def test_budgets_and_check_apply_the_same_multipliers(tmp_path, capsys):
     assert main(['budgets', 'suggest', '--home', str(home), '--write']) == 0
     capsys.readouterr()
     assert main(['check', '--home', str(home)]) == 0  # check weighs with the same multipliers, so its own limits hold
+    # and it really applies them: limits sized from the unscaled history are breached (a check that ignored the
+    # multipliers would pass both assertions above)
+    (home / 'tokenscope' / 'budgets.json').write_text(json.dumps(
+        {'max_weighted_day': rule(plain, 'max_weighted_day')['limit']}))
+    assert main(['check', '--home', str(home)]) == 1
 
 
 def test_windows_all_unknown_is_unknown_and_mixed_is_a_lower_bound(tmp_path, capsys):
@@ -79,14 +84,18 @@ def test_windows_all_unknown_is_unknown_and_mixed_is_a_lower_bound(tmp_path, cap
     w = json.loads(capsys.readouterr().out)['routes']['p']['5h']
     assert w['used'] is None and w['unknown_usage_calls'] == 2 and w['lower_bound'] is False
     assert w['pct_of_limit'] == w['pct_of_peak'] == w['background_budget_pct'] == 'unknown'
+    assert w['peak_in_data'] is None  # no known call in the loaded data: the peak is unknown, not 0
     assert main(['windows', '--home', str(home), '--limit-5h', '1000']) == 0
-    assert 'used unknown' in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert 'used unknown' in out and 'peak unknown' in out and 'peak 0' not in out
     bcall(db, 3, NOW - 400)  # one known call joins the window
     assert main(['windows', '--home', str(home), '--limit-5h', '1000', '--json']) == 0
     w = json.loads(capsys.readouterr().out)['routes']['p']['5h']
     assert w['used'] > 0 and w['lower_bound'] is True and w['pct_of_limit'] != 'unknown'
+    assert w['peak_in_data'] > 0
     assert main(['windows', '--home', str(home), '--limit-5h', '1000']) == 0
-    assert 'used at least' in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert 'used at least' in out and 'pct at least' in out  # the percentage is a lower bound too
 
 
 def test_digest_all_unknown_day_profile_and_period_are_none_not_zero(tmp_path):
@@ -137,3 +146,15 @@ def test_anomalies_local_with_data(tmp_path, capsys):
     d = json.loads(capsys.readouterr().out)
     assert d['window']['timezone'] == 'local' and d['summary']['days_flagged'] >= 1
     assert main(['anomalies', '--home', str(home), '--local']) == 0 and 'high' in capsys.readouterr().out
+
+
+def test_anomalies_partial_ledger_start_day_is_not_scored(tmp_path, capsys):
+    d = rep(home_of(tmp_path, oldest=5))
+    start = d['excluded']['partial_start_day']
+    assert start and start not in [x['day'] for x in d['days']]
+
+
+def test_has_rules_is_shared_by_check_and_show():
+    from tokenscope import gate
+    assert not gate.has_rules({}) and not gate.has_rules({'routes': {}})
+    assert gate.has_rules({'max_weighted_day': 1}) and gate.has_rules({'routes': {'p': {'max_weighted_5h': 1}}})

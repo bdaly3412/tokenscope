@@ -18,7 +18,7 @@ that is 0 as well the baseline is flat and **no score** is given. A value is fla
 
 - **Days**: for each covered UTC day (`--local`: local day) in the last `--days` (default 28, ending yesterday; today is
   partial and not scored), weighted units, call count and cache-read share are each compared with the previous 28
-  calendar days that the ledger covers (the ledger's first, partial day is not used as baseline). Fewer than `--min-baseline` (default 7) baseline values: `not enough history`, no score.
+  calendar days that the ledger covers (the ledger's first, partial day is neither baseline nor scored; JSON `excluded.partial_start_day`). Fewer than `--min-baseline` (default 7) baseline values: `not enough history`, no score.
 - **Sessions**: sessions with a call in the last `--recent-days` (default 7) are compared with every session that
   started in the window (8-character ids, as in `sessions`) on weighted units, peak prompt tokens and call count; only
   `high` outliers are listed. Session usage is heavy-tailed (it spans orders of magnitude), so these three are scored

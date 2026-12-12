@@ -155,7 +155,7 @@ def test_cli_json_shape_and_fail_on_anomaly(tmp_path, capsys):
     assert main(['anomalies', '--home', str(spiky), '--json']) == 0
     d = json.loads(capsys.readouterr().out)
     assert set(d) >= {'window', 'threshold', 'method', 'days', 'sessions', 'excluded', 'notes'} and d['threshold'] == 3.5
-    assert set(d['excluded']) == {'uncovered', 'unknown_usage'} and d['window']['days'] == 28
+    assert set(d['excluded']) == {'uncovered', 'partial_start_day', 'unknown_usage'} and d['window']['days'] == 28
     assert main(['anomalies', '--home', str(spiky)]) == 0 and 'high' in capsys.readouterr().out
     assert main(['anomalies', '--home', str(spiky), '--fail-on-anomaly']) == 1
     assert main(['anomalies', '--home', str(quiet), '--fail-on-anomaly']) == 0

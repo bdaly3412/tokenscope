@@ -4,7 +4,7 @@ import datetime
 import time
 from collections import defaultdict
 
-from .attrib import _weighted_total, projects_report, tools_report, used_text, waste_report, windows_report
+from .attrib import _weighted_total, pct_text, projects_report, tools_report, used_text, waste_report, windows_report
 from .diagnose import DEFAULT_WEIGHTS, LABEL, usage_known
 from .diagnose import weighted as _weighted
 from .sources import latest_main, latest_main_by_profile, load_config, load_requests, load_sessions, load_tool_results, sid8
@@ -104,14 +104,15 @@ def render(d, name):
     for route, w in d['windows'].items():
         if all(w[k]['limit'] == 'unknown' for k in ('5h', 'week')):  # no known limit: no budget text, show use vs own 7d peak
             def peak(k):  # peak_in_data is the highest rolling window total inside the loaded 7-day data, not an all-time peak
-                return 'no peak data' if w[k]['pct_of_peak'] == 'unknown' else f"{w[k]['pct_of_peak']}% of its peak {k} total in the last 7d of data"
+                return 'no peak data' if w[k]['pct_of_peak'] == 'unknown' else f"{pct_text(w[k], 'pct_of_peak')} of its peak {k} total in the last 7d of data"
             # only 7 days are loaded, so the rolling-week peak is that same week: no peak comparison is claimed for it
             lines.append(f"window:  {route}: 5h {used_text(w['5h'])} = {peak('5h')}, "
                          f"week {used_text(w['week'])} (only 7d of data loaded: no weekly peak comparison) (limits unknown)")
             continue
         lines.append(f"window:  {route}: 5h {used_text(w['5h'])} (limit {w['5h']['limit']}), "
                      f"week {used_text(w['week'])} (limit {w['week']['limit']}); "
-                     f"background budget used 5h {w['5h']['background_budget_pct']}% week {w['week']['background_budget_pct']}%")
+                     f"background budget used 5h {pct_text(w['5h'], 'background_budget_pct')} "
+                     f"week {pct_text(w['week'], 'background_budget_pct')}")
     lines.append('FIRST: ' + first_action(d))
     return '\n'.join(lines)
 
