@@ -38,7 +38,7 @@ def test_project_carries_timing_only_when_reported():
     r = core.project('post_api_request', {**base, 'first_chunk_at': T0 + 0.5, 'finish_reason': 'stop'})
     assert r.timing == (T0 + 0.5, 'stop') and len(r) == 21  # the requests row itself is unchanged
     assert core.project('post_api_request', {**base, 'first_chunk_at': None}).timing == (None, None)  # not streamed
-    assert core.project('post_api_request', {**base, 'first_chunk_at': 'soon'}).timing == (None, None)
+    assert core.project('post_api_request', {**base, 'first_chunk_at': 'soon'}).timing is None  # garbage: unknown
     aux = {**base, 'first_chunk_at': T0 + 0.5, 'task': 'compression'}
     assert core.project('post_auxiliary_call', aux).timing is None  # only main calls carry it
 
@@ -66,15 +66,28 @@ def test_observer_path_writes_timing(tmp_path):
     assert [r[1:] for r in rows(db)] == [(T0 + 0.4, 'tool_calls')]
 
 
-def test_orphan_timing_rows_are_swept_on_open(tmp_path):
+def test_downgrade_old_writer_then_observer_sweeps_orphans(tmp_path):
     db = tmp_path / 'ledger.sqlite3'
     call(db, T0, first=T0 + 1)
-    with closing(sqlite3.connect(db)) as c:  # what an older release's prune leaves behind after a downgrade
-        c.execute('DELETE FROM requests')
+    call(db, T0 + 10, first=T0 + 11)
+    keep = rows(db)[1][0] if rows(db)[0][1] == T0 + 1 else rows(db)[0][0]
+    with closing(sqlite3.connect(db)) as c:  # an older release on this ledger: positional insert, prune w/o timing
+        c.execute(f"INSERT INTO requests VALUES ({','.join('?' * 21)})",
+                  ('old', 'r-old', 'main', 'success', 's', None, None, 'p', 'm1', None, None, T0 + 20, T0 + 21, 0,
+                   None, None, 1, 1, 0, 0, 0))
+        gone = c.execute('SELECT event_id FROM request_timing WHERE first_chunk_at = ?', (T0 + 1,)).fetchone()[0]
+        c.execute('DELETE FROM requests WHERE event_id = ?', (gone,))
+        c.execute('DELETE FROM request_receipts WHERE event_id = ?', (gone,))
         c.commit()
-    assert len(rows(db)) == 1
-    core.connect_writer(db).close()
-    assert rows(db) == []
+    assert len(rows(db)) == 2
+    core.connect_writer(db).close()  # opening alone no longer sweeps (it is an anti-join; kept off the open path)
+    assert len(rows(db)) == 2
+    obs = Observer(db)
+    obs.callback('post_api_request')(api_request_id='n', session_id='s', started_at=T0 + 30, ended_at=T0 + 31)
+    assert obs.close(timeout=15)  # the writer thread's housekeeping sweeps once per connection
+    assert [r[0] for r in rows(db)] == [keep]
+    with closing(sqlite3.connect(db)) as c:
+        assert c.execute("SELECT count(*) FROM requests WHERE event_id = 'old'").fetchone() == (1,)
 
 
 def test_older_ledger_gains_the_table_and_reads_as_not_recorded(tmp_path):
@@ -194,3 +207,28 @@ def test_retry_count_alone_also_marks_retried_and_other_sessions_do_not(tmp_path
                                             'ended_at': T0 + 10.5, 'model': 'm1', 'status_code': 500})
     g = latency.report(sources.load_latency_rows(db.parent.parent), {})['groups'][0]
     assert g['timing']['retried'] == 1 and g['timing']['ok'] == 1 and g['ttfc_s']['p50'] == 1.0
+
+
+def test_retried_calls_stay_out_of_duration_and_idless_failures_mark_nothing(tmp_path):
+    db = tmp_path / 'hermes' / 'tokenscope' / 'ledger.sqlite3'
+    db.parent.mkdir(parents=True)
+    call(db, T0, first=T0 + 1, end=T0 + 3)
+    call(db, T0 + 10, first=T0 + 40, end=T0 + 45)  # retried below: 35 s total must not enter duration_s
+    assert record(db, 'api_request_error', {'api_request_id': f'r{N[0]}', 'session_id': 's', 'started_at': T0 + 10,
+                                            'ended_at': T0 + 30, 'model': 'm1', 'status_code': 500})
+    loaded = sources.load_latency_rows(db.parent.parent)
+    g = latency.report(loaded, {})['groups'][0]
+    assert g['duration_s'] == {'n': 1, 'p50': 3.0, 'p95': 3.0}
+    for r in loaded:  # rows whose request id is unknown: a failure must not mark every id-less success retried
+        r['request_id'] = None
+    g = latency.report(loaded, {})['groups'][0]
+    assert g['timing']['retried'] == 0 and g['timing']['ok'] == 2
+
+
+def test_render_prints_sample_sizes_beside_rates():
+    d = latency.report([dict(outcome='success', started_at=T0, ended_at=T0 + 5, first_chunk_at=T0 + 1, timed=1,
+                             request_id='a', session_id='s', model='m', provider='p', profile='default',
+                             input_tokens=10, output_tokens=100, cached_input_tokens=0, cache_write_tokens=0,
+                             reasoning_tokens=0, retry_count=0)], {})
+    line = latency.render(d).splitlines()[2]
+    assert 'out/s p50 25 p10 25 (n 1)' in line and 'weighted/call' in line and line.rstrip().endswith('(n 1)')

@@ -91,10 +91,10 @@ def _group(rs, meta, mult, failed_ids):
             continue
         if r['outcome'] != 'success':
             continue
-        st, ttfc, gen = classify(r, (r.get('session_id'), r.get('request_id')) in failed_ids)
+        st, ttfc, gen = classify(r, r.get('request_id') is not None and (r.get('session_id'), r['request_id']) in failed_ids)
         status[st] += 1
-        if r.get('ended_at') is not None and r['ended_at'] >= r['started_at']:
-            durations.append(r['ended_at'] - r['started_at'])
+        if st != 'retried' and r.get('ended_at') is not None and r['ended_at'] >= r['started_at']:
+            durations.append(r['ended_at'] - r['started_at'])  # a retried call's start predates its failed attempts
         w = weighted_or_none(r, DEFAULT_WEIGHTS, mult, meta)
         if w is None:
             w_unknown += 1
@@ -137,7 +137,8 @@ def report(rows, meta, by='model', multipliers=None, days=None):
     """rows: sources.load_latency_rows output (main calls)."""
     if by not in GROUPS:
         raise ValueError(f'by must be one of {GROUPS}')
-    failed_ids = {(r.get('session_id'), r.get('request_id')) for r in rows if r['outcome'] == 'failed'}
+    failed_ids = {(r.get('session_id'), r['request_id']) for r in rows
+                  if r['outcome'] == 'failed' and r.get('request_id') is not None}
     groups = defaultdict(list)
     for r in rows:
         key = _model(r, meta) if by == 'model' else (r.get(by) or 'unknown')
@@ -177,10 +178,11 @@ def render(d):
                 f"TTFC p50 {_s(f['p50'])}{_ci(f['p50_ci95'])} p95 {_s(f['p95'])} (n {f['n']}"
                 f"{', small sample' if g['small_sample'] else ''})  out/s p50 "
                 f"{'n/a' if tp['p50'] is None else format(tp['p50'], ',.0f')} p10 "
-                f"{'n/a' if tp['p10'] is None else format(tp['p10'], ',.0f')}")
+                f"{'n/a' if tp['p10'] is None else format(tp['p10'], ',.0f')} (n {tp['n']})")
         lines.append(f"{g['group']:<34} calls {g['calls']:>5}  {ttfc}  total p50 "
                      f"{_s(g['duration_s']['p50'])}  weighted/call "
-                     f"{'unknown' if g['weighted_per_call'] is None else format(g['weighted_per_call'], ',.0f')}"
+                     f"{'unknown' if g['weighted_per_call'] is None else format(g['weighted_per_call'], ',.0f')} "
+                     f"(n {g['calls'] - g['weighted_unknown_calls']})"
                      + (f"  failed attempts {fa['attempts']} (429 {fa['rate_limited']}, 5xx {fa['server_error']})"
                         if fa['attempts'] else ''))
         cells = [f"{b['prompt']}/{b['cache']} {_s(b['p50'])} (n {b['n']})" for b in g['ttfc_by_prompt']]

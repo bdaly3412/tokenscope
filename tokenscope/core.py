@@ -139,8 +139,11 @@ def project(hook, payload):
     row = Request((event_id, request_id, 'auxiliary' if aux else 'main', outcome,
                    session, turn, task, provider, model, mode, aux_task if aux else None, started, ended, retry,
                    error_type, status, *_usage(payload.get('usage'))))
-    if hook == 'post_api_request' and 'first_chunk_at' in payload:  # absent key = timing not reported (unknown)
-        row.timing = (_timestamp(payload.get('first_chunk_at')), identifier(payload.get('finish_reason')))
+    first = payload.get('first_chunk_at', ...)  # absent key = timing not reported (unknown)
+    if hook == 'post_api_request' and (first is None or _timestamp(first) is not None):
+        # None = Hermes saw no first chunk (not streamed); an unparseable value records nothing, so it reads as
+        # 'not recorded' rather than asserting 'not streamed' from garbage
+        row.timing = (None if first is None else _timestamp(first), identifier(payload.get('finish_reason')))
     return row
 
 
@@ -253,11 +256,6 @@ def connect_writer(db_path, *, max_bytes=None, retention_seconds=None):
                 # it without the table, as before it existed: request rows still land, housekeeping skips the table
                 # (maintain() checks for it), a fingerprint write fails into its own counters, and the next open
                 # tries again.
-        try:
-            with writer_transaction(db):
-                sweep_timing(db)
-        except sqlite3.Error:
-            pass  # best effort (busy, full disk): it only frees pages, and the next open tries again
         return db
     except BaseException:
         db.close()
@@ -280,7 +278,8 @@ def _migrate_fingerprints(db):
 
 def sweep_timing(db):
     """Delete timing rows whose request is gone: an earlier release, run after a downgrade, prunes requests without
-    knowing this table. Return how many."""
+    knowing this table. An anti-join over the table, so the observer runs it once per connection from housekeeping,
+    never on open or per event. Return how many."""
     if not _has_table(db, 'request_timing'):
         return 0
     return db.execute('''DELETE FROM request_timing WHERE NOT EXISTS
