@@ -4,6 +4,8 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-12
+
 ### Added
 - `tokenscope budgets suggest` proposes a `budgets.json` for `tokenscope check` from your own history: per rule, the `--percentile` (default 95) of the observed rolling periods over `--days` (default 28) times `--headroom` (default 1.2), rounded up to 2 significant figures, computed with the same helpers `check` uses. Periods before the ledger's first row are excluded, periods with unknown usage are excluded and counted, a rule with fewer than 7 covered periods (2 weeks for the weekly rule) or an observed value of 0 gets no suggestion, and `max_context_pct` is never suggested. It only prints unless `--write`, which creates `<home>/tokenscope/budgets.json` and refuses to overwrite without `--force` (exit 2). `tokenscope budgets show` prints the effective file and its validation result (exit 3 when missing or invalid).
 - `tokenscope anomalies` (`--days`, `--threshold`, `--min-baseline`, `--recent-days`, `--local`, `--json`, `--profile`, `--home`, `--multipliers`; read-only): flags days (weighted units, calls, cache-read share) and recent sessions (weighted units, peak prompt and calls on a log scale; cache-rebuild rate per call) that are unusual compared with your recent baseline, by a robust modified z-score (median/MAD, mean-deviation fallback; no score for a flat baseline or fewer than `--min-baseline` values). Days with unknown-usage calls are left out of weighted scores and listed; days before the ledger's first row are ignored. `--fail-on-anomaly` exits 1 on any high anomaly (for cron). Descriptive only, not causal. Dashboard API: `/anomalies`. See `docs/anomalies.md`.
@@ -90,7 +92,8 @@ First public, self-installable release.
 
 - Observe-only ledger, reporting CLI, dashboard tab, desktop tab and context alert, validated in a three-day live pilot (2,214 of 2,214 calls captured). Manual-copy install only.
 
-[Unreleased]: https://github.com/bdaly3412/tokenscope/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/bdaly3412/tokenscope/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/bdaly3412/tokenscope/releases/tag/v0.5.0
 [0.4.0]: https://github.com/bdaly3412/tokenscope/releases/tag/v0.4.0
 [0.3.0]: https://github.com/bdaly3412/tokenscope/releases/tag/v0.3.0
 [0.2.1]: https://github.com/bdaly3412/tokenscope/releases/tag/v0.2.1
