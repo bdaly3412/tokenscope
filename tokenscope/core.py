@@ -139,11 +139,13 @@ def project(hook, payload):
     row = Request((event_id, request_id, 'auxiliary' if aux else 'main', outcome,
                    session, turn, task, provider, model, mode, aux_task if aux else None, started, ended, retry,
                    error_type, status, *_usage(payload.get('usage'))))
-    first = payload.get('first_chunk_at', ...)  # absent key = timing not reported (unknown)
-    if hook == 'post_api_request' and (first is None or _timestamp(first) is not None):
+    if hook == 'post_api_request' and 'first_chunk_at' in payload:  # absent key = timing not reported (unknown)
+        first = payload['first_chunk_at']
+        ts = None if first is None else _timestamp(first)
         # None = Hermes saw no first chunk (not streamed); an unparseable value records nothing, so it reads as
         # 'not recorded' rather than asserting 'not streamed' from garbage
-        row.timing = (None if first is None else _timestamp(first), identifier(payload.get('finish_reason')))
+        if first is None or ts is not None:
+            row.timing = (ts, identifier(payload.get('finish_reason')))
     return row
 
 

@@ -232,3 +232,19 @@ def test_render_prints_sample_sizes_beside_rates():
                              reasoning_tokens=0, retry_count=0)], {})
     line = latency.render(d).splitlines()[2]
     assert 'out/s p50 25 p10 25 (n 1)' in line and 'weighted/call' in line and line.rstrip().endswith('(n 1)')
+
+
+def test_failing_timing_sweep_never_blocks_pruning(tmp_path, monkeypatch):
+    from tokenscope import observer as obs_mod
+    calls = []
+
+    def boom(db):
+        calls.append('sweep')
+        raise sqlite3.OperationalError('database is locked')
+    monkeypatch.setattr(obs_mod, 'sweep_timing', boom)
+    real = obs_mod.maintain
+    monkeypatch.setattr(obs_mod, 'maintain', lambda *a: calls.append('maintain') or real(*a))
+    obs = Observer(tmp_path / 'ledger.sqlite3')
+    obs.callback('post_api_request')(api_request_id='x', session_id='s', started_at=T0, ended_at=T0 + 1)
+    assert obs.close(timeout=15)
+    assert calls.count('sweep') == 1 and 'maintain' in calls  # tried once, and housekeeping still ran

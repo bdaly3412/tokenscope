@@ -221,7 +221,8 @@ def _projects(rows, meta, now, days, mult, local, covered_from, seasonal, thresh
         d, unc, unk, part, _ = _days(t['buckets'][:-1], days, start_day, seasonal, th, mb, PROJECT_METRICS, sparse=True)
         wm = [x['metrics']['weighted_units'] for x in d if 'baseline_days' in x['metrics']['weighted_units']]
         out.append(dict(project=name if names else sid8(name), threshold=th, min_baseline=mb,
-                        active_baseline_days=wm[-1]['baseline_days'] if wm else None,
+                        active_baseline_days=next((m['baseline_days'] for m in reversed(wm) if m['reason'] != 'idle'),
+                                                  None),
                         idle_days=sum(m['reason'] == 'idle' for m in wm),
                         days_scored=sum(m['score'] is not None for x in d for m in x['metrics'].values()),
                         unknown_usage_days=sorted(set(unk)), days=[x for x in d if any(m['flagged'] for m in x['metrics'].values())]))

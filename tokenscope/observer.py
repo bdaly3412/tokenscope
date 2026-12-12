@@ -252,11 +252,12 @@ class Observer:
         if self._db is None:
             return False
         wrote, self._wrote = self._wrote, False
-        try:
-            if not self._swept:  # once per connection: timing rows an older release orphaned
+        if not self._swept:  # once per connection: timing rows an older release orphaned. Best effort and tried
+            self._swept = True  # once, so a failing sweep can never hold back pruning or the size cap below
+            with suppress(sqlite3.Error):
                 with writer_transaction(self._db):
                     sweep_timing(self._db)
-                self._swept = True
+        try:
             return maintain(self._db, self.db_path, self._max_bytes) or wrote
         except (OSError, sqlite3.Error) as error:
             with self._lock:

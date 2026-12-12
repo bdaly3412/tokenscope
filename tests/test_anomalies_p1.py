@@ -239,3 +239,18 @@ def test_deeply_nested_json_exits_3_and_oversize_config_exits_3(tmp_path, capsys
     f.write_text('[' * 100_000, encoding='utf-8')
     assert main(['anomalies', '--home', str(home), '--outcomes', str(f)]) == 3
     assert 'config error' in capsys.readouterr().err
+
+
+def test_active_baseline_days_ignores_a_trailing_idle_day(tmp_path):
+    home = tmp_path / 'hermes'
+    db = home / 'tokenscope' / 'ledger.sqlite3'
+    sids = []
+    for i in range(10):
+        k = 2 + 7 * i  # the most recent day (1 day ago) is idle
+        sids.append(f'w{k}')
+        add(db, k, 10_000 + 100 * (i % 3), sid=f'w{k}')
+    with sqlite3.connect(home / 'state.db') as c:
+        c.execute('CREATE TABLE sessions (id, model, cwd, git_repo_root, parent_session_id)')
+        c.executemany('INSERT INTO sessions VALUES (?,?,?,?,?)', [(s, None, None, 'C:/work/weekly', None) for s in sids])
+    p = rep(home, by_project=True)['projects'][0]
+    assert p['active_baseline_days'] == 4 and p['idle_days'] > 20

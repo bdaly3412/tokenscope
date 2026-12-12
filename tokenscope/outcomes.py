@@ -211,11 +211,11 @@ def parse_promptfoo(data):
 
 
 def _read_text(path, encoding):
-    with open(path, encoding=encoding) as f:
-        text = f.read(MAX_BYTES + 1)
-    if len(text) > MAX_BYTES:
+    with open(path, 'rb') as f:  # cap bytes, not characters
+        data = f.read(MAX_BYTES + 1)
+    if len(data) > MAX_BYTES:
         raise InputError(f'{path}: larger than {MAX_BYTES >> 20} MiB')
-    return text
+    return data.decode(encoding)
 
 
 def parse_file(path, fmt='auto', strict=False):
@@ -275,9 +275,16 @@ def load_store(home, since_days=None):
     path = store_path(home)
     if not path.is_file():
         raise InputError(f'no outcome store at {path}; record outcomes with `tokenscope outcome record|run` or pass --results')
-    parsed = parse_file(path, 'jsonl', strict=True)
+    try:
+        lines = _read_text(path, 'utf-8').splitlines()
+    except (OSError, UnicodeDecodeError) as e:
+        raise InputError(f'cannot read {path} ({type(e).__name__})') from None
+    # A line that is not JSON at all is a torn write (a crash mid-append): skip and count it, keeping line numbers, so
+    # one crash cannot make the store unreadable. A line that parses but breaks the schema is still an error.
+    kept = [x if not x.strip() or _is_json(x) else '' for x in lines]
+    parsed = parse_jsonl('\n'.join(kept), strict=True)
     tasks = list({t['id']: t for t in parsed}.values())
-    stats = dict(duplicates_ignored=len(parsed) - len(tasks))
+    stats = dict(duplicates_ignored=len(parsed) - len(tasks), unreadable_lines=sum(1 for a, b in zip(lines, kept) if a != b))
     if since_days is not None:
         now = time.time()
         cut = now - since_days * 86400
@@ -529,6 +536,7 @@ def render(r, base=None):
     if any(r['ignored_fields'].values()):
         lines.append('invalid optional fields ignored (left unset): ' + ', '.join(f'{k} {v}' for k, v in r['ignored_fields'].items() if v))
     for k, what in (('duplicates_ignored', 'duplicate ids in the store (last line kept)'),
+                    ('unreadable_lines', 'unreadable store lines skipped (torn writes)'),
                     ('future_recorded_at', 'rows recorded in the future (left out of --since)')):
         if r.get(k):
             lines.append(f'{r[k]} {what}')
@@ -567,6 +575,14 @@ def _store_lines(path):
         return []
     except (OSError, UnicodeDecodeError) as e:
         raise StoreError(f'cannot read the store ({type(e).__name__})') from None
+
+
+def _is_json(line):
+    try:
+        _loads(line)
+    except ValueError:
+        return False
+    return True
 
 
 def _line_id(line):
@@ -664,7 +680,8 @@ def record_outcome(home, id_, passed, score=None, kind=None, labels=None, sessio
         if any(_line_id(x) == id_ for x in keep):
             if not replace:
                 raise FileExistsError(id_)
-            export.write_atomic(path, '\n'.join([x for x in keep if x.strip() and _line_id(x) != id_] + [line]) + '\n', force=True)
+            export.write_atomic(path, '\n'.join([x for x in keep if x.strip() and _is_json(x) and _line_id(x) != id_]
+                                                 + [line]) + '\n', force=True)  # torn lines dropped
             return o
         fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0), 0o600)
         try:
