@@ -130,7 +130,7 @@ def test_config_validation_exits_3(tmp_path, capsys, text):
     (home / 'tokenscope' / 'anomalies.json').write_text(text, encoding='utf-8')
     assert main(['anomalies', '--home', str(home)]) == 3
     err = capsys.readouterr().err
-    assert 'config error' in err and 'anomalies.json' in err or 'expected' in err
+    assert 'config error' in err and str(home / 'tokenscope' / 'anomalies.json') in err
 
 
 def test_cli_config_flags_win_and_fail_on_project_flag(tmp_path, capsys):
@@ -169,7 +169,8 @@ def quality_home(tmp_path, day1_tasks, base_pass, day1_pass, spike=True):
     (3, True, lambda i: False, 'too few tasks'),
     (10, True, lambda i: False, 'pass rate lower than baseline'),
     (10, False, lambda i: True, 'pass rate higher than baseline'),
-    (10, True, lambda i: i < 9, 'no detectable change')])
+    (10, True, lambda i: i < 9, 'no detectable change'),
+    (10, True, lambda i: i < 6, 'pass rate lower than baseline')])  # Wilson intervals overlap; Newcombe excludes 0
 def test_quality_verdicts(tmp_path, n, base, day1, verdict):
     home, f = quality_home(tmp_path, n, base, day1)
     d = rep(home, tasks=outcomes.load_tasks([f]))
@@ -179,6 +180,16 @@ def test_quality_verdicts(tmp_path, n, base, day1, verdict):
     assert (q['wilson95'] is None) == (n == 0) and 'quality held' not in json.dumps(d)
     assert f"quality {iso(1)}" in anomalies.render(d) and 'quality' not in rep(home)['days'][-1]
     assert d['outcomes']['tasks'] == 19 + n
+    if verdict not in ('no quality data', 'too few tasks'):
+        lo, hi = q['difference_ci95']
+        assert lo <= q['difference'] <= hi and (hi < 0 if 'lower' in verdict else lo > 0 if 'higher' in verdict else lo <= 0 <= hi)
+
+
+def test_newcombe_excludes_zero_where_wilson_intervals_overlap(tmp_path):
+    home, f = quality_home(tmp_path, 10, True, lambda i: i < 6)
+    q = next(x for x in rep(home, tasks=outcomes.load_tasks([f]))['days'] if x['day'] == iso(1))['quality']
+    assert q['wilson95'][1] >= q['baseline']['wilson95'][0]  # Wilson non-overlap would say 'no detectable change'
+    assert q['verdict'] == 'pass rate lower than baseline' and q['difference_ci95'][1] < 0
 
 
 def test_quality_only_on_high_flagged_days_and_cli(tmp_path, capsys):
@@ -188,3 +199,43 @@ def test_quality_only_on_high_flagged_days_and_cli(tmp_path, capsys):
     assert [x['day'] for x in d['days'] if 'quality' in x] == [iso(1)]
     assert main(['anomalies', '--home', str(home), '--outcomes', str(tmp_path / 'missing.jsonl')]) == 3
     assert 'tokenscope anomalies' in capsys.readouterr().err
+
+
+def test_weekly_project_is_not_flagged_every_use_but_a_10x_day_is(tmp_path):
+    def build(root, spike):
+        home = root / 'hermes'
+        db = home / 'tokenscope' / 'ledger.sqlite3'
+        sids = []
+        for i in range(10):
+            k = 1 + 7 * i
+            sids.append(f'w{k}')
+            add(db, k, 100_000 if spike and k == 1 else 10_000 + 100 * (i % 3), sid=f'w{k}')
+        with sqlite3.connect(home / 'state.db') as c:
+            c.execute('CREATE TABLE sessions (id, model, cwd, git_repo_root, parent_session_id)')
+            c.executemany('INSERT INTO sessions VALUES (?,?,?,?,?)', [(s, None, None, 'C:/work/weekly', None) for s in sids])
+        return home
+    proj_alerts = lambda d: [a for a in d['alerts'] if a['scope'] == 'project']  # the whole-ledger day series is weekly too
+    quiet = rep(build(tmp_path / 'a', False), by_project=True)  # default min_baseline 7 > 4 active weeks in 28 days
+    p = quiet['projects'][0]
+    assert p['days'] == [] and p['active_baseline_days'] == 4 and p['idle_days'] > 20 and p['days_scored'] == 0
+    assert not proj_alerts(quiet)
+    still = rep(build(tmp_path / 'b', False), by_project=True, min_baseline=4)
+    assert still['projects'][0]['days'] == [] and not proj_alerts(still)
+    spiked = rep(build(tmp_path / 'c', True), by_project=True, min_baseline=4)
+    assert [x['day'] for x in spiked['projects'][0]['days']] == [iso(1)] and proj_alerts(spiked)
+    too_few = rep(build(tmp_path / 'd', True), by_project=True)  # only 4 active weeks: not enough active history
+    assert not proj_alerts(too_few)
+
+
+def test_deeply_nested_json_exits_3_and_oversize_config_exits_3(tmp_path, capsys):
+    home = project_home(tmp_path)
+    cfg = home / 'tokenscope' / 'anomalies.json'
+    cfg.write_text('[' * 100_000, encoding='utf-8')
+    assert main(['anomalies', '--home', str(home)]) == 3 and str(cfg) in capsys.readouterr().err
+    cfg.write_text('{"projects": {}, "x": "' + 'a' * (1 << 20) + '"}', encoding='utf-8')
+    assert main(['anomalies', '--home', str(home)]) == 3 and 'larger than' in capsys.readouterr().err
+    cfg.unlink()
+    f = tmp_path / 'deep.jsonl'
+    f.write_text('[' * 100_000, encoding='utf-8')
+    assert main(['anomalies', '--home', str(home), '--outcomes', str(f)]) == 3
+    assert 'config error' in capsys.readouterr().err

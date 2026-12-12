@@ -42,8 +42,18 @@ Daily weighted units per project, each project against its own baseline (rolling
 session's project, resolved from `state.db` exactly as in `projects`. Calls whose session is not in any `state.db` are
 **unmatched**: counted (`unmatched: {rows, sessions}`), never scored. A project's days before its first call are not
 covered for it, and its first day is partial and not scored. JSON `projects: [{project, threshold, min_baseline,
-days_scored, unknown_usage_days, days: [flagged days only]}]`. Project names are shown as 8-character hashes unless
-`--include-projects` (text and JSON alike).
+active_baseline_days, idle_days, days_scored, unknown_usage_days, days: [flagged days only]}]`. Project names are shown as
+8-character hashes unless `--include-projects` (text and JSON alike).
+
+Projects are often sparse (used one day in seven), and a baseline full of zeros would flag every active day. So a
+project's zero days are **idle**: counted (`idle_days`), not scored, and not part of the baseline. A day is scored only
+against the project's *active* (non-zero) baseline days, and only when there are at least `min_baseline` of them
+(`active_baseline_days`, as of the last scored day); otherwise it is `not enough active history` and never flagged. A
+weekly project therefore needs `--min-baseline` of 4 or less with the 28-day rolling baseline.
+
+**Hashed names are pseudonymous, not anonymous.** The 8 hex characters are an unsalted hash, the same in every report:
+a low-entropy repo name (`app`, `backend`) can be guessed and checked against it, and two reports can be linked by it.
+Do not publish hashed output where that matters.
 
 Optional read-only `<home>/tokenscope/anomalies.json`:
 
@@ -53,17 +63,25 @@ Optional read-only `<home>/tokenscope/anomalies.json`:
 
 Precedence: a project's own entry, then the `--threshold`/`--min-baseline` flags, then the file's top-level values, then
 the defaults. Unknown keys, non-numbers, non-finite or negative numbers, `threshold` <= 0 and a non-integer or < 1
-`min_baseline` are rejected: exit 3 with the reason on stderr (as for `budgets.json`).
+`min_baseline` are rejected: exit 3 with the file path and reason on stderr (as for `budgets.json`). A file over 1 MiB or
+JSON nested too deeply to parse is also exit 3 (`--outcomes` files likewise), never exit 1.
+
+The dashboard `/anomalies` endpoint does **not** read `anomalies.json` and has none of `--threshold`, `--min-baseline`,
+`--seasonal`, `--by-project` or `--outcomes`: it always runs the default rolling baseline, threshold 3.5, whole-ledger
+days and sessions only. With a file (or those flags) in use, the dashboard and the CLI can disagree.
 
 ## Quality view (`--outcomes FILE`, repeatable)
 
 Result files as for `tokenscope outcomes` (jsonl, junit, promptfoo), joined to ledger calls the same way. Each joined
 task belongs to the day of its earliest joined call. Every day flagged **high** gets `quality`:
 `{tasks, passed, pass_rate, wilson95, baseline: {same fields, baseline days pooled}, verdict}` and one text line.
-Verdict: `no quality data` (0 tasks that day); `too few tasks` (under 5 on either side); `pass rate lower than baseline`
-/ `pass rate higher than baseline` (Wilson 95% intervals do not overlap); `no detectable change` (they overlap). It
-never says quality held: an overlap is absence of evidence, with the sample sizes shown. JSON `outcomes`: tasks loaded,
-joined, unjoined (unjoined tasks are not counted). Association, not cause.
+Verdict: `no quality data` (0 tasks that day); `too few tasks` (under 5 on either side); otherwise a Newcombe hybrid
+score 95% interval for the **difference in pass rates** (day minus baseline) is built from the Wilson interval of each
+side: `pass rate lower than baseline` if the whole interval is below 0, `pass rate higher than baseline` if it is above
+0, else `no detectable change`. JSON adds `difference` and `difference_ci95: [low, high]`. (Requiring the two Wilson
+intervals not to overlap would be a much stricter, roughly 99%, test, so it is not used.) It never says quality held:
+`no detectable change` is absence of evidence, with the sample sizes shown. JSON `outcomes`: tasks loaded, joined,
+unjoined (unjoined tasks are not counted). Association, not cause.
 
 ## Alerting
 
@@ -73,8 +91,9 @@ exists, projects included. TokenScope sends nothing; a cron recipe:
 
 ```sh
 # crontab: every morning, mail/POST only when something is flagged
-0 7 * * * tokenscope anomalies --seasonal --by-project --json > /tmp/ts.json || \
-  jq -c '.alerts[]' /tmp/ts.json | curl -s -X POST --data-binary @- https://example.invalid/hook
+0 7 * * * umask 077; out=$(mktemp); trap 'rm -f "$out"' EXIT; \
+  tokenscope anomalies --seasonal --by-project --json > "$out" || \
+  jq -c '.alerts[]' "$out" | curl -s -X POST --data-binary @- https://example.invalid/hook
 ```
 
 (`||` fires on exit 1; a config error exits 3, so check `$?` if you need to tell them apart.)
