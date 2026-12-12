@@ -45,7 +45,7 @@ The source of truth for resuming work. Keep it short and current. Evidence links
 
 ## Open issues
 
-- Follow-up (from the 0.2.1 review; existing behaviour): rows still queued at shutdown are drained, with retries, regardless of the `close()` deadline. On a very slow, contended host, `close()` can then return False while the daemon thread keeps writing. Bounding it would mean dropping queued rows at the deadline (counted as `retry_exhausted`). That is a real trade-off, not a free fix; decide before v0.3.
+- Decided 2026-12-12 (from the 0.2.1 review): rows still queued at shutdown keep draining after the `close()` deadline, and `close()` returns False. Dropping them at the deadline would never save more rows: the counter recording the drop would have to be written to the same busy ledger, in a long-running gateway the extra drain does save rows, and when a CLI exits the daemon thread stops anyway with SQLite rolling back the unfinished transaction. Revisit only if a host shows `close()` returning False in practice.
 - Deferred review nits: try a PASSIVE checkpoint before TRUNCATE while a large WAL is pinned; add an observer-level idle-cadence test; gate shutdown housekeeping by the remaining budget as well.
 - The docs' `uv run --offline ...` test command fails on a cold uv cache: Playwright's `greenlet` wheel is missing. Use the online run, or warm the cache first.
 - Live macOS and Linux runs come from CI only. They have not been live-tested on a host.
