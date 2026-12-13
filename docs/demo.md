@@ -22,7 +22,7 @@ Content: 20 sessions / ~700 calls over `--days`; prompts grow to ~150K tokens in
 
 ## Safety
 
-DIR must not exist or be empty. `--force` replaces a previous demo only (DIR must hold a `README.txt` starting with `TOKENSCOPE DEMO DATA`); any other non-empty directory is refused with exit 2, so a real Hermes home cannot be overwritten by mistake.
+DIR must not exist or be empty. `--force` replaces a previous demo only (DIR must hold a `README.txt` starting with `TOKENSCOPE DEMO DATA`); any other non-empty directory is refused with exit 2, so a real Hermes home cannot be overwritten by mistake. `--force` deletes only the files this command writes (a fixed list of names, plus SQLite `-wal/-shm/-journal` siblings), never a directory tree, and only if the existing ledgers hold `demo_` session ids. DIR and every directory or file on that list must be a real entry: a symlink or junction anywhere on it is refused (exit 2) and nothing outside DIR is touched.
 
 ```
 tokenscope demo --out ./demo-home

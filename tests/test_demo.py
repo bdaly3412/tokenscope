@@ -1,7 +1,11 @@
 import hashlib
 import json
+import os
+import shutil
 import sqlite3
 from pathlib import Path
+
+import pytest
 
 from tokenscope.cli import main
 
@@ -85,3 +89,80 @@ def test_end_to_end_profile_and_other_commands(tmp_path, capsys):
     capsys.readouterr()
     assert main(['report', '--home', str(out), '--out', str(tmp_path / 'r.html')]) == 0
     assert (tmp_path / 'r.html').stat().st_size > 1000
+
+
+def link(target, at):
+    try:
+        os.symlink(target, at, target_is_directory=Path(target).is_dir())
+    except (OSError, NotImplementedError):
+        pytest.skip('this OS/account cannot create symlinks')
+
+
+def outside(tmp_path):
+    """A stand-in for a real Hermes profile: files a demo must never touch."""
+    d = tmp_path / 'real'
+    (d / 'tokenscope').mkdir(parents=True)
+    (d / 'state.db').write_bytes(b'precious state')
+    (d / 'tokenscope' / 'ledger.sqlite3').write_bytes(b'precious ledger')
+    (d / 'tokenscope' / 'outcomes.jsonl').write_bytes(b'precious outcomes')
+    return d
+
+
+def test_force_refuses_symlinked_profile_dir(tmp_path, capsys):  # review #1
+    out, real = tmp_path / 'd', outside(tmp_path)
+    demo(out)
+    shutil.rmtree(out / 'profiles' / 'coder')
+    link(real, out / 'profiles' / 'coder')
+    before = digest(real)
+    assert demo(out, '--force') == 2 and 'link' in capsys.readouterr().err
+    assert digest(real) == before
+
+
+def test_force_refuses_symlinked_tokenscope_dir_and_file(tmp_path):  # review #1
+    out, real = tmp_path / 'd', outside(tmp_path)
+    demo(out)
+    shutil.rmtree(out / 'tokenscope')
+    link(real / 'tokenscope', out / 'tokenscope')
+    before = digest(real)
+    assert demo(out, '--force') == 2 and digest(real) == before
+    (out / 'tokenscope').unlink()
+    (out / 'tokenscope').mkdir()
+    (out / 'state.db').unlink()
+    link(real / 'state.db', out / 'state.db')
+    assert demo(out, '--force') == 2 and digest(real) == before
+
+
+def test_refuses_out_that_is_a_symlink(tmp_path, capsys):  # review #1
+    real = outside(tmp_path)
+    link(real, tmp_path / 'ln')
+    before = digest(real)
+    assert demo(tmp_path / 'ln', '--force') == 2 and 'symlink' in capsys.readouterr().err
+    assert digest(real) == before
+
+
+def test_force_refuses_foreign_ledger_behind_copied_readme(tmp_path, capsys):  # review #1 residual risk
+    out = tmp_path / 'd'
+    demo(out)
+    ledger = out / 'tokenscope' / 'ledger.sqlite3'
+    with sqlite3.connect(ledger) as db:
+        db.execute("UPDATE requests SET session_id = 'real-session' WHERE rowid = 1")
+    db.close()
+    before = digest(out)
+    assert demo(out, '--force') == 2 and 'not a demo ledger' in capsys.readouterr().err
+    assert digest(out) == before
+
+
+def test_force_keeps_foreign_files_and_dirs(tmp_path):  # never rmtree
+    out = tmp_path / 'd'
+    demo(out)
+    (out / 'notes').mkdir()
+    (out / 'notes' / 'mine.txt').write_text('keep', encoding='utf-8')
+    assert demo(out, '--force') == 0 and (out / 'notes' / 'mine.txt').read_text(encoding='utf-8') == 'keep'
+
+
+def test_readme_reproduction_command(tmp_path):  # review #11
+    demo(tmp_path / 'a')
+    assert '--anchor fixed' in (tmp_path / 'a' / 'README.txt').read_text(encoding='utf-8')
+    assert main(['demo', '--out', str(tmp_path / 'b'), '--now', '1700000000']) == 0
+    text = (tmp_path / 'b' / 'README.txt').read_text(encoding='utf-8')
+    assert '--now 1700000000' in text and '--anchor' not in text.split('Try:')[0]

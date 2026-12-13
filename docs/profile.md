@@ -27,7 +27,7 @@ Weighted units are a proxy for relative cost, not billing; there are no dollar f
 
 - **Unknown is not zero.** A call whose input or output tokens were not reported is counted ("unknown usage") and left out of every sum. A known call with NULL cache fields adds no cache share and is counted separately. If nothing is known the value is `unknown` (`null` in JSON).
 - **Tool tokens are estimates:** result tokens = characters / 4. Re-read tokens = result tokens x assistant turns after the result, counted only up to a detected compression summary; where none is detectable the figure is an upper bound (the report says for how many results).
-- **Session flags:** `context > 120K` (peak prompt of a main call); `N idle rebuilds`; `anomalous vs other sessions` = modified z-score (median/MAD on log1p weighted units, the `anomalies` scoring, threshold 3.5) against the other sessions of this window, only with >= 7 peers, only for the 50 heaviest. This is a within-window comparison, not the trailing baseline of `tokenscope anomalies`. `rebuilds` counts main calls writing >= 30K cache tokens, idle or not; the first call of a session is not counted as a rebuild by the idle rule.
+- **Session flags:** `context > 120K` (peak prompt of a main call); `N idle rebuilds`; `anomalous vs other sessions` = modified z-score (median/MAD on log1p weighted units, the `anomalies` scoring, threshold 3.5) against the other sessions of this window, only with >= 7 peers, only for the 50 heaviest. This is a within-window comparison, not the trailing baseline of `tokenscope anomalies`. `rebuilds` counts main calls after the first that wrote >= 30K cache tokens and read fewer than they wrote (an incremental append that mostly hits the cache is not a rebuild), idle or not; both modes use the same count.
 - **Outcomes:** `outcomes.join` + `outcomes.report` over the outcome store (`<home>/tokenscope/outcomes.jsonl`, rows recorded in the window) or `--results`. Tasks are joined to ledger rows of the window only. With no store the section prints how to start: `tokenscope outcome run --id ID -- pytest`. Fewer than 30 joined tasks is flagged as a small sample. Association, not proof.
 - **Bars** use block characters, and `#`/`.` when stdout cannot encode them.
 
@@ -37,7 +37,7 @@ Weighted units are a proxy for relative cost, not billing; there are no dollar f
 
 ## JSON
 
-`schema: "tokenscope.profile.v1"`, `mode: "aggregate" | "session"`, then `usage`, `consumers`, `waste`, `inefficient_sessions`, `outcomes`, `first_fix` (aggregate) or `totals`, `timeline`, `waste` (session). Only 8-character session hashes are emitted, never raw ids, prompts or replies.
+`schema: "tokenscope.profile.v1"`, `mode: "aggregate" | "session"`, then `usage`, `consumers`, `waste`, `inefficient_sessions`, `outcomes`, `first_fix` (aggregate) or `totals`, `timeline`, `waste` (session). Consumers must branch on `mode`: the two modes share the schema id but not every key. Known calls whose cache fields are NULL are reported apart (`cache_unreported`), never as uncached; a window with no calls has `usage.empty_window: true`. `--session` loads that session's calls without the `--days` cutoff. Only 8-character session hashes are emitted, never raw ids, prompts or replies.
 
 ## Exit codes
 

@@ -104,3 +104,105 @@ def test_resolve_session():
 def test_cli_exit_3_without_ledger(tmp_path, capsys):
     assert main(['profile', '--home', str(tmp_path)]) == 3
     assert 'no ledger' in capsys.readouterr().err
+
+
+def test_unreported_cache_is_not_summed_as_zero():  # review #2
+    u = profile.usage_split([row('a', 0, T0, 10_000, None, None)])
+    assert u['cache_unreported_calls'] == 1 and u['parts']['uncached']['tokens'] == 0
+    assert u['parts']['cache_unreported']['tokens'] == 10_000 and u['cache_read_share_of_input_pct'] is None
+    assert 'cache not reported' in profile.render(profile.build([row('a', 0, T0, 10_000, None, None)], {}, []))
+
+
+def test_incremental_append_is_not_a_rebuild_and_modes_agree():  # review #3, #4
+    rows = [row('s', 0, T0, 50_000, 0, 50_000), row('s', 1, T0 + 10, 100_000, 60_000, 40_000 + 0),
+            row('s', 2, T0 + 20, 140_000, 100_000, 40_000), row('s', 3, T0 + 30, 150_000, 0, 150_000)]
+    rows[1]['cache_write_tokens'] = 40_000  # large write, but mostly cache hit
+    tl = profile.build(rows, {}, [], session='s')
+    assert [t['rebuild'] for t in tl['timeline']] == [None, None, None, 'busy']
+    agg = profile.build(rows, {}, [])['inefficient_sessions'][0]
+    assert tl['totals']['cache_rebuilds'] == 1 == agg['cache_rebuilds']
+
+
+def test_empty_window():  # review #8
+    d = profile.build([], {}, [])
+    assert d['usage']['empty_window'] and d['weighted'] == 0 and d['usage']['input_tokens'] == 0
+    assert 'no calls in the last 7d' in profile.render(d)
+
+
+def test_window_days_type_is_stable():  # review #12
+    assert profile.build([], {}, [], days=7.0)['window_days'] == 7 and isinstance(profile.build([], {}, [], days=7.0)['window_days'], int)
+    assert profile.build([], {}, [], days=0.5)['window_days'] == 0.5
+
+
+def test_non_bar_unicode_survives_ascii_stdout(monkeypatch):  # review #5
+    rows, results = fixture()
+    results[0]['path'] = 'src/caf\u00e9\u2603.py'
+    results[1]['path'] = 'src/caf\u00e9\u2603.py'
+    d = profile.build(rows, {}, results)
+    d['first_fix'] = 'check caf\u00e9 \u2603'
+    monkeypatch.setattr(sys, 'stdout', io.TextIOWrapper(io.BytesIO(), encoding='ascii'))
+    assert profile.render(d).isascii() and profile.fit('caf\u00e9') == 'caf?'
+    monkeypatch.setattr(sys, 'stdout', io.TextIOWrapper(io.BytesIO(), encoding='cp1252'))
+    assert '\u2603' not in profile.fit('\u2603 \u2593')
+
+
+def test_outcome_lines_unknown_overlap_ci_none_small_sample():  # review #7, #10
+    base = dict(tasks=4, passed=2, failed=2, joined=4, joined_successes=2, unjoined=0, unknown_usage=1, total_weighted=10,
+                weighted_per_success=5, weighted_per_success_text='5', weighted_per_success_ci95=None, overlapping_tasks=2,
+                small_sample=True, min_reliable_n=10, pass_rate=0.5)
+    d = profile.build(*fixture()[:1], {}, [], outcomes=base)
+    text = profile.render(d)
+    assert '1 joined tasks with unknown usage; 2 overlapping' in text and 'no interval' in text and 'small sample' in text
+
+
+def test_anomaly_flag_needs_peers_and_threshold():  # review #10
+    def sessions(n, big):
+        rows = [row(f's{i}', 0, T0 + i, 1000 + i, 0, 0, out=100) for i in range(n)]
+        rows.append(row('huge', 0, T0 + 99, big, 0, 0, out=100))
+        return profile._flag(profile._sessions(rows, {}, {}))
+    flags = lambda ss: next(s for s in ss if s['session'] == sid8('huge'))['flags']
+    assert 'anomalous vs other sessions' in flags(sessions(8, 10_000_000))
+    assert 'anomalous vs other sessions' not in flags(sessions(8, 1_010))  # within the spread
+    assert 'anomalous vs other sessions' not in flags(sessions(5, 10_000_000))  # fewer than 7 peers
+
+
+def test_resolve_session_ambiguous():  # review #10
+    rows = [row(f'x{i}', 0, T0, 1, 0, 0) for i in range(40)]
+    ids = {sid8(f'x{i}')[0] for i in range(40)}
+    assert len(ids) < 40  # a one-character prefix must collide
+    got, why = profile.resolve_session(rows, ids.pop())
+    assert got is None and 'ambiguous' in why
+
+
+def test_timeline_elision(monkeypatch):  # review #10
+    rows = [row('l', i, T0 + i * 10, 1000 + i, 1000, 0) for i in range(profile.TIMELINE_ROWS + 30)]
+    rows[40]['cache_write_tokens'] = 60_000  # a flagged call in the middle
+    text = profile.render_session(profile.build(rows, {}, [], session='l'))
+    assert 'calls omitted' in text and len(text.splitlines()) < len(rows)
+
+
+def test_outcome_store_absent_is_silent_but_errors_are_not(tmp_path):  # review #9
+    import types
+    args = types.SimpleNamespace(results=None, days=7)
+    assert profile._load_outcomes(tmp_path, args, [], {}, {}) == (None, None)
+    (tmp_path / 'tokenscope').mkdir()
+    (tmp_path / 'tokenscope' / 'outcomes.jsonl').write_text('{"id": 1, "passed": "maybe"}\n', encoding='utf-8')
+    _, note = profile._load_outcomes(tmp_path, args, [], {}, {})
+    assert note and note.startswith('outcomes unavailable')
+
+
+def test_cli_session_straddling_window_is_not_truncated(tmp_path, capsys, monkeypatch):  # review #6
+    import sqlite3
+    out = tmp_path / 'h'
+    assert main(['demo', '--out', str(out), '--now', '1780000000', '--days', '3']) == 0
+    with sqlite3.connect(out / 'tokenscope' / 'ledger.sqlite3') as db:
+        sid, n, lo, hi = db.execute('SELECT session_id, COUNT(*), MIN(started_at), MAX(started_at) FROM requests '
+                                    'GROUP BY session_id HAVING COUNT(*) > 10 LIMIT 1').fetchone()
+    mid = (lo + hi) / 2
+    monkeypatch.setattr(profile.time, 'time', lambda: mid + 86400)  # cutoff (days=1) lands mid-session
+    capsys.readouterr()
+    assert main(['profile', '--home', str(out), '--days', '1', '--json']) == 0
+    seen = json.loads(capsys.readouterr().out)
+    assert main(['profile', '--home', str(out), '--days', '1', '--session', sid8(sid), '--json']) == 0
+    assert json.loads(capsys.readouterr().out)['totals']['calls'] == n  # all calls, though some precede the window
+    assert seen['calls'] > 0

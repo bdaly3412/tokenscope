@@ -31,27 +31,31 @@ def _pct(part, whole):
 
 
 def usage_split(rows):
-    """Token split over calls with known usage; the rest are counted. Cache fields NULL on a known call add no
-    cache share (diagnose.usage_known) and are counted in cache_unreported_calls."""
-    t = dict(cache_read=0, cache_write=0, uncached=0, output=0)
+    """Token split over calls with known usage; the rest are counted. A known call whose cache fields are NULL is kept
+    out of the cache split (its input goes to the separate 'cache_unreported' part) so unknown cache is never read as
+    0; it is counted in cache_unreported_calls. No rows at all -> empty_window (zeros, not unknown)."""
+    t = dict(cache_read=0, cache_write=0, uncached=0, cache_unreported=0, output=0)
     unknown = unreported = 0
     for r in rows:
         if not usage_known(r):
             unknown += 1
             continue
         read, write = r['cached_input_tokens'], r['cache_write_tokens']
-        unreported += read is None or write is None
-        read, write = read or 0, write or 0
+        t['output'] += r['output_tokens']
+        if read is None or write is None:
+            unreported += 1
+            t['cache_unreported'] += r['input_tokens']
+            continue
         t['cache_read'] += read
         t['cache_write'] += write
         t['uncached'] += max(r['input_tokens'] - read - write, 0)
-        t['output'] += r['output_tokens']
-    total, inp = sum(t.values()), t['cache_read'] + t['cache_write'] + t['uncached']
-    known = len(rows) - unknown
-    return dict(known_calls=known, unknown_usage_calls=unknown, cache_unreported_calls=unreported,
-                input_tokens=inp if known else None, output_tokens=t['output'] if known else None,
-                parts={k: dict(tokens=v if known else None, share_pct=_pct(v, total)) for k, v in t.items()},
-                cache_read_share_of_input_pct=_pct(t['cache_read'], inp))
+    total, split = sum(t.values()), t['cache_read'] + t['cache_write'] + t['uncached']
+    known, empty = len(rows) - unknown, not rows
+    return dict(known_calls=known, unknown_usage_calls=unknown, cache_unreported_calls=unreported, empty_window=empty,
+                input_tokens=split + t['cache_unreported'] if known else 0 if empty else None,
+                output_tokens=t['output'] if known else 0 if empty else None,
+                parts={k: dict(tokens=v if known else 0 if empty else None, share_pct=_pct(v, total)) for k, v in t.items()},
+                cache_read_share_of_input_pct=_pct(t['cache_read'], split))
 
 
 def _calls(rows):
@@ -59,11 +63,13 @@ def _calls(rows):
 
 
 def _rebuilds(calls):
-    """[(call index, gap seconds or None, idle)] for each call after the first that wrote >= REBUILD_MIN cache tokens."""
+    """[(call index, gap seconds or None, idle)] for each call after the first that wrote >= REBUILD_MIN cache tokens
+    and did not mostly read them (an incremental append that reads more than it writes is not a rebuild)."""
     out = []
     for i in range(1, len(calls)):
         a, b = calls[i - 1], calls[i]
-        if (b['cache_write_tokens'] or 0) >= REBUILD_MIN:
+        write = b['cache_write_tokens'] or 0
+        if write >= REBUILD_MIN and (b['cached_input_tokens'] or 0) < write:
             gap = b['started_at'] - a['ended_at'] if a['ended_at'] and b['started_at'] else None
             out.append((i, gap, gap is not None and gap > IDLE_S))
     return out
@@ -83,7 +89,7 @@ def _sessions(rows, meta, mult):
         out.append(dict(session=sources.sid8(sid), profile=rs[0]['profile'], calls=len(rs),
                         weighted=round(sum(ws)) if ws else None, unknown_usage_calls=len(rs) - len(ws),
                         peak_prompt_tokens=max(peaks, default=None),
-                        cache_rebuilds=sum(x >= REBUILD_MIN for x in (r['cache_write_tokens'] or 0 for r in calls)),
+                        cache_rebuilds=len(rb),
                         idle_rebuilds=sum(idle for _, _, idle in rb), _w=sum(ws) if ws else None))
     return out
 
@@ -120,7 +126,9 @@ def _outcome_block(report, note):
 def build(rows, meta, results, outcomes=None, *, days=7, session=None, multipliers=None, top=5, outcome_note=None):
     """Pure. rows: ledger rows (sources.load_requests shape, 'profile' set); meta: sources.load_sessions; results:
     list of tool-result dicts (sources.load_tool_results shape; extend with other sources by concatenating);
-    outcomes: an outcomes.report() dict or None. session: raw session id for the per-call timeline."""
+    outcomes: an outcomes.report() dict or None. session: raw session id for the per-call timeline. The two modes share
+    the schema id but differ in shape (session mode has no 'outcomes'/'consumers'): consumers branch on 'mode'."""
+    days = int(days) if float(days).is_integer() else days
     if session is not None:
         return _build_session(rows, meta, results, session, days, multipliers, top)
     mult = multipliers or {}
@@ -131,12 +139,12 @@ def build(rows, meta, results, outcomes=None, *, days=7, session=None, multiplie
     by_model = defaultdict(float)
     for r in rows:
         if usage_known(r):
-            by_model[r['model'] or (meta.get(r['session_id']) or {}).get('model') or 'unknown'] += attrib._weighted_total(
+            by_model[r['model'] or (meta.get(r['session_id']) or {}).get('model') or 'unknown'] += attrib.weighted_or_none(
                 r, DEFAULT_WEIGHTS, mult, meta)
     ws = [w for w in (attrib.weighted_or_none(r, DEFAULT_WEIGHTS, mult, meta) for r in rows) if w is not None]
     clean = lambda s: {k: v for k, v in s.items() if not k.startswith('_')}
     return dict(schema=SCHEMA, mode='aggregate', label=LABEL, window_days=days, calls=len(rows), sessions=len(sess),
-                profiles=sorted({r['profile'] for r in rows}), weighted=round(sum(ws)) if ws else None,
+                profiles=sorted({r['profile'] for r in rows}), weighted=round(sum(ws)) if ws else 0 if not rows else None,
                 usage=usage_split(rows),
                 consumers=dict(available=bool(results), **tools),
                 waste=waste, inefficient_sessions=[clean(s) for s in flagged[:top]], flagged_sessions=len(flagged),
@@ -202,13 +210,24 @@ def _n(v):
     return 'unknown' if v is None else f'{v:,}'
 
 
-def _fit(text):
-    """Block bars degrade to ASCII when stdout cannot encode them (e.g. a Windows codepage)."""
+def fit(text):
+    """Make text printable on this stdout: block bars degrade to ASCII, anything else unencodable becomes '?'."""
+    enc = getattr(sys.stdout, 'encoding', None) or 'ascii'
     try:
-        text.encode(getattr(sys.stdout, 'encoding', None) or 'ascii')
+        text.encode(enc)
         return text
     except (UnicodeEncodeError, LookupError):
-        return text.translate(_ASCII)
+        if enc == 'ascii' or not _known_codec(enc):
+            enc = 'ascii'
+        return text.translate(_ASCII).encode(enc, 'replace').decode(enc)
+
+
+def _known_codec(name):
+    try:
+        ''.encode(name)
+        return True
+    except LookupError:
+        return False
 
 
 def _bar(pct, width=20):
@@ -236,6 +255,8 @@ def _finding_lines(findings):
 
 def render(d):
     u = d['usage']
+    if u['empty_window']:
+        return fit(f"tokenscope profile: no calls in the last {d['window_days']:g}d (try a longer --days)")
     head = [f"tokenscope profile: last {d['window_days']:g}d, {d['calls']:,} calls, {d['sessions']:,} sessions, "
             f"profiles {', '.join(d['profiles']) or 'none'}",
             f"weighted units: {d['label']}; total {_n(d['weighted'])}"
@@ -243,13 +264,15 @@ def render(d):
     where = [f"WHERE THE CONTEXT WENT (tokens: input {_n(u['input_tokens'])} + output {_n(u['output_tokens'])}; "
              f"cache reads = {'unknown' if u['cache_read_share_of_input_pct'] is None else str(u['cache_read_share_of_input_pct']) + '%'} of input)"]
     for key, label in (('cache_read', 'cache reads  (re-read history)'), ('cache_write', 'cache writes (rebuilt/new context)'),
-                       ('uncached', 'uncached input'), ('output', 'output')):
+                       ('uncached', 'uncached input'), ('cache_unreported', 'input, cache not reported'), ('output', 'output')):
         p = u['parts'][key]
+        if key == 'cache_unreported' and not u['cache_unreported_calls']:
+            continue
         where.append(f"  {label:<34} {_bar(p['share_pct'])} {'unknown' if p['share_pct'] is None else format(p['share_pct'], '5.1f') + '%'} "
                      f"{_n(p['tokens']):>14}")
     if u['unknown_usage_calls'] or u['cache_unreported_calls']:
         where.append(f"  unknown usage: {u['unknown_usage_calls']:,} calls counted, not summed"
-                     + (f"; {u['cache_unreported_calls']:,} known calls report no cache fields (no cache share)" if u['cache_unreported_calls'] else ''))
+                     + (f"; {u['cache_unreported_calls']:,} known calls report no cache fields (input shown apart, no cache share)" if u['cache_unreported_calls'] else ''))
     c = d['consumers']
     cons = ['', 'TOP CONTEXT CONSUMERS (est. re-read tokens = result tokens x later turns; chars/4)']
     if not c['available']:
@@ -271,11 +294,13 @@ def render(d):
         ci = o['weighted_per_success_ci95']
         out.append(f"  weighted units per verified success: {o['weighted_per_success_text']} (n={o['joined']} joined tasks of "
                    f"{o['tasks']}, {o['joined_successes']} passed"
-                   + (f", 95% interval {ci[0]:,.0f}-{ci[1]:,.0f}" if ci else '; no interval') + ')')
+                   + (f", approx. 95% interval {ci[0]:,.0f}-{ci[1]:,.0f}" if ci else '; no interval') + ')')
+        if o['unknown_usage'] or o['overlapping_tasks']:
+            out.append(f"  {o['unknown_usage']:,} joined tasks with unknown usage; {o['overlapping_tasks']:,} overlapping (hub/child)")
         if o['small_sample']:
             out.append(f"  small sample: fewer than {o['min_reliable_n']} joined tasks; read as indicative")
     lines = head + where + cons + [''] + _finding_lines(d['waste']['findings']) + sess + out + ['', 'FIRST FIX: ' + d['first_fix']]
-    return _fit('\n'.join(lines))
+    return fit('\n'.join(lines))
 
 
 def _off(s):
@@ -316,7 +341,7 @@ def render_session(d):
     if d['after_last_call']:
         lines.append('     after last call: ' + _tools_text(d['after_last_call']))
     lines += ['', 'FINDINGS IN THIS SESSION'] + _finding_lines(d['waste']['findings']) + ['', 'FIRST FIX: ' + d['first_fix']]
-    return _fit('\n'.join(x.rstrip() for x in lines))
+    return fit('\n'.join(x.rstrip() for x in lines))
 
 
 # ---- CLI ----
@@ -343,8 +368,10 @@ def _load_outcomes(home, args, rows, meta, mult):
 
     try:
         tasks = outcomes.load_tasks(args.results) if args.results else outcomes.load_store(home, args.days)[0]
+    except outcomes.NoOutcomes:
+        return None, None
     except outcomes.InputError as e:
-        return None, None if 'no outcome store' in str(e) or 'no outcomes in' in str(e) else f'outcomes unavailable: {e}'
+        return None, f'outcomes unavailable: {e}'
     return outcomes.report(outcomes.join(tasks, rows, meta, mult)), None
 
 
@@ -366,6 +393,8 @@ def run(args):
         if why:
             print(f'tokenscope profile: {why}', file=sys.stderr)
             return 2
+        # the session may straddle the window edge: its own rows and results are loaded without the cutoff
+        rows, results = sources.load_requests(home, only, None), collect_results(home, only, None)
         d = build(rows, meta, results, days=args.days, session=session, multipliers=mult, top=args.top)
     else:
         report, note = _load_outcomes(home, args, rows, meta, mult)
