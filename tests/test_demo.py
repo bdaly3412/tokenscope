@@ -132,6 +132,18 @@ def test_force_refuses_symlinked_tokenscope_dir_and_file(tmp_path):  # review #1
     assert demo(out, '--force') == 2 and digest(real) == before
 
 
+@pytest.mark.skipif(os.name != 'nt', reason='Windows junctions')
+def test_force_refuses_junctioned_profile_dir(tmp_path):  # review re-check: junctions need no privilege
+    import _winapi
+
+    out, real = tmp_path / 'd', outside(tmp_path)
+    demo(out)
+    shutil.rmtree(out / 'profiles' / 'coder')
+    _winapi.CreateJunction(str(real), str(out / 'profiles' / 'coder'))
+    before = digest(real)
+    assert demo(out, '--force') == 2 and digest(real) == before
+
+
 def test_refuses_out_that_is_a_symlink(tmp_path, capsys):  # review #1
     real = outside(tmp_path)
     link(real, tmp_path / 'ln')
