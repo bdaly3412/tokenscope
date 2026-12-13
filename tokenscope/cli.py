@@ -414,6 +414,8 @@ def _left_out(n):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog='tokenscope')
+    parser.add_argument('--version', action='version',
+                        version=f'tokenscope {_version()}')
     parser.add_argument('--db', type=Path, help='override profile ledger path')
     commands = parser.add_subparsers(dest='command', required=True)
     for name in ('stats', 'status', 'doctor'):
