@@ -33,6 +33,13 @@ def hermes_home(arg=None):
 
 
 AGENTS_DIR = ('tokenscope', 'agents')  # <home>/tokenscope/agents/<agent>/ is shaped like a profile dir (docs/sdk.md)
+AGENT_NAME = re.compile(r'[a-z0-9][a-z0-9_-]{0,63}', re.ASCII)
+WINDOWS_RESERVED = frozenset({'con', 'prn', 'aux', 'nul', *(f'{d}{i}' for d in ('com', 'lpt') for i in range(1, 10))})
+
+
+def valid_agent(name):
+    """An SDK agent name: a Hermes-style profile id that is also a safe directory name on Windows."""
+    return type(name) is str and AGENT_NAME.fullmatch(name) is not None and name not in WINDOWS_RESERVED
 
 
 def agent_dir(home, agent):
@@ -45,7 +52,8 @@ def profile_dirs(home, only=None, agents=True):
     (state.db, config, chat context) pass agents=False."""
     out = [('default', home)] + [(p.name, p) for p in sorted((home / 'profiles').glob('*')) if p.is_dir()]
     if agents:
-        out += [(f'agent:{p.name}', p) for p in sorted(home.joinpath(*AGENTS_DIR).glob('*')) if p.is_dir()]
+        out += [(f'agent:{p.name}', p) for p in sorted(home.joinpath(*AGENTS_DIR).glob('*'))
+                if p.is_dir() and valid_agent(p.name)]
     return [(n, d) for n, d in out if not (d / 'tokenscope' / EXCLUDE_MARKER).exists() and (not only or n in only)]
 
 

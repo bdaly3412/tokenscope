@@ -32,7 +32,7 @@ Providers that report uncached input separately (for example Anthropic's `input_
 
 `<home>/tokenscope/agents/<agent>/tokenscope/ledger.sqlite3`, with `<home>` as for the other commands (`--home`, `TOKENSCOPE_HOME`, `HERMES_HOME` root, default Hermes home). An agent directory is shaped like a profile directory, and the `requests` table is the same one the observer writes (stream timing goes in `request_timing`). Reports show agents as `agent:<name>` (a colon cannot occur in a Hermes profile name) in summary, report, export, check, outcomes, latency and the other usage commands. Hermes-specific views (context meter, handoff, cachebust, experiments, state.db joins) leave them out. An empty `<agent dir>/tokenscope/exclude` file leaves an agent out of reports, as for profiles. `--profile agent:NAME` selects one.
 
-The SDK writes no retention pruning of its own; the observer's housekeeping does not run for agent ledgers. The ledger size cap (`TOKENSCOPE_MAX_BYTES`, default 64 MiB) applies, and a write beyond it fails rather than dropping data.
+Retention matches Hermes ledgers (`TOKENSCOPE_RETENTION_SECONDS`, default 7 days): each write prunes one bounded batch of expired rows from that agent's ledger, so an agent that stops recording keeps its last rows until it writes again. The ledger size cap (`TOKENSCOPE_MAX_BYTES`, default 64 MiB) applies, and a write beyond it fails rather than dropping data. Writes commit agent by agent: when one agent's ledger fails, agents written before it keep their rows; rerunning the same input is safe (idempotent). Agent names are Hermes-style ids (`[a-z0-9][a-z0-9_-]{0,63}`) and Windows device names (`con`, `nul`, `com1`, ...) are refused.
 
 ## Idempotency
 
@@ -40,7 +40,7 @@ The SDK writes no retention pruning of its own; the observer's housekeeping does
 
 ## Privacy
 
-Only identifiers, numbers and timestamps are stored. Strings that are not identifiers (spaces, URLs, over 256 characters) and unknown keys are rejected, and a rejection message never repeats the value. No account ids, emails, secrets, prompts or responses; no money fields (weighted units are a proxy, not cost). An identifier is still your data: do not put a secret in `model` or `session_id`.
+Only identifiers, numbers and timestamps are stored. Strings that are not identifiers (spaces, URLs, over 256 characters) and unknown keys are rejected, and a rejection message never repeats the value. There are no fields for prompts, responses, account ids or money (weighted units are a proxy, not cost). Validation is by shape, not meaning: an identifier may contain `@`, `:` and `/`, so an email or a key-shaped string sent in `session_id` or `model` would be stored as given. Send opaque ids there, never an email, account id or secret.
 
 ## Python
 

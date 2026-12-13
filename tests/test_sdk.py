@@ -45,11 +45,18 @@ def test_validate_normalises_and_defaults():
     {'output_tokens': 3, 'reasoning_tokens': 4}, {'ended_at': NOW - 6}, {'first_chunk_at': NOW - 6},
     {'kind': 'auxiliary', 'finish_reason': 'stop'}, {'error_type': 'Boom'}, {'status_code': 429},
     {'outcome': 'failure', 'status_code': 99}, {'prompt': PROMPT}, {PROMPT: 1},
+    {'outcome': []}, {'outcome': {}}, {'kind': []}, {'kind': {}}, {'agent': 'con'}, {'agent': 'com1'}, {'agent': ['x']},
 ])
 def test_validate_rejects(bad):
     with pytest.raises(ValueError) as exc:
         sdk.validate({**ev(), **bad})
     assert PROMPT not in str(exc.value)  # a reason never echoes event content
+
+
+def test_kind_null_means_main_and_unhashable_values_do_not_abort_a_batch(tmp_path):
+    assert sdk.validate(ev(kind=None))['kind'] == 'main'
+    written, rejected = sdk.record_many([ev(event_id='a', outcome=[]), ev(event_id='b')], tmp_path)
+    assert written == 1 and [i for i, _ in rejected] == [0]
 
 
 def test_missing_required():
@@ -103,6 +110,35 @@ def test_track_records_success_and_failure(tmp_path):
     assert (ok[3], ok[16]) == ('success', 7) and (failed[3], failed[14]) == ('failed', 'KeyError')
 
 
+def test_track_never_raises_or_masks_the_callers_exception(tmp_path, monkeypatch):
+    def broken(*_a, **_k):
+        raise RuntimeError('ledger trouble')
+    monkeypatch.setattr(sdk, 'record', broken)
+    with sdk.track('bot', home=tmp_path):
+        pass  # recording failure is logged, not raised
+    with pytest.raises(KeyError), sdk.track('bot', home=tmp_path):
+        raise KeyError('x')  # the caller's error survives
+
+
+def test_track_interval_cannot_invert_on_a_clock_step(tmp_path, monkeypatch):
+    real = time.time
+    with sdk.track('bot', home=tmp_path):
+        monkeypatch.setattr(time, 'time', lambda: real() - 3600)  # wall clock steps back an hour
+    monkeypatch.setattr(time, 'time', real)
+    (row,) = rows(tmp_path)
+    assert row[12] >= row[11]  # ended_at >= started_at: recorded, not rejected
+
+
+def test_agent_ledgers_are_pruned_on_write(tmp_path, monkeypatch):
+    monkeypatch.setenv('TOKENSCOPE_RETENTION_SECONDS', '60')
+    sdk.record(ev(event_id='old'), tmp_path)
+    real = time.time
+    monkeypatch.setattr(time, 'time', lambda: real() + 3600)
+    sdk.record(ev(event_id='new'), tmp_path)
+    monkeypatch.setattr(time, 'time', real)
+    assert [r[0] for r in rows(tmp_path)] == ['new']
+
+
 # --- contract with the Hermes projection -------------------------------------------------------------------------
 
 USAGE = {'input_tokens': 40, 'cache_read_tokens': 50, 'cache_write_tokens': 10, 'output_tokens': 9, 'reasoning_tokens': 4,
@@ -144,6 +180,9 @@ def test_profile_dirs_agents_flag_and_exclude(tmp_path):
     assert [n for n, _ in sources.profile_dirs(tmp_path)] == ['default', 'agent:bot']
     assert [n for n, _ in sources.profile_dirs(tmp_path, agents=False)] == ['default']
     assert [n for n, _ in sources.profile_dirs(tmp_path, ['agent:bot'])] == ['agent:bot']
+    for odd in ('Bad Name', 'con', '.hidden'):
+        (tmp_path / 'tokenscope' / 'agents' / odd).mkdir()
+    assert [n for n, _ in sources.profile_dirs(tmp_path)] == ['default', 'agent:bot']  # invalid names never listed
     (tmp_path / 'tokenscope' / 'agents' / 'bot' / 'tokenscope' / sources.EXCLUDE_MARKER).touch()
     assert [n for n, _ in sources.profile_dirs(tmp_path)] == ['default']
 
@@ -174,3 +213,12 @@ def test_cli_exit_codes_and_dry_run(tmp_path, capsys, monkeypatch):
     code, _ = run(['record', str(tmp_path / 'missing.ndjson'), '--home', home], capsys)
     assert code == 3
     assert len(rows(tmp_path)) == 1
+    bom = tmp_path / 'bom.ndjson'
+    bom.write_bytes(b'\xef\xbb\xbf' + json.dumps(ev(event_id='c')).encode() + b'\n')
+    code, out = run(['record', str(bom), '--home', home], capsys)
+    assert code == 0 and 'written 1' in out.out
+    class Tty(io.StringIO):
+        def isatty(self):
+            return True
+    monkeypatch.setattr('sys.stdin', Tty(''))
+    assert main(['record', '--home', home]) == 3

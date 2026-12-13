@@ -7,18 +7,16 @@ key, so recording an event twice counts it once. ``input_tokens`` is the TOTAL p
 """
 
 import logging
-import re
 import sqlite3
 import time
 import uuid
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 
 from . import sources
 from .core import (HEALTH_RESERVE, TOKEN_FIELDS, Request, _integer, _timestamp, admit, connect_writer, identifier,
-                   insert, max_ledger_bytes, retention_window, writer_transaction)
+                   insert, maintain, max_ledger_bytes, retention_window, writer_transaction)
 
 SCHEMA = 'tokenscope.usage.v1'
-AGENT = re.compile(r'[a-z0-9][a-z0-9_-]{0,63}', re.ASCII)
 IDENTIFIERS = ('event_id', 'request_id', 'provider', 'model', 'api_mode', 'session_id', 'turn_id', 'error_type',
                'finish_reason')
 FIELDS = frozenset({'schema', 'agent', 'outcome', 'kind', 'started_at', 'ended_at', 'first_chunk_at', 'retry_count',
@@ -55,13 +53,14 @@ def validate(event):
         if event.get(name) is None:
             raise ValueError(f'missing required field: {name}')
     agent = event['agent']
-    if type(agent) is not str or not AGENT.fullmatch(agent):
-        raise ValueError('agent must match [a-z0-9][a-z0-9_-]{0,63}')
-    if event['outcome'] not in LEDGER_OUTCOME:
+    if not sources.valid_agent(agent):
+        raise ValueError('agent must match [a-z0-9][a-z0-9_-]{0,63} and not be a reserved device name')
+    if type(event['outcome']) is not str or event['outcome'] not in LEDGER_OUTCOME:
         raise ValueError('outcome must be success or failure')
-    if event.get('kind', 'main') not in ('main', 'auxiliary'):
+    kind = 'main' if event.get('kind') is None else event['kind']  # null = absent = the default
+    if type(kind) is not str or kind not in ('main', 'auxiliary'):
         raise ValueError('kind must be main or auxiliary')
-    out = {'schema': SCHEMA, 'agent': agent, 'outcome': event['outcome'], 'kind': event.get('kind') or 'main'}
+    out = {'schema': SCHEMA, 'agent': agent, 'outcome': event['outcome'], 'kind': kind}
     for name in IDENTIFIERS:
         out[name] = _get(event, name, identifier, 'an identifier (letters, digits, _.:/@+-, max 256, no spaces)')
     for name in ('started_at', 'ended_at', 'first_chunk_at'):
@@ -110,7 +109,9 @@ def ledger_path(home, agent):
 
 def record_many(events, home=None):
     """Write events; return ``(written, rejected)``. ``rejected`` is ``[(index into events, reason)]``; ``written``
-    counts new rows only (a repeated event_id is a no-op). One connection and transaction per agent."""
+    counts new rows only (a repeated event_id is a no-op). One connection and transaction per agent, committed agent
+    by agent: if a later agent's write fails, earlier agents keep their rows (a rerun is idempotent). After each write
+    one bounded batch of expired rows is pruned (core.maintain), so agent ledgers honour the retention window too."""
     home, rejected, by_agent = sources.hermes_home(home), [], {}
     for i, event in enumerate(events):
         try:
@@ -122,12 +123,14 @@ def record_many(events, home=None):
     written, retention, max_bytes = 0, retention_window(), max_ledger_bytes()
     for agent, rows in by_agent.items():
         path = ledger_path(home, agent)
-        with closing(connect_writer(path, max_bytes=max_bytes, retention_seconds=retention)) as db, \
-                writer_transaction(db):
-            saved = sum(insert(db, row, retention) for row in rows)
-            if saved:
-                admit(db, path.resolve(), max_bytes, reserve=HEALTH_RESERVE)
+        with closing(connect_writer(path, max_bytes=max_bytes, retention_seconds=retention)) as db:
+            with writer_transaction(db):
+                saved = sum(insert(db, row, retention) for row in rows)
+                if saved:
+                    admit(db, path.resolve(), max_bytes, reserve=HEALTH_RESERVE)
             written += saved
+            with suppress(OSError, sqlite3.Error):  # housekeeping only: never fails a write that committed
+                maintain(db, path.resolve(), max_bytes)
     return written, rejected
 
 
@@ -144,6 +147,7 @@ def track(agent, *, home=None, **fields):
     """Time a call and record it. Yields a dict: the caller sets ``input_tokens`` etc. on it. An exception becomes
     outcome failure (type name only) and is re-raised. Recording problems are logged, never raised: telemetry must
     not break the call it measures."""
+    began = time.monotonic()  # ended_at = started_at + elapsed: a wall-clock step cannot invert the interval
     event = {'agent': agent, 'event_id': uuid.uuid4().hex, 'started_at': time.time(), **fields}
     try:
         yield event
@@ -155,8 +159,9 @@ def track(agent, *, home=None, **fields):
     else:
         event['outcome'] = 'success'
     finally:
-        event['ended_at'] = time.time()
+        if type(event.get('started_at')) in (int, float):
+            event['ended_at'] = event['started_at'] + (time.monotonic() - began)
         try:
             record(event, home)
-        except (ValueError, OSError, sqlite3.Error) as error:
+        except Exception as error:  # noqa: BLE001 - never mask the caller's exception or break its call
             logging.getLogger('tokenscope').warning('usage not recorded: %s', type(error).__name__)

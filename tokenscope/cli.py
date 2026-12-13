@@ -230,6 +230,7 @@ def _read_events(path):
     """[(line number, event or error reason)] from NDJSON or one (possibly multi-line) JSON object. OSError and
     UnicodeDecodeError propagate: the caller treats them as unreadable input."""
     text = sys.stdin.read() if path in (None, '-') else Path(path).read_text(encoding='utf-8')
+    text = text.removeprefix('\ufeff')  # a BOM (common from Windows tools) is not part of line 1
     try:
         whole = json.loads(text)
     except (ValueError, RecursionError):
@@ -250,6 +251,9 @@ def _record(args):
     """Exit 0 all ok, 1 some rejected, 2 ledger not writable, 3 unreadable input. Prints counts and reasons only."""
     from . import sdk
 
+    if args.file in (None, '-') and sys.stdin.isatty():
+        print('tokenscope record: give a file, or pipe events on stdin', file=sys.stderr)
+        return 3
     try:
         items = _read_events(args.file)
     except (OSError, UnicodeDecodeError) as exc:
