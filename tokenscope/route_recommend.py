@@ -246,7 +246,7 @@ def _write(path, policy, force):
     if os.path.lexists(path) and not force:
         raise InputError(f'{path} exists; pass --force to overwrite')
     data = json.dumps(policy, indent=2) + '\n'
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.realpath(path.parent)), prefix='.route-policy-', suffix='.tmp')
+    fd, tmp = tempfile.mkstemp(dir=os.path.realpath(path.parent), prefix='.route-policy-', suffix='.tmp')
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as f:
             f.write(data)
@@ -262,8 +262,12 @@ def _write(path, policy, force):
                 out = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666)
             except FileExistsError:
                 raise InputError(f'{path} exists; pass --force to overwrite') from None
-            with os.fdopen(out, 'w', encoding='utf-8') as f:
-                f.write(data)
+            try:
+                with os.fdopen(out, 'w', encoding='utf-8') as f:
+                    f.write(data)
+            except BaseException:
+                os.unlink(path)  # we created it exclusively: never leave a truncated policy behind
+                raise
     finally:
         if os.path.lexists(tmp):
             os.unlink(tmp)

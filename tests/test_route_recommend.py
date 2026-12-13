@@ -224,11 +224,55 @@ def test_write_falls_back_to_exclusive_create_without_links(tmp_path, monkeypatc
     from tokenscope.counterfactual import InputError
     monkeypatch.setattr(os, 'link', lambda *a: (_ for _ in ()).throw(OSError('no links')))
     policy = dict(name='recommended', rules=[dict(id='r', when=dict(kind='main'), route_to='small')], default=None)
-    out = tmp_path / 'p.json'
+    out = tmp_path / 'd' / 'p.json'
+    out.parent.mkdir()
     rr._write(out, policy, False)
-    assert json.loads(out.read_text(encoding='utf-8')) == policy and [p.name for p in tmp_path.iterdir()] == ['p.json']
+    assert json.loads(out.read_text(encoding='utf-8')) == policy and [p.name for p in tmp_path.rglob('*')] == ['d', 'p.json']
     with pytest.raises(InputError, match='exists'):
         rr._write(out, policy, False)
+
+
+def test_write_temp_is_beside_the_target_and_removed(tmp_path, monkeypatch):
+    import os
+    import tempfile
+    from tokenscope import route_recommend as rr
+    policy = dict(name='recommended', rules=[], default=None)
+    out = tmp_path / 'd' / 'p.json'
+    out.parent.mkdir()
+    made = []
+    real = tempfile.mkstemp
+    monkeypatch.setattr(tempfile, 'mkstemp', lambda **k: made.append(real(**k)) or made[-1])
+    rr._write(out, policy, False)
+    rr._write(out, policy, True)
+    assert len(made) == 2
+    for _, tmp in made:
+        assert os.path.dirname(tmp) == os.path.realpath(out.parent) and not os.path.lexists(tmp)
+
+
+def test_failed_exclusive_create_leaves_no_partial_policy(tmp_path, monkeypatch):
+    import os
+    from tokenscope import route_recommend as rr
+    monkeypatch.setattr(os, 'link', lambda *a: (_ for _ in ()).throw(OSError('no links')))
+    real_fdopen = os.fdopen
+    out = tmp_path / 'p.json'
+
+    class Full:
+        def __init__(self, fd):
+            self.f = real_fdopen(fd, 'w', encoding='utf-8')
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            self.f.close()
+        def write(self, data):
+            self.f.write(data[:5])
+            raise OSError(28, 'No space left on device')
+
+    def fake(fd, *a, **k):
+        return Full(fd) if os.path.exists(out) else real_fdopen(fd, *a, **k)
+    monkeypatch.setattr(os, 'fdopen', fake)
+    with pytest.raises(OSError):
+        rr._write(out, dict(name='recommended', rules=[], default=None), False)
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_candidate_cap_interleaves_targets_and_reports_truncation():
@@ -252,6 +296,7 @@ def test_greedy_pool_is_capped(monkeypatch):
         rules_tried.clear()
         _, chosen, _, total = rr.search(rows, {}, {'big': 2.0, 'small': 0.5}, ['small'], 0, (0.75, 1.25), True, 200)
         assert rules_tried.count(1) == total  # every candidate is a single rule
+        assert chosen and rules_tried.count(2) >= 1  # a composition round actually ran
         for k in range(2, len(chosen) + 2):  # round k tries pool-many compositions of k rules
             assert rules_tried.count(k) <= cap
 
@@ -291,7 +336,9 @@ def test_write_never_clobbers_and_leaves_no_temp(tmp_path, monkeypatch):
     from tokenscope import route_recommend as rr
     from tokenscope.counterfactual import InputError
     policy = dict(name='recommended', rules=[dict(id='r', when=dict(kind='main'), route_to='small')], default=None)
-    out = tmp_path / 'p.json'
+    out = tmp_path / 'd' / 'p.json'
+    out.parent.mkdir()
+    tmp_path = out.parent  # every check below is on the target's own directory
     with monkeypatch.context() as m:
         m.setattr(os, 'link', lambda *a: (_ for _ in ()).throw(OSError('no hard links')))
         real_open = os.open
