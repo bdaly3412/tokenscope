@@ -1,6 +1,7 @@
 import io
 import json
 import sys
+from collections import Counter
 
 from tokenscope import profile
 from tokenscope.cli import main
@@ -168,9 +169,10 @@ def test_anomaly_flag_needs_peers_and_threshold():  # review #10
 
 def test_resolve_session_ambiguous():  # review #10
     rows = [row(f'x{i}', 0, T0, 1, 0, 0) for i in range(40)]
-    ids = {sid8(f'x{i}')[0] for i in range(40)}
-    assert len(ids) < 40  # a one-character prefix must collide
-    got, why = profile.resolve_session(rows, ids.pop())
+    firsts = Counter(sid8(f'x{i}')[0] for i in range(40))
+    prefix, n = firsts.most_common(1)[0]
+    assert n > 1  # a one-character prefix must collide
+    got, why = profile.resolve_session(rows, prefix)
     assert got is None and 'ambiguous' in why
 
 
