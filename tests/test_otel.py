@@ -1,4 +1,6 @@
 import io
+import socket
+import sys
 import json
 import sqlite3
 import threading
@@ -219,7 +221,7 @@ def test_dry_run_writes_nothing(tmp_path, capsys):
 
 
 def test_stdin(tmp_path, capsys, monkeypatch):
-    monkeypatch.setattr('sys.stdin', io.StringIO(json.dumps(log_doc(request_event()))))
+    monkeypatch.setattr('sys.stdin', io.TextIOWrapper(io.BytesIO(json.dumps(log_doc(request_event())).encode()), encoding='cp1252'))
     assert cli(['ingest', 'otlp', '-', '--home', str(tmp_path / 'h')], capsys)[0] == 0
 
 
@@ -364,3 +366,229 @@ def test_receiver_refuses_non_loopback_without_binding(host, capsys, monkeypatch
     monkeypatch.setattr(otel.http.server.ThreadingHTTPServer, '__init__', no_bind)
     code, _, err = cli(['otlp-receiver', '--host', host, '--port', '0'], capsys)
     assert code == 3 and 'loopback' in err
+
+
+# --- review hardening -----------------------------------------------------------------------------------------
+
+def raw_http(server, request, read=True):
+    """Send raw bytes to the receiver; return (status, body) of the one response."""
+    with socket.create_connection(server.server_address[:2], timeout=10) as sock:
+        sock.sendall(request)
+        data = b''
+        while read:
+            chunk = sock.recv(65536)
+            if not chunk:
+                break
+            data += chunk
+    head, _, body = data.partition(b'\r\n\r\n')
+    return int(head.split()[1]), body
+
+
+def alive(server):
+    """A good POST still works (and is a no-op replay or a first write)."""
+    assert send(server, body=log_doc(request_event()))[0] == 200
+
+
+def post(server, *headers, body=b'{}', host=None):
+    lines = ['POST /v1/logs HTTP/1.1', f'Host: {host or "127.0.0.1"}', 'Content-Type: application/json', *headers]
+    return raw_http(server, '\r\n'.join(lines).encode() + b'\r\n\r\n' + body)
+
+
+def test_receiver_framing_errors(receiver):  # findings 2, 3
+    assert post(receiver)[0] == 411                                   # no Content-Length
+    alive(receiver)
+    assert post(receiver, 'Transfer-Encoding: chunked', body=b'2\r\n{}\r\n0\r\n\r\n')[0] == 411
+    alive(receiver)
+    assert post(receiver, 'Content-Length: -5')[0] == 400
+    assert post(receiver, 'Content-Length: 1x')[0] == 400
+    alive(receiver)
+    status, body = post(receiver, 'Content-Length: ' + '9' * 6000)     # > 15 chars: 413 before int()
+    assert status == 413
+    alive(receiver)
+
+
+def test_receiver_deep_nesting_and_overflow(receiver):  # findings 1, 2
+    big = otel.Server('127.0.0.1', 0, None, receiver.home_dir, 200_000, lambda line: None)
+    thread = threading.Thread(target=big.serve_forever, daemon=True)
+    thread.start()
+    try:
+        body = b'[' * 100000
+        assert post(big, f'Content-Length: {len(body)}', body=body)[0] == 400
+        alive_url = f'http://127.0.0.1:{big.server_address[1]}'
+        big.url = alive_url
+        alive(big)
+    finally:
+        big.shutdown()
+        thread.join(10)
+        big.server_close()
+    for rec in (request_event(), request_event(duration_ms=None)):
+        for attr in rec['attributes']:
+            if attr['key'] == 'duration_ms':
+                attr['value'] = {'doubleValue': 10 ** 400}
+        rec['timeUnixNano'] = '9' * 400
+        assert send(receiver, body=log_doc(rec))[0] == 200            # no crash: skipped or rejected
+    huge = request_event()
+    huge['timeUnixNano'] = 10 ** 400
+    huge['attributes'].append({'key': 'ttft_ms', 'value': {'doubleValue': 10 ** 400}})
+    assert send(receiver, body=log_doc(huge))[0] == 200
+    alive(receiver)
+
+
+def test_overflow_helpers():  # finding 1
+    assert otel._nanos('9' * 20) is None and otel._nanos(2 ** 63) is None and otel._nanos('1' * 19) is not None
+    assert otel._value({'doubleValue': 10 ** 400}) is None and otel._value({'doubleValue': 5}) == 5
+    assert otel._millis(10 ** 400) is None and otel._millis(1000) == 1.0
+
+
+def test_overflow_cli_exit_3(tmp_path, capsys):  # finding 1
+    rec = request_event()
+    rec['timeUnixNano'] = '9' * 400
+    code, _, err = cli(['ingest', 'otlp', write(tmp_path, log_doc(rec)), '--home', str(tmp_path / 'h')], capsys)
+    assert code in (0, 1) or (code == 3 and 'Traceback' not in err)
+
+
+def test_receiver_ledger_failure_503(receiver, monkeypatch):  # finding 2
+    def boom(*a, **k):
+        raise sqlite3.OperationalError('database is locked')
+    monkeypatch.setattr(sdk, 'record_many', boom)
+    status, body, _ = send(receiver, body=log_doc(request_event()))
+    assert status == 503 and body == {'error': 'ledger not writable'}
+    monkeypatch.undo()
+    alive(receiver)
+
+
+def test_receiver_catch_all_500(receiver, monkeypatch):  # finding 1
+    def boom(*a, **k):
+        raise OverflowError(SENTINEL)
+    monkeypatch.setattr(otel, 'ingest', boom)
+    status, body, _ = send(receiver, body=log_doc(request_event()))
+    assert (status, body) == (500, {'error': 'internal error'})
+    monkeypatch.undo()
+    alive(receiver)
+
+
+def test_receiver_host_variants(receiver):  # finding 2
+    port = receiver.server_address[1]
+    good = json.dumps(log_doc(request_event())).encode()
+    n = f'Content-Length: {len(good)}'
+    assert post(receiver, n, body=good, host=f'[::1]:{port}')[0] == 200
+    assert post(receiver, n, body=good, host='localhost')[0] == 200
+    raw = f'POST /v1/logs HTTP/1.0\r\nContent-Type: application/json\r\n{n}\r\n\r\n'.encode() + good
+    assert raw_http(receiver, raw)[0] == 403                          # no Host header
+    alive(receiver)
+
+
+@pytest.mark.parametrize('host', ['::1', 'localhost'])
+def test_receiver_binds_ipv6_and_localhost(host, tmp_path):  # finding 2
+    if host == '::1' and not socket.has_ipv6:
+        pytest.skip('no IPv6')
+    try:
+        server = otel.Server(host, 0, None, tmp_path / 'h', 4000, lambda line: None)
+    except OSError:
+        pytest.skip('cannot bind ' + host)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        port = server.server_address[1]
+        body = json.dumps(log_doc(request_event())).encode()
+        status, _ = post(server, f'Content-Length: {len(body)}', body=body, host=f'[::1]:{port}' if host == '::1' else 'localhost')
+        assert status == 200
+    finally:
+        server.shutdown()
+        thread.join(10)
+        server.server_close()
+
+
+def test_receiver_origin_refused(receiver):  # finding 11
+    assert send(receiver, body=log_doc(request_event()), headers={'Origin': 'http://evil.example'})[0] == 403
+    assert len(ledger(receiver.home_dir, 'claude-code') if sdk.ledger_path(receiver.home_dir, 'claude-code').exists() else []) == 0
+    alive(receiver)
+
+
+def test_receiver_errors_are_json_and_never_echo(receiver):  # finding 4
+    for raw in (b'TRACE /v1/logs HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n', b'FOO<script>x /v1/logs HTTP/1.1\r\n\r\n',
+                b'GARBAGE<b>\r\n\r\n'):
+        status, body = raw_http(receiver, raw)
+        assert status >= 400 and json.loads(body).keys() == {'error'}
+        assert b'script' not in body and b'TRACE' not in body and b'GARBAGE' not in body
+    status, body = raw_http(receiver, b'HEAD /v1/logs HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n')
+    assert status == 405 and body == b''
+    alive(receiver)
+
+
+def test_receiver_body_deadline(receiver, monkeypatch):  # finding 5
+    monkeypatch.setattr(otel, 'READ_DEADLINE', 0.5)
+    t0 = time.monotonic()
+    with socket.create_connection(receiver.server_address[:2], timeout=10) as sock:
+        sock.sendall(b'POST /v1/logs HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n'
+                     b'Content-Length: 100\r\n\r\n{')
+        assert sock.recv(10) == b''                                   # closed without a reply once the deadline passes
+    assert time.monotonic() - t0 < 5
+    alive(receiver)
+
+
+def test_receiver_concurrency_cap(receiver):  # finding 5
+    held = [receiver.slots.acquire(blocking=False) for _ in range(otel.MAX_HANDLERS)]
+    assert all(held)
+    status, body = raw_http(receiver, b'POST /v1/logs HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n')
+    assert status == 503 and json.loads(body) == {'error': 'too many requests'}
+    for _ in held:
+        receiver.slots.release()
+    alive(receiver)
+
+
+def test_receiver_serialises_writes(receiver, monkeypatch):  # finding 6
+    inside, overlap = [0], []
+    real = otel.ingest
+
+    def slow(*a, **k):
+        inside[0] += 1
+        overlap.append(inside[0])
+        time.sleep(0.05)
+        try:
+            return real(*a, **k)
+        finally:
+            inside[0] -= 1
+    monkeypatch.setattr(otel, 'ingest', slow)
+    threads = [threading.Thread(target=send, args=(receiver,), kwargs={'body': log_doc(request_event())}) for _ in range(4)]
+    [t.start() for t in threads]
+    [t.join(20) for t in threads]
+    assert overlap == [1, 1, 1, 1]
+
+
+def test_receiver_socket_options(tmp_path):  # finding 7
+    if sys.platform == 'win32' and hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
+        assert otel.Server.allow_reuse_address is False
+        first = otel.Server('127.0.0.1', 0, None, tmp_path, 4000, lambda line: None)
+        try:
+            with pytest.raises(OSError):
+                otel.Server('127.0.0.1', first.server_address[1], None, tmp_path, 4000, lambda line: None)
+        finally:
+            first.server_close()
+    else:
+        assert otel.Server.allow_reuse_address is True
+
+
+def test_ndjson_unicode_line_separators_stay_inside_strings():  # finding 8
+    doc = log_doc(request_event(model='m'))
+    doc['note'] = 'a\u2028b\u0085c\x1cd'
+    line = json.dumps(doc, ensure_ascii=False)
+    assert '\u2028' in line and len(line.splitlines()) > 1
+    docs = otel.parse_documents(line + '\r\n' + line + '\r\n')
+    assert len(docs) == 2 and docs[0]['note'] == doc['note']
+
+
+def test_stdin_is_utf8_not_locale(tmp_path, capsys, monkeypatch):  # finding 9
+    rec = request_event()
+    rec['attributes'].append({'key': 'unused', 'value': {'stringValue': 'caf\u00e9 \u20ac'}})
+    data = json.dumps(log_doc(rec), ensure_ascii=False).encode('utf-8')
+    monkeypatch.setattr('sys.stdin', io.TextIOWrapper(io.BytesIO(data), encoding='cp1252'))
+    assert cli(['ingest', 'otlp', '--home', str(tmp_path / 'h')], capsys)[0] == 0
+
+
+@pytest.mark.parametrize('port', ['-1', '65536', 'abc', '1.5'])
+def test_port_validator(port, capsys):  # finding 10
+    with pytest.raises(SystemExit):
+        main(['otlp-receiver', '--port', port])
+    err = capsys.readouterr().err
+    assert 'must be an integer 0-65535' in err and len(err) < 500

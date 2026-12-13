@@ -103,6 +103,12 @@ validation is by shape: do not put an email in a field that is mapped (`session.
 or, when the event has none, its timestamp + `session.id` + `event.sequence`. Re-ingesting the same file, or a receiver
 getting a retried export, writes 0 new rows.
 
+**Assumption (unverified).** Log events keyed by `request_id` are assumed to carry one `request_id` per API request, so an
+exporter retry of the same batch dedupes. If Claude Code reused a `request_id` across its own client-side retries of one
+logical request, those attempts would merge into one row. The monitoring docs page
+(https://code.claude.com/docs/en/monitoring-usage, read 2026-12-13) did not state either way in the part available to us,
+nor whether `timeUnixNano` is set on log records (hence the `event.timestamp` fallback), so neither is verified.
+
 ## Receiver
 
 Off by default: nothing listens until you run `tokenscope otlp-receiver`, in the foreground (Ctrl-C stops it). Local only.
@@ -115,6 +121,13 @@ Off by default: nothing listens until you run `tokenscope otlp-receiver`, in the
 - `Content-Length` is required (411) and capped by `--max-bytes` (default 4 MiB, else 413). Bad JSON is 400.
 - Success is `200 {}`; records rejected by validation come back as `{"partialSuccess": {"rejectedLogRecords": N}}`
   (`rejectedSpans` for traces). A ledger that cannot be written is 503.
+- Hardening: a request with an `Origin` header is refused (403; exporters never send one, browsers always do). A
+  `Content-Length` over 15 digits is 413 before it is parsed. The whole body must arrive within 30 s, at most 8 requests
+  are handled at once (more get 503), and ledger writes are serialised by a lock. On Windows the port is bound with
+  `SO_EXCLUSIVEADDRUSE` (no `SO_REUSEADDR`), so no other process can share it. Every error is a JSON `{"error": ...}`
+  that never repeats the method, request line or body; an unexpected failure is `500 {"error": "internal error"}`.
+  Numbers outside int64 / 2^53 in timestamps and durations are treated as absent, never an exception.
+- Input: NDJSON is split on `\n` only (U+2028 and similar inside strings are fine); stdin is read as UTF-8.
 - It logs counts to stderr, never bodies or headers. There is no authentication: anything on this machine that can reach
   the port can write usage rows, which is why it is loopback only. Run it only while you need it.
 

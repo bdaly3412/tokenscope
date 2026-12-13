@@ -316,6 +316,12 @@ def _positive_int(text):
     return int(value)
 
 
+def _port(text):
+    if not (text.isascii() and text.isdigit() and int(text) <= 65535):
+        raise argparse.ArgumentTypeError('must be an integer 0-65535')
+    return int(text)
+
+
 def _group_by(text):
     from .core import identifier
 
@@ -604,7 +610,7 @@ def main(argv=None):
     io_.add_argument('--json', action='store_true', help='print the counts as JSON')
     io_.add_argument('--home', type=Path, help=home_help)
     rv = commands.add_parser('otlp-receiver', help='opt-in loopback OTLP/JSON receiver (foreground; Ctrl-C stops)')
-    rv.add_argument('--port', type=int, default=4318, choices=range(0, 65536), metavar='PORT', help='default 4318')
+    rv.add_argument('--port', type=_port, default=4318, metavar='PORT', help='default 4318')
     rv.add_argument('--host', default='127.0.0.1', help='127.0.0.1 (default), ::1 or localhost; anything else is refused')
     rv.add_argument('--agent', help='agent name (default: claude-code for Claude Code events, else the resource service.name)')
     rv.add_argument('--max-bytes', type=_positive_int, default=4 * 1024 * 1024, help='largest request body (default 4 MiB)')

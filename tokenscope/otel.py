@@ -15,6 +15,8 @@ import re
 import socket
 import sqlite3
 import sys
+import threading
+import time
 from collections import Counter
 
 from . import sdk, sources
@@ -52,10 +54,11 @@ def _value(v):
         return v['stringValue']
     if type(v.get('boolValue')) is bool:
         return v['boolValue']
-    if type(v.get('doubleValue')) in (int, float):
-        return v['doubleValue']
+    d = v.get('doubleValue')
+    if type(d) is float or (type(d) is int and abs(d) < 2**53):  # a huge JSON int would overflow float maths
+        return d
     n = v.get('intValue')
-    if type(n) is int or (type(n) is str and re.fullmatch(r'-?\d{1,19}', n)):
+    if (type(n) is int and abs(n) < 2**63) or (type(n) is str and re.fullmatch(r'-?\d{1,19}', n)):
         return int(n)
     return None
 
@@ -72,11 +75,13 @@ def _dicts(x):
 
 def _nanos(v):
     """Unix nanoseconds (string or int) -> epoch seconds; None when absent, zero or malformed."""
+    if type(v) not in (int, str) or (type(v) is str and len(v) > 19):
+        return None
     try:
-        n = int(v) if type(v) in (int, str) else 0
+        n = int(v)
     except ValueError:
         return None
-    return n / 10**9 if n > 0 else None  # int / int is correctly rounded; n / 1e9 is not (n exceeds 2**53)
+    return n / 10**9 if 0 < n < 2**63 else None  # int / int is correctly rounded; n / 1e9 is not (n exceeds 2**53)
 
 
 def _iso(v):
@@ -96,7 +101,8 @@ def _count(v):
 
 def _millis(v):
     """Milliseconds -> seconds; None when absent, negative or not finite."""
-    return v / 1000 if type(v) in (int, float) and math.isfinite(v) and v >= 0 else None
+    ok = type(v) is float or (type(v) is int and abs(v) < 2**53)
+    return v / 1000 if ok and math.isfinite(v) and v >= 0 else None
 
 
 def _event_id(agent, *parts):
@@ -181,7 +187,8 @@ def parse_documents(text):
     if type(whole) is dict:
         return [whole]
     docs = []
-    for n, line in enumerate(text.splitlines(), 1):
+    for n, line in enumerate(text.split('\n'), 1):  # not splitlines(): U+2028 etc. may sit raw inside strings
+        line = line.removesuffix('\r')
         if not line.strip():
             continue
         try:
@@ -265,7 +272,7 @@ def run_ingest(args):
         return 3
     try:
         if args.file in (None, '-'):
-            text = sys.stdin.read()
+            text = sys.stdin.buffer.read().decode('utf-8')
         else:
             with open(args.file, encoding='utf-8') as f:
                 text = f.read()
@@ -287,6 +294,9 @@ def run_ingest(args):
     except ValueError as exc:  # InputError, or an invalid TOKENSCOPE_MAX_BYTES / TOKENSCOPE_RETENTION_SECONDS setting
         print(f'tokenscope ingest: {exc}', file=sys.stderr)
         return 3
+    except Exception as exc:  # never a traceback, never input content
+        print(f'tokenscope ingest: internal error ({type(exc).__name__}); input not ingested', file=sys.stderr)
+        return 3
     print(json.dumps(result, indent=2) if args.json else render(result))
     return int(bool(result['rejected']))
 
@@ -296,6 +306,9 @@ def run_ingest(args):
 PATHS = {'/v1/traces': 'traces', '/v1/logs': 'logs'}
 REJECTED = {'traces': 'rejectedSpans', 'logs': 'rejectedLogRecords'}
 DEFAULT_MAX_BYTES = 4 * 1024 * 1024
+READ_DEADLINE = 30.0  # seconds for the whole request body
+MAX_HANDLERS = 8
+ERRORS = {400: 'bad request', 404: 'not found', 405: 'method not allowed', 408: 'request timeout'}
 
 
 def _host_name(header):
@@ -309,7 +322,28 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
     server_version = 'tokenscope'
     sys_version = ''
-    timeout = 10  # a stalled client cannot hold a thread
+    timeout = 10  # a stalled client cannot hold a thread (per socket operation; the body also has READ_DEADLINE)
+
+    def handle(self):
+        """At most MAX_HANDLERS requests at once; more get 503 without being parsed."""
+        if not self.server.slots.acquire(blocking=False):
+            self.close_connection, self.request_version, self.requestline, self.command = True, 'HTTP/1.1', '', 'POST'
+            try:
+                self.connection.settimeout(0.5)
+                self.connection.recv(65536)  # drain the request so closing does not reset the reply
+                self._send(503, {'error': 'too many requests'})
+            except OSError:
+                pass
+            return
+        try:
+            super().handle()
+        finally:
+            self.server.slots.release()
+
+    def send_error(self, code, message=None, explain=None):
+        """JSON only, and never the method or request line (the stdlib HTML page repeats them)."""
+        self.close_connection = True
+        self._send(code, {'error': ERRORS.get(code, 'bad request')})
 
     def log_message(self, *args):
         """Silence the default access log (it would print request lines); counts are logged by do_POST."""
@@ -323,13 +357,14 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self.send_header('Allow', allow)
         self.send_header('Connection', 'close')
         self.end_headers()
-        self.wfile.write(data)
+        if self.command != 'HEAD':
+            self.wfile.write(data)
 
     def _refuse(self, code, why):
         """Reject before reading the body. A small unread body is discarded first (bounded), because closing a socket
         with unread data can reset the connection and lose this response."""
         length = self.headers.get('Content-Length', '')
-        if length.isascii() and length.isdigit():
+        if length.isascii() and length.isdigit() and len(length) <= 15:
             self.rfile.read(min(int(length), 65536))
         self._send(code, {'error': why})
 
@@ -339,6 +374,31 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     do_GET = do_HEAD = do_OPTIONS = do_PUT = do_DELETE = do_PATCH = _not_allowed
 
     def do_POST(self):
+        try:
+            self._post()
+        except Exception:  # last resort: the thread must answer, and nothing from the request is echoed
+            self.close_connection = True
+            try:
+                self._send(500, {'error': 'internal error'})
+            except OSError:
+                pass
+
+    def _read_body(self, length):
+        """Exactly ``length`` bytes, or fewer at EOF; TimeoutError (an OSError) once READ_DEADLINE has passed."""
+        deadline, chunks, got = time.monotonic() + READ_DEADLINE, [], 0
+        while got < length:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError
+            self.connection.settimeout(min(self.timeout, left))
+            chunk = self.rfile.read1(min(65536, length - got))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            got += len(chunk)
+        return b''.join(chunks)
+
+    def _post(self):
         signal = PATHS.get(self.path)
         h = self.headers
         content_type = h.get('Content-Type', '')
@@ -346,6 +406,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         length = h.get('Content-Length', '')
         if _host_name(h.get('Host', '')) not in LOOPBACK:
             return self._refuse(403, 'host not allowed')
+        if h.get('Origin') is not None:  # exporters never send one; a browser always does
+            return self._refuse(403, 'origin not allowed')
         if signal is None:
             return self._refuse(404, 'not found')
         if (h.get('Content-Encoding') or 'identity').strip().lower() != 'identity':
@@ -357,10 +419,12 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return self._refuse(411, 'Content-Length required')
         if not length.isascii() or not length.isdigit():
             return self._refuse(400, 'bad Content-Length')
+        if len(length) > 15:
+            return self._refuse(413, 'body too large')
         if int(length) > self.server.max_bytes:
             return self._refuse(413, 'body too large')
         try:
-            body = self.rfile.read(int(length))
+            body = self._read_body(int(length))
             doc = json.loads(body) if len(body) == int(length) else None
         except OSError:
             self.close_connection = True
@@ -370,7 +434,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         if type(doc) is not dict:
             return self._send(400, {'error': 'body is not an OTLP/JSON object'})
         try:
-            result = ingest([doc], self.server.agent, self.server.home, signal=signal)
+            with self.server.write_lock:  # one writer at a time: no 'database is locked' or first-write races
+                result = ingest([doc], self.server.agent, self.server.home, signal=signal)
         except (OSError, sqlite3.Error):
             return self._send(503, {'error': 'ledger not writable'})
         except ValueError:
@@ -382,6 +447,12 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
 class Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
+    allow_reuse_address = sys.platform != 'win32'  # on Windows SO_REUSEADDR lets another process share the port
+
+    def server_bind(self):
+        if sys.platform == 'win32' and hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
 
     def __init__(self, host, port, agent, home, max_bytes, log):
         if host.lower() not in LOOPBACK:
@@ -389,6 +460,7 @@ class Server(http.server.ThreadingHTTPServer):
         if agent is not None and not sources.valid_agent(agent):
             raise ValueError('agent must match [a-z0-9][a-z0-9_-]{0,63} and not be a reserved device name')
         self.agent, self.home, self.max_bytes, self.log = agent, home, max_bytes, log
+        self.write_lock, self.slots = threading.Lock(), threading.BoundedSemaphore(MAX_HANDLERS)
         self.address_family = socket.AF_INET6 if host == '::1' else socket.AF_INET
         super().__init__(('127.0.0.1' if host.lower() == 'localhost' else host, port), _Handler)
 
