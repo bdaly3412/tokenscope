@@ -7,10 +7,29 @@ import math
 import os
 import sqlite3
 import sys
+from importlib import metadata
 from pathlib import Path
 
 from .core import inspect_task, reader, summary
 from .diagnose import DEFAULT_WEIGHTS
+
+
+def _version():
+    try:
+        return metadata.version('tokenscope')
+    except metadata.PackageNotFoundError:
+        pass
+    plugin = Path(__file__).resolve().parent.parent / 'plugin.yaml'
+    try:
+        lines = plugin.read_text(encoding='utf-8').splitlines()
+    except OSError:
+        return 'unknown'
+    for line in lines:
+        if line.startswith('version:'):
+            value = line.split(':', 1)[1].strip().strip("'").strip('"')
+            if value:
+                return value
+    return 'unknown'
 
 
 def _default_db():
