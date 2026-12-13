@@ -56,9 +56,15 @@ def transcripts(claude_dir, skipped=None):
     def link(path):
         return os.path.islink(path) or _isjunction(path)
 
+    def escapes(path):  # also catches junctions on Python < 3.12, where isjunction is missing
+        try:
+            return not Path(path).resolve().is_relative_to(real)
+        except (OSError, RuntimeError):
+            return True
+
     found = []
     for here, dirs, names in os.walk(root, followlinks=False, onerror=lambda e: skipped.update(['unreadable_dir'])):
-        kept = [d for d in dirs if not link(os.path.join(here, d))]
+        kept = [d for d in dirs if not (link(os.path.join(here, d)) or escapes(os.path.join(here, d)))]
         skipped['link'] += len(dirs) - len(kept)
         dirs[:] = kept
         for n in names:

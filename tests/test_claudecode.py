@@ -224,6 +224,22 @@ def test_symlinks_are_not_followed(tmp_path):  # review 1
     assert (out['files'], out['calls'], out['skipped']['link']) == (1, 1, 2)
 
 
+@pytest.mark.skipif(os.name != 'nt', reason='Windows junctions')
+def test_junction_dir_is_not_followed(tmp_path, monkeypatch):  # review re-check: junctions need no privilege, so this always runs
+    import _winapi
+
+    proj = write(tmp_path, [asst(0, 'm1', 'r1')])
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    (outside / 'x.jsonl').write_text(json.dumps(asst(1, 'm9', 'r9')) + '\n', encoding='utf-8')
+    _winapi.CreateJunction(str(outside), str(proj / 'junc'))
+    skipped = Counter()
+    assert len(claudecode.transcripts(proj, skipped)) == 1 and skipped['link'] == 1
+    monkeypatch.setattr(claudecode, '_isjunction', lambda p: False)  # Python < 3.12: resolve() must still prune it
+    skipped = Counter()
+    assert len(claudecode.transcripts(proj, skipped)) == 1 and skipped['link'] == 1
+
+
 def test_oversize_line_skipped_and_drained(tmp_path, monkeypatch):  # review 2
     monkeypatch.setattr(claudecode, 'MAX_LINE', 1000)
     proj = write(tmp_path, [asst(0, 'm1', 'r1'), json.dumps({'pad': 'x' * 5000}), asst(1, 'm2', 'r2')])
