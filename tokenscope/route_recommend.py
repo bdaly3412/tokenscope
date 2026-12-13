@@ -266,7 +266,10 @@ def _write(path, policy, force):
                 with os.fdopen(out, 'w', encoding='utf-8') as f:
                     f.write(data)
             except BaseException:
-                os.unlink(path)  # we created it exclusively: never leave a truncated policy behind
+                try:
+                    os.unlink(path)  # we created it exclusively: never leave a truncated policy behind
+                except OSError:
+                    pass  # keep the original error
                 raise
     finally:
         if os.path.lexists(tmp):

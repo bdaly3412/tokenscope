@@ -227,7 +227,7 @@ def test_write_falls_back_to_exclusive_create_without_links(tmp_path, monkeypatc
     out = tmp_path / 'd' / 'p.json'
     out.parent.mkdir()
     rr._write(out, policy, False)
-    assert json.loads(out.read_text(encoding='utf-8')) == policy and [p.name for p in tmp_path.rglob('*')] == ['d', 'p.json']
+    assert json.loads(out.read_text(encoding='utf-8')) == policy and sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob('*')) == ['d', 'd/p.json']
     with pytest.raises(InputError, match='exists'):
         rr._write(out, policy, False)
 
