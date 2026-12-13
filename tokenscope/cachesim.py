@@ -42,7 +42,7 @@ CAVEATS = (
     'the TTL, keying by profile and model, and the mutable-word list are assumptions; a hit with no answer text on either side is always divergent',
     'only misses are inserted into the simulated cache, so one entry serves hits for its whole TTL; turns with unknown cost fill the cache but are never counted as savings',
     'cost is the weighted units of ledger rows joined to the turn by session and time; a turn with none, or only unknown usage, has unknown cost and is never priced 0',
-    'lookups on very common shingles are skipped (counted in assumptions), which can only miss a near hit, never invent one',
+    'lookups on very common shingles are skipped when finding candidates (turns affected are counted); candidates are scored by their true Jaccard, so this can only miss a near hit whose rarer shingles all differ, never invent one',
 )
 
 
@@ -77,6 +77,13 @@ def parse_thresholds(text):
     return sorted(set(vals), reverse=True)
 
 
+def _number(text):
+    try:
+        return float(text)
+    except (TypeError, ValueError):
+        raise InputError(f'not a number: {str(text)[:40]!r}') from None
+
+
 def load_turns(home, only, since):
     """Turns from state.db messages (read-only): dict(profile, session, ts, end, text, answer, tools, first). Text stays in
     memory only; `answer` is a word set. `first` looks at EVERY user row of the session (inactive and compressed-summary rows
@@ -90,19 +97,21 @@ def load_turns(home, only, since):
         scols = {r[1] for r in db.execute('PRAGMA table_info(sessions)')}
         child = ({r[0] for r in db.execute('SELECT id FROM sessions WHERE parent_session_id IS NOT NULL')}
                  if 'parent_session_id' in scols else set())
-        earliest = dict(db.execute("SELECT session_id, MIN(timestamp) FROM messages WHERE role = 'user' "
-                                   'AND timestamp IS NOT NULL GROUP BY session_id'))
-        cur = db.execute(f"SELECT session_id, role, content, tool_calls, timestamp FROM messages WHERE {act} AND {flag} IS NOT 1 "
+        earliest = {}  # session -> id of its first user row by (timestamp, id): active or not, summary or not
+        for s, mid in db.execute("SELECT session_id, id FROM messages WHERE role = 'user' AND timestamp IS NOT NULL "
+                                 'ORDER BY session_id, timestamp, id'):
+            earliest.setdefault(s, mid)
+        cur = db.execute(f"SELECT session_id, role, content, tool_calls, timestamp, id FROM messages WHERE {act} AND {flag} IS NOT 1 "
                          "AND role IN ('user','assistant') AND timestamp IS NOT NULL AND timestamp >= ? "
                          'ORDER BY session_id, timestamp, id', (since,))
-        got, sid, cur_turn, claimed = [], None, None, set()
+        got, sid, cur_turn = [], None, None
 
         def close():
             if cur_turn:
                 cur_turn['answer'] = words(cur_turn.pop('last'))
                 got.append(cur_turn)
 
-        for s, role, content, tc, ts in cur:
+        for s, role, content, tc, ts, mid in cur:
             if s != sid:
                 close()
                 sid, cur_turn = s, None
@@ -110,8 +119,7 @@ def load_turns(home, only, since):
                 if cur_turn:
                     cur_turn['end'] = ts
                 close()
-                first = ts == earliest.get(s) and s not in claimed and s not in child
-                claimed.add(s)
+                first = mid == earliest.get(s) and s not in child
                 cur_turn = dict(profile=profile, session=s, ts=ts, end=None, text=normalize(content), last='', tools=False,
                                 first=first)
             elif cur_turn:
@@ -145,8 +153,11 @@ def _turn_cost(t, by_session, meta, mult, stats):
 
 def _cache_pass(items, th, ttl):
     """One simulated cache at similarity threshold `th`: time order, only misses are inserted, an entry lives `ttl` seconds from
-    its insertion, a hit is judged against the stored entry. Returns [(item index, entry index, exact)] and skipped lookups."""
-    groups, hits, skipped = {}, [], 0
+    its insertion, a hit is judged against the stored entry. Returns [(item index, entry index, exact)] and a stats dict.
+    The posting lists only GENERATE candidates; a candidate's similarity is the true Jaccard, so a skipped (over-cap)
+    shingle never understates it."""
+    groups, hits = {}, []
+    stats = dict(skipped_lookups=0, skipped_turns=0, posting_entries_visited=0)
     for i, t in enumerate(items):
         g = groups.setdefault(t['key'], dict(exact={}, post={}))
         j = g['exact'].get(t['text'])
@@ -154,7 +165,7 @@ def _cache_pass(items, th, ttl):
             hits.append((i, j, True))
             continue
         if th < 1.0:
-            counts, lo = defaultdict(int), t['ts'] - ttl
+            counts, lo, skipped = defaultdict(int), t['ts'] - ttl, 0
             for sh in t['sh']:
                 q = g['post'].get(sh)
                 if not q:
@@ -164,11 +175,18 @@ def _cache_pass(items, th, ttl):
                 if len(q) > MAX_POSTING:
                     skipped += 1
                     continue
+                stats['posting_entries_visited'] += len(q)
                 for c in q:
                     counts[c] += 1
-            best = None
+            stats['skipped_lookups'] += skipped
+            stats['skipped_turns'] += bool(skipped)
+            best, na = None, len(t['sh'])
             for c, n in counts.items():
-                sim = n / (len(t['sh']) + len(items[c]['sh']) - n)
+                nb = len(items[c]['sh'])
+                ub = min(n + skipped, na, nb)  # the overlap cannot exceed the counted one plus the skipped shingles
+                if ub / (na + nb - ub) < th:
+                    continue
+                sim = jaccard(t['sh'], items[c]['sh'])
                 if sim >= th and (best is None or (sim, c) > best):
                     best = (sim, c)
             if best:
@@ -177,7 +195,7 @@ def _cache_pass(items, th, ttl):
         g['exact'][t['text']] = i
         for sh in t['sh']:
             g['post'].setdefault(sh, deque()).append(i)
-    return hits, skipped
+    return hits, stats
 
 
 def simulate(turns, rows, meta, mult, thresholds, ttl_hours=168.0, answer_agree=0.5, followups=False, tool_turns=False):
@@ -218,10 +236,9 @@ def simulate(turns, rows, meta, mult, thresholds, ttl_hours=168.0, answer_agree=
     eligible_units = sum(t['units'] for t in priced)
     pct = lambda x, d: None if not d else round(x / d * 100, 2)
     cuts = sorted({*AGREE_SWEEP, answer_agree})
-    blocks, skipped_by = [], {}
+    blocks, work = [], {}
     for th in thresholds:
-        hits, skipped = _cache_pass(items, th, ttl)
-        skipped_by[str(th)] = skipped
+        hits, work[str(th)] = _cache_pass(items, th, ttl)
         exact = near = unknown = 0
         saved = 0.0
         judged = []  # (units, answer similarity, or None when an answer is empty)
@@ -251,7 +268,10 @@ def simulate(turns, rows, meta, mult, thresholds, ttl_hours=168.0, answer_agree=
                 assumptions=dict(ttl_hours=ttl_hours, answer_agree=answer_agree, thresholds=thresholds, include_followups=followups,
                                  include_tool_turns=tool_turns, key='profile + recorded model of the first main call',
                                  answer_similarity='word-set Jaccard', max_posting_length=MAX_POSTING,
-                                 skipped_shingle_lookups=skipped_by, mutable_words=list(MUTABLE_WORDS)),
+                                 skipped_shingle_lookups={k: v['skipped_lookups'] for k, v in work.items()},
+                                 turns_with_skipped_lookups={k: v['skipped_turns'] for k, v in work.items()},
+                                 posting_entries_visited={k: v['posting_entries_visited'] for k, v in work.items()},
+                                 mutable_words=list(MUTABLE_WORDS)),
                 turns=len(turns), turns_eligible=len(priced), turns_unknown_cost=excluded['unknown_cost'],
                 all_turn_units=round(all_units, 2), eligible_units=round(eligible_units, 2),
                 ledger_rows_unknown_usage_left_out=stats['unknown_usage_rows'],
@@ -282,6 +302,8 @@ def render(d):
                      f"{cell(b['net_saving_units'], b['net_pct_of_eligible_units'], b['net_pct_of_all_units'])}")
         lines.append('             net if answers must agree at: ' + ', '.join(
             f"{x['answer_agree']:g} -> {x['net_saving_units']:,.0f} ({x['divergent_hits']:,} divergent)" for x in b['by_answer_agree']))
+    lines.append('turns with a skipped over-common shingle lookup (candidates only; similarity stays exact): ' + ', '.join(
+        f'{k} -> {v:,}' for k, v in a['turns_with_skipped_lookups'].items()))
     lines += ['caveats:'] + [f'  - {c}' for c in d['caveats']]
     return '\n'.join(lines)
 
@@ -290,9 +312,10 @@ def run(args):
     home = sources.hermes_home(args.home)
     try:
         thresholds = parse_thresholds(args.thresholds)
-        if not (math.isfinite(args.ttl_hours) and args.ttl_hours > 0):
+        ttl_hours, agree = _number(args.ttl_hours), _number(args.answer_agree)
+        if not (math.isfinite(ttl_hours) and ttl_hours > 0):
             raise InputError('--ttl-hours must be a number > 0')
-        if not 0 <= args.answer_agree <= 1:  # also rejects nan
+        if not 0 <= agree <= 1:  # also rejects nan
             raise InputError('--answer-agree must be a number in [0, 1]')
         if not any((d / 'tokenscope' / 'ledger.sqlite3').is_file() for _, d in sources.profile_dirs(home, args.profile)):
             raise InputError(f'no ledger under {home}; pass --home <hermes home>')
@@ -308,6 +331,6 @@ def run(args):
     except (OSError, sqlite3.Error, ValueError) as e:
         print(f'tokenscope cache-sim: could not read the ledger or state ({type(e).__name__})', file=sys.stderr)
         return 3
-    d = simulate(turns, rows, meta, mult, thresholds, args.ttl_hours, args.answer_agree, args.include_followups, args.include_tool_turns)
+    d = simulate(turns, rows, meta, mult, thresholds, ttl_hours, agree, args.include_followups, args.include_tool_turns)
     print(json.dumps(d, indent=2) if args.json else render(d))
     return 0

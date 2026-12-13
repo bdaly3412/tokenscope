@@ -192,7 +192,30 @@ def test_common_shingles_do_not_make_it_quadratic():
     small, _ = timed_run(3000)
     big, d = timed_run(6000)
     assert d['turns_eligible'] == 6000 and d['assumptions']['skipped_shingle_lookups']['0.8'] > 0
-    assert big / small < 3.5 and big < 30, (small, big)
+    visited = d['assumptions']['posting_entries_visited']['0.8']
+    assert visited <= 6000 * 12 * cs.MAX_POSTING  # deterministic bound: 12 shingles per text, each list capped
+    assert visited < 6000 * 12 * 20  # and in fact only the rare shingles are walked
+    assert big / small < 5 and big < 30, (small, big)  # loose: the bound above is the real check
+
+
+def test_capped_common_preamble_keeps_the_exact_similarity(tmp_path):
+    pre = ' '.join(f'p{k}' for k in range(20))
+    qs = [[f'q{i}_{k}' for k in range(10)] for i in range(201)]
+    turns, rows = [], []
+    for i, q in enumerate(qs + [qs[5][:9] + ['changed']]):
+        t = NOW - 3600 * 50 + i
+        turns.append(dict(profile='p', session=f's{i}', ts=t, end=None, text=pre + ' ' + ' '.join(q), answer=cs.words('a b'), tools=False, first=True))
+        rows.append(dict(session_id=f's{i}', started_at=t + 0.5, kind='main', model='big', input_tokens=1000, output_tokens=10,
+                         cached_input_tokens=0, cache_write_tokens=0))
+    d = cs.simulate(turns, rows, {}, {'big': 1.0}, [0.8])
+    b = block(d, 0.8)
+    assert b['hits'] == 1 and b['near_hits'] == 1  # 201 live entries put the preamble shingles over the cap; true Jaccard is ~0.93
+    assert d['assumptions']['turns_with_skipped_lookups']['0.8'] >= 1
+
+
+def test_first_turn_is_row_identity_not_timestamp(tmp_path):
+    h = Home(tmp_path).raw('a', 10, 'user', 'hidden first row', active=0).turn('a', 10, 'visible row, same timestamp')
+    assert h.run()['exclusions']['followup'] == 1
 
 
 def test_hidden_user_rows_make_the_first_visible_turn_a_followup(tmp_path):
@@ -251,7 +274,8 @@ def test_sqlite_error_reading_state_exits_3(tmp_path):
 
 
 @pytest.mark.parametrize('bad', [['--ttl-hours', '0'], ['--ttl-hours', '-5'], ['--ttl-hours', 'nan'], ['--ttl-hours', 'inf'],
-                                 ['--answer-agree', '1.5'], ['--answer-agree', '-0.1'], ['--answer-agree', 'nan']])
+                                 ['--answer-agree', '1.5'], ['--answer-agree', '-0.1'], ['--answer-agree', 'nan'],
+                                 ['--ttl-hours', 'abc'], ['--answer-agree', 'abc']])
 def test_bad_ttl_or_answer_agree_exit_3(tmp_path, bad):
     h = Home(tmp_path).turn('a', 10, 'same question')
     h.db.close()
@@ -274,6 +298,7 @@ def test_json_schema_keys_and_text_render(tmp_path, capsys):
     assert main(['cache-sim', '--home', str(h.home), '--json']) == 0
     d = json.loads(capsys.readouterr().out)
     assert d['schema'] == 'tokenscope.cachesim.v1' and d['label'] == cs.LABEL
+    assert d['turns_eligible'] == 2 and d['thresholds'][0]['exact_hits'] == 1 and d['thresholds'][0]['net_saving_units'] == 1500  # end to end
     assert {'assumptions', 'exclusions', 'redundant_but_excluded', 'thresholds', 'caveats', 'turns', 'all_turn_units'} <= set(d)
     assert [b['threshold'] for b in d['thresholds']] == [1.0, 0.9, 0.8, 0.7]
     assert {'exact_hits', 'near_hits', 'divergent_hits', 'optimistic_saving_units', 'net_saving_units', 'net_pct_of_all_units'} <= set(d['thresholds'][0])

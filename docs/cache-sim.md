@@ -27,7 +27,9 @@ Only turns of the last `--days` are read. Whether a turn is a session's first lo
 inactive and compressed-summary rows, and a session with a parent session is never a first turn.
 
 An inverted shingle index keeps matching roughly linear. A shingle held by more than 200 live entries cannot discriminate, so its
-lookup is skipped and counted (`assumptions.skipped_shingle_lookups`, per threshold); this can only lose a near hit, never invent one.
+lookup is skipped when generating candidates, and the skips are counted (`assumptions.skipped_shingle_lookups`, and the turns affected in
+`turns_with_skipped_lookups`, per threshold; also printed). Every candidate is then scored by its true Jaccard, so a shared template
+preamble does not understate similarity; the skip can only lose a near hit whose other shingles all differ, never invent one.
 
 ## Exclusions (counted by reason)
 
