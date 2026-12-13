@@ -5,6 +5,7 @@ import sys
 import pytest
 
 from tokenscope import compressexp as cx
+from tokenscope import outcomes
 from tokenscope.cli import main
 
 PY = sys.executable
@@ -139,31 +140,49 @@ def rehash(p, home):
     mp.write_text(json.dumps(m))
 
 
-def test_resume_refuses_changed_arm_env_label_or_suite_env(tmp_path, capsys):
+def test_resume_refuses_when_eval_manifest_env_label_or_suite_differs(tmp_path, capsys):
     tasks = [{'id': 'a', 'cmd': [PY, '-c', 'pass'], 'llm': False}]
     p = setup(tmp_path, tasks, arms=[{'label': 'full'}, {'label': 'prune', 'env': {'K': 'v1'}}])
     home = tmp_path / 'h'
+    suite_bytes = (tmp_path / 'suite.json').read_bytes()
     assert cli(capsys, 'run', p, '--home', home)[0] == 0
-    write(p, exp_data(arms=[{'label': 'full'}, {'label': 'prune', 'env': {'K': 'v2'}}]))
-    rehash(p, home)
-    code, out, err = cli(capsys, 'run', p, '--home', home)
-    assert code == 3 and 'different suite, arm label or environment' in err and 'prune.b0: already complete' not in out
-    # the suite's own env is part of the identity too
-    write(p, exp_data(arms=[{'label': 'full'}, {'label': 'prune', 'env': {'K': 'v1'}}]))
-    rehash(p, home)
-    assert cli(capsys, 'run', p, '--home', home)[0] == 0  # unchanged: complete, skipped
-    s = json.loads((tmp_path / 'suite.json').read_text())
-    s['config']['env'] = {'SUITE_K': 'x'}
-    write(tmp_path / 'suite.json', s)
-    assert cli(capsys, 'run', p, '--home', home)[0] == 3
-    # unit: a manifest whose label differs from the arm
-    mp = home / 'tokenscope' / 'eval' / 'e1.full.b0.json'
-    m = json.loads(mp.read_text())
-    m['label'] = 'other'
-    mp.write_text(json.dumps(m))
-    env = {'TOKENSCOPE_ARM': 'full'}
-    with pytest.raises(cx.ExpError):
-        cx._eval_done(home, 'e1.full.b0', m['suite_sha256'], 'full', env)
+    code, out, _ = cli(capsys, 'run', p, '--home', home)
+    assert code == 0 and out.count('already complete') == 4  # untampered: all skipped
+    mp = home / 'tokenscope' / 'eval' / 'e1.prune.b0.json'
+    good = mp.read_text()
+    m = json.loads(good)
+    assert set(m['env']) == {'K', 'TOKENSCOPE_ARM'}
+    for field, value in (('env', {**m['env'], 'K': '0' * 64}), ('env', {'TOKENSCOPE_ARM': m['env']['TOKENSCOPE_ARM']}),
+                         ('label', 'other'), ('suite_sha256', '2' * 64)):
+        mp.write_text(json.dumps({**m, field: value}))  # suite file and experiment file bytes never change
+        code, out, err = cli(capsys, 'run', p, '--home', home)
+        assert code == 3 and 'different suite, arm label or environment' in err and 'prune.b0: already complete' not in out, field
+    assert (tmp_path / 'suite.json').read_bytes() == suite_bytes
+    mp.write_text(good)
+    assert cli(capsys, 'run', p, '--home', home)[0] == 0
+    mp.write_text(json.dumps({k: v for k, v in m.items() if k != 'env'}))  # unreadable for the comparison
+    code, _, err = cli(capsys, 'run', p, '--home', home)
+    assert code == 3 and 'tokenscope compress-experiment' in err
+
+
+def test_eval_done_unreadable_manifest_is_exp_error(tmp_path, monkeypatch):
+    home = tmp_path / 'h'
+    (home / 'tokenscope' / 'eval').mkdir(parents=True)
+    (home / 'tokenscope' / 'eval' / 'r1.json').write_text('{}')
+    monkeypatch.setattr(cx.ev, 'load_manifest', lambda h, r: {'suite_sha256': 'x', 'env': {}})  # no 'label'
+    with pytest.raises(cx.ExpError, match='r1: unreadable eval manifest'):
+        cx._eval_done(home, 'r1', 'x', 'full', {})
+
+
+def test_run_errors_are_not_mapped_to_malformed_manifest(tmp_path, monkeypatch):
+    p = setup(tmp_path)
+
+    def boom(*a, **k):
+        raise KeyError('bug')
+
+    monkeypatch.setattr(cx, 'run_experiment', boom)
+    with pytest.raises(KeyError):
+        main(['compress-experiment', 'run', str(p), '--home', str(tmp_path / 'h')])
 
 
 def test_eval_manifests_without_experiment_manifest_need_force(tmp_path, capsys):
@@ -176,6 +195,17 @@ def test_eval_manifests_without_experiment_manifest_need_force(tmp_path, capsys)
     assert cli(capsys, 'run', p, '--home', home, '--force')[0] == 0
     assert (home / 'tokenscope' / 'eval' / 'e1.full.b0.r1.json').exists()
     assert json.loads((home / 'tokenscope' / 'compress' / 'e1.json').read_text())['generation'] == 1
+
+
+def test_force_generation_skips_run_ids_that_own_outcomes(tmp_path, capsys):
+    p = setup(tmp_path)
+    home = tmp_path / 'h'
+    assert cli(capsys, 'run', p, '--home', home)[0] == 0
+    (home / 'tokenscope' / 'compress' / 'e1.json').unlink()
+    outcomes.record_outcome(home, 'e1.full.b0.r1.a.1', True, kind='eval', labels={'run': 'e1.full.b0.r1'})  # crashed, no manifest
+    assert cli(capsys, 'run', p, '--home', home, '--force')[0] == 0
+    assert json.loads((home / 'tokenscope' / 'compress' / 'e1.json').read_text())['generation'] == 2
+    assert (home / 'tokenscope' / 'eval' / 'e1.full.b0.r2.json').exists()
 
 
 def test_case_clash_with_tokenscope_arm_and_run_suite_validates_extra_env(tmp_path, capsys):
@@ -245,7 +275,7 @@ def synth(home, spec, tasks, types, blocks=3, margin=0.2, name='x1'):
             w = cost(i) if callable(cost) else cost
             c = dict(status='known', weighted=w + i * 0.01, ttfc_s=[]) if w is not None else dict(status='unknown', weighted=None, ttfc_s=[])
             atts.append(dict(task=t, attempt=1, passed=fn(i, s['block']), reason='x', started_at=1.0, ended_at=2.0, cost=c))
-        r = dict(version=1, run_id=s['run_id'], suite='s', suite_sha256='1' * 64, label=s['arm'], env={}, started_at=1.0,
+        r = dict(version=1, run_id=s['run_id'], suite='s', suite_sha256='1' * 64, label=s['arm'], env={'TOKENSCOPE_ARM': hashlib.sha256(s['arm'].encode()).hexdigest()}, started_at=1.0,
                  ended_at=2.0, started='t', ended='u', attempts=atts)
         (home / 'tokenscope' / 'eval' / f"{s['run_id']}.json").write_text(json.dumps(r), encoding='utf-8')
 
@@ -377,3 +407,57 @@ def test_report_bad_input_exits_3(tmp_path, capsys):
     m['arms'] = [{'label': 'a'}, {'label': 'b'}]  # no 'kind'
     p.write_text(json.dumps(m))
     assert cli(capsys, 'report', 'x1', '--home', home)[0] == 3
+
+
+def test_cost_gate_counts_pairs_not_only_tasks(tmp_path):
+    # 12 tasks x 3 blocks; the arm's cost is unknown in blocks 1 and 2: every task has a known pair, but only 12/36 pairs do
+    home = tmp_path / 'h'
+    synth(home, {'a': (SAME, 10.0), 'b': (SAME, 5.0)}, TASKS, TYPES)
+    ed = home / 'tokenscope' / 'eval'
+    for b in (1, 2):
+        f = ed / f'x1.b.b{b}.json'
+        r = json.loads(f.read_text())
+        for a in r['attempts']:
+            a['cost'] = dict(status='unknown', weighted=None, ttfc_s=[], reason='x')
+        f.write_text(json.dumps(r))
+    r = cx.report(home, 'x1', resamples=300)
+    cc = only(r)['cost_change']
+    assert (cc['known_tasks'], cc['total_tasks'], cc['known_pairs'], cc['total_pairs']) == (12, 12, 12, 36)
+    assert cc['eligible'] is False and r['recommendations']['code'] is None
+
+
+def test_report_marks_run_invalid_when_env_hashes_or_arm_hash_differ(tmp_path):
+    home = tmp_path / 'h'
+    synth(home, {'a': (SAME, 10.0), 'b': (SAME, 5.0)}, TASKS, TYPES)
+    mp = home / 'tokenscope' / 'compress' / 'x1.json'
+    m = json.loads(mp.read_text())
+    m['arms'][1]['env'] = {'K': hashlib.sha256(b'v').hexdigest()}  # the arm was supposed to set K, the eval runs did not
+    mp.write_text(json.dumps(m))
+    r = cx.report(home, 'x1', resamples=100)
+    assert sorted(i['run_id'] for i in r['invalid_runs']) == ['x1.b.b0', 'x1.b.b1', 'x1.b.b2']
+    m['arms'][1]['env'] = {}
+    mp.write_text(json.dumps(m))
+    f = home / 'tokenscope' / 'eval' / 'x1.b.b0.json'
+    e = json.loads(f.read_text())
+    e['env']['TOKENSCOPE_ARM'] = '0' * 64
+    f.write_text(json.dumps(e))
+    assert [i['run_id'] for i in cx.report(home, 'x1', resamples=100)['invalid_runs']] == ['x1.b.b0']
+
+
+def test_plan_states_minimum_pairs_and_default_margin_can_recommend(tmp_path, capsys):
+    p = setup(tmp_path)
+    out = cli(capsys, 'plan', p)[1]
+    n = cx.min_pairs(0.05)
+    assert n == 73 and f'about {n} paired attempts per arm' in out and 'margin 0.05' in out
+    assert cx.min_pairs(0.2) < n
+    # at the default margin 0.05, 12 tasks x 8 blocks = 96 pairs, no discordance: non-inferior and cheaper -> recommended
+    r = rep(tmp_path / 'big', {'a': (SAME, 10.0), 'b': (SAME, 5.0)}, blocks=8, margin=0.05)
+    assert only(r)['paired_attempts'] == 96 and only(r)['verdict'] == 'non-inferior within margin'
+    assert r['recommendations']['code'] == {'arm': 'b', 'eligible': ['b']}
+    r = rep(tmp_path / 'edge', {'a': (SAME, 10.0), 'b': (SAME, 5.0)}, blocks=6, margin=0.05)  # 72 pairs < 73
+    assert only(r)['verdict'] == 'inconclusive'
+
+
+def test_compare_returns_early_without_pairs():
+    c = cx._compare({}, 0.05, 0, 100, 'x')
+    assert c['verdict'] == 'too little data' and c['quality_difference'] is None and c['paired_attempts'] == 0

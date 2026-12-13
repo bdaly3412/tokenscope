@@ -190,6 +190,13 @@ def _save(home, m):
     write_atomic(p, json.dumps(m, indent=2) + '\n', force=True)
 
 
+def _used_run_ids(home):
+    """Run ids that already own outcomes in the store (a run that crashed before its manifest)."""
+    if not outcomes.store_path(home).is_file():
+        return set()
+    return {(t.get('labels') or {}).get('run') for t in outcomes.load_store(home)[0]}
+
+
 def _eval_done(home, rid, sha, arm, env):
     """True when a complete eval manifest for rid exists and was produced by this suite, arm label and environment
     (`env` = {NAME: value} the child gets: config.env + arm env + TOKENSCOPE_ARM, compared by hash); False when absent;
@@ -198,16 +205,24 @@ def _eval_done(home, rid, sha, arm, env):
         return False
     try:
         m = ev.load_manifest(home, rid)
-        got = m['env']
-    except (ev.SuiteError, KeyError):
+        got, label, msha = m['env'], m['label'], m['suite_sha256']
+    except (ev.SuiteError, KeyError, TypeError):
         raise ExpError(f'{rid}: unreadable eval manifest') from None
     want = {k: hashlib.sha256(v.encode()).hexdigest() for k, v in sorted(env.items())}
-    if m['suite_sha256'] != sha or m['label'] != arm or got != want:
+    if msha != sha or label != arm or got != want:
         raise ExpError(f'{rid}: existing eval manifest used a different suite, arm label or environment; use --restart --force')
     return True
 
 
 # ---- plan / run ------------------------------------------------------------------------------------------------------
+
+def min_pairs(margin):
+    """Fewest paired attempts n for which an all-pass, zero-discordance result has Newcombe lower bound >= -margin."""
+    n = MIN_PAIRS
+    while 1 - outcomes.wilson(n, n)[0] > margin:
+        n += 1
+    return n
+
 
 def plan_text(e, suite, warns):
     total, llm = counts(e, suite)
@@ -215,6 +230,9 @@ def plan_text(e, suite, warns):
     lines += [f'warning: {w}' for w in warns]
     for b in range(e['blocks']):
         lines.append(f"block {b}: " + ' -> '.join(s['arm'] for s in schedule(e) if s['block'] == b))
+    n = min_pairs(e.get('margin', 0.05))
+    lines.append(f"to show non-inferiority at margin {e.get('margin', 0.05)} with zero discordance, a task type needs about {n} paired attempts "
+                 f'per arm (at least {MIN_TASKS} tasks and {MIN_PAIRS} attempts); any discordance needs more')
     lines.append(f'{total} attempts in total, {llm} of them LLM attempts (tasks not declaring "llm": false)')
     lines.append('Running this spends model quota; `run` needs --confirm-spend when any attempt is an LLM attempt. Nothing was run.')
     return '\n'.join(lines)
@@ -242,7 +260,8 @@ def run_experiment(home, path, confirm, restart, force, show, sleep=time.sleep, 
     elif any(ev._manifest_path(home, s['run_id']).exists() for s in schedule(e)):
         if not force:
             raise ExpError(f"{e['experiment']}: eval manifests for its run ids exist without an experiment manifest; --force starts new run ids")
-        while any(ev._manifest_path(home, s['run_id']).exists() for s in schedule(e, gen)):
+        used = _used_run_ids(home)
+        while any(ev._manifest_path(home, s['run_id']).exists() or s['run_id'] in used for s in schedule(e, gen)):
             gen += 1
     sched = schedule(e, gen)
     for w in warns:
@@ -337,7 +356,7 @@ def _compare(pairs, margin, seed, reps, tag):
     base_only = sum(b['passed'] and not a['passed'] for v in pairs.values() for b, a in v)
     out = dict(paired_tasks=nt, paired_attempts=npair, both_pass=both, both_fail=neither, arm_only_pass=arm_only,
                base_only_pass=base_only, quality_difference=None, interval95=None, cost_change=None, verdict='too little data')
-    if not nt:
+    if not npair:  # no paired attempt at all (pairs only holds tasks with at least one pair)
         return out
     q = [(sum(a['passed'] - b['passed'] for b, a in v), len(v)) for v in pairs.values()]
     d = sum(u[0] for u in q) / npair
@@ -354,7 +373,7 @@ def _compare(pairs, margin, seed, reps, tag):
         diff = sum(u[0] for u in cu) / n
         rel = (lambda x: round(x / bm, 4)) if bm else (lambda x: None)
         out['cost_change'] = dict(known_pairs=n, total_pairs=npair, known_tasks=len(cu), total_tasks=nt,
-                                  eligible=len(cu) >= MIN_TASKS and len(cu) >= MIN_KNOWN_SHARE * nt,
+                                  eligible=len(cu) >= MIN_TASKS and len(cu) >= MIN_KNOWN_SHARE * nt and n >= MIN_KNOWN_SHARE * npair,
                                   mean_difference=round(diff, 4), interval95=[round(clo, 4), round(chi, 4)],
                                   relative_change=rel(diff), relative_interval95=[rel(clo), rel(chi)])
     if nt >= MIN_TASKS and npair >= MIN_PAIRS:
@@ -372,8 +391,12 @@ def report(home, name, resamples=2000, seed=0):
         except ev.SuiteError:
             missing.append(s['run_id'])
             continue
-        if r['suite_sha256'] != m['suite_sha256'] or r['label'] != s['arm']:
-            invalid.append(dict(run_id=s['run_id'], reason='suite hash or label differs from the experiment manifest'))
+        want = next(a for a in m['arms'] if a['label'] == s['arm'])['env']
+        env = r.get('env') or {}
+        if (r['suite_sha256'] != m['suite_sha256'] or r['label'] != s['arm'] or not isinstance(env, dict)
+                or any(env.get(k) != v for k, v in want.items())
+                or env.get('TOKENSCOPE_ARM') != hashlib.sha256(s['arm'].encode()).hexdigest()):
+            invalid.append(dict(run_id=s['run_id'], reason='suite hash, label or environment differs from the experiment manifest'))
             continue
         for a in r['attempts']:
             by.setdefault(s['arm'], {})[(s['block'], a['task'], a['attempt'])] = a
@@ -459,11 +482,19 @@ def list_experiments(home):
     return out
 
 
+def _guard(fn, *a):
+    """fn(*a); content of a manifest that passed load but is malformed becomes ExpError (exit 3). Used only on read paths."""
+    try:
+        return fn(*a)
+    except (KeyError, TypeError, AttributeError, StopIteration, IndexError):
+        raise ExpError('malformed experiment or eval manifest') from None
+
+
 def run(args):
     home = sources.hermes_home(args.home)
     try:
         if args.compress == 'list':
-            rows = list_experiments(home)
+            rows = _guard(list_experiments, home)
             print(json.dumps(rows, indent=2) if args.json else '\n'.join(
                 [f"{'experiment':<24}{'status':<12}{'runs':<9}started",
                  *(f"{r['experiment']:<24}{r['status']:<12}{r['runs_complete']}/{r['runs_total']:<7}{r['started']}" for r in rows)]
@@ -485,11 +516,9 @@ def run(args):
             return OK
         if not RESAMPLES[0] <= args.resamples <= RESAMPLES[1]:
             return _err(f'--resamples: expected {RESAMPLES[0]} to {RESAMPLES[1]}')
-        r = report(home, args.experiment, args.resamples, args.seed)
-        print(json.dumps(r, indent=2) if args.json else render(r))
+        r = _guard(report, home, args.experiment, args.resamples, args.seed)
+        print(json.dumps(r, indent=2) if args.json else _guard(render, r))
         return OK
-    except (KeyError, TypeError, AttributeError, StopIteration, IndexError):  # malformed manifest content
-        return _err(f"{getattr(args, 'experiment', args.compress)}: malformed experiment manifest")
     except (ExpError, ev.SuiteError, ValueError, FileExistsError) as ex:
         return _err(str(ex) if not isinstance(ex, FileExistsError) else f'{ex} already exists (outcomes or manifest)')
     except OSError as ex:

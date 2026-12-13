@@ -40,7 +40,9 @@ not a multiple of the number of arms (the arm order is then not fully balanced);
 
 `compress-experiment plan FILE` prints, per block, the arm order (block *b* rotates the arm list by *b*, so two arms
 alternate AB, BA, AB), the total attempts and how many are LLM attempts (tasks not declaring `"llm": false`). It runs
-nothing and states that running spends model quota.
+nothing and states that running spends model quota. It also prints the fewest paired attempts per arm at which a result with
+zero discordance can show non-inferiority at the configured margin (73 at the default 0.05; the Newcombe half of the
+interval is the binding one), and any discordance needs more.
 
 ## Run
 
@@ -60,7 +62,7 @@ equal to the arm, and the same env keys and value hashes (suite `config.env` + a
 missing but eval manifests for its run ids exist, `run` refuses unless `--force`. Skips are announced. An arm-block that crashed after
 recording outcomes but before its manifest is refused loudly (`already exists`), never double counted. Changing the
 experiment file blocks a plain resume. `--restart` refuses when manifests exist unless `--force`; with `--force` it starts a
-new generation of run ids (`...b<n>.r<k>`), keeping the old eval runs.
+new generation of run ids (skipping any id that already owns recorded outcomes) (`...b<n>.r<k>`), keeping the old eval runs.
 
 ## Report
 
@@ -77,7 +79,8 @@ there are zero passes). For each non-baseline arm and task type:
 - Cost change = mean paired difference in weighted units over pairs where both attempts have known cost, with a seeded
   bootstrap over tasks. Unknown cost is never 0. The report shows known pairs/total pairs and known tasks/total tasks;
   with no known pair, cost change is absent.
-- Runs whose eval manifest is missing, or whose suite hash or label differs from the experiment manifest, are listed
+- Runs whose eval manifest is missing, or whose suite hash, label or environment (the arm's stored env hashes and the `TOKENSCOPE_ARM` hash) differs from the experiment
+manifest, are listed
   (`missing_runs`, `invalid_runs`) and left out. The per-arm cells include attempts left unpaired by that, and the
   text report says so.
 
@@ -85,7 +88,7 @@ there are zero passes). For each non-baseline arm and task type:
 margin` when the lower bound is at least `-margin`; otherwise `inconclusive`. Fewer than 10 paired tasks or fewer than 30 paired attempts: `too little
 data`. **Recommendation, per task type only:** an arm is recommended for a type when it is non-inferior, the upper
 bound of its cost change is below 0, *and* the cost evidence is sufficient: known-cost paired tasks are at least 10 and at
-least 80% of the paired tasks. Otherwise `no recommendation for <type>`. There is never a global recommendation
+least 80% of the paired tasks, **and** known-cost pairs are at least 80% of all paired attempts. Otherwise `no recommendation for <type>`. There is never a global recommendation
 across types. With several eligible arms the one with the lowest point cost change is named and all are listed.
 
 `--resamples` must be 100-100000 (exit 3 otherwise). A malformed manifest exits 3. `--json` has `schema: tokenscope.compress.v1`. Report always exits 0 for a readable experiment, 3 for bad input.
