@@ -251,7 +251,7 @@ def _record(args):
     """Exit 0 all ok, 1 some rejected, 2 ledger not writable, 3 unreadable input. Prints counts and reasons only."""
     from . import sdk
 
-    if args.file in (None, '-') and sys.stdin.isatty():
+    if args.file in (None, '-') and (sys.stdin is None or sys.stdin.isatty()):
         print('tokenscope record: give a file, or pipe events on stdin', file=sys.stderr)
         return 3
     try:
@@ -275,6 +275,9 @@ def _record(args):
     except (OSError, sqlite3.Error) as exc:
         print(f'tokenscope record: could not write ledger: {type(exc).__name__}', file=sys.stderr)
         return 2
+    except ValueError as exc:  # an invalid TOKENSCOPE_MAX_BYTES / TOKENSCOPE_RETENTION_SECONDS setting
+        print(f'tokenscope record: {exc}', file=sys.stderr)
+        return 3
     rejected = sorted(rejected + [(lines[i], reason) for i, reason in bad])
     valid = len(events) - len(bad)
     print(f"{'valid' if args.dry_run else 'written'} {valid if args.dry_run else written}, "

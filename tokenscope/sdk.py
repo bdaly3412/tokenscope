@@ -147,7 +147,7 @@ def track(agent, *, home=None, **fields):
     """Time a call and record it. Yields a dict: the caller sets ``input_tokens`` etc. on it. An exception becomes
     outcome failure (type name only) and is re-raised. Recording problems are logged, never raised: telemetry must
     not break the call it measures."""
-    began = time.monotonic()  # ended_at = started_at + elapsed: a wall-clock step cannot invert the interval
+    began, own_start = time.monotonic(), 'started_at' not in fields
     event = {'agent': agent, 'event_id': uuid.uuid4().hex, 'started_at': time.time(), **fields}
     try:
         yield event
@@ -159,8 +159,9 @@ def track(agent, *, home=None, **fields):
     else:
         event['outcome'] = 'success'
     finally:
-        if type(event.get('started_at')) in (int, float):
-            event['ended_at'] = event['started_at'] + (time.monotonic() - began)
+        # Timing our own start: ended_at = started_at + monotonic elapsed, so a wall-clock step cannot invert it.
+        event['ended_at'] = (event['started_at'] + (time.monotonic() - began)
+                             if own_start and type(event['started_at']) is float else time.time())
         try:
             record(event, home)
         except Exception as error:  # noqa: BLE001 - never mask the caller's exception or break its call

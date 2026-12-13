@@ -127,6 +127,10 @@ def test_track_interval_cannot_invert_on_a_clock_step(tmp_path, monkeypatch):
     monkeypatch.setattr(time, 'time', real)
     (row,) = rows(tmp_path)
     assert row[12] >= row[11]  # ended_at >= started_at: recorded, not rejected
+    with sdk.track('bot', home=tmp_path, started_at=NOW - 60) as call:  # caller's own start: wall clock end
+        call['event_id'] = 'own'
+    (own,) = [r for r in rows(tmp_path) if r[0] == 'own']
+    assert own[11] == NOW - 60 and own[12] >= NOW
 
 
 def test_agent_ledgers_are_pruned_on_write(tmp_path, monkeypatch):
@@ -222,3 +226,14 @@ def test_cli_exit_codes_and_dry_run(tmp_path, capsys, monkeypatch):
             return True
     monkeypatch.setattr('sys.stdin', Tty(''))
     assert main(['record', '--home', home]) == 3
+    monkeypatch.setattr('sys.stdin', None)
+    assert main(['record', '--home', home]) == 3
+    src = tmp_path / 'one.ndjson'
+    src.write_text(json.dumps(ev(event_id='d')) + '\n', encoding='utf-8')
+    def full(*_a, **_k):
+        raise core.LedgerFull('TokenScope ledger disk budget exhausted')
+    with monkeypatch.context() as m:
+        m.setattr(sdk, 'admit', full)
+        assert main(['record', str(src), '--home', home]) == 2
+    monkeypatch.setenv('TOKENSCOPE_MAX_BYTES', 'lots')
+    assert main(['record', str(src), '--home', home]) == 3
