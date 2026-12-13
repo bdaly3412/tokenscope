@@ -343,6 +343,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     def send_error(self, code, message=None, explain=None):
         """JSON only, and never the method or request line (the stdlib HTML page repeats them)."""
         self.close_connection = True
+        # A malformed request line can leave request_version at 'HTTP/0.9' (Python 3.11), which
+        # suppresses the status line and headers; OTLP is HTTP/1.x, so always answer with a status line.
+        self.request_version = 'HTTP/1.1'
         self._send(code, {'error': ERRORS.get(code, 'bad request')})
 
     def log_message(self, *args):
