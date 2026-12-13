@@ -13,11 +13,13 @@ import hashlib
 import json
 import math
 import os
+import re
 import secrets
+import signal
 import subprocess
 import sys
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from statistics import median
 
 from . import anomalies, attrib, experiment, latency, outcomes, sources
@@ -31,6 +33,7 @@ MAX_UNKNOWN = 0.2  # share of attempts with unknown cost above which cost is inc
 PASS_THRESHOLD = 0.10  # absolute pass-rate drop that counts as material
 TOP = {'suite', 'config', 'tasks'}
 TASK = {'id', 'cmd', 'check', 'cwd', 'timeout_s', 'repeats', 'llm'}
+RUN_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.@+-]{0,127}', re.ASCII)  # a file name: no separators, ':' or leading '.'
 NOTE = 'measured difference on this machine, association not proof; weighted units are a proxy, not billing'
 
 
@@ -41,6 +44,8 @@ class SuiteError(ValueError):
 def _argv(v, name):
     if not isinstance(v, list) or not v or not all(isinstance(x, str) and x for x in v):
         raise SuiteError(f'{name}: expected a non-empty list of non-empty strings')
+    if any('\0' in x for x in v):
+        raise SuiteError(f'{name}: NUL character in argv')
     return v
 
 
@@ -53,8 +58,11 @@ def _task(t, seen):
     _argv(t.get('cmd'), f"{t['id']}.cmd")
     if 'check' in t:
         _argv(t['check'], f"{t['id']}.check")
-    if 'cwd' in t and not (isinstance(t['cwd'], str) and t['cwd']):
-        raise SuiteError(f"{t['id']}.cwd: expected a path")
+    if 'cwd' in t:
+        c = t['cwd']
+        if not (isinstance(c, str) and c) or '\0' in c or PureWindowsPath(c).anchor or PurePosixPath(c).is_absolute() \
+                or '..' in re.split(r'[\\/]', c):
+            raise SuiteError(f"{t['id']}.cwd: expected a relative path inside the suite directory")
     s = t.get('timeout_s', 600)
     if isinstance(s, bool) or not isinstance(s, (int, float)) or not math.isfinite(s) or s <= 0:
         raise SuiteError(f"{t['id']}.timeout_s: expected a number > 0")
@@ -77,6 +85,8 @@ def validate(s):
     env = c.get('env', {})
     if not isinstance(env, dict) or any(not identifier(k) or not isinstance(v, str) for k, v in env.items()):
         raise SuiteError('config.env: expected {NAME: string}')
+    if any('\0' in v for v in env.values()) or len({k.upper() for k in env}) != len(env):
+        raise SuiteError('config.env: NUL in a value, or names that differ only by case')
     if not isinstance(s['tasks'], list) or not s['tasks']:
         raise SuiteError('tasks: expected a non-empty list')
     seen = set()
@@ -100,15 +110,35 @@ def load_suite(path):
 
 # ---- running ---------------------------------------------------------------------------------------------------------
 
+def _kill(proc):
+    """Best effort: the child and its descendants (own process group on POSIX, taskkill /T on Windows)."""
+    try:
+        if os.name == 'posix':
+            os.killpg(proc.pid, signal.SIGKILL)
+        else:
+            subprocess.run(['taskkill', '/T', '/F', '/PID', str(proc.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
+    proc.kill()
+
+
 def _exec(argv, cwd, env, timeout, show):
     """(exit code or None, reason or None): reason is 'timeout' or 'cannot_run' when no exit code exists."""
     out = None if show else subprocess.DEVNULL
+    group = dict(start_new_session=True) if os.name == 'posix' else dict(creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
     try:
-        return subprocess.run(argv, cwd=cwd, env=env, timeout=timeout, stdout=out, stderr=out, stdin=subprocess.DEVNULL).returncode, None
-    except subprocess.TimeoutExpired:
-        return None, 'timeout'
+        proc = subprocess.Popen(argv, cwd=cwd, env=env, stdout=out, stderr=out, stdin=subprocess.DEVNULL, **group)
     except OSError:
         return None, 'cannot_run'
+    try:
+        return proc.wait(timeout), None
+    except subprocess.TimeoutExpired:
+        _kill(proc)
+        proc.wait()
+        return None, 'timeout'
+    except BaseException:  # Ctrl-C: do not leave the attempt running
+        _kill(proc)
+        raise
 
 
 def attempt(task, base, env, show):
@@ -149,7 +179,10 @@ def window_cost(a, rows, failed, meta, mult, llm=True):
         return dict(block, status='unknown', reason='no ledger rows in the window', unknown_calls=0, **blank)
     if unknown:
         return dict(block, status='unknown', reason='usage not reported', unknown_calls=len(unknown), **blank)
-    w = sum(attrib.weighted_or_none(r, DEFAULT_WEIGHTS, mult, meta) for r in inw)
+    ws = [attrib.weighted_or_none(r, DEFAULT_WEIGHTS, mult, meta) for r in inw]
+    if None in ws:
+        return dict(block, status='unknown', reason='weight unknown', unknown_calls=ws.count(None), **blank)
+    w = sum(ws)
     return dict(block, status='known', reason='ledger rows', weighted=round(w, 3), unknown_calls=0, **_tokens(inw))
 
 
@@ -182,17 +215,32 @@ def eval_dir(home):
     return Path(home) / 'tokenscope' / 'eval'
 
 
+def _manifest_path(home, run_id):
+    """<eval dir>/<run_id>.json; ValueError unless run_id is a plain file name that stays in the eval dir."""
+    if not (isinstance(run_id, str) and RUN_ID.fullmatch(run_id) and '..' not in run_id and identifier(run_id)):
+        raise ValueError(f'run id {run_id!r}: expected letters, digits and _.@+- (no separators, no leading dot)')
+    path = (eval_dir(home) / f'{run_id}.json').resolve()
+    if path.parent != eval_dir(home).resolve():
+        raise ValueError(f'run id {run_id!r} escapes the eval directory')
+    return path
+
+
 def run_suite(home, suite_path, label=None, run_id=None, show=False):
     """Run every attempt sequentially, record outcomes, write and return the manifest. SuiteError/ValueError/
     FileExistsError for bad input (before anything runs); OSError when the store cannot be written."""
     suite = load_suite(suite_path)
     label = label or suite['config']['label']
     run_id = run_id or f"{datetime.datetime.now(datetime.timezone.utc):%Y%m%dT%H%M%SZ}-{secrets.token_hex(3)}"
-    if not identifier(label) or not identifier(run_id):
-        raise ValueError('label and run id must be identifiers')
-    path = eval_dir(home) / f'{run_id}.json'
+    if not identifier(label):
+        raise ValueError('label must be an identifier')
+    path = _manifest_path(home, run_id)
     if path.exists():
         raise FileExistsError(run_id)
+    try:
+        if any(t['id'].startswith(f'{run_id}.') for t in outcomes.load_store(home)[0]):
+            raise FileExistsError(run_id)  # a reused id would fail at the first record, after an attempt was wasted
+    except outcomes.InputError:
+        pass  # no store yet
     cfg_env = suite['config'].get('env', {})
     env = {**os.environ, **cfg_env}
     base, started, attempts, n = Path(suite_path).resolve().parent, time.time(), [], {}
@@ -219,24 +267,38 @@ def run_suite(home, suite_path, label=None, run_id=None, show=False):
 
 def load_manifest(home, ref):
     """Manifest from a path or a run id under <home>/tokenscope/eval. SuiteError when missing or malformed."""
-    p = Path(ref)
-    if not p.is_file():
-        p = eval_dir(home) / f'{ref}.json'
     try:
+        is_path = any(c in ref for c in '/\\') or ref.endswith('.json')
+        p = Path(ref) if is_path else _manifest_path(home, ref)
         m = json.loads(p.read_text(encoding='utf-8'))
-        if m['version'] != 1 or not isinstance(m['attempts'], list) or not m['attempts'] or not isinstance(m['suite_sha256'], str):
-            raise ValueError('unsupported manifest')
-        for a in m['attempts']:
-            a['task'], a['passed'], a['started_at'], a['ended_at'], a['cost']
+        _check_manifest(m)
     except (OSError, ValueError, KeyError, TypeError) as e:
         raise SuiteError(f'{ref}: not a readable eval manifest ({type(e).__name__})') from None
     return m
 
 
+def _num(x):
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+
+
+def _check_manifest(m):
+    """ValueError unless every field compare and list read has the right type."""
+    ok = m['version'] == 1 and all(isinstance(m[k], str) for k in ('run_id', 'label', 'suite', 'suite_sha256', 'started'))
+    ok = ok and _num(m['started_at']) and isinstance(m['attempts'], list) and m['attempts']
+    for a in m['attempts'] if ok else ():
+        c = a['cost']
+        ok = ok and isinstance(a['task'], str) and isinstance(a['passed'], bool) and _num(a['started_at']) and _num(a['ended_at'])
+        ok = ok and isinstance(c, dict) and c['status'] in ('known', 'unknown') and isinstance(c['ttfc_s'], list) and all(map(_num, c['ttfc_s']))
+        ok = ok and (c['status'] != 'known' or _num(c['weighted']))
+    if not ok:
+        raise ValueError('malformed manifest')
+
+
 def _verdict(lo, hi, point, thr, n, bad_when_up):
     """regression | improvement | no detectable change | inconclusive for a difference with interval (lo, hi).
     Material = |point| >= thr. Interval excludes 0 and material -> regression/improvement; material but the interval
-    spans 0 or too few samples -> inconclusive; otherwise no detectable change."""
+    spans 0 or too few samples -> inconclusive; otherwise no detectable change
+    (which includes a change below the threshold)."""
     if n < MIN_N:
         return 'inconclusive'
     up, down = lo > 0, hi < 0
@@ -281,7 +343,7 @@ def _known(attempts):
 
 
 def compare_runs(base, head):
-    """Per-metric verdicts for HEAD against BASE, plus the overall exit code (0, 1 or 4 when anything is inconclusive)."""
+    """Per-metric verdicts for HEAD against BASE, plus the overall exit code (0, or 1 when any metric regressed; --strict's 4 is applied by the CLI)."""
     ab, ah = base['attempts'], head['attempts']
     metrics = {'pass_rate': pass_rate(ab, ah)}
     ub, uh = (sum(a['cost']['status'] != 'known' for a in x) for x in (ab, ah))
@@ -332,7 +394,7 @@ def list_runs(home):
     for p in sorted(eval_dir(home).glob('*.json')):
         try:
             m = load_manifest(home, str(p))
-        except SuiteError:
+        except (SuiteError, ValueError, KeyError, TypeError):
             continue
         out.append(dict(run_id=m['run_id'], suite=m['suite'], label=m['label'], attempts=len(m['attempts']),
                         passed=sum(a['passed'] for a in m['attempts']), started=m['started'], started_at=m['started_at']))
@@ -364,7 +426,10 @@ def run(args):
         return _err(f'{e} already exists')
     except OSError as e:
         return _err(f'{type(e).__name__}: {e}')
-    r, code = compare_runs(base, head)
+    try:
+        r, code = compare_runs(base, head)
+    except (ValueError, KeyError, TypeError) as e:
+        return _err(f'cannot compare: {type(e).__name__}')
     r['suite_changed'] = base['suite_sha256'] != head['suite_sha256']
     if code == OK and args.strict and r['any_inconclusive']:
         code = INCONCLUSIVE

@@ -102,11 +102,14 @@ def test_outcomes_recorded_in_store_with_labels(tmp_path, capsys):
     assert by['r1.ok.1']['start'] is not None
 
 
-def test_nothing_sensitive_is_persisted(tmp_path, capsys):
-    code = f'import os; print("{SENTINEL}-out"); import sys; print("{SENTINEL}-err", file=sys.stderr)'
-    home, m = run_manifest(tmp_path, capsys, [task('t', code)], env={'SECRET_KEY': SENTINEL})
-    out = capsys.readouterr()
-    assert SENTINEL not in out.out + out.err  # child output is discarded, not echoed
+def test_nothing_sensitive_is_persisted(tmp_path, capfd):
+    code = f'import sys; print("{SENTINEL}-out"); print("{SENTINEL}-err", file=sys.stderr)'
+    home = tmp_path / 'h'
+    rc = main(['eval', 'run', str(write(tmp_path, suite([task('t', code)], env={'SECRET_KEY': SENTINEL}))), '--home', str(home),
+               '--run-id', 'r1'])
+    out = capfd.readouterr()  # fd level: sees what the child would have written to the real stdout/stderr
+    assert rc == 0 and SENTINEL not in out.out + out.err
+    m = json.loads((home / 'tokenscope' / 'eval' / 'r1.json').read_text(encoding='utf-8'))
     assert list(m['env']) == ['SECRET_KEY'] and len(m['env']['SECRET_KEY']) == 64
     for f in home.rglob('*'):
         if f.is_file():
@@ -124,6 +127,39 @@ def test_duplicate_run_id_refused(tmp_path, capsys):
     home, _ = run_manifest(tmp_path, capsys, [task()])
     code, _, err = cli(capsys, 'run', tmp_path / 'suite.json', '--home', home, '--run-id', 'r1')
     assert code == 3 and 'already exists' in err
+
+
+@pytest.mark.parametrize('rid', ['../x', 'a/b', 'a:b', '..', '.hidden', 'a\\b', 'x..y', '/abs'])
+def test_run_id_cannot_escape_eval_dir(tmp_path, capsys, rid):
+    home = tmp_path / 'h'
+    code, _, err = cli(capsys, 'run', write(tmp_path, suite([task()])), '--home', home, '--run-id', rid)
+    assert code == 3 and 'run id' in err
+    assert [f.name for f in tmp_path.rglob('*') if f.is_file()] == ['suite.json']  # nothing written anywhere, not even outcomes
+    assert cli(capsys, 'compare', rid, 'r1', '--home', home)[0] == 3
+
+
+def test_reused_run_id_refused_before_any_attempt(tmp_path, capsys):
+    home = tmp_path / 'h'
+    outcomes.record_outcome(home, 'r1.t.1', True, kind='eval')  # e.g. a run that crashed before its manifest
+    marker = tmp_path / 'ran'
+    s = write(tmp_path, suite([task(code=f'open({str(marker)!r}, "w")')]))
+    code, _, err = cli(capsys, 'run', s, '--home', home, '--run-id', 'r1')
+    assert code == 3 and 'already exists' in err and not marker.exists()
+
+
+def test_nul_cwd_and_env_case_rejected():
+    for bad in (suite([task(cwd='/abs')]), suite([task(cwd='../up')]), suite([task(cwd='a\\..\\b')]), suite([task(cwd='C:x')]),
+                suite([{'id': 't', 'cmd': ['a\0b']}]), suite([task()], env={'K': 'a\0b'}), suite([task()], env={'Path': 'a', 'PATH': 'b'})):
+        with pytest.raises(ev.SuiteError):
+            ev.validate(bad)
+    ev.validate(suite([task(cwd='sub/dir')]))
+
+
+def test_timeout_during_check(tmp_path, capsys):
+    t = task('c', check=[PY, '-c', 'import time; time.sleep(30)'], timeout_s=1)
+    _, m = run_manifest(tmp_path, capsys, [t])
+    a = m['attempts'][0]
+    assert (a['passed'], a['reason'], a['exit_code'], a['check_exit_code']) == (False, 'timeout', 0, None)
 
 
 # ---- cost window -------------------------------------------------------------------------------------------------------
@@ -152,6 +188,14 @@ def test_window_cost_known_unknown_empty_and_declared_zero(tmp_path):
     assert empty['status'] == 'unknown' and empty['weighted'] is None and empty['calls'] == 0
     zero = cost(home, attempt(500, 510), llm=False)
     assert zero['status'] == 'known' and zero['weighted'] == 0.0
+
+
+def test_unpriced_row_makes_cost_unknown_not_an_error(tmp_path, monkeypatch):
+    home = tmp_path / 'h'
+    ledger_row(home, 1, 100.0)
+    monkeypatch.setattr(ev.attrib, 'weighted_or_none', lambda *a: None)
+    c = cost(home, attempt(99, 110))
+    assert c['status'] == 'unknown' and c['weighted'] is None and c['reason'] == 'weight unknown'
 
 
 def test_run_attaches_unknown_cost_without_ledger(tmp_path, capsys):
@@ -231,6 +275,63 @@ def test_compare_by_run_id_and_missing_manifest(tmp_path, capsys):
         (d / f'{n}.json').write_text(manifest(tmp_path, n, 15).read_text(encoding='utf-8'), encoding='utf-8')
     assert cli(capsys, 'compare', 'b', 'h', '--home', home)[0] == 0
     assert cli(capsys, 'compare', 'b', 'nope', '--home', home)[0] == 3
+
+
+def test_verdict_material_but_interval_spans_zero_is_inconclusive():
+    assert ev._verdict(-0.1, 0.5, 0.3, 0.1, 20, True) == 'inconclusive'
+    assert ev._verdict(-0.1, 0.5, 0.05, 0.1, 20, True) == 'no detectable change'
+
+
+def test_mean_diff_base_zero_and_small_unknown_share():
+    assert ev._mean_diff([0.0] * 10, [0.0] * 10)['verdict'] == 'no detectable change'
+    assert ev._mean_diff([0.0] * 10, [1.0] * 10)['verdict'] == 'inconclusive'
+    r = ev._mean_diff([1.0] * 20, [1.0] * 20, unknown=(2, 3))  # 9% and 13% unknown: still conclusive
+    assert r['verdict'] == 'no detectable change' and r['unknown_excluded'] == [2, 3]
+    assert ev._mean_diff([1.0] * 20, [1.0] * 20, unknown=(6, 0))['verdict'] == 'inconclusive'
+
+
+def corrupt(tmp_path, name, mutate):
+    p = manifest(tmp_path, name, 15)
+    m = json.loads(p.read_text(encoding='utf-8'))
+    mutate(m)
+    p.write_text(json.dumps(m), encoding='utf-8')
+    return p
+
+
+@pytest.mark.parametrize('mutate', [
+    lambda m: m['attempts'][0].update(passed='yes'),
+    lambda m: m['attempts'][0].update(started_at='soon'),
+    lambda m: m['attempts'][0].update(ended_at=float('nan')),
+    lambda m: m['attempts'][0]['cost'].update(status='maybe'),
+    lambda m: m['attempts'][0]['cost'].update(weighted='1'),
+    lambda m: m['attempts'][0]['cost'].update(ttfc_s=[1, 'x']),
+    lambda m: m['attempts'][0].update(task=5),
+    lambda m: m.update(started_at='x'), lambda m: m.update(run_id=None), lambda m: m.update(label=1), lambda m: m.update(attempts=[1]),
+])
+def test_malformed_manifest_exits_3(tmp_path, capsys, mutate):
+    good, bad = manifest(tmp_path, 'g', 15), corrupt(tmp_path, 'bad', mutate)
+    code, out, err = cli(capsys, 'compare', good, bad)
+    assert code == 3 and not out and 'not a readable eval manifest' in err
+
+
+def test_list_skips_corrupt_manifest(tmp_path, capsys):
+    home, _ = run_manifest(tmp_path, capsys, [task()])
+    d = home / 'tokenscope' / 'eval'
+    (d / 'bad.json').write_text(json.dumps({'version': 1, 'attempts': [{'task': 't'}]}), encoding='utf-8')
+    (d / 'junk.json').write_text('{', encoding='utf-8')
+    code, out, _ = cli(capsys, 'list', '--home', home, '--json')
+    assert code == 0 and [r['run_id'] for r in json.loads(out)] == ['r1']
+
+
+def test_run_id_wins_over_same_named_file_in_cwd(tmp_path, capsys, monkeypatch):
+    home = tmp_path / 'h'
+    d = home / 'tokenscope' / 'eval'
+    d.mkdir(parents=True)
+    for n in ('b', 'h'):
+        (d / f'{n}.json').write_text(manifest(tmp_path, n, 15).read_text(encoding='utf-8'), encoding='utf-8')
+    (tmp_path / 'b').write_text('not json', encoding='utf-8')  # a file named like the run id
+    monkeypatch.chdir(tmp_path)
+    assert cli(capsys, 'compare', 'b', 'h', '--home', home)[0] == 0
 
 
 # ---- list --------------------------------------------------------------------------------------------------------------
