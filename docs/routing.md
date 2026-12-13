@@ -92,9 +92,12 @@ the only file written is the one you name with `--write`.
 - **Holdout**: thresholds are chosen on the same data they are scored on, so without `--holdout-days` the result is labelled
   IN-SAMPLE. With `--holdout-days N` the policy is chosen on the window before the last N days and its simulation on the last N days
   (OUT-OF-SAMPLE) is reported next to the in-sample figure; exit 3 if either side has no calls. N must be smaller than `--days`.
-  Admissibility and the in-sample gate use only calls and outcomes recorded before the cut (an outcome counts when the calls
-  it joins to were recorded before it), so later passing tasks cannot make a target admissible. `out_of_sample.quality` is a
-  separate gate over the holdout window only; it is reported, not required (it is usually too thin to verify).
+  Outcomes are split by the ledger calls they join to (their session, delegated sessions or time window): admissibility and
+  the in-sample gate use only tasks whose calls are ALL before the cut; `out_of_sample.quality` (a separate gate, with
+  `required: false`) uses only tasks whose calls are ALL at or after it. A task spanning the cut, or joining to no call, is in
+  neither, so later passing tasks cannot make a target admissible. The holdout gate is reported, not required to verify (it
+  is usually too thin), but if its Wilson upper bound for a target is below P the result is not recommended, with the reason
+  `holdout outcomes contradict the quality target`.
 - **No recommendation** (exit 0): no admissible target or no rule that helps; the reasons are printed (for example
   `haiku: 3 recorded tasks, lower bound 0.44 < 0.80`).
 - **`--write FILE`** writes the recommended policy only when there is one, as JSON `route simulate` accepts. It refuses an

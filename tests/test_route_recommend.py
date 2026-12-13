@@ -189,6 +189,48 @@ def test_holdout_outcomes_after_the_cut_cannot_make_a_target_admissible():
     assert run_rec(rows, tasks_for(40, 40), A(days=1), small_at=1e6 + 800)['admissible_targets'] == ['small']  # no holdout: all data
 
 
+def small_row(i, t, sid=None):
+    return dict(profile='p', event_id=f'x{i}_{t}', kind='main', session_id=sid or f't{i}', started_at=t, model='small', input_tokens=500,
+                cached_input_tokens=0, cache_write_tokens=0, output_tokens=50, aux_task=None)
+
+
+def test_sessions_spanning_the_cut_are_in_neither_gate():
+    from tokenscope import route_recommend as rr
+    rows = rows_synth(n_main=0) + late_aux()
+    span = [small_row(i, 1e6 + 590 + k * 100) for i in range(40) for k in range(3)]  # one call at cut-10s, the rest after
+    d = rr.recommend(rows + span, {}, {'big': 2.0, 'small': 0.5}, tasks_for(40, 40), HOLD, 1e6 + 1000)
+    assert d['admissible_targets'] == [] and any('small: 0 recorded tasks' in r for r in d['reasons'])
+    post = [small_row(i, 1e6 + 800 + k) for i in range(40) for k in range(2)]  # wholly after: holdout gate sees them
+    d = rr.recommend(rows + [small_row(0, 1e6)] + post, {}, {'big': 2.0, 'small': 0.5}, tasks_for(40, 40), HOLD, 1e6 + 1000)
+    assert d['admissible_targets'] == [] and d['policy'] is None
+    train = [small_row(i, 1e6 + k) for i in range(40) for k in range(2)]
+    hold = [small_row(100 + i, 1e6 + 800 + i) for i in range(40)]
+    ts = tasks_for(40, 40) + [outcomes._task(f't{100 + i}', False, f't{100 + i}') for i in range(40)]
+    d = rr.recommend(rows + train + hold, {}, {'big': 2.0, 'small': 0.5}, ts, HOLD, 1e6 + 1000)
+    q = d['out_of_sample']['quality']
+    assert d['admissible_targets'] == ['small'] and q['required'] is False and q['by_model']['small']['tasks'] == 40
+    assert not d['recommended'] and any('contradict the quality target' in r for r in d['reasons'])
+
+
+def test_relevant_keeps_pre_window_calls_of_straddling_sessions():
+    from tokenscope import route_recommend as rr
+    rows = [small_row(0, 10, 'a'), small_row(1, 20, 'a'), small_row(2, 5, 'b'), small_row(3, 30, 'c')]
+    assert sorted(r['event_id'] for r in rr._relevant(rows, 15)) == ['x0_10', 'x1_20', 'x3_30']
+
+
+def test_write_falls_back_to_exclusive_create_without_links(tmp_path, monkeypatch):
+    import os
+    from tokenscope import route_recommend as rr
+    from tokenscope.counterfactual import InputError
+    monkeypatch.setattr(os, 'link', lambda *a: (_ for _ in ()).throw(OSError('no links')))
+    policy = dict(name='recommended', rules=[dict(id='r', when=dict(kind='main'), route_to='small')], default=None)
+    out = tmp_path / 'p.json'
+    rr._write(out, policy, False)
+    assert json.loads(out.read_text(encoding='utf-8')) == policy and [p.name for p in tmp_path.iterdir()] == ['p.json']
+    with pytest.raises(InputError, match='exists'):
+        rr._write(out, policy, False)
+
+
 def test_candidate_cap_interleaves_targets_and_reports_truncation():
     from tokenscope import route_recommend as rr
     cs, total = rr.candidates(rows_synth(), ['aaa', 'small'], 4)
@@ -202,15 +244,16 @@ def test_greedy_pool_is_capped(monkeypatch):
     rows = rows_synth()
     for r in rows:
         r['profile'] = 'p' if r['kind'] == 'auxiliary' else 'q'
-    calls = []
+    rules_tried = []
     real = rr._eval
-    monkeypatch.setattr(rr, '_eval', lambda *a: calls.append(1) or real(*a))
-    run_rec(rows, tasks_for(40, 40))
-    full = len(calls)
-    calls.clear()
-    monkeypatch.setattr(rr, 'MAX_POOL', 1)
-    run_rec(rows, tasks_for(40, 40))
-    assert len(calls) < full  # fewer greedy trials per round
+    monkeypatch.setattr(rr, '_eval', lambda rows_, meta, mult, rules, *a: rules_tried.append(len(rules)) or real(rows_, meta, mult, rules, *a))
+    for cap in (1, 2):
+        monkeypatch.setattr(rr, 'MAX_POOL', cap)
+        rules_tried.clear()
+        _, chosen, _, total = rr.search(rows, {}, {'big': 2.0, 'small': 0.5}, ['small'], 0, (0.75, 1.25), True, 200)
+        assert rules_tried.count(1) == total  # every candidate is a single rule
+        for k in range(2, len(chosen) + 2):  # round k tries pool-many compositions of k rules
+            assert rules_tried.count(k) <= cap
 
 
 def test_actual_zero_gives_no_candidate():
@@ -251,6 +294,8 @@ def test_write_never_clobbers_and_leaves_no_temp(tmp_path, monkeypatch):
     out = tmp_path / 'p.json'
     with monkeypatch.context() as m:
         m.setattr(os, 'link', lambda *a: (_ for _ in ()).throw(OSError('no hard links')))
+        real_open = os.open
+        m.setattr(os, 'open', lambda path, *a: (_ for _ in ()).throw(OSError('no create either')) if str(path) == str(out) else real_open(path, *a))
         with pytest.raises(OSError):
             rr._write(out, policy, False)
     assert list(tmp_path.iterdir()) == []  # failed write: no temp file, no policy file

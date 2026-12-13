@@ -59,6 +59,23 @@ def _relevant(rows, since):
     return [r for r in rows if (r['started_at'] or 0) >= since or r.get('session_id') in sids]
 
 
+def _split_tasks(tasks, all_rows, meta, mult, profile, cut):
+    """(training tasks, holdout tasks). A task is judged by every ledger call it joins to (its session, delegated sessions,
+    or its time window): training keeps it only if all of them are before the cut, holdout only if all are at or after it.
+    A task straddling the cut, or one that joins to nothing, is in neither."""
+    when = {(r['profile'], r['event_id']): r['started_at'] or 0 for r in all_rows}
+    train, hold = [], []
+    for t, j in zip(tasks, outcomes.join(tasks, all_rows, meta, mult, profile)):
+        ts = [when[k] for k in j.get('rowweights') or ()]
+        if j['cost'] is None or not ts:
+            continue
+        if max(ts) < cut:
+            train.append(t)
+        elif min(ts) >= cut:
+            hold.append(t)
+    return train, hold
+
+
 def _policy(rules):
     return routing.parse_policy(dict(name='recommended', rules=rules, default=None))
 
@@ -115,6 +132,7 @@ def recommend(all_rows, meta, mult, tasks, args, now):
         train_rows, train_all = rows, all_rows
     else:  # nothing at or after the cut may influence the choice: rows, outcome joins, admissibility
         train_rows, train_all = [r for r in rows if at(r) < cut], [r for r in all_rows if at(r) < cut]
+    train_tasks, hold_tasks = (tasks, []) if cut is None else _split_tasks(tasks, all_rows, meta, mult, args.profile, cut)
     train_rows = _relevant(train_rows, since)
     window = [r for r in train_rows if at(r) >= since]
     if not window:
@@ -128,7 +146,7 @@ def recommend(all_rows, meta, mult, tasks, args, now):
         f = price_factor(t, mult)
         if f is None or f <= 0:
             raise routing.PolicyError(f'no multiplier configured for {t!r}: cannot price it (pass --multipliers \'{{"{t}": <factor>}}\' or set it in limits.json)')
-    ev = {t: routing.quality_evidence(tasks, train_all, meta, mult, [t], P, args.profile) for t in targets}
+    ev = {t: routing.quality_evidence(train_tasks, train_all, meta, mult, [t], P, args.profile) for t in targets}
     admissible = [t for t in targets if ev[t]['gate'] == 'verified']
     rejected = [dict(model=t, tasks=ev[t]['by_model'][t]['tasks'], wilson_lower=(ev[t]['by_model'][t]['wilson95'] or [None])[0],
                      reason=_inadmissible(t, ev[t], P)) for t in targets if t not in admissible]
@@ -157,13 +175,15 @@ def recommend(all_rows, meta, mult, tasks, args, now):
     policy = dict(name='recommended', rules=chosen, default=None)
     robust = _eval(train_rows, meta, mult, chosen, since, band, True)  # the robustness decision always charges the switch penalty
     in_sample = best
-    gate = routing.quality_evidence(tasks, train_all, meta, mult, in_sample['targets'], P, args.profile)
+    gate = routing.quality_evidence(train_tasks, train_all, meta, mult, in_sample['targets'], P, args.profile)
     in_sample['quality'] = gate
     out = None
     if cut is not None:
         hold = _relevant(rows, cut)
         out = _eval(hold, meta, mult, chosen, cut, band, penalty)
-        out['quality'] = routing.quality_evidence(tasks, [r for r in all_rows if at(r) >= cut], meta, mult, out['targets'], P, args.profile)
+        out['quality'] = dict(routing.quality_evidence(hold_tasks, [r for r in all_rows if at(r) >= cut], meta, mult, out['targets'], P, args.profile),
+                              required=False)
+        contradicted = [m for m, v in out['quality']['by_model'].items() if v['wilson95'] and v['wilson95'][1] < P]
         if out['calls_priced'] == 0:
             raise InputError('no priced calls in the holdout window')
         out_robust = _eval(hold, meta, mult, chosen, cut, band, True)
@@ -171,10 +191,14 @@ def recommend(all_rows, meta, mult, tasks, args, now):
     ok = robust['simulated_units'][2] < robust['actual_units'] and gate['gate'] == 'verified'
     if cut is not None:
         ok = ok and out_robust['simulated_units'][2] < out_robust['actual_units']
+    robust_ok = ok
+    if cut is not None and contradicted:
+        ok = False
+        d['reasons'].append(f"holdout outcomes contradict the quality target: {', '.join(contradicted)} (upper bound < {P:g} on the holdout window)")
     d['recommended'] = ok
     d['robust_high_units'] = robust['simulated_units'][2]
     d['robust_actual_units'] = robust['actual_units']
-    if not ok:
+    if not ok and not (cut is not None and contradicted and robust_ok):
         d['reasons'].append('no robust saving: the high end of the token-ratio band with the switch penalty on is not below actual units'
                             + (' (in-sample or holdout)' if cut else '') + '; best candidate shown as NOT RECOMMENDED')
     return d
@@ -216,23 +240,30 @@ def render(d):
 
 
 def _write(path, policy, force):
-    """Temp file in the target directory, then os.replace (--force) or an exclusive hard link that never clobbers anything,
-    not even a dangling symlink. A failure leaves no temp file."""
+    """Temp file next to the target, then os.replace (--force) or an exclusive create that never clobbers anything, not even a
+    dangling symlink: a hard link, else (no link support) O_CREAT|O_EXCL. A failure leaves no temp file."""
     path = Path(path)
     if os.path.lexists(path) and not force:
         raise InputError(f'{path} exists; pass --force to overwrite')
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)), prefix='.route-policy-', suffix='.tmp')
+    data = json.dumps(policy, indent=2) + '\n'
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.realpath(path.parent)), prefix='.route-policy-', suffix='.tmp')
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as f:
-            json.dump(policy, f, indent=2)
-            f.write('\n')
+            f.write(data)
         if force:
             os.replace(tmp, path)
-        else:
+            return
+        try:
+            os.link(tmp, path)
+        except FileExistsError:
+            raise InputError(f'{path} exists; pass --force to overwrite') from None
+        except OSError:  # e.g. a filesystem without hard links
             try:
-                os.link(tmp, path)
+                out = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666)
             except FileExistsError:
                 raise InputError(f'{path} exists; pass --force to overwrite') from None
+            with os.fdopen(out, 'w', encoding='utf-8') as f:
+                f.write(data)
     finally:
         if os.path.lexists(tmp):
             os.unlink(tmp)
