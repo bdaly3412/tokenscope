@@ -28,7 +28,9 @@ An attempt **passes** when `check` exits 0 (run only if `cmd` exited 0), or when
 A timeout is a failure with reason `timeout`; reasons are `passed`, `cmd_failed`, `check_failed`, `timeout`, `cannot_run`.
 A timeout kills the child and, best effort, its descendants: on POSIX the child runs in its own session and the process
 group is killed; on Windows `taskkill /T /F` is used. A descendant that escapes (daemonised, own group) survives, and its
-LLM calls would land in the next attempt's time window and be attributed to it, inflating that attempt's cost.
+LLM calls would land in the next attempt's time window and be attributed to it, inflating that attempt's cost. The same
+applies to descendants a command leaves running after it exits normally: they are never killed. Run ids are file names
+(`[A-Za-z0-9][A-Za-z0-9_.@+-]*`, no `..`, not ending in `.json`); on Windows `R1` and `r1` name the same manifest.
 
 **Windows:** `.cmd`/`.bat` shims (`npx`, `npm`, ...) are not found without a shell and give `cannot_run`; use the full path
 or `["cmd", "/c", "npx", ...]` explicitly. Environment names are case-insensitive there, so `config.env` keys that differ

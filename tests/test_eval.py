@@ -147,6 +147,19 @@ def test_reused_run_id_refused_before_any_attempt(tmp_path, capsys):
     assert code == 3 and 'already exists' in err and not marker.exists()
 
 
+def test_corrupt_store_refused_and_dotted_run_ids_do_not_collide(tmp_path, capsys):
+    home, marker = tmp_path / 'h', tmp_path / 'ran'
+    s = write(tmp_path, suite([task(code=f'open({str(marker)!r}, "w")')]))
+    outcomes.store_path(home).parent.mkdir(parents=True)
+    outcomes.store_path(home).write_text('{"id": 1}\n', encoding='utf-8')  # parses, breaks the schema
+    code, _, _ = cli(capsys, 'run', s, '--home', home, '--run-id', 'r1')
+    assert code == 3 and not marker.exists()  # refused before any attempt ran
+    home2 = tmp_path / 'h2'
+    assert cli(capsys, 'run', s, '--home', home2, '--run-id', 'r1.x')[0] == 0
+    assert cli(capsys, 'run', s, '--home', home2, '--run-id', 'r1')[0] == 0  # r1.x's attempts are not r1's
+    assert cli(capsys, 'run', s, '--home', home2, '--run-id', 'x.json')[0] == 3
+
+
 def test_nul_cwd_and_env_case_rejected():
     for bad in (suite([task(cwd='/abs')]), suite([task(cwd='../up')]), suite([task(cwd='a\\..\\b')]), suite([task(cwd='C:x')]),
                 suite([{'id': 't', 'cmd': ['a\0b']}]), suite([task()], env={'K': 'a\0b'}), suite([task()], env={'Path': 'a', 'PATH': 'b'})):

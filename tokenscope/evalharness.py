@@ -8,6 +8,7 @@ attempt's window: no rows, or a row without reported usage, is unknown (None), n
 difference on this machine, association not proof; weighted units are a proxy, not billing.
 """
 
+import contextlib
 import datetime
 import hashlib
 import json
@@ -116,8 +117,9 @@ def _kill(proc):
         if os.name == 'posix':
             os.killpg(proc.pid, signal.SIGKILL)
         else:
-            subprocess.run(['taskkill', '/T', '/F', '/PID', str(proc.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except OSError:
+            subprocess.run(['taskkill', '/T', '/F', '/PID', str(proc.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
         pass
     proc.kill()
 
@@ -138,6 +140,8 @@ def _exec(argv, cwd, env, timeout, show):
         return None, 'timeout'
     except BaseException:  # Ctrl-C: do not leave the attempt running
         _kill(proc)
+        with contextlib.suppress(BaseException):
+            proc.wait(5)  # reap it (no zombie on POSIX); never block the interrupt for long
         raise
 
 
@@ -217,7 +221,8 @@ def eval_dir(home):
 
 def _manifest_path(home, run_id):
     """<eval dir>/<run_id>.json; ValueError unless run_id is a plain file name that stays in the eval dir."""
-    if not (isinstance(run_id, str) and RUN_ID.fullmatch(run_id) and '..' not in run_id and identifier(run_id)):
+    if not (isinstance(run_id, str) and RUN_ID.fullmatch(run_id) and '..' not in run_id
+            and not run_id.lower().endswith('.json') and identifier(run_id)):  # '.json' would be read as a path
         raise ValueError(f'run id {run_id!r}: expected letters, digits and _.@+- (no separators, no leading dot)')
     path = (eval_dir(home) / f'{run_id}.json').resolve()
     if path.parent != eval_dir(home).resolve():
@@ -236,11 +241,11 @@ def run_suite(home, suite_path, label=None, run_id=None, show=False):
     path = _manifest_path(home, run_id)
     if path.exists():
         raise FileExistsError(run_id)
-    try:
-        if any(t['id'].startswith(f'{run_id}.') for t in outcomes.load_store(home)[0]):
-            raise FileExistsError(run_id)  # a reused id would fail at the first record, after an attempt was wasted
-    except outcomes.InputError:
-        pass  # no store yet
+    # A reused id would fail at the first record, after an attempt was wasted; a corrupt store fails here (exit 3),
+    # before any attempt runs. Attempts of run 'r1.x' carry label run=r1.x, so they do not block run 'r1'.
+    tasks = outcomes.load_store(home)[0] if outcomes.store_path(home).is_file() else []
+    if any(t['id'].startswith(f'{run_id}.') and (t.get('labels') or {}).get('run', run_id) == run_id for t in tasks):
+        raise FileExistsError(run_id)
     cfg_env = suite['config'].get('env', {})
     env = {**os.environ, **cfg_env}
     base, started, attempts, n = Path(suite_path).resolve().parent, time.time(), [], {}
