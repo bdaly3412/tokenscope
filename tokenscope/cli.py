@@ -662,7 +662,7 @@ def main(argv=None):
     cs.add_argument('--ttl-hours', type=float, default=168.0, help='a match must be at most this old (default 168; an assumption)')
     cs.add_argument('--include-followups', action='store_true', help='also simulate turns that are not the first of their session (their answer depends on history)')
     cs.add_argument('--include-tool-turns', action='store_true', help='also simulate turns where the assistant called tools')
-    cs.add_argument('--answer-agree', type=_unit, default=0.5, help='recorded answers with word 3-shingle Jaccard below this count as a wrong hit (default 0.5)')
+    cs.add_argument('--answer-agree', type=float, default=0.5, help='headline cut-off in [0, 1]: recorded answers with word-set Jaccard below it count as a wrong hit (default 0.5; 0.3 and 0.7 are always reported too)')
     cs.add_argument('--json', action='store_true')
     cs.add_argument('--profile', action='append', help='only these profiles (default: all)')
     cs.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')

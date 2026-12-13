@@ -29,7 +29,7 @@ class Home:
         self.db.executescript(f'CREATE TABLE sessions (id TEXT PRIMARY KEY, model TEXT, cwd TEXT, git_repo_root TEXT, parent_session_id TEXT);'
                               f'CREATE TABLE messages ({cols}{", active INTEGER DEFAULT 1" if active else ""}'
                               f'{", _compressed_summary INTEGER DEFAULT 0" if summary else ""})')
-        self.n = 0
+        self.n, self.active, self.summary = 0, active, summary
 
     def turn(self, sid, ago_h, user, answer=ANSWER_A, model='big', tools=False, usage=True, ledger=True):
         t = NOW - ago_h * H
@@ -43,6 +43,17 @@ class Home:
             extra = {} if usage else {'usage': None}
             call(self.home / 'tokenscope' / 'ledger.sqlite3', f'c{self.n}', sid, t + 0.5, t + 1.5, 1000, out=100, model=model, **extra)
         self.db.commit()
+        return self
+
+    def raw(self, sid, ago_h, role, content, active=1, summary=0):
+        extra = (', active' if self.active else '') + (', _compressed_summary' if self.summary else '')
+        vals = ((active,) if self.active else ()) + ((summary,) if self.summary else ())
+        self.db.execute(f'INSERT INTO messages (session_id, role, content, timestamp{extra}) VALUES (?,?,?,?{",?" * len(vals)})',
+                        (sid, role, content, NOW - ago_h * H, *vals))
+        return self
+
+    def parent(self, sid, parent):
+        self.db.execute('INSERT INTO sessions (id, parent_session_id) VALUES (?, ?)', (sid, parent))
         return self
 
     def run(self, **kw):
@@ -131,11 +142,21 @@ def test_net_saving_mixed_agree_and_divergent(tmp_path):
 
 
 def test_unknown_usage_counted_not_priced(tmp_path):
-    h = Home(tmp_path).turn('a', 10, 'q one', ledger=False).turn('b', 9, 'q one').turn('c', 8, 'q one')
+    h = Home(tmp_path).turn('a', 10, 'q one', usage=False).turn('b', 9, 'q one').turn('c', 8, 'q one')
     h.turn('d', 7, 'q two', usage=False)
+    h.turn('e', 6, 'q one', usage=False)
     d = h.run()
-    assert d['exclusions']['unknown_cost'] == 2 and d['turns_unknown_cost'] == 2 and d['turns_eligible'] == 2
-    assert d['all_turn_units'] == 3000 and block(d, 1.0)['exact_hits'] == 1  # the unpriced first turn is never a cache source
+    b = block(d, 1.0)
+    assert d['exclusions']['unknown_cost'] == 3 and d['turns_unknown_cost'] == 3 and d['turns_eligible'] == 2
+    # the unpriced first turn fills the cache (b and c hit it); the unpriced hit (e) is never counted as a saving
+    assert d['all_turn_units'] == 3000 and b['exact_hits'] == 2 and b['unknown_cost_hits_not_counted'] == 1
+    assert b['optimistic_saving_units'] == 3000
+
+
+def test_unknown_cost_repeat_among_excluded_is_counted_not_added(tmp_path):
+    h = Home(tmp_path).turn('a', 10, 'same question').turn('a', 9, 'same question', usage=False)
+    r = h.run()['redundant_but_excluded']['followup']
+    assert r == dict(turns=0, units=0.0, unknown_cost_turns=1)
 
 
 def test_missing_active_and_summary_columns(tmp_path):
@@ -146,20 +167,95 @@ def test_missing_active_and_summary_columns(tmp_path):
 def test_compressed_summary_row_is_not_a_turn(tmp_path):
     h = Home(tmp_path).turn('a', 10, 'same question')
     h.db.execute("INSERT INTO messages (session_id, role, content, timestamp, _compressed_summary) VALUES ('a','user','summary of earlier work',?,1)", (NOW - 9 * H,))
+    h.db.commit()
     assert h.run()['turns'] == 1
 
 
-def test_scales_to_thousands_of_turns():
+def timed_run(n):
+    """n distinct turns that all share one common phrase (every one of its shingles is in every cache entry)."""
     rows, turns = [], []
-    for i in range(4000):
-        text = f'please review module {i % 700} and explain what it does in detail with examples ' + ' '.join(f'w{(i % 700 * 7 + k) % 50}' for k in range(8))
-        t = NOW - 3600 * 100 + i * 20
-        turns.append(dict(profile='p', session=f's{i}', ts=t, end=None, text=cs.normalize(text), answer=cs.shingles('answer ' + str(i % 700) + ' x y'), tools=False, first=True))
-        rows.append(dict(session_id=f's{i}', started_at=t + 1, kind='main', model='big', input_tokens=1000, output_tokens=10,
+    for i in range(n):
+        text = 'please review the following code carefully and then explain it ' + ' '.join(f'u{i}{c}' for c in 'xyzw')
+        t = NOW - 3600 * 100 + i
+        turns.append(dict(profile='p', session=f's{i}', ts=t, end=None, text=cs.normalize(text), answer=cs.words('answer'), tools=False, first=True))
+        rows.append(dict(session_id=f's{i}', started_at=t + 0.5, kind='main', model='big', input_tokens=1000, output_tokens=10,
                          cached_input_tokens=0, cache_write_tokens=0))
-    start = time.time()
-    d = cs.simulate(turns, rows, {}, {'big': 1.0}, [1.0, 0.8])
-    assert time.time() - start < 20 and d['turns_eligible'] == 4000 and block(d, 0.8)['hits'] >= block(d, 1.0)['hits'] > 0
+    best = 1e9
+    for _ in range(2):
+        start = time.perf_counter()
+        d = cs.simulate(turns, rows, {}, {'big': 1.0}, [0.8])
+        best = min(best, time.perf_counter() - start)
+    return best, d
+
+
+def test_common_shingles_do_not_make_it_quadratic():
+    small, _ = timed_run(3000)
+    big, d = timed_run(6000)
+    assert d['turns_eligible'] == 6000 and d['assumptions']['skipped_shingle_lookups']['0.8'] > 0
+    assert big / small < 3.5 and big < 30, (small, big)
+
+
+def test_hidden_user_rows_make_the_first_visible_turn_a_followup(tmp_path):
+    h = Home(tmp_path)
+    h.raw('a', 20, 'user', 'first question', active=0).raw('a', 19, 'assistant', 'old answer', active=0)
+    h.raw('a', 18, 'user', 'summary of earlier work', summary=1).turn('a', 17, 'second question')
+    h.turn('b', 16, 'first question of another session')
+    d = h.run()
+    assert d['turns'] == 2 and d['exclusions']['followup'] == 1 and d['turns_eligible'] == 1
+
+
+def test_session_with_a_parent_is_never_a_first_turn(tmp_path):
+    h = Home(tmp_path).turn('kid', 10, 'delegated task').parent('kid', 'root')
+    h.db.commit()
+    assert h.run()['exclusions']['followup'] == 1
+
+
+def test_ttl_runs_from_insertion_and_only_misses_are_inserted(tmp_path):
+    h = Home(tmp_path)
+    for sid, ago in (('a', 200), ('b', 100), ('c', 0)):
+        h.turn(sid, ago, 'same question')
+    b = block(h.run(ttl_hours=168), 1.0)
+    assert b['hits'] == 1  # b hits a (100 h); c is 200 h after a's insertion (b was a hit, never inserted): a miss
+
+
+def test_chain_of_near_duplicates_does_not_drift(tmp_path):
+    base = [f'w{i}' for i in range(40)]
+    a1 = ' '.join(base)
+    a2 = ' '.join(base[:4] + ['x5'] + base[5:])  # one word changed: 3 of 38 shingles differ from a1
+    a3 = ' '.join(base[:4] + ['x5'] + base[5:9] + ['y10'] + base[10:])  # close to a2, further from a1
+    assert cs.jaccard(cs.shingles(a2), cs.shingles(a1)) >= 0.8 > cs.jaccard(cs.shingles(a3), cs.shingles(a1))
+    assert cs.jaccard(cs.shingles(a3), cs.shingles(a2)) >= 0.8
+    h = Home(tmp_path).turn('a', 10, a1).turn('b', 9, a2).turn('c', 8, a3)
+    b = block(h.run(thresholds=[0.8]), 0.8)
+    assert b['near_hits'] == 1 and b['hits'] == 1  # a3 is compared with the stored a1 only (a2 hit, so it was never inserted)
+
+
+def test_answer_agree_sweep_and_empty_answer(tmp_path):
+    a, b = 'a b c d e', 'a b c x y z'  # word-set Jaccard 3/8
+    h = Home(tmp_path).turn('s1', 10, 'same question', answer=a).turn('s2', 9, 'same question', answer=b)
+    blk = block(h.run(), 1.0)
+    sweep = {x['answer_agree']: x for x in blk['by_answer_agree']}
+    assert sorted(sweep) == [0.3, 0.5, 0.7]
+    assert [sweep[c]['divergent_hits'] for c in (0.3, 0.5, 0.7)] == [0, 1, 1] and blk['divergent_hits'] == 1
+    assert sweep[0.3]['net_saving_units'] == 1500 and sweep[0.5]['net_saving_units'] == -1500
+    h = Home(tmp_path / 'e').turn('s1', 10, 'same question', answer='').turn('s2', 9, 'same question', answer='')
+    assert block(h.run(answer_agree=0.0), 1.0)['divergent_hits'] == 1  # empty answer text is divergent even at a 0 cut-off
+
+
+def test_sqlite_error_reading_state_exits_3(tmp_path):
+    h = Home(tmp_path).turn('a', 10, 'same question')
+    h.db.execute('DROP TABLE messages')
+    h.db.commit()
+    h.db.close()
+    assert main(['cache-sim', '--home', str(h.home)]) == 3
+
+
+@pytest.mark.parametrize('bad', [['--ttl-hours', '0'], ['--ttl-hours', '-5'], ['--ttl-hours', 'nan'], ['--ttl-hours', 'inf'],
+                                 ['--answer-agree', '1.5'], ['--answer-agree', '-0.1'], ['--answer-agree', 'nan']])
+def test_bad_ttl_or_answer_agree_exit_3(tmp_path, bad):
+    h = Home(tmp_path).turn('a', 10, 'same question')
+    h.db.close()
+    assert main(['cache-sim', '--home', str(h.home), *bad]) == 3
 
 
 def test_privacy_no_text_in_output(tmp_path, capsys):
