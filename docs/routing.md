@@ -72,25 +72,35 @@ the simulator, so pricing, the switch penalty and the quality gate are exactly t
 the only file written is the one you name with `--write`.
 
 - **Targets**: `--to`, else every model with a configured multiplier lower than the highest recorded-model multiplier in the
-  window. A target with no multiplier is refused (exit 3).
+  window. Targets are multiplier keys (model substrings), matched against model names exactly as in `simulate`. A target with
+  no multiplier is refused, and so is any non-finite or negative merged multiplier (exit 3).
 - **Candidates** (pre-call features only, the same `when` keys as `simulate`, never a hindsight key): each auxiliary task, all
   auxiliary calls, main calls with `input_tokens_lt` at the 25th/50th/75th percentile of recorded main prompt sizes, main calls
-  with `call_index_lt` 1, 2, 3 or 5, and each profile; each to each target. Deduplicated, deterministic order, capped by `--max-candidates`.
+  with `call_index_lt` 1, 2, 3 or 5, and each profile; each to each target. Deduplicated, deterministic order; the cap (`--max-candidates`, default 200, at most 1000, else exit 3) cuts by feature and interleaves
+  the targets, so no target is starved by name order, and a truncation is reported in `reasons`. Only the window's calls plus
+  earlier calls of their sessions are simulated (what `call_index` and the switch penalty need).
 - **Admissibility**: a target is admissible only if `simulate`'s quality gate would read VERIFIED for it, i.e. its recorded
   outcomes' Wilson lower bound is >= P. Inadmissible targets are listed with their task count and lower bound.
 - **Search**: every single-rule policy is simulated; then greedy composition starts from the best rule and repeatedly appends
   the rule (first match wins, so order = order added) that lowers point units most, stopping when nothing gains >= 1% of actual
-  units or after 10 rules. Deterministic.
+  units or after 10 rules (each round tries at most the 50 best single rules). Deterministic. With no priced actual units
+  there is no candidate.
 - **Robustness**: `recommended` only if the HIGH end of the token-ratio band, with the switch penalty on, is below actual
   units. Otherwise the output says `no robust saving` and shows the best candidate as `NOT RECOMMENDED`. With `--holdout-days`
-  the holdout figure must also pass this test.
+  the holdout figure must also pass this test. `--no-switch-penalty` changes the reported figures and the search, never this
+  decision.
 - **Holdout**: thresholds are chosen on the same data they are scored on, so without `--holdout-days` the result is labelled
   IN-SAMPLE. With `--holdout-days N` the policy is chosen on the window before the last N days and its simulation on the last N days
   (OUT-OF-SAMPLE) is reported next to the in-sample figure; exit 3 if either side has no calls. N must be smaller than `--days`.
+  Admissibility and the in-sample gate use only calls and outcomes recorded before the cut (an outcome counts when the calls
+  it joins to were recorded before it), so later passing tasks cannot make a target admissible. `out_of_sample.quality` is a
+  separate gate over the holdout window only; it is reported, not required (it is usually too thin to verify).
 - **No recommendation** (exit 0): no admissible target or no rule that helps; the reasons are printed (for example
   `haiku: 3 recorded tasks, lower bound 0.44 < 0.80`).
 - **`--write FILE`** writes the recommended policy only when there is one, as JSON `route simulate` accepts. It refuses an
-  existing file unless `--force`; the write is atomic (temp file + replace).
+  existing file (or dangling symlink) unless `--force`. The file is written to a temp file in the same directory, then
+  `os.replace`d under `--force`, or exclusively hard-linked into place otherwise, so nothing is ever clobbered without
+  `--force`; a failed write leaves no temp file.
 
 `--json`: `schema: tokenscope.route.recommend.v1` with `label`, `sample`, `policy` (exactly the object `route simulate` reads),
 `recommended`, `in_sample` / `out_of_sample` (full simulate output), `candidates`, `admissible_targets`,
