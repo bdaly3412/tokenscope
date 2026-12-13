@@ -1,0 +1,242 @@
+"""`tokenscope route recommend`: search for a routing policy with `route simulate` as the only evaluator. Offline; nothing is
+routed and nothing is written except an explicit --write policy file. Every number comes from routing.simulate and
+routing.quality_evidence (pricing, switch penalty and the quality gate are not re-implemented here)."""
+
+import json
+import os
+import sqlite3
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from . import outcomes, routing, sources
+from .core import identifier
+from .counterfactual import InputError, parse_band, price_factor
+
+SCHEMA = 'tokenscope.route.recommend.v1'
+LABEL = ('RECOMMENDATION from an offline simulation; weighted proxy units, not money; quality evidence comes from '
+         'different recorded tasks; nothing is routed')
+MAX_RULES = 10
+MIN_GAIN = 0.01  # a rule must lower the point units by >= 1% of actual units
+FOLLOW_UP = 'test it with a paired experiment or `tokenscope eval` before relying on it'
+
+
+def _sizes_percentiles(rows):
+    sizes = sorted(r['input_tokens'] for r in rows if r['kind'] == 'main' and r.get('input_tokens') is not None)
+    if not sizes:
+        return []
+    return sorted({max(1, round(sizes[min(len(sizes) - 1, int(q * (len(sizes) - 1) + 0.5))])) for q in (0.25, 0.5, 0.75)})
+
+
+def candidates(rows, targets, max_candidates):
+    """Single rules on pre-call features only, deterministic order, deduplicated, capped."""
+    aux = sorted({r['aux_task'] for r in rows if r['kind'] == 'auxiliary' and r.get('aux_task')})
+    profiles = sorted({r['profile'] for r in rows if r.get('profile')})
+    sizes = _sizes_percentiles(rows)
+    out, seen = [], set()
+    for t in targets:
+        whens = ([(f'aux-{a}', dict(kind='auxiliary', aux_task=[a])) for a in aux] + [('aux-all', dict(kind='auxiliary'))]
+                 + [(f'main-lt{s}', dict(kind='main', input_tokens_lt=s)) for s in sizes]
+                 + [(f'main-first{k}', dict(kind='main', call_index_lt=k)) for k in (1, 2, 3, 5)]
+                 + [(f'profile-{p}', dict(profile=[p])) for p in profiles])
+        for label, when in whens:
+            rid = f'{label}-to-{t}'
+            if rid not in seen and identifier(rid):
+                seen.add(rid)
+                out.append(dict(id=rid, when=when, route_to=t))
+    return out[:max_candidates]
+
+
+def _policy(rules):
+    return routing.parse_policy(dict(name='recommended', rules=rules, default=None))
+
+
+def _eval(rows, meta, mult, rules, since, band, penalty):
+    return routing.simulate(rows, meta, mult, _policy(rules), since, band, penalty)
+
+
+def search(rows, meta, mult, targets, since, band, penalty, max_candidates):
+    """-> (single-rule results [(rule, sim)], composed rules, sim of composed). Deterministic."""
+    window = [r for r in rows if (r['started_at'] or 0) >= since]
+    cands = candidates(window, targets, max_candidates)
+    singles = [(c, _eval(rows, meta, mult, [c], since, band, penalty)) for c in cands]
+    point = lambda d: d['simulated_units'][1]
+    ranked = sorted(singles, key=lambda cs: (point(cs[1]), cs[0]['id']))
+    if not ranked:
+        return singles, [], None
+    actual = ranked[0][1]['actual_units']
+    chosen, best = [ranked[0][0]], ranked[0][1]
+    if actual - point(best) < MIN_GAIN * actual:
+        return ranked, [], None
+    # only rules that help on their own can be worth adding; the rest were already worse than nothing
+    pool = [c for c, d in ranked[1:] if point(d) < actual]
+    while len(chosen) < MAX_RULES and pool:
+        trials = [(point(d), c['id'], c, d) for c in pool for d in [_eval(rows, meta, mult, chosen + [c], since, band, penalty)]]
+        p, _, c, d = min(trials, key=lambda x: x[:2])
+        if point(best) - p < MIN_GAIN * actual:
+            break
+        chosen.append(c)
+        best = d
+        pool = [x for x in pool if x['id'] != c['id']]
+    return ranked, chosen, best
+
+
+def _inadmissible(t, ev, P):
+    v = ev['by_model'][t]
+    if not v['tasks']:
+        return f'{t}: 0 recorded tasks, no lower bound (needs >= {P:g})'
+    return f"{t}: {v['tasks']} recorded tasks, lower bound {v['wilson95'][0]:.2f} < {P:.2f}"
+
+
+def recommend(rows, meta, mult, tasks, all_rows, args, now):
+    band = parse_band(args.token_ratio)
+    penalty = not args.no_switch_penalty
+    P = args.quality_target
+    since = now - args.days * 86400
+    cut = None if not args.holdout_days else now - args.holdout_days * 86400
+    if cut is not None and cut <= since:
+        raise InputError('--holdout-days must be smaller than --days')
+    train_rows = rows if cut is None else [r for r in rows if (r['started_at'] or 0) < cut]
+    window = [r for r in train_rows if (r['started_at'] or 0) >= since]
+    if not window:
+        raise InputError('no recorded calls in the' + (' training' if cut else '') + ' window')
+    if cut is not None and not any((r['started_at'] or 0) >= cut for r in rows):
+        raise InputError('no recorded calls in the holdout window')
+    recorded = [price_factor(r.get('model'), mult) for r in window]
+    top = max((f for f in recorded if f is not None), default=None)
+    targets = sorted(args.to) if args.to else sorted(k for k, v in mult.items() if top is not None and v < top)
+    for t in targets:
+        f = price_factor(t, mult)
+        if f is None or f <= 0:
+            raise routing.PolicyError(f'no multiplier configured for {t!r}: cannot price it (pass --multipliers \'{{"{t}": <factor>}}\' or set it in limits.json)')
+    ev = {t: routing.quality_evidence(tasks, all_rows, meta, mult, [t], P, args.profile) for t in targets}
+    admissible = [t for t in targets if ev[t]['gate'] == 'verified']
+    rejected = [dict(model=t, tasks=ev[t]['by_model'][t]['tasks'], wilson_lower=(ev[t]['by_model'][t]['wilson95'] or [None])[0],
+                     reason=_inadmissible(t, ev[t], P)) for t in targets if t not in admissible]
+    d = dict(schema=SCHEMA, label=LABEL, quality_target=P, days=args.days, holdout_days=args.holdout_days or None,
+             sample='OUT-OF-SAMPLE holdout reported' if cut else 'IN-SAMPLE', targets=targets, admissible_targets=admissible,
+             inadmissible_targets=rejected, recommended=False, policy=None, reasons=[], candidates=[], caveats=[])
+    d['caveats'] = list(routing.CAVEATS) + [
+        'thresholds were chosen on the same data they are scored on: IN-SAMPLE' if not cut else
+        f'rules chosen on the window before the last {args.holdout_days:g} days; the last {args.holdout_days:g} days are the OUT-OF-SAMPLE check',
+        FOLLOW_UP]
+    if not targets:
+        d['reasons'].append('no target model: none has a multiplier lower than the highest recorded model')
+    if not admissible:
+        d['reasons'] += [r['reason'] for r in rejected]
+        d['reasons'].append('no admissible target model: no recommendation')
+        return d
+    ranked, chosen, best = search(train_rows, meta, mult, admissible, since, band, penalty, args.max_candidates)
+    d['candidates'] = [dict(rule=c['id'], route_to=c['route_to'], when=c['when'], calls_moved=s['calls_moved'],
+                            simulated_units=s['simulated_units'], change_pct=s['change_pct']) for c, s in ranked[:args.top]]
+    if not chosen:
+        d['reasons'].append(f'no candidate rule lowers simulated units by >= {MIN_GAIN:.0%} of actual units')
+        return d
+    policy = dict(name='recommended', rules=chosen, default=None)
+    robust = _eval(train_rows, meta, mult, chosen, since, band, True)
+    in_sample = best
+    gate = routing.quality_evidence(tasks, all_rows, meta, mult, in_sample['targets'], P, args.profile)
+    in_sample['quality'] = gate
+    out = None
+    if cut is not None:
+        out = _eval(rows, meta, mult, chosen, cut, band, penalty)
+        out['quality'] = gate
+        if out['calls_priced'] == 0:
+            raise InputError('no priced calls in the holdout window')
+        out_robust = _eval(rows, meta, mult, chosen, cut, band, True)
+    d.update(policy=policy, in_sample=in_sample, out_of_sample=out)
+    ok = robust['simulated_units'][2] < robust['actual_units'] and gate['gate'] == 'verified'
+    if cut is not None:
+        ok = ok and out_robust['simulated_units'][2] < out_robust['actual_units']
+    d['recommended'] = ok
+    d['robust_high_units'] = robust['simulated_units'][2]
+    d['robust_actual_units'] = robust['actual_units']
+    if not ok:
+        d['reasons'].append('no robust saving: the high end of the token-ratio band with the switch penalty on is not below actual units'
+                            + (' (in-sample or holdout)' if cut else '') + '; best candidate shown as NOT RECOMMENDED')
+    return d
+
+
+def _cell(x):
+    return 'unknown' if x is None else f'{x:+.1f}%'
+
+
+def _sim_lines(tag, s):
+    return [f"{tag}: actual {s['actual_units']:,.0f} units -> {s['simulated_units'][1]:,.0f} ({_cell(s['change_pct'][1])}; "
+            f"low {_cell(s['change_pct'][0])}, high {_cell(s['change_pct'][2])}); moved {s['calls_moved']:,} of {s['calls_priced']:,} calls; "
+            f"switch penalty {s['switch_penalty_units']:,.0f} units"]
+
+
+def render(d):
+    lines = [d['label'], f"tokenscope route recommend: quality target {d['quality_target']:g}, {d['sample']}"]
+    if not d['policy']:
+        lines.append('no recommendation')
+    else:
+        lines.append('RECOMMENDED policy:' if d['recommended'] else 'NOT RECOMMENDED (best candidate):')
+        for r in d['policy']['rules']:
+            lines.append(f"  {r['id']}: when {json.dumps(r['when'])} -> {r['route_to']}")
+        lines += _sim_lines('in-sample' if d['holdout_days'] else 'simulated', d['in_sample'])
+        if d['out_of_sample']:
+            lines += _sim_lines(f"OUT-OF-SAMPLE (last {d['holdout_days']:g} days)", d['out_of_sample'])
+    lines += [f'  - {r}' for r in d['reasons']]
+    if d['candidates']:
+        lines.append('top single-rule candidates (point units; first match wins when composed):')
+        for c in d['candidates']:
+            lines.append(f"  {c['rule']:<34} moved {c['calls_moved']:>6,}  {_cell(c['change_pct'][1]):>8}")
+    lines.append('admissible targets: ' + (', '.join(d['admissible_targets']) or 'none'))
+    if d['inadmissible_targets']:
+        lines.append('inadmissible targets (recorded quality does not clear the target):')
+        lines += [f"  {r['reason']}" for r in d['inadmissible_targets']]
+    lines += ['caveats:'] + [f'  - {c}' for c in d['caveats']]
+    return '\n'.join(lines)
+
+
+def _write(path, policy, force):
+    path = Path(path)
+    if path.exists() and not force:
+        raise InputError(f'{path} exists; pass --force to overwrite')
+    fd, tmp = tempfile.mkstemp(dir=path.resolve().parent, prefix='.route-policy-', suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            json.dump(policy, f, indent=2)
+            f.write('\n')
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+
+def run(args):
+    home = sources.hermes_home(args.home)
+    try:
+        mult = {**(sources.load_config(home).get('multipliers') or {}), **(args.multipliers or {})}
+        if args.since is not None and args.results:
+            raise InputError('--since filters the outcome store; it cannot be combined with --results')
+        if args.write and Path(args.write).exists() and not args.force:
+            raise InputError(f'{args.write} exists; pass --force to overwrite')
+        rows, meta = sources.load_requests(home, args.profile), sources.load_sessions(home)
+        try:
+            tasks = outcomes.load_tasks(args.results, args.format) if args.results else outcomes.load_store(home, args.since)[0]
+        except outcomes.NoOutcomes:
+            tasks = []
+        all_rows = sources.load_requests(home)
+    except (InputError, outcomes.InputError) as e:
+        print(f'tokenscope route: {e}', file=sys.stderr)
+        return 3
+    except (OSError, sqlite3.Error, ValueError) as e:
+        print(f'tokenscope route: could not read the ledger or state ({type(e).__name__})', file=sys.stderr)
+        return 3
+    try:
+        d = recommend(rows, meta, mult, tasks, all_rows, args, time.time())
+        if args.write:
+            if d['recommended']:
+                _write(args.write, d['policy'], args.force)
+            else:
+                print('tokenscope route: nothing recommended, no policy file written', file=sys.stderr)
+    except (InputError, outcomes.InputError, OSError) as e:
+        print(f'tokenscope route: {e}', file=sys.stderr)
+        return 3
+    print(json.dumps(d, indent=2) if args.json else render(d))
+    return 0

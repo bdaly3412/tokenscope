@@ -57,3 +57,44 @@ To test a policy for real, run a paired experiment (`docs/counterfactual-design.
 
 `--json`: `schema: tokenscope.route.v1` with totals (`actual_units`, `simulated_units` as low/point/high, `change_pct`),
 per-rule moves, routed model counts, `quality` and `switch_penalty_units`.
+
+## route recommend
+
+```
+tokenscope route recommend --quality-target P [--to MODEL ...] [--days 14] [--holdout-days N] [--max-candidates 200]
+                           [--top 10] [--write FILE] [--force] [--json] [--multipliers JSON] [--token-ratio LOW,HIGH]
+                           [--no-switch-penalty] [--results FILE ...] [--since DAYS] [--profile P ...] [--home DIR]
+```
+
+Searches for a policy that lowers simulated cost while the recorded quality of every target model clears `--quality-target`
+(required: there is no recommendation without a quality bar). It is a search over `route simulate`: every evaluation calls
+the simulator, so pricing, the switch penalty and the quality gate are exactly the ones above. Nothing is routed or applied;
+the only file written is the one you name with `--write`.
+
+- **Targets**: `--to`, else every model with a configured multiplier lower than the highest recorded-model multiplier in the
+  window. A target with no multiplier is refused (exit 3).
+- **Candidates** (pre-call features only, the same `when` keys as `simulate`, never a hindsight key): each auxiliary task, all
+  auxiliary calls, main calls with `input_tokens_lt` at the 25th/50th/75th percentile of recorded main prompt sizes, main calls
+  with `call_index_lt` 1, 2, 3 or 5, and each profile; each to each target. Deduplicated, deterministic order, capped by `--max-candidates`.
+- **Admissibility**: a target is admissible only if `simulate`'s quality gate would read VERIFIED for it, i.e. its recorded
+  outcomes' Wilson lower bound is >= P. Inadmissible targets are listed with their task count and lower bound.
+- **Search**: every single-rule policy is simulated; then greedy composition starts from the best rule and repeatedly appends
+  the rule (first match wins, so order = order added) that lowers point units most, stopping when nothing gains >= 1% of actual
+  units or after 10 rules. Deterministic.
+- **Robustness**: `recommended` only if the HIGH end of the token-ratio band, with the switch penalty on, is below actual
+  units. Otherwise the output says `no robust saving` and shows the best candidate as `NOT RECOMMENDED`. With `--holdout-days`
+  the holdout figure must also pass this test.
+- **Holdout**: thresholds are chosen on the same data they are scored on, so without `--holdout-days` the result is labelled
+  IN-SAMPLE. With `--holdout-days N` the policy is chosen on the window before the last N days and its simulation on the last N days
+  (OUT-OF-SAMPLE) is reported next to the in-sample figure; exit 3 if either side has no calls. N must be smaller than `--days`.
+- **No recommendation** (exit 0): no admissible target or no rule that helps; the reasons are printed (for example
+  `haiku: 3 recorded tasks, lower bound 0.44 < 0.80`).
+- **`--write FILE`** writes the recommended policy only when there is one, as JSON `route simulate` accepts. It refuses an
+  existing file unless `--force`; the write is atomic (temp file + replace).
+
+`--json`: `schema: tokenscope.route.recommend.v1` with `label`, `sample`, `policy` (exactly the object `route simulate` reads),
+`recommended`, `in_sample` / `out_of_sample` (full simulate output), `candidates`, `admissible_targets`,
+`inadmissible_targets`, `reasons` and `caveats`.
+
+Caveats: those of `simulate`, plus the in-sample/holdout label. The quality evidence comes from different tasks than the
+calls moved. Test the policy with a paired experiment or `tokenscope eval` before relying on it.
