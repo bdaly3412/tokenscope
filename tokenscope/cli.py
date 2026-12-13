@@ -155,7 +155,10 @@ def _v2(args):
                          [f"  tree {t['tree']}  sessions {t['sessions']}  weighted {_num(t['weighted'])}"
                           + _left_out(t['unknown_usage_rows']) for t in data['delegation_trees']])
     elif args.command == 'waste':
-        data = attrib.waste_report(sources.load_requests(home, only, since), _tool_results(args, home, only, since, args.threshold),
+        rows = sources.load_requests(home, only, since)
+        if args.source == 'claude-code':  # request findings must describe the same source as the tool findings
+            rows = [r for r in rows if r['profile'] == 'agent:claude-code']
+        data = attrib.waste_report(rows, _tool_results(args, home, only, since, args.threshold),
                                    args.threshold)
         text = '\n'.join([f"{w['kind']}: {w['count']} x, {w['tokens']:,} tokens (est.), worst {w['worst']} -> {w['fix']}"
                           for w in data['findings']] + [data['heuristic_note']])
@@ -445,7 +448,7 @@ def main(argv=None):
             sub.add_argument('--multipliers', type=_num_map, default={}, help='JSON model-substring multipliers, e.g. {"opus": 1.67}')
         if name in ('tools', 'waste'):
             sub.add_argument('--source', choices=('hermes', 'claude-code', 'all'), default='hermes',
-                             help='tool results from Hermes state.db (default), Claude Code transcripts, or both')
+                             help='Hermes state.db (default), Claude Code (transcripts + the claude-code ledger, run `ingest claude-code` first), or both')
             sub.add_argument('--claude-dir', type=Path, help='Claude Code transcripts (default: $CLAUDE_CONFIG_DIR/projects, else ~/.claude/projects)')
         if name == 'tools':
             sub.add_argument('--terminal', action='store_true', help='also list terminal calls by command family')

@@ -1,6 +1,10 @@
 import json
+import os
 import sqlite3
 import time
+from collections import Counter
+
+import pytest
 
 from tokenscope import attrib, claudecode, sdk
 from tokenscope.cli import main
@@ -30,12 +34,14 @@ def result(i, uid, text, **kw):
             'message': {'content': [{'type': 'tool_result', 'tool_use_id': uid, 'content': text}]}, **kw}
 
 
-def write(tmp_path, lines, name=SID, sub=None):
+def write(tmp_path, lines, name=SID, sub=None, fresh=False):
     d = tmp_path / 'projects' / f'C--Users-{SECRET}-proj'
     d = d / name / 'subagents' if sub else d
     d.mkdir(parents=True, exist_ok=True)
     f = d / ((sub or name) + '.jsonl')
     f.write_text('\n'.join(l if isinstance(l, str) else json.dumps(l) for l in lines) + '\n', encoding='utf-8')
+    if not fresh:
+        os.utime(f, (T0, T0))  # old enough that nothing counts as still streaming
     return tmp_path / 'projects'
 
 
@@ -60,14 +66,14 @@ def test_dedupe_mapping_and_timestamp(tmp_path):
     out = claudecode.ingest(proj, tmp_path / 'h')
     assert (out['files'], out['calls'], out['written'], out['duplicates']) == (1, 1, 1, 0)
     assert out['skipped'] == {'synthetic_model': 1} and out['merged_lines'] == 2
-    (row,) = ledger(tmp_path / 'h')
+    assert len(ledger(tmp_path / 'h')) == 1
     with sqlite3.connect(sdk.ledger_path(tmp_path / 'h', 'claude-code')) as db:
         db.row_factory = sqlite3.Row
         r = dict(db.execute('SELECT * FROM requests').fetchone())
     assert (r['input_tokens'], r['cached_input_tokens'], r['cache_write_tokens'], r['output_tokens']) == (112, 100, 10, 409)
     assert (r['provider'], r['model'], r['session_id'], r['outcome'], r['kind']) == (
         'anthropic', 'claude-sonnet-4-6', SID, 'success', 'main')
-    assert r['ended_at'] is None and abs(r['started_at'] - T0) < 1 and row
+    assert r['ended_at'] is None and abs(r['started_at'] - T0) < 1
 
 
 def test_missing_usage_part_is_null_not_zero(tmp_path):
@@ -126,8 +132,6 @@ def test_tool_results_shape_family_and_mcp(tmp_path):
         result(1, 'b', [{'type': 'text', 'text': 'y' * 80}, {'type': 'image', 'source': {}}]),
         result(1, 'c', 'z'),
         asst(2, 'm2', 'r2'), asst(2, 'm2', 'r2'), asst(3, 'm3', 'r3')])
-    stats = {}
-    from collections import Counter
     stats = Counter()
     res = claudecode.load_tool_results(proj, stats=stats)
     by = {r['tool']: r for r in res}
@@ -157,6 +161,10 @@ def test_subagent_is_its_own_context(tmp_path):
     res = sorted(claudecode.load_tool_results(proj), key=lambda r: r['ts'])
     assert [r['later_calls'] for r in res] == [1, 2] and res[1]['session'] == f'{SID}:agent-abc'
     assert claudecode.ingest(proj, tmp_path / 'h')['calls'] == 5  # subagent calls are usage too
+    # kind stays 'main': usage.v1 allows only main|auxiliary (item 8, see docs/claude-code.md)
+    assert {r[2] for r in ledger(tmp_path / 'h')} == {'main'}
+    with pytest.raises(ValueError):
+        sdk.validate({'agent': 'claude-code', 'event_id': 'x', 'outcome': 'success', 'started_at': 1, 'kind': 'subagent'})
 
 
 def test_unreferenced_big_result(tmp_path):
@@ -189,3 +197,143 @@ def test_cli_tools_and_waste_source(tmp_path, capsys):
     assert json.loads(capsys.readouterr().out)['findings'][0]['kind'] == 'repeated_file_reads'
     assert main(['tools', *args]) == 0
     assert json.loads(capsys.readouterr().out)['tools'][0]['tool'] == 'Read'
+
+
+# --- review hardening ---------------------------------------------------------------------------------------
+
+def can_link(tmp_path, target, name='probe'):
+    try:
+        os.symlink(target, tmp_path / name)
+    except (OSError, NotImplementedError):
+        return False
+    return True
+
+
+def test_symlinks_are_not_followed(tmp_path):  # review 1
+    proj = write(tmp_path, [asst(0, 'm1', 'r1')])
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    (outside / 'x.jsonl').write_text(json.dumps(asst(1, 'm9', 'r9')) + '\n', encoding='utf-8')
+    if not can_link(tmp_path, outside / 'x.jsonl'):
+        pytest.skip('symlinks unavailable')
+    os.symlink(outside / 'x.jsonl', proj / 'link.jsonl')
+    os.symlink(outside, proj / 'linkdir', target_is_directory=True)
+    skipped = Counter()
+    assert len(claudecode.transcripts(proj, skipped)) == 1 and skipped['link'] == 2
+    out = claudecode.ingest(proj, tmp_path / 'h')
+    assert (out['files'], out['calls'], out['skipped']['link']) == (1, 1, 2)
+
+
+def test_oversize_line_skipped_and_drained(tmp_path, monkeypatch):  # review 2
+    monkeypatch.setattr(claudecode, 'MAX_LINE', 1000)
+    proj = write(tmp_path, [asst(0, 'm1', 'r1'), json.dumps({'pad': 'x' * 5000}), asst(1, 'm2', 'r2')])
+    out = claudecode.ingest(proj, tmp_path / 'h')
+    assert out['calls'] == 2 and out['skipped'] == {'oversize_line': 1}
+
+
+def test_type_confused_lines_never_raise(tmp_path):  # review 3
+    junk = [[1], {'a': 1}, True, 5, None]
+    lines = ['[' * 100000, '{"a":' * 100000]
+    for v in junk:
+        lines += [asst(0, v, v, v if isinstance(v, list) else [], sessionId=v, model=v),
+                  asst(1, 'm1', 'r1', [{'type': 'tool_use', 'id': v, 'name': v, 'input': v},
+                                       {'type': 'text', 'text': v}]),
+                  {**asst(2, 'm2', 'r2'), 'message': {'id': 'm2', 'usage': {'output_tokens': v}, 'content': v}},
+                  {'type': 'user', 'sessionId': v, 'message': {'content': [{'type': 'tool_result', 'tool_use_id': v,
+                                                                           'content': v}]}}]
+    proj = write(tmp_path, lines)
+    out = claudecode.ingest(proj, tmp_path / 'h', dry_run=True)
+    assert out['files'] == 1 and out['skipped']['corrupt_line'] >= 2
+    stats = Counter()
+    res = claudecode.load_tool_results(proj, stats=stats)
+    attrib.tools_report(res)
+    attrib.waste_report([], res)
+    assert stats['corrupt_line'] >= 2
+
+
+def test_streaming_capture_is_completed_by_reingest(tmp_path):  # review 4
+    part = {'input_tokens': 2, 'cache_read_input_tokens': 100, 'cache_creation_input_tokens': 10, 'output_tokens': 5}
+    proj = write(tmp_path, [asst(0, 'm0', 'r0'), asst(1, 'm1', 'r1', usage=part)], fresh=True)
+    first = claudecode.ingest(proj, tmp_path / 'h')
+    assert (first['calls'], first['written'], first['skipped']) == (1, 1, {'in_progress': 1})
+    proj = write(tmp_path, [asst(0, 'm0', 'r0'), asst(1, 'm1', 'r1', usage=part),
+                            asst(2, 'm1', 'r1', usage={**part, 'output_tokens': 409})])  # finished, aged
+    second = claudecode.ingest(proj, tmp_path / 'h')
+    assert (second['calls'], second['written'], second['duplicates']) == (2, 1, 1)
+    with sqlite3.connect(sdk.ledger_path(tmp_path / 'h', 'claude-code')) as db:
+        assert db.execute('SELECT output_tokens FROM requests ORDER BY output_tokens').fetchall() == [(5,), (409,)]
+
+
+def test_merge_across_files_uses_max_and_fills_parts(tmp_path):  # review 4, 7
+    full = {'input_tokens': 2, 'cache_read_input_tokens': 100, 'cache_creation_input_tokens': 10, 'output_tokens': 50}
+    write(tmp_path, [asst(0, 'm1', 'r1', usage={'input_tokens': 2, 'output_tokens': 5})], name='a')
+    proj = write(tmp_path, [asst(1, 'm1', 'r1', usage=full)], name='b')
+    out = claudecode.ingest(proj, tmp_path / 'h')
+    assert (out['calls'], out['written']) == (1, 1)
+    with sqlite3.connect(sdk.ledger_path(tmp_path / 'h', 'claude-code')) as db:
+        assert db.execute('SELECT input_tokens, output_tokens, started_at FROM requests').fetchone()[:2] == (112, 50)
+
+
+def test_duplicates_exclude_rejected(tmp_path, monkeypatch):  # review 5
+    proj = write(tmp_path, [asst(0, 'm1', 'r1'), asst(1, 'm2', 'r2')])
+    monkeypatch.setattr(sdk, 'record_many', lambda events, home=None: (1, [(0, 'bad')]))
+    out = claudecode.ingest(proj, tmp_path / 'h')
+    assert (out['calls'], out['written'], out['duplicates'], out['skipped']) == (2, 1, 0, {'rejected_invalid': 1})
+
+
+def test_since_judged_on_first_line_of_response(tmp_path):  # review 6
+    lines = [asst(0, 'm1', 'r1', usage={'input_tokens': 2, 'cache_read_input_tokens': 1, 'cache_creation_input_tokens': 1,
+                                        'output_tokens': 5}),
+             asst(7200 - 3600 + 3000, 'm1', 'r1')]  # second line is recent, first is >1 h old
+    proj = write(tmp_path, lines)
+    out = claudecode.ingest(proj, tmp_path / 'h', since_days=1 / 24 / 2, dry_run=True)  # 30 min window
+    assert out['calls'] == 0 and out['skipped'] == {'before_since': 1}
+
+
+def test_command_family_never_carries_paths(tmp_path):  # could-not-verify: command_family
+    proj = write(tmp_path, [asst(0, 'm1', 'r1', [use('a', 'Bash', command=f'cd /home/{SECRET} && /abs/{SECRET}/bin/git x'),
+                                                use('b', 'Bash', command=f'/abs/{SECRET}/bin/tool')]),
+                            result(1, 'a', 'x'), result(1, 'b', 'x')])
+    assert [r['family'] for r in claudecode.load_tool_results(proj)] == ['git', 'other']
+
+
+def test_report_privacy_readonly_and_exit_codes(tmp_path, capsys, monkeypatch):  # review 11
+    cmd = f'echo {SECRET}-cmd'
+    lines = [asst(0, 'm1', 'r1', [use('a', 'Read', file_path=f'/x/{SECRET}/a.py'), use('b', 'Read', file_path=f'/x/{SECRET}/a.py'),
+                                  use('c', 'Bash', command=cmd)]),
+             result(1, 'a', 'x' * 400), result(2, 'b', 'x' * 400), result(3, 'c', 'y')]
+    proj = write(tmp_path, lines)
+    f = next(proj.rglob('*.jsonl'))
+    before = (f.read_bytes(), f.stat().st_mtime_ns)
+    home = tmp_path / 'h'
+    base = ['--claude-dir', str(proj), '--home', str(home)]
+    code, text = run(capsys, *base)  # non-JSON ingest output
+    assert code == 0 and text.startswith('files 1, calls 1, written 1, duplicates 0, skipped: none')
+    outs = [text]
+    for cmdline in (['waste', '--source', 'claude-code', *base], ['waste', '--source', 'claude-code', *base, '--json'],
+                    ['tools', '--source', 'claude-code', '--terminal', *base],
+                    ['tools', '--source', 'claude-code', '--terminal', *base, '--json']):
+        assert main(cmdline) == 0
+        outs.append(capsys.readouterr().out)
+    for o in outs:
+        assert SECRET not in o and 'projects' not in o and 'C--Users' not in o and cmd not in o
+    assert (f.read_bytes(), f.stat().st_mtime_ns) == before
+    monkeypatch.setenv('TOKENSCOPE_MAX_BYTES', 'bogus')  # exit 3, fixed text
+    assert main(['ingest', 'claude-code', *base[:2], '--home', str(tmp_path / 'h3')]) == 3
+    assert 'bogus' not in capsys.readouterr().err
+    monkeypatch.delenv('TOKENSCOPE_MAX_BYTES')
+    blocker = tmp_path / 'file'
+    blocker.write_text('x')
+    assert main(['ingest', 'claude-code', '--claude-dir', str(proj), '--home', str(blocker)]) == 2
+
+
+def test_waste_source_claude_code_ignores_hermes_rows(tmp_path, monkeypatch):  # review 9
+    proj = write(tmp_path, [asst(0, 'm1', 'r1')])
+    home = tmp_path / 'h'
+    claudecode.ingest(proj, home)
+    sdk.record({'agent': 'other-agent', 'event_id': 'o1', 'outcome': 'success', 'started_at': time.time(),
+                'input_tokens': 9, 'output_tokens': 9}, home)
+    seen, real = [], attrib.waste_report
+    monkeypatch.setattr(attrib, 'waste_report', lambda rows, res, *a, **k: seen.append([r['profile'] for r in rows]) or real(rows, res, *a, **k))
+    assert main(['waste', '--source', 'claude-code', '--claude-dir', str(proj), '--home', str(home), '--json']) == 0
+    assert seen == [['agent:claude-code']]

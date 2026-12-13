@@ -40,8 +40,10 @@ repeating the response's `usage`. Key = (`message.id`, `requestId`). `input_toke
 the repeats; `output_tokens` is a running value that only grows while streaming (checked on real transcripts: in every
 group where it differed, the last line held the maximum). TokenScope keeps the first timestamp and the **largest**
 `output_tokens`. Lines with neither id are skipped (`no_response_id`). The same response appearing in two files counts
-once per run. If you ingest while a response is still streaming, the early value is what is stored; a later re-run
-does not update it (same `event_id`).
+once per run. The same response in two files is merged first (first timestamp, largest `output_tokens`, missing input parts filled
+from later lines). A file modified in the last 120 s may still be streaming: its newest response is left out
+(`skipped.in_progress`) and picked up by the next run, so a partial `output_tokens` is never stored. `--since` is judged
+on a response's first line.
 
 ## Time, subagents
 
@@ -49,7 +51,8 @@ does not update it (same `event_id`).
 request start/end, so **latency and time-to-first-chunk are not available** (latency rows need `ended_at`/`first_chunk_at`, which are NULL) and
 idle-gap cache rebuild findings cannot be computed.
 
-Subagent calls are ordinary usage rows (`kind` stays `main`) and keep the `sessionId` Claude Code writes for them, which
+Subagent calls are ordinary usage rows (`kind` stays `main`: `tokenscope.usage.v1` allows only `main` and `auxiliary`, and
+`auxiliary` means something else) and keep the `sessionId` Claude Code writes for them, which
 is the parent session's: their cost belongs to that session. For tool results a subagent is its own context
 (`session` = `<sessionId>:<agent file>`): a file it re-reads is waste in its own context, not the parent's.
 
@@ -94,3 +97,10 @@ https://code.claude.com/docs/en/hooks, retrieved 2026-12-13). In `~/.claude/sett
 ```
 
 The hook receives session JSON on stdin, which TokenScope ignores. Re-ingesting is idempotent.
+
+## Safety limits
+
+Symlinks and junctions (files or directories) and files resolving outside the transcripts dir are never followed
+(`skipped.link`); unreadable directories are counted (`skipped.unreadable_dir`). A line over 16 MiB is skipped without
+being loaded (`skipped.oversize_line`). Values of an unexpected JSON type are ignored, never an error. `waste --source
+claude-code` uses only the `agent:claude-code` ledger rows for its request findings. Error messages are fixed text.
