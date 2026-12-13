@@ -247,7 +247,11 @@ def run_suite(home, suite_path, label=None, run_id=None, show=False, extra_env=N
     tasks = outcomes.load_store(home)[0] if outcomes.store_path(home).is_file() else []
     if any(t['id'].startswith(f'{run_id}.') and (t.get('labels') or {}).get('run', run_id) == run_id for t in tasks):
         raise FileExistsError(run_id)
-    cfg_env = {**suite['config'].get('env', {}), **(extra_env or {})}
+    extra_env = extra_env or {}
+    cfg_env = {**suite['config'].get('env', {}), **extra_env}
+    if any(not identifier(k) or not isinstance(v, str) or '\0' in v for k, v in extra_env.items()) \
+            or len({k.upper() for k in cfg_env}) != len(cfg_env):
+        raise SuiteError('extra env: expected {NAME: string} without NUL, and no names that differ only by case from config.env')
     env = {**os.environ, **cfg_env}
     base, started, attempts, n = Path(suite_path).resolve().parent, time.time(), [], {}
     for task in suite['tasks']:

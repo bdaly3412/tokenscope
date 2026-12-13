@@ -30,8 +30,10 @@ Strict: unknown keys, duplicate keys, `NaN`, files over 1 MiB and bad values are
 `experiment` and arm labels are letters, digits, `_` and `-`. 2-6 arms; `baseline` must be one of them; `kind` is
 `prune`, `summarise`, `compress` or `other`. `suite` is relative to the experiment file, no `..`, no absolute path. Arm
 `env` is merged over the suite's `config.env` with the same checks as eval (NUL, names differing only by case);
-`TOKENSCOPE_ARM` is always set and cannot be overridden. Every suite task needs an entry in `task_types`; a task
-without one is grouped as `untyped` with a warning. `blocks` (default 3) is how many times the whole suite runs per arm;
+`TOKENSCOPE_ARM` is always set, cannot be overridden, and takes part in the case-clash check (a suite `config.env`
+naming it in any case is refused). Every suite task needs an entry in `task_types`; a task
+without one is grouped as `untyped` with a warning. `blocks` (default twice the number of arms) is how many times the whole suite runs per arm; `plan` and `run` warn when it is
+not a multiple of the number of arms (the arm order is then not fully balanced);
 `margin` (default 0.05) is the non-inferiority margin on pass rate; `cooldown_s` sleeps between arm-blocks.
 
 ## Plan
@@ -52,7 +54,10 @@ Refuses (exit 3) unless `--confirm-spend` when any task is an LLM task. Each arm
 and a status per run, and env **keys with the sha256 of each value** (as eval does; unsalted, so keep secrets out).
 Never stored: prompts, responses, child output, env values.
 
-**Resumable:** re-running skips arm-blocks whose eval manifest exists, and says so. An arm-block that crashed after
+**Resumable:** re-running skips an arm-block only when its eval manifest exists **and** matches: same suite hash, label
+equal to the arm, and the same env keys and value hashes (suite `config.env` + arm `env` + `TOKENSCOPE_ARM`). A mismatch
+(for example an arm `env` edited after a run) exits 3 and is never reported as complete. If the experiment manifest is
+missing but eval manifests for its run ids exist, `run` refuses unless `--force`. Skips are announced. An arm-block that crashed after
 recording outcomes but before its manifest is refused loudly (`already exists`), never double counted. Changing the
 experiment file blocks a plain resume. `--restart` refuses when manifests exist unless `--force`; with `--force` it starts a
 new generation of run ids (`...b<n>.r<k>`), keeping the old eval runs.
@@ -64,18 +69,26 @@ new generation of run ids (`...b<n>.r<k>`), keeping the old eval runs.
 there are zero passes). For each non-baseline arm and task type:
 
 - Attempts are **paired** by (block, task, attempt). Discordant counts (arm-only pass, baseline-only pass) are shown.
-- Quality difference = arm pass rate - baseline pass rate over the pairs, with a seeded 95% bootstrap interval that
-  resamples *tasks* (all of a task's pairs together).
-- Cost change = mean paired difference in weighted units over pairs where both attempts have known cost, same bootstrap.
-  Unknown cost is never 0; with no known pair, cost change is absent and nothing is recommended.
+- Quality difference = arm pass rate - baseline pass rate over the pairs. Its 95% interval is the **hull** (the wider
+  of each end) of a seeded bootstrap that resamples *tasks* (all of a task's pairs together) and the Newcombe (1998,
+  method 10) interval for a paired difference of proportions computed from the discordant counts. The Newcombe part
+  treats attempts as independent, the bootstrap respects task clustering; the hull is deliberately conservative, so a
+  run with no discordance at all still has a wide interval unless there are many attempts.
+- Cost change = mean paired difference in weighted units over pairs where both attempts have known cost, with a seeded
+  bootstrap over tasks. Unknown cost is never 0. The report shows known pairs/total pairs and known tasks/total tasks;
+  with no known pair, cost change is absent.
+- Runs whose eval manifest is missing, or whose suite hash or label differs from the experiment manifest, are listed
+  (`missing_runs`, `invalid_runs`) and left out. The per-arm cells include attempts left unpaired by that, and the
+  text report says so.
 
 **Verdicts** (from the quality interval): `quality cost detected` when the upper bound is below 0; `non-inferior within
-margin` when the lower bound is at least `-margin`; otherwise `inconclusive`. Fewer than 5 paired tasks: `too little
-data`. **Recommendation, per task type only:** an arm is recommended for a type when it is non-inferior *and* the upper
-bound of its cost change is below 0; otherwise `no recommendation for <type>`. There is never a global recommendation
+margin` when the lower bound is at least `-margin`; otherwise `inconclusive`. Fewer than 10 paired tasks or fewer than 30 paired attempts: `too little
+data`. **Recommendation, per task type only:** an arm is recommended for a type when it is non-inferior, the upper
+bound of its cost change is below 0, *and* the cost evidence is sufficient: known-cost paired tasks are at least 10 and at
+least 80% of the paired tasks. Otherwise `no recommendation for <type>`. There is never a global recommendation
 across types. With several eligible arms the one with the lowest point cost change is named and all are listed.
 
-`--json` has `schema: tokenscope.compress.v1`. Report always exits 0 for a readable experiment, 3 for bad input.
+`--resamples` must be 100-100000 (exit 3 otherwise). A malformed manifest exits 3. `--json` has `schema: tokenscope.compress.v1`. Report always exits 0 for a readable experiment, 3 for bad input.
 `list` shows experiments with status and completed arm-blocks.
 
 ## What it cannot tell you

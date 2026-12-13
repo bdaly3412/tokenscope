@@ -1,3 +1,4 @@
+import hashlib
 import json
 import sys
 
@@ -130,6 +131,80 @@ def test_arm_reaches_child_manifests_hold_no_env_values_and_resume(tmp_path, cap
     assert cli(capsys, 'run', p, '--home', home)[0] == 3
 
 
+def rehash(p, home):
+    """Point the experiment manifest at the current experiment file, as if it had been written by a run of that file."""
+    mp = home / 'tokenscope' / 'compress' / 'e1.json'
+    m = json.loads(mp.read_text())
+    m['experiment_sha256'] = hashlib.sha256(p.read_bytes()).hexdigest()
+    mp.write_text(json.dumps(m))
+
+
+def test_resume_refuses_changed_arm_env_label_or_suite_env(tmp_path, capsys):
+    tasks = [{'id': 'a', 'cmd': [PY, '-c', 'pass'], 'llm': False}]
+    p = setup(tmp_path, tasks, arms=[{'label': 'full'}, {'label': 'prune', 'env': {'K': 'v1'}}])
+    home = tmp_path / 'h'
+    assert cli(capsys, 'run', p, '--home', home)[0] == 0
+    write(p, exp_data(arms=[{'label': 'full'}, {'label': 'prune', 'env': {'K': 'v2'}}]))
+    rehash(p, home)
+    code, out, err = cli(capsys, 'run', p, '--home', home)
+    assert code == 3 and 'different suite, arm label or environment' in err and 'prune.b0: already complete' not in out
+    # the suite's own env is part of the identity too
+    write(p, exp_data(arms=[{'label': 'full'}, {'label': 'prune', 'env': {'K': 'v1'}}]))
+    rehash(p, home)
+    assert cli(capsys, 'run', p, '--home', home)[0] == 0  # unchanged: complete, skipped
+    s = json.loads((tmp_path / 'suite.json').read_text())
+    s['config']['env'] = {'SUITE_K': 'x'}
+    write(tmp_path / 'suite.json', s)
+    assert cli(capsys, 'run', p, '--home', home)[0] == 3
+    # unit: a manifest whose label differs from the arm
+    mp = home / 'tokenscope' / 'eval' / 'e1.full.b0.json'
+    m = json.loads(mp.read_text())
+    m['label'] = 'other'
+    mp.write_text(json.dumps(m))
+    env = {'TOKENSCOPE_ARM': 'full'}
+    with pytest.raises(cx.ExpError):
+        cx._eval_done(home, 'e1.full.b0', m['suite_sha256'], 'full', env)
+
+
+def test_eval_manifests_without_experiment_manifest_need_force(tmp_path, capsys):
+    p = setup(tmp_path)
+    home = tmp_path / 'h'
+    assert cli(capsys, 'run', p, '--home', home)[0] == 0
+    (home / 'tokenscope' / 'compress' / 'e1.json').unlink()
+    code, out, err = cli(capsys, 'run', p, '--home', home)
+    assert code == 3 and '--force' in err and 'prune.b0: already complete' not in out
+    assert cli(capsys, 'run', p, '--home', home, '--force')[0] == 0
+    assert (home / 'tokenscope' / 'eval' / 'e1.full.b0.r1.json').exists()
+    assert json.loads((home / 'tokenscope' / 'compress' / 'e1.json').read_text())['generation'] == 1
+
+
+def test_case_clash_with_tokenscope_arm_and_run_suite_validates_extra_env(tmp_path, capsys):
+    p = setup(tmp_path)
+    s = json.loads((tmp_path / 'suite.json').read_text())
+    for name in ('tokenscope_arm', 'TOKENSCOPE_ARM'):
+        s['config']['env'] = {name: 'x'}
+        write(tmp_path / 'suite.json', s)
+        assert cli(capsys, 'plan', p)[0] == 3
+    s['config']['env'] = {'Foo': '1'}
+    write(tmp_path / 'suite.json', s)
+    from tokenscope import evalharness as ev
+    for bad in ({'FOO': 'x'}, {'K': 'a\0b'}, {'bad name': 'x'}, {'K': 1}):
+        with pytest.raises(ev.SuiteError):
+            ev.run_suite(tmp_path / 'h', tmp_path / 'suite.json', extra_env=bad)
+    assert not (tmp_path / 'h').exists()  # refused before anything ran
+
+
+def test_default_blocks_and_balance_warning(tmp_path, capsys):
+    p = setup(tmp_path)
+    d = exp_data()
+    del d['blocks']
+    write(p, d)
+    code, out, _ = cli(capsys, 'plan', p)
+    assert code == 0 and 'block 3:' in out and 'block 4:' not in out and 'not a multiple' not in out
+    write(p, exp_data(blocks=3))
+    assert 'warning: blocks (3) is not a multiple of the number of arms (2)' in cli(capsys, 'plan', p)[1]
+
+
 def test_list(tmp_path, capsys):
     home = tmp_path / 'h'
     assert 'no compress experiments' in cli(capsys, 'list', '--home', home)[1]
@@ -139,8 +214,8 @@ def test_list(tmp_path, capsys):
 
 
 def test_end_to_end_report_from_stub_run(tmp_path, capsys):
-    tasks = [{'id': f't{i}', 'cmd': [PY, '-c', BY_ARM], 'llm': False} for i in range(6)]
-    p = setup(tmp_path, tasks, task_types={t['id']: 'code' for t in tasks}, blocks=2)
+    tasks = [{'id': f't{i}', 'cmd': [PY, '-c', BY_ARM], 'llm': False} for i in range(10)]
+    p = setup(tmp_path, tasks, task_types={t['id']: 'code' for t in tasks}, blocks=3)
     home = tmp_path / 'h'
     assert cli(capsys, 'run', p, '--home', home)[0] == 0
     code, out, _ = cli(capsys, 'report', 'e1', '--home', home, '--json', '--resamples', 200)
@@ -152,8 +227,9 @@ def test_end_to_end_report_from_stub_run(tmp_path, capsys):
 
 # ---- report on synthetic manifests -----------------------------------------------------------------------------------
 
-def synth(home, spec, tasks, types, blocks=2, margin=0.05, name='x1'):
-    """spec: arm -> (pass_fn(task_index, block) -> bool, cost or None). Writes experiment + eval manifests directly."""
+def synth(home, spec, tasks, types, blocks=3, margin=0.2, name='x1'):
+    """spec: arm -> (pass_fn(task_index, block) -> bool, cost). cost is a number, None (unknown) or a function of the
+    task index returning a number or None. Writes the experiment manifest and eval manifests directly."""
     arms = list(spec)
     sched = [dict(block=b, arm=a, run_id=f'{name}.{a}.b{b}') for b in range(blocks) for a in arms]
     m = dict(schema=cx.SCHEMA, experiment=name, experiment_sha256='0' * 64, suite_sha256='1' * 64, generation=0, baseline=arms[0],
@@ -166,15 +242,17 @@ def synth(home, spec, tasks, types, blocks=2, margin=0.05, name='x1'):
         fn, cost = spec[s['arm']]
         atts = []
         for i, t in enumerate(tasks):
-            c = dict(status='known', weighted=cost + i * 0.01, ttfc_s=[]) if cost is not None else dict(status='unknown', weighted=None, ttfc_s=[])
+            w = cost(i) if callable(cost) else cost
+            c = dict(status='known', weighted=w + i * 0.01, ttfc_s=[]) if w is not None else dict(status='unknown', weighted=None, ttfc_s=[])
             atts.append(dict(task=t, attempt=1, passed=fn(i, s['block']), reason='x', started_at=1.0, ended_at=2.0, cost=c))
         r = dict(version=1, run_id=s['run_id'], suite='s', suite_sha256='1' * 64, label=s['arm'], env={}, started_at=1.0,
                  ended_at=2.0, started='t', ended='u', attempts=atts)
         (home / 'tokenscope' / 'eval' / f"{s['run_id']}.json").write_text(json.dumps(r), encoding='utf-8')
 
 
-TASKS = [f't{i}' for i in range(8)]
+TASKS = [f't{i}' for i in range(12)]
 TYPES = {t: 'code' for t in TASKS}
+SAME = lambda i, b: True  # noqa: E731
 
 
 def rep(tmp_path, spec, tasks=TASKS, types=TYPES, **kw):
@@ -188,53 +266,114 @@ def only(r, arm='b', t='code'):
 
 
 def test_lower_pass_rate_is_quality_cost_detected(tmp_path):
-    r = rep(tmp_path, {'a': (lambda i, b: True, 10.0), 'b': (lambda i, b: i >= 4, 5.0)})
+    r = rep(tmp_path, {'a': (SAME, 10.0), 'b': (lambda i, b: i >= 6, 5.0)})
     c = only(r)
-    assert c['verdict'] == 'quality cost detected' and c['quality_difference'] == -0.5 and c['base_only_pass'] == 8
+    assert c['verdict'] == 'quality cost detected' and c['quality_difference'] == -0.5 and c['base_only_pass'] == 18
     assert r['recommendations']['code'] is None  # cheaper but worse: never recommended
 
 
 def test_equal_quality_lower_cost_recommended_for_that_type_only(tmp_path):
-    types = {**TYPES, 't6': 'chat', 't7': 'chat'}
-    # type 'chat' has only 2 tasks: too little data; and cost is not lower there
-    r = rep(tmp_path, {'a': (lambda i, b: True, 10.0), 'b': (lambda i, b: True, 5.0)}, types=types)
-    assert only(r)['verdict'] == 'non-inferior within margin' and only(r)['cost_change']['interval95'][1] < 0
+    types = {**TYPES, 't10': 'chat', 't11': 'chat'}
+    # type 'chat' has only 2 tasks: too little data; and code has 10
+    r = rep(tmp_path, {'a': (SAME, 10.0), 'b': (SAME, 5.0)}, types=types)
+    c = only(r)
+    assert c['verdict'] == 'non-inferior within margin' and c['cost_change']['interval95'][1] < 0
+    assert (c['cost_change']['known_pairs'], c['cost_change']['total_pairs']) == (30, 30)
     assert r['recommendations']['code'] == {'arm': 'b', 'eligible': ['b']}
     assert only(r, t='chat')['verdict'] == 'too little data' and r['recommendations']['chat'] is None
     assert 'no recommendation for chat' in cx.render(r) and 'recommendation for code: b' in cx.render(r)
 
 
-def test_noisy_difference_inconclusive_and_unknown_cost_blocks_recommendation(tmp_path):
-    r = rep(tmp_path, {'a': (lambda i, b: True, 10.0), 'b': (lambda i, b: not (i == 0 and b == 0), None)})
+def test_zero_discordance_is_not_enough_with_little_data_or_tight_margin(tmp_path):
+    few = TASKS[:5]
+    r = rep(tmp_path / 'few', {'a': (SAME, 10.0), 'b': (SAME, 5.0)}, tasks=few, types={t: 'code' for t in few}, blocks=3)
+    assert only(r)['verdict'] == 'too little data' and r['recommendations']['code'] is None
+    # 12 tasks x 3 blocks, no discordance at all: the Newcombe side of the hull is still wider than a 0.05 margin
+    r = rep(tmp_path / 'tight', {'a': (SAME, 10.0), 'b': (SAME, 5.0)}, margin=0.05)
     c = only(r)
-    assert c['verdict'] == 'inconclusive' and c['cost_change'] is None and not c['recommended']
-    assert r['arms']['b']['types']['code']['cost_unknown_attempts'] == 16
+    assert c['verdict'] == 'inconclusive' and c['interval95'][0] < -0.05 and r['recommendations']['code'] is None
+    # 12 tasks but 2 blocks = 24 paired attempts < 30
+    r = rep(tmp_path / 'short', {'a': (SAME, 10.0), 'b': (SAME, 5.0)}, blocks=2)
+    assert only(r)['verdict'] == 'too little data'
+
+
+def test_newcombe_paired_matches_hand_values():
+    lo, hi = cx._newcombe_paired(10, 0, 0, 0)  # all pass in both arms
+    assert hi == pytest.approx(0.2775, abs=1e-3) and lo == pytest.approx(-0.2775, abs=1e-3)
+    lo, hi = cx._newcombe_paired(0, 0, 0, 10)
+    assert lo < 0 < hi
+    lo, hi = cx._newcombe_paired(0, 0, 10, 0)  # arm fails everything the baseline passes
+    assert hi < 0 and lo >= -1
+
+
+def test_sparse_known_cost_blocks_recommendation(tmp_path):
+    r = rep(tmp_path / 'sparse', {'a': (SAME, 10.0), 'b': (SAME, lambda i: 5.0 if i < 8 else None)})
+    c = only(r)
+    assert c['verdict'] == 'non-inferior within margin' and c['cost_change']['eligible'] is False
+    assert (c['cost_change']['known_tasks'], c['cost_change']['total_tasks']) == (8, 12)
+    assert r['recommendations']['code'] is None and '8/12 tasks' in cx.render(r)
+    r = rep(tmp_path / 'enough', {'a': (SAME, 10.0), 'b': (SAME, lambda i: 5.0 if i < 10 else None)})
+    assert only(r)['cost_change']['eligible'] and r['recommendations']['code']['arm'] == 'b'  # 10/12 tasks = 83%
+
+
+def test_unknown_cost_blocks_recommendation(tmp_path):
+    r = rep(tmp_path, {'a': (SAME, 10.0), 'b': (lambda i, b: not (i == 0 and b == 0), None)})
+    c = only(r)
+    assert c['cost_change'] is None and not c['recommended'] and r['recommendations']['code'] is None
+    assert r['arms']['b']['types']['code']['cost_unknown_attempts'] == 36
 
 
 def test_zero_passes_cost_per_success_undefined(tmp_path):
-    r = rep(tmp_path, {'a': (lambda i, b: True, 10.0), 'b': (lambda i, b: False, 5.0)})
+    r = rep(tmp_path, {'a': (SAME, 10.0), 'b': (lambda i, b: False, 5.0)})
     cell = r['arms']['b']['types']['code']
     assert cell['passes'] == 0 and cell['cost_per_success'] is None and cell['cost_per_attempt'] is not None
-    assert r['arms']['a']['types']['code']['cost_per_success'] == pytest.approx(10.035, abs=1e-3)
+    assert r['arms']['a']['types']['code']['cost_per_success'] == pytest.approx(10.055, abs=1e-3)
     assert 'cost/success undefined' in cx.render(r)
 
 
-def test_json_schema_keys_missing_runs_and_determinism(tmp_path):
+def test_json_schema_keys_missing_and_invalid_runs_and_determinism(tmp_path):
     home = tmp_path / 'h'
-    synth(home, {'a': (lambda i, b: True, 10.0), 'b': (lambda i, b: True, 5.0)}, TASKS, TYPES)
-    (home / 'tokenscope' / 'eval' / 'x1.b.b1.json').unlink()
+    synth(home, {'a': (SAME, 10.0), 'b': (SAME, 5.0)}, TASKS, TYPES)
+    ed = home / 'tokenscope' / 'eval'
+    (ed / 'x1.b.b1.json').unlink()
+    bad = json.loads((ed / 'x1.b.b2.json').read_text())
+    bad['suite_sha256'] = '2' * 64
+    (ed / 'x1.b.b2.json').write_text(json.dumps(bad))
     r = cx.report(home, 'x1', resamples=300)
-    assert set(r) == {'schema', 'label', 'experiment', 'baseline', 'margin', 'resamples', 'seed', 'status', 'missing_runs', 'arms',
-                      'comparisons', 'recommendations', 'caveats'}
+    assert set(r) == {'schema', 'label', 'experiment', 'baseline', 'margin', 'resamples', 'seed', 'status', 'missing_runs',
+                      'invalid_runs', 'arms', 'comparisons', 'recommendations', 'caveats'}
     assert r['schema'] == 'tokenscope.compress.v1' and r['missing_runs'] == ['x1.b.b1']
-    assert only(r)['paired_attempts'] == 8  # only block 0 pairs
+    assert [i['run_id'] for i in r['invalid_runs']] == ['x1.b.b2']
+    assert only(r)['paired_attempts'] == 12  # only block 0 pairs
+    assert r['arms']['b']['types']['code']['attempts'] == 12 and r['arms']['a']['types']['code']['attempts'] == 36
+    text = cx.render(r)
+    assert 'invalid eval runs' in text and 'include attempts that are unpaired' in text
     assert 'paired association, not proof' in r['label'] and any('cannot verify' in c for c in r['caveats'])
     assert r == cx.report(home, 'x1', resamples=300)
     assert {'paired_tasks', 'both_pass', 'arm_only_pass', 'base_only_pass', 'quality_difference', 'interval95', 'cost_change',
             'verdict'} <= set(only(r))
+    bad['suite_sha256'], bad['label'] = '1' * 64, 'zzz'  # wrong label is invalid too
+    (ed / 'x1.b.b2.json').write_text(json.dumps(bad))
+    assert [i['run_id'] for i in cx.report(home, 'x1', resamples=300)['invalid_runs']] == ['x1.b.b2']
 
 
-def test_report_unknown_experiment_exits_3(tmp_path, capsys):
+def test_report_bad_input_exits_3(tmp_path, capsys):
     code, _, err = cli(capsys, 'report', 'nosuch', '--home', tmp_path / 'h')
     assert code == 3 and 'no readable experiment manifest' in err
     assert cli(capsys, 'report', '../x', '--home', tmp_path / 'h')[0] == 3
+    home = tmp_path / 'h'
+    synth(home, {'a': (SAME, 10.0), 'b': (SAME, 5.0)}, TASKS, TYPES)
+    for n in ('99', '100001', '0', '-5'):
+        code, _, err = cli(capsys, 'report', 'x1', '--home', home, '--resamples', n)
+        assert code == 3 and '--resamples' in err
+    assert cli(capsys, 'report', 'x1', '--home', home, '--resamples', '100')[0] == 0
+    p = home / 'tokenscope' / 'compress' / 'x1.json'
+    m = json.loads(p.read_text())
+    del m['baseline']  # passes load_manifest, breaks the report
+    p.write_text(json.dumps(m))
+    code, _, err = cli(capsys, 'report', 'x1', '--home', home)
+    assert code == 3 and 'malformed' in err and 'Traceback' not in err
+    m['baseline'] = 'a'
+    m['arms'] = [{'label': 'a'}, {'label': 'b'}]  # no 'kind'
+    p.write_text(json.dumps(m))
+    assert cli(capsys, 'report', 'x1', '--home', home)[0] == 3

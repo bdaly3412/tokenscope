@@ -26,7 +26,10 @@ from .export import write_atomic
 OK, CONFIG = 0, 3
 SCHEMA = 'tokenscope.compress.v1'
 MAX_BYTES = 1 << 20
-MIN_TASKS = 5  # paired tasks per (arm, type) before any verdict
+MIN_TASKS = 10  # paired tasks per (arm, type) before any verdict ...
+MIN_PAIRS = 30  # ... and paired attempts
+MIN_KNOWN_SHARE = 0.8  # share of paired tasks with a known cost pair before cost counts as evidence
+RESAMPLES = (100, 100000)
 TOP = {'experiment', 'suite', 'arms', 'baseline', 'blocks', 'task_types', 'margin', 'cooldown_s'}
 ARM = {'label', 'env', 'kind'}
 KINDS = ('prune', 'summarise', 'compress', 'other')
@@ -88,7 +91,7 @@ def validate(e):
             raise ExpError(f"arm {a['label']!r}: kind must be one of {', '.join(KINDS)}")
     if e['baseline'] not in seen:
         raise ExpError('baseline: must be the label of one of the arms')
-    b = e.get('blocks', 3)
+    b = e.setdefault('blocks', 2 * len(arms))
     if type(b) is not int or not 1 <= b <= 50:
         raise ExpError('blocks: expected an integer 1-50')
     m = e.get('margin', 0.05)
@@ -122,12 +125,16 @@ def load(path):
     if extra:
         raise ExpError(f'task_types names tasks not in the suite: {extra}')
     cfg = suite['config'].get('env', {})
+    if any(k.upper() == 'TOKENSCOPE_ARM' for k in cfg):
+        raise ExpError('the suite config.env names TOKENSCOPE_ARM, which is set by TokenScope')
     for a in e['arms']:
-        merged = {**cfg, **a.get('env', {})}
+        merged = {**cfg, **a.get('env', {}), 'TOKENSCOPE_ARM': a['label']}
         if len({k.upper() for k in merged}) != len(merged):
             raise ExpError(f"arm {a['label']!r}: env names differ only by case from another name in the suite or arm env")
     missing = sorted(ids - set(e.get('task_types', {})))
     warns = [f"tasks without a type, grouped as 'untyped': {missing}"] if missing else []
+    if e['blocks'] % len(e['arms']):
+        warns.append(f"blocks ({e['blocks']}) is not a multiple of the number of arms ({len(e['arms'])}): arm order is not fully balanced")
     return e, suite, sp, warns, hashlib.sha256(raw).hexdigest()
 
 
@@ -138,7 +145,7 @@ def types_of(e, suite):
 def schedule(e, gen=0):
     arms = [a['label'] for a in e['arms']]
     out = []
-    for b in range(e.get('blocks', 3)):
+    for b in range(e['blocks']):
         k = b % len(arms)
         for arm in arms[k:] + arms[:k]:
             out.append(dict(block=b, arm=arm, run_id=f"{e['experiment']}.{arm}.b{b}" + (f'.r{gen}' if gen else '')))
@@ -148,7 +155,7 @@ def schedule(e, gen=0):
 def counts(e, suite):
     per = sum(t.get('repeats', 1) for t in suite['tasks'])
     llm = sum(t.get('repeats', 1) for t in suite['tasks'] if t.get('llm', True))
-    n = e.get('blocks', 3) * len(e['arms'])
+    n = e['blocks'] * len(e['arms'])
     return n * per, n * llm
 
 
@@ -183,16 +190,20 @@ def _save(home, m):
     write_atomic(p, json.dumps(m, indent=2) + '\n', force=True)
 
 
-def _eval_done(home, rid, sha):
-    """True when a complete eval manifest for rid exists (and used this suite); False when absent; ExpError when unusable."""
+def _eval_done(home, rid, sha, arm, env):
+    """True when a complete eval manifest for rid exists and was produced by this suite, arm label and environment
+    (`env` = {NAME: value} the child gets: config.env + arm env + TOKENSCOPE_ARM, compared by hash); False when absent;
+    ExpError when unusable or different (never reported as complete)."""
     if not ev._manifest_path(home, rid).exists():
         return False
     try:
         m = ev.load_manifest(home, rid)
-    except ev.SuiteError as ex:
-        raise ExpError(str(ex)) from None
-    if m['suite_sha256'] != sha:
-        raise ExpError(f'{rid}: eval manifest was produced from a different suite; use --restart --force')
+        got = m['env']
+    except (ev.SuiteError, KeyError):
+        raise ExpError(f'{rid}: unreadable eval manifest') from None
+    want = {k: hashlib.sha256(v.encode()).hexdigest() for k, v in sorted(env.items())}
+    if m['suite_sha256'] != sha or m['label'] != arm or got != want:
+        raise ExpError(f'{rid}: existing eval manifest used a different suite, arm label or environment; use --restart --force')
     return True
 
 
@@ -202,7 +213,7 @@ def plan_text(e, suite, warns):
     total, llm = counts(e, suite)
     lines = [f"tokenscope compress-experiment plan: {e['experiment']}  (baseline {e['baseline']}, margin {e.get('margin', 0.05)})"]
     lines += [f'warning: {w}' for w in warns]
-    for b in range(e.get('blocks', 3)):
+    for b in range(e['blocks']):
         lines.append(f"block {b}: " + ' -> '.join(s['arm'] for s in schedule(e) if s['block'] == b))
     lines.append(f'{total} attempts in total, {llm} of them LLM attempts (tasks not declaring "llm": false)')
     lines.append('Running this spends model quota; `run` needs --confirm-spend when any attempt is an LLM attempt. Nothing was run.')
@@ -228,23 +239,29 @@ def run_experiment(home, path, confirm, restart, force, show, sleep=time.sleep, 
             gen += 1
         elif old['experiment_sha256'] != sha:
             raise ExpError('the experiment file changed since the first run; --restart --force starts a new generation')
-    elif restart:
-        gen = 0
+    elif any(ev._manifest_path(home, s['run_id']).exists() for s in schedule(e)):
+        if not force:
+            raise ExpError(f"{e['experiment']}: eval manifests for its run ids exist without an experiment manifest; --force starts new run ids")
+        while any(ev._manifest_path(home, s['run_id']).exists() for s in schedule(e, gen)):
+            gen += 1
     sched = schedule(e, gen)
-    log('\n'.join(f'warning: {w}' for w in warns)) if warns else None
+    for w in warns:
+        log(f'warning: {w}')
     m = dict(schema=SCHEMA, experiment=e['experiment'], experiment_sha256=sha, suite_sha256=ssha, generation=gen,
-             baseline=e['baseline'], margin=e.get('margin', 0.05), blocks=e.get('blocks', 3), cooldown_s=e.get('cooldown_s', 0),
+             baseline=e['baseline'], margin=e.get('margin', 0.05), blocks=e['blocks'], cooldown_s=e.get('cooldown_s', 0),
              task_types=types_of(e, suite),
              arms=[dict(label=a['label'], kind=a.get('kind', 'other'),
                         env={k: hashlib.sha256(v.encode()).hexdigest() for k, v in sorted(a.get('env', {}).items())})
                    for a in e['arms']],
              schedule=sched, runs={s['run_id']: 'pending' for s in sched},
              started=datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z'))
-    env_of = {a['label']: a.get('env', {}) for a in e['arms']}
+    cfg = suite['config'].get('env', {})
+    arm_env = {a['label']: a.get('env', {}) for a in e['arms']}
+    env_of = {k: {**cfg, **v, 'TOKENSCOPE_ARM': k} for k, v in arm_env.items()}
     ran = False
     for s in sched:
         rid = s['run_id']
-        if _eval_done(home, rid, ssha):
+        if _eval_done(home, rid, ssha, s['arm'], env_of[s['arm']]):
             m['runs'][rid] = 'complete'
             log(f'skip {rid}: already complete')
             continue
@@ -252,7 +269,7 @@ def run_experiment(home, path, confirm, restart, force, show, sleep=time.sleep, 
         if ran and e.get('cooldown_s', 0):
             sleep(e['cooldown_s'])
         log(f"run  {rid} (block {s['block']}, arm {s['arm']})")
-        ev.run_suite(home, sp, label=s['arm'], run_id=rid, show=show, extra_env={**env_of[s['arm']], 'TOKENSCOPE_ARM': s['arm']})
+        ev.run_suite(home, sp, label=s['arm'], run_id=rid, show=show, extra_env={**arm_env[s['arm']], 'TOKENSCOPE_ARM': s['arm']})
         ran = True
         m['runs'][rid] = 'complete'
     m['status'] = 'complete'
@@ -296,6 +313,22 @@ def _pairs(base, arm):
     return out  # task -> [(base attempt, arm attempt)]
 
 
+def _newcombe_paired(a, b, c, d):
+    """Newcombe (1998) method 10 95% interval for p_arm - p_base over paired attempts. a both pass, b arm only,
+    c base only, d both fail. Treats attempts as independent, so it is the optimistic side of the hull."""
+    n = a + b + c + d
+    p1, p2 = (a + b) / n, (a + c) / n
+    l1, u1 = outcomes.wilson(a + b, n)
+    l2, u2 = outcomes.wilson(a + c, n)
+    den = (a + b) * (c + d) * (a + c) * (b + d)
+    phi = (a * d - b * c) / math.sqrt(den) if den else 0.0
+    lo = (p1 - l1, u2 - p2)
+    hi = (u1 - p1, p2 - l2)
+    dd = p1 - p2
+    return (dd - math.sqrt(max(0.0, lo[0] ** 2 + lo[1] ** 2 - 2 * phi * lo[0] * lo[1])),
+            dd + math.sqrt(max(0.0, hi[0] ** 2 + hi[1] ** 2 - 2 * phi * hi[0] * hi[1])))
+
+
 def _compare(pairs, margin, seed, reps, tag):
     nt, npair = len(pairs), sum(len(v) for v in pairs.values())
     both = sum(b['passed'] and a['passed'] for v in pairs.values() for b, a in v)
@@ -308,19 +341,23 @@ def _compare(pairs, margin, seed, reps, tag):
         return out
     q = [(sum(a['passed'] - b['passed'] for b, a in v), len(v)) for v in pairs.values()]
     d = sum(u[0] for u in q) / npair
-    lo, hi = _boot(q, f'{seed}:{tag}:q', reps) if nt else (None, None)
+    blo, bhi = _boot(q, f'{seed}:{tag}:q', reps)
+    nlo, nhi = _newcombe_paired(both, arm_only, base_only, neither)
+    lo, hi = min(blo, nlo), max(bhi, nhi)  # hull: the wider of the task bootstrap and the paired Newcombe interval
     out.update(quality_difference=round(d, 4), interval95=[round(lo, 4), round(hi, 4)])
-    cu = [(sum(a['cost']['weighted'] - b['cost']['weighted'] for b, a in kv), len(kv))
-          for kv in ([(b, a) for b, a in v if b['cost']['status'] == a['cost']['status'] == 'known'] for v in pairs.values()) if kv]
+    known = [[(b, a) for b, a in v if b['cost']['status'] == a['cost']['status'] == 'known'] for v in pairs.values()]
+    cu = [(sum(a['cost']['weighted'] - b['cost']['weighted'] for b, a in kv), len(kv)) for kv in known if kv]
     if cu:
         n = sum(u[1] for u in cu)
-        bm = sum(b['cost']['weighted'] for v in pairs.values() for b, a in v if b['cost']['status'] == a['cost']['status'] == 'known') / n
+        bm = sum(b['cost']['weighted'] for kv in known for b, a in kv) / n
         clo, chi = _boot(cu, f'{seed}:{tag}:c', reps)
         diff = sum(u[0] for u in cu) / n
         rel = (lambda x: round(x / bm, 4)) if bm else (lambda x: None)
-        out['cost_change'] = dict(known_pairs=n, mean_difference=round(diff, 4), interval95=[round(clo, 4), round(chi, 4)],
+        out['cost_change'] = dict(known_pairs=n, total_pairs=npair, known_tasks=len(cu), total_tasks=nt,
+                                  eligible=len(cu) >= MIN_TASKS and len(cu) >= MIN_KNOWN_SHARE * nt,
+                                  mean_difference=round(diff, 4), interval95=[round(clo, 4), round(chi, 4)],
                                   relative_change=rel(diff), relative_interval95=[rel(clo), rel(chi)])
-    if nt >= MIN_TASKS:
+    if nt >= MIN_TASKS and npair >= MIN_PAIRS:
         out['verdict'] = 'quality cost detected' if hi < 0 else 'non-inferior within margin' if lo >= -margin else 'inconclusive'
     return out
 
@@ -328,12 +365,15 @@ def _compare(pairs, margin, seed, reps, tag):
 def report(home, name, resamples=2000, seed=0):
     m = load_manifest(home, name)
     by = {}  # arm -> {(block, task, attempt): attempt}
-    missing = []
+    missing, invalid = [], []
     for s in m['schedule']:
         try:
             r = ev.load_manifest(home, s['run_id'])
         except ev.SuiteError:
             missing.append(s['run_id'])
+            continue
+        if r['suite_sha256'] != m['suite_sha256'] or r['label'] != s['arm']:
+            invalid.append(dict(run_id=s['run_id'], reason='suite hash or label differs from the experiment manifest'))
             continue
         for a in r['attempts']:
             by.setdefault(s['arm'], {})[(s['block'], a['task'], a['attempt'])] = a
@@ -356,13 +396,14 @@ def report(home, name, resamples=2000, seed=0):
             arm = {k: a for k, a in by.get(lab, {}).items() if types.get(k[1]) == t}
             c = dict(arm=lab, task_type=t, **_compare(_pairs(base, arm), m['margin'], seed, resamples, f'{lab}:{t}'))
             cc = c['cost_change']
-            c['recommended'] = c['verdict'] == 'non-inferior within margin' and cc is not None and cc['interval95'][1] < 0
+            c['recommended'] = (c['verdict'] == 'non-inferior within margin' and cc is not None and cc['eligible']
+                                and cc['interval95'][1] < 0)
             comps.append(c)
             if c['recommended']:
                 eligible.append((cc['mean_difference'], lab))
         recs[t] = dict(arm=min(eligible)[1], eligible=sorted(x[1] for x in eligible)) if eligible else None
     return dict(schema=SCHEMA, label=LABEL, experiment=m['experiment'], baseline=m['baseline'], margin=m['margin'],
-                resamples=resamples, seed=seed, status=m.get('status', 'incomplete'), missing_runs=missing, arms=arms,
+                resamples=resamples, seed=seed, status=m.get('status', 'incomplete'), missing_runs=missing, invalid_runs=invalid, arms=arms,
                 comparisons=comps, recommendations=recs, caveats=CAVEATS)
 
 
@@ -374,6 +415,10 @@ def render(r):
     lines = [f"tokenscope compress-experiment report: {r['experiment']} (baseline {r['baseline']}, status {r['status']})", r['label']]
     if r['missing_runs']:
         lines.append(f"missing eval runs (left out): {', '.join(r['missing_runs'])}")
+    if r['invalid_runs']:
+        lines.append(f"invalid eval runs (left out): {', '.join(i['run_id'] for i in r['invalid_runs'])}")
+    if r['missing_runs'] or r['invalid_runs']:
+        lines.append('note: the per-arm cells below include attempts that are unpaired because those runs are left out')
     for lab, a in r['arms'].items():
         for t, c in a['types'].items():
             lines.append(f"  {lab:<14}{t:<14}n={c['attempts']:<4} pass {c['pass_rate']:.2f} (95% {c['wilson95']})  "
@@ -383,7 +428,8 @@ def render(r):
     for c in r['comparisons']:
         q = 'n/a' if c['quality_difference'] is None else f"{c['quality_difference']:+.3f} (95% {c['interval95']})"
         cc = c['cost_change']
-        cost = 'n/a' if cc is None else f"{cc['mean_difference']:+.3f} (95% {cc['interval95']}, {cc['known_pairs']} known pairs)"
+        cost = 'n/a' if cc is None else (f"{cc['mean_difference']:+.3f} (95% {cc['interval95']}, known cost for "
+                                         f"{cc['known_pairs']}/{cc['total_pairs']} pairs, {cc['known_tasks']}/{cc['total_tasks']} tasks)")
         lines.append(f"  {c['arm']} / {c['task_type']}: {c['verdict'].upper()}  tasks {c['paired_tasks']}, discordant "
                      f"{c['arm_only_pass']} arm-only / {c['base_only_pass']} base-only; quality {q}; cost {cost}")
     for t, rec in r['recommendations'].items():
@@ -437,9 +483,13 @@ def run(args):
             print(f"{m['experiment']}: {sum(v == 'complete' for v in m['runs'].values())}/{len(m['runs'])} arm-blocks complete; "
                   f"manifest {_path(home, m['experiment'])}")
             return OK
+        if not RESAMPLES[0] <= args.resamples <= RESAMPLES[1]:
+            return _err(f'--resamples: expected {RESAMPLES[0]} to {RESAMPLES[1]}')
         r = report(home, args.experiment, args.resamples, args.seed)
         print(json.dumps(r, indent=2) if args.json else render(r))
         return OK
+    except (KeyError, TypeError, AttributeError, StopIteration, IndexError):  # malformed manifest content
+        return _err(f"{getattr(args, 'experiment', args.compress)}: malformed experiment manifest")
     except (ExpError, ev.SuiteError, ValueError, FileExistsError) as ex:
         return _err(str(ex) if not isinstance(ex, FileExistsError) else f'{ex} already exists (outcomes or manifest)')
     except OSError as ex:
