@@ -2,6 +2,7 @@
 
 import json
 import math
+import os
 import re
 import subprocess
 import sys
@@ -473,9 +474,10 @@ def test_html_report_escapes_finding_text(tmp_path, monkeypatch):
 
 # ---- CLI, ledger integration, dashboard -----------------------------------------------------------------------------
 
-def cli(home, *args):
-    return subprocess.run([sys.executable, '-m', 'tokenscope', *args, '--home', str(home)], cwd=ROOT,
-                          capture_output=True, text=True, timeout=120, encoding='utf-8')
+def cli(home, *args, encoding='utf-8'):
+    env = {**os.environ, 'PYTHONIOENCODING': encoding}  # Windows CI consoles default to cp1252
+    return subprocess.run([sys.executable, '-m', 'tokenscope', *args, '--home', str(home)], cwd=ROOT, env=env,
+                          capture_output=True, text=True, timeout=120, encoding=encoding)
 
 
 def test_cli_both_spellings_json_and_no_writes(tmp_path):
@@ -495,6 +497,22 @@ def test_cli_both_spellings_json_and_no_writes(tmp_path):
     assert text.returncode == 0 and 'TOKENSCOPE / OPTIMISE' in text.stdout and 'not billing' in text.stdout
     bad = cli(home, 'optimise', '--explain', 'R99')
     assert bad.returncode == 2 and 'no single finding' in bad.stdout
+
+
+def test_cli_survives_a_legacy_code_page(tmp_path, monkeypatch):
+    rs = [result('a', 'mcp__文档__fetch→', 120_000, T0 + i) for i in range(4)]
+    s = snap(rows=long_session('a'), results=rs)
+    orig = op.build
+    monkeypatch.setattr(op, 'build', lambda *a, **k: orig(None, snap=s))
+    import argparse
+    import io
+    buf = io.TextIOWrapper(io.BytesIO(), encoding='cp1252')
+    monkeypatch.setattr(sys, 'stdout', buf)
+    args = argparse.Namespace(home=str(tmp_path), source='hermes', profile=None, days=7, claude_dir=None, multipliers=None,
+                              explain=None, json=False, top=5, all=True)
+    assert op.run(args) == 0
+    buf.flush()
+    assert b'TOKENSCOPE / OPTIMISE' in buf.buffer.getvalue()
 
 
 def test_cli_missing_ledger_is_no_data(tmp_path):

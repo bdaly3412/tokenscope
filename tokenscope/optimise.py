@@ -13,6 +13,7 @@ import hashlib
 import json
 import math
 import re
+import sys
 import time
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -871,6 +872,9 @@ def render(doc, top=DEFAULT_TOP, show_all=False):
 
 
 def run(args):
+    # names from logs can hold characters a legacy console code page (e.g. cp1252) cannot encode: replace, never crash
+    if hasattr(sys.stdout, 'reconfigure'):
+        sys.stdout.reconfigure(errors='replace')
     home = sources.hermes_home(args.home)
     if args.source == 'claude-code' and args.profile and profile.CLAUDE_AGENT not in args.profile:
         print(f'tokenscope optimise: --source claude-code reports {profile.CLAUDE_AGENT} only; drop --profile or use --source all.')
