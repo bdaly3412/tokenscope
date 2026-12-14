@@ -468,7 +468,7 @@ def _load_tool_results(home, only=None, since=None, big_tokens=20_000):
 # A CLI process runs once, so the default (0) caches nothing. Callers get copies, never the cached rows.
 # Bounded twice: at most SCAN_MAX_ENTRIES scans and SCAN_MAX_CELLS row x column cells in total (about 68 bytes per
 # cell measured on CPython 3.14, so ~136 MB at worst); a scan bigger than the whole budget is used once, never kept.
-# The dashboard also drops every scan as soon as no route is running (scan_cache_clear), so an idle page holds none.
+# The dashboard drops every scan 5 s after its last route finishes (scan_cache_clear), so an idle page holds none.
 SCAN_TTL = 0
 SCAN_MAX_ENTRIES = 8
 SCAN_MAX_CELLS = 2_000_000

@@ -45,6 +45,9 @@ ROUTES = dict(overview='get_overview', tools='get_tools', waste='get_waste', mod
 
 
 # ---- process metrics (stdlib only) --------------------------------------------------------------------------
+PHASES = ('cold', 'warm', 'stale', 'staggered')
+
+
 def rss_mb():
     """(current, peak) resident set in MB. Windows: working set; Linux: /proc; macOS: peak only (current None)."""
     if os.name == 'nt':
@@ -167,8 +170,8 @@ def invalidate(mod, sources):
                 d.clear()
 
 
-def fire(mod, routes, workers=8):
-    """Fire routes at once; -> (total s, {route: s}, {route: status})."""
+def fire(mod, routes, workers=8, stagger=0.0):
+    """Fire routes at once (or ``stagger`` s apart, as a browser does); -> (total s, {route: s}, {route: status})."""
     t0 = time.perf_counter()
     lat, status = {}, {}
 
@@ -179,7 +182,12 @@ def fire(mod, routes, workers=8):
         status[name] = out.get('status') if isinstance(out, dict) else None
         return json.dumps(out, default=str)  # serialisation is part of what a request costs
     with cf.ThreadPoolExecutor(workers) as ex:
-        sizes = {n: len(f.result()) for n, f in [(n, ex.submit(one, n, kw)) for n, kw in routes]}
+        futs = []
+        for n, kw in routes:
+            futs.append((n, ex.submit(one, n, kw)))
+            if stagger:
+                time.sleep(stagger)
+        sizes = {n: len(f.result()) for n, f in futs}
     return time.perf_counter() - t0, lat, status, sizes
 
 
@@ -206,13 +214,14 @@ def child_page(repo, home, trace):
     if trace:
         tracemalloc.start()
     res = {}
-    for phase in ('cold', 'warm', 'stale'):
-        if phase == 'stale':
+    for phase in PHASES:
+        if phase in ('stale', 'staggered'):
             invalidate(mod, sources)
         c.reset()
         if trace:
             tracemalloc.reset_peak()
-        total, lat, status, sizes = fire(mod, PAGE)
+        # staggered: a browser sends the page's requests ~150 ms apart (connection limit, script order)
+        total, lat, status, sizes = fire(mod, PAGE, stagger=0.15 if phase == 'staggered' else 0.0)
         res[phase] = dict(total_s=total, route_s=lat, status=status, bytes=sizes, **c.snapshot())
         if trace:
             cur, peak = tracemalloc.get_traced_memory()
@@ -222,6 +231,11 @@ def child_page(repo, home, trace):
     res['cache_entries'] = cache_entries(mod, sources)
     if trace:
         res['py_retained_mb'] = tracemalloc.get_traced_memory()[0] / 1048576
+        grace = getattr(mod, 'SCAN_IDLE_GRACE', None)
+        if grace:  # v0.8.2+: shared scans are released after this idle grace
+            time.sleep(grace + 0.5)
+            gc.collect()
+            res['py_retained_idle_mb'] = tracemalloc.get_traced_memory()[0] / 1048576
     return res
 
 
@@ -264,9 +278,10 @@ def q(xs, p):
 
 def summarise(samples):
     out = {}
-    for phase in ('cold', 'warm', 'stale'):
+    for phase in PHASES:
         tot = [s[phase]['total_s'] for s in samples]
         out[phase] = dict(total_median_s=statistics.median(tot), total_p95_s=q(tot, .95), total_min_s=min(tot),
+                          total_max_s=max(tot), total_stdev_s=statistics.stdev(tot) if len(tot) > 1 else 0.0,
                           routes_median_s={r: statistics.median(s[phase]['route_s'][r] for s in samples)
                                            for r, _ in PAGE},
                           sqlite_connects=statistics.median(s[phase]['sqlite_connects'] for s in samples),
@@ -318,9 +333,9 @@ def main(argv=None):
         report.update(samples=a.samples, page=summarise(samples), raw=samples)
         tr = run('trace')
         report['tracemalloc'] = {p: dict(py_peak_mb=tr[p]['py_peak_mb'], py_current_mb=tr[p]['py_current_mb'])
-                                 for p in ('cold', 'warm', 'stale')} | dict(py_retained_mb=tr['py_retained_mb'])
+                                 for p in PHASES} | {k: tr[k] for k in ('py_retained_mb', 'py_retained_idle_mb') if k in tr}
         pg = report['page']
-        for ph in ('cold', 'warm', 'stale'):
+        for ph in PHASES:
             r = pg[ph]
             print(f"{ph:5} page median {r['total_median_s']:.3f}s p95 {r['total_p95_s']:.3f}s  connects "
                   f"{r['sqlite_connects']:.0f}  sql {r['sql_statements']:.0f}  loads {r['loads']}", file=sys.stderr)
