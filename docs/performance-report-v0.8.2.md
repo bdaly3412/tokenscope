@@ -81,6 +81,31 @@ One additional 7-sample run of v0.8.2 on the 365-day demo (run while nothing els
 1.076 s but a worst sample of 3.14 s; it did not reproduce in the two interleaved runs above (worst 1.11 s) and is
 reported here rather than dropped. v0.8.1 shows a similar outlier (2.95 s staggered).
 
+### Scale: 100k and 1M calls (dashboard page, fresh process per sample)
+
+Synthetic demo, seed 1, `--now 1797232450`: 650 days = about 100k calls (963 MB), 6500 days = 997,252 calls
+(9.4 GB). Baseline is 2d9f36f. 5 samples at 100k, 3 at 1M, one Windows machine.
+
+| Dataset | Build | Cold page median | p95 | SQL per page | Python peak (tracemalloc) |
+|---|---|---|---|---|---|
+| 100k calls | v0.8.1 | 7.75 s | 26.3 s | 99,976 | 85 MB |
+| 100k calls | v0.8.2 | 2.36 s | 2.62 s | 1,173 | 85 MB |
+| 1M calls | v0.8.1 | 224 s | 413 s | 997,353 | 549 MB |
+| 1M calls | v0.8.2 | 199 s | 490 s | 1,142 | 430 MB |
+
+* **The gain does not hold at 1M calls.** Cold page is about 3.3x faster at 100k and only about 11% faster at 1M,
+  which is inside the run-to-run spread of 3 samples (v0.8.2 p95 is worse than v0.8.1). Warm page is 0.07 s at
+  100k and 0.74 s at 1M, the same in both builds.
+* **Cold time is superlinear in data size.** For 10x the calls, v0.8.2 takes about 85x as long. The `/tools`,
+  `/waste` and `/optimise` routes are 1.6 to 2.4 s at 100k and about 195 s at 1M; at 1M they are essentially the
+  whole page. The fix removed per-session SQL round trips (99.9% fewer statements at both sizes) but not whatever
+  dominates here. v0.8.1 has the same cost, so this is not a regression.
+* **Cause not yet identified.** It has not been profiled; do not read the cost as SQL, sorting or Python without
+  that. Profiling the `tools` and `waste` routes at 1M calls is planned as a separate change.
+* **Memory:** retained Python memory after a page drops from 15 MB to 2 MB at both sizes, and the 1M peak falls
+  from 549 MB to 430 MB. Process RSS peak at 1M was 664 MB (v0.8.1) and 545 MB (v0.8.2).
+* At 100k the cold p95 for v0.8.1 (26 s) is a single slow sample; the median is the figure to use.
+
 ### Soak: 400 refresh cycles (30-day demo, seed 1, random profile incl. 15% unknown, random 1..90 days, 4 routes at once, 20% forced expiry)
 
 | Metric at cycle 0 / 200 / 400 | v0.8.1 | v0.8.2 |
@@ -152,7 +177,8 @@ own PR is left to the maintainer; it is a separate commit.
 * **Incremental / derived aggregates (Phase E): deferred.** After the windowed scan, the cold page is 1.1 s on 56k
   calls and the remaining time is the state.db sequence read, not ledger aggregation (ledger loads are 5 of the 13
   loader calls and ~0.1 s). A persistent derived layer would add a migration, crash-safety and invalidation surface for
-  a gain we cannot yet show. Revisit with a 1M-call profile.
+  a gain we cannot yet show. The 1M-call run above shows a superlinear cost in the tool-result routes; a profile at
+  that size is the next step and decides whether this layer is justified.
 * **Indexes on Hermes `state.db`: not allowed** (Hermes-owned). The sequence query sorts `(session_id, timestamp, id)`
   with a temp B-tree; it is the largest remaining cost and needs a Hermes-side index to go away.
 * **Ledger indexes:** `EXPLAIN QUERY PLAN` shows the ledger window queries already use `idx_requests_started`; no
@@ -169,7 +195,8 @@ own PR is left to the maintainer; it is a separate commit.
 
 ## Limits (not tested in this release)
 
-* No 100k-call or 1M-call dataset, and no large Claude Code transcript set, was benchmarked.
+* No large Claude Code transcript set was benchmarked. 100k and 1M synthetic calls were (see Scale above): at 1M
+  the cold page is still about 200 s, the 3.3x gain at 100k does not carry over, and the cause is not yet profiled.
 * No browser measurements (time to first content, heap, DOM, long tasks): Playwright was not run.
 * Results are from one Windows machine; Linux and macOS ran the test suite in CI only.
 * `p95` with 5..7 samples is the worst sample.
