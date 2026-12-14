@@ -19,7 +19,6 @@ from __future__ import annotations
 import importlib.util
 import sys
 import threading
-import time
 from pathlib import Path
 from typing import Annotated
 
@@ -214,27 +213,71 @@ def get_cachebust():
     db = get_hermes_home() / "tokenscope" / "ledger.sqlite3"
     if db.is_symlink() or not db.is_file():
         return {"status": "missing"}
-    key = ("cachebust", str(db))
-    hit = _cache.get(key)
-    if hit and time.monotonic() - hit[0] < CACHE_TTL:  # same cache as the v2 routes
-        return hit[1]
     try:
         from tokenscope.cachebust import report
     except Exception as exc:  # health: allow BLE001 -- class name only
         return {"status": "unavailable", "issues": [f"tokenscope.cachebust could not be imported by the dashboard process ({type(exc).__name__})"]}
-    try:
-        out = {"status": "ok", **report(db)}
+    try:  # same bounded, single-flight cache as the v2 routes
+        with _busy():
+            return _routes().get_or_compute(("cachebust", str(db)), lambda _old: {"status": "ok", **report(db)})
     except Exception as exc:  # health: allow BLE001 -- class name only
         return {"status": "error", "issues": [f"cachebust raised {type(exc).__name__}"]}
-    _cache[key] = (time.monotonic(), out)
-    return out
 
 
 # ---- v2 routes: aggregates over every profile; nothing from the request reaches a path or SQL ----
 CACHE_TTL = 30  # seconds; keeps repeated page loads cheap
-_cache: dict = {}
-_flight: dict = {}  # route key -> lock: a duplicate request waits for the first instead of recomputing
-_flight_guard = threading.Lock()
+# Payloads are aggregates of at most a few KB (4.1 KB measured for /optimise), so an entry bound alone keeps this
+# under ~1 MB; keys are route x profile x clamped days. One computation per key at a time (single flight).
+ROUTE_CACHE_MAX = 256
+_route_cache = None
+_active = 0  # routes running right now; at zero the shared scans are released (an idle page holds no rows)
+_active_guard = threading.Lock()
+
+
+def _routes():
+    global _route_cache
+    if _route_cache is None:
+        from tokenscope.ttlcache import TTLCache
+        _route_cache = TTLCache(ttl=CACHE_TTL, max_entries=ROUTE_CACHE_MAX, name="routes")
+    _route_cache.ttl = CACHE_TTL
+    return _route_cache
+
+
+class _busy:
+    """Counts running routes; the last one out drops the shared ledger/state.db scans (they exist only so routes
+    fired together by one page load share a scan; the small route payloads stay cached for CACHE_TTL)."""
+
+    def __enter__(self):
+        global _active
+        with _active_guard:
+            _active += 1
+
+    def __exit__(self, *exc):
+        global _active
+        with _active_guard:
+            _active -= 1
+            idle = _active == 0
+        if idle:
+            src = sys.modules.get("tokenscope.sources")
+            if src is not None and hasattr(src, "scan_cache_clear"):
+                src.scan_cache_clear()
+
+
+def cache_clear():
+    """Drop every cached route payload and shared scan."""
+    if _route_cache is not None:
+        _route_cache.clear()
+    src = sys.modules.get("tokenscope.sources")
+    if src is not None and hasattr(src, "scan_cache_clear"):
+        src.scan_cache_clear()
+
+
+def cache_stats():
+    """Counters only -- no keys, profile names, paths or payloads (safe to show)."""
+    src = sys.modules.get("tokenscope.sources")
+    return {"routes": _routes().stats(),
+            "scans": src.scan_cache_stats() if src is not None and hasattr(src, "scan_cache_stats") else None,
+            "active_routes": _active}
 
 
 def _root():
@@ -258,24 +301,27 @@ def _v2(name, profile, all_profiles, days, build, fresh=None):
         elif profile and profile not in {n for n, _ in sources.profile_dirs(root)}:  # a name only filters; never a path
             return {"status": "error", "issues": ["unknown profile"]}
         days = dashboard_data.clamp_days(days)
-        key = (name, str(root), profile, days)
         only = [profile] if profile else None
-        with _flight_guard:
-            lock = _flight.setdefault(key, threading.Lock()) if name != "context" else threading.Lock()
-        with lock:  # single flight per route+scope; the first caller computes, the rest read its cache
-            hit = _cache.get(key) if name != "context" else None  # context carries chat age: never cached
-            if hit and time.monotonic() - hit[0] < CACHE_TTL:
-                return fresh(dashboard_data, root, only, hit[1]) if fresh else hit[1]
-            out = {"status": "ok", "scope": {"mode": "profile" if profile else "all", "profile": profile},
-                   **build(dashboard_data, root, only, days)}
-            if name != "context":
-                _cache[key] = (time.monotonic(), out)
+
+        def compute(_old):
+            return {"status": "ok", "scope": {"mode": "profile" if profile else "all", "profile": profile},
+                    **build(dashboard_data, root, only, days)}
+        with _busy():
+            # context carries chat age: never cached. Everything else: one computation per route+scope per CACHE_TTL;
+            # a failure is shared with concurrent waiters and never cached.
+            out = compute(None) if name == "context" else _routes().get_or_compute((name, str(root), profile, days), compute)
+            return fresh(dashboard_data, root, only, out) if fresh else out
     except Exception as exc:  # health: allow BLE001 -- class name only
         return {"status": "error", "issues": [f"{name} raised {type(exc).__name__}"]}
+
+
+@router.get("/diagnostics")
+def get_diagnostics():
+    """Cache counters for the two dashboard caches (docs/dashboard-v2-api.md). Counts only; nothing identifying."""
     try:
-        return fresh(dashboard_data, root, only, out) if fresh else out
+        return {"status": "ok", **cache_stats()}
     except Exception as exc:  # health: allow BLE001 -- class name only
-        return {"status": "error", "issues": [f"{name} raised {type(exc).__name__}"]}
+        return {"status": "error", "issues": [f"diagnostics raised {type(exc).__name__}"]}
 
 
 # `all` is a query parameter name; the Python name avoids shadowing the builtin.
