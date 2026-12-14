@@ -19,11 +19,11 @@ def test_hit_within_ttl_and_miss_after():
     clk = Clock()
     c = TTLCache(ttl=30, max_entries=4, clock=clk)
     calls = []
-    assert c.get_or_compute('a', lambda old: calls.append(1) or 'v1') == 'v1'
+    assert c.get_or_compute('a', lambda: calls.append(1) or 'v1') == 'v1'
     clk.t += 29.9
-    assert c.get_or_compute('a', lambda old: calls.append(1) or 'v2') == 'v1'
+    assert c.get_or_compute('a', lambda: calls.append(1) or 'v2') == 'v1'
     clk.t += 0.2
-    assert c.get_or_compute('a', lambda old: calls.append(1) or 'v3') == 'v3'
+    assert c.get_or_compute('a', lambda: calls.append(1) or 'v3') == 'v3'
     assert len(calls) == 2
     s = c.stats()
     assert (s['hits'], s['misses'], s['entries']) == (1, 2, 1)
@@ -32,12 +32,12 @@ def test_hit_within_ttl_and_miss_after():
 def test_entry_count_is_bounded_lru():
     c = TTLCache(ttl=60, max_entries=3)
     for k in 'abc':
-        c.get_or_compute(k, lambda old, k=k: k)
-    c.get_or_compute('a', lambda old: 'recomputed')  # touch a: b is now least recently used
-    c.get_or_compute('d', lambda old: 'd')
+        c.get_or_compute(k, lambda k=k: k)
+    c.get_or_compute('a', lambda: 'recomputed')  # touch a: b is now least recently used
+    c.get_or_compute('d', lambda: 'd')
     assert set(c.keys()) == {'a', 'c', 'd'} and c.stats()['evictions'] == 1
     for i in range(1000):  # arbitrary distinct keys (date ranges, profiles) never grow it past the bound
-        c.get_or_compute(('k', i), lambda old: i)
+        c.get_or_compute(('k', i), lambda: i)
     assert len(c) == 3 and c.stats()['in_flight'] == 0
 
 
@@ -45,18 +45,18 @@ def test_expired_entries_are_swept_on_insert():
     clk = Clock()
     c = TTLCache(ttl=10, max_entries=100, clock=clk)
     for i in range(50):
-        c.get_or_compute(i, lambda old: i)
+        c.get_or_compute(i, lambda: i)
     clk.t += 11
-    c.get_or_compute('new', lambda old: 1)
+    c.get_or_compute('new', lambda: 1)
     assert c.keys() == ['new'] and c.stats()['expired'] == 50
 
 
 def test_weight_budget_evicts_and_oversized_values_are_not_retained():
     c = TTLCache(ttl=60, max_entries=10, max_weight=100, weigh=len)
-    c.get_or_compute('a', lambda old: 'x' * 60)
-    c.get_or_compute('b', lambda old: 'x' * 60)  # 120 > 100: a goes
+    c.get_or_compute('a', lambda: 'x' * 60)
+    c.get_or_compute('b', lambda: 'x' * 60)  # 120 > 100: a goes
     assert c.keys() == ['b'] and c.stats()['weight'] == 60
-    big = c.get_or_compute('c', lambda old: 'x' * 500)  # larger than the whole budget: returned, never kept
+    big = c.get_or_compute('c', lambda: 'x' * 500)  # larger than the whole budget: returned, never kept
     assert len(big) == 500 and 'c' not in c.keys() and c.keys() == ['b']
 
 
@@ -64,7 +64,7 @@ def test_concurrent_identical_requests_compute_once():
     c = TTLCache(ttl=60, max_entries=8)
     n, started, release = [0], threading.Event(), threading.Event()
 
-    def slow(old):
+    def slow():
         n[0] += 1
         started.set()
         release.wait(5)
@@ -87,7 +87,7 @@ def test_concurrent_different_keys_run_in_parallel():
     c = TTLCache(ttl=60, max_entries=8)
     barrier = threading.Barrier(4, timeout=5)  # deadlocks (BrokenBarrierError) if keys were serialised
 
-    def comp(old):
+    def comp():
         barrier.wait()
         return 1
     errs = []
@@ -109,7 +109,7 @@ def test_failed_computation_is_shared_not_cached_and_leaves_no_flight():
     c = TTLCache(ttl=60, max_entries=8)
     n, started, release = [0], threading.Event(), threading.Event()
 
-    def boom(old):
+    def boom():
         n[0] += 1
         started.set()
         release.wait(5)
@@ -131,14 +131,14 @@ def test_failed_computation_is_shared_not_cached_and_leaves_no_flight():
         t.join(5)
     assert n[0] == 1 and len(errs) == 5  # waiters share the failure instead of stampeding a failing source
     assert len(c) == 0 and c.stats()['in_flight'] == 0 and c.stats()['failures'] == 1
-    assert c.get_or_compute('k', lambda old: 'ok') == 'ok'  # the next request retries
+    assert c.get_or_compute('k', lambda: 'ok') == 'ok'  # the next request retries
 
 
 def test_eviction_during_flight_does_not_duplicate_work():
     c = TTLCache(ttl=60, max_entries=1)
     n, started, release = [0], threading.Event(), threading.Event()
 
-    def slow(old):
+    def slow():
         n[0] += 1
         started.set()
         release.wait(5)
@@ -155,57 +155,66 @@ def test_eviction_during_flight_does_not_duplicate_work():
     t2.join(5)
     assert n[0] == 1 and out == ['slow', 'slow']
     # an insert that evicts k right after the flight does not make a waiter recompute (waiters read the flight)
-    c.get_or_compute('other', lambda old: 1)
+    c.get_or_compute('other', lambda: 1)
     assert c.keys() == ['other']
 
 
-def test_accept_widens_and_passes_the_fresh_value():
+def test_store_failure_still_releases_the_flight_and_returns_the_value():
+    def bad_weigh(v):
+        raise ValueError('cannot weigh')
+    c = TTLCache(ttl=60, max_entries=8, max_weight=10, weigh=bad_weigh)
+    assert c.get_or_compute('k', lambda: 'v') == 'v'
+    s = c.stats()
+    assert (s['in_flight'], s['entries'], s['not_retained']) == (0, 0, 1)
+    assert c.get_or_compute('k', lambda: 'v2') == 'v2'  # not stuck on a dead flight
+
+
+def test_base_exception_is_not_shared_waiters_retry():
     c = TTLCache(ttl=60, max_entries=8)
-    c.get_or_compute('scan', lambda old: (100, 'rows since 100'))
-    seen = []
+    started, release, out = threading.Event(), threading.Event(), []
 
-    def wider(old):
-        seen.append(old)
-        return (50, 'rows since 50')
-    v = c.get_or_compute('scan', wider, accept=lambda v: v[0] <= 50)
-    assert v == (50, 'rows since 50') and seen == [(100, 'rows since 100')]
-    assert c.get_or_compute('scan', lambda old: pytest.fail('narrower window must hit'), accept=lambda v: v[0] <= 80) == v
-
-
-def test_waiter_whose_need_the_flight_does_not_cover_computes_its_own():
-    c = TTLCache(ttl=60, max_entries=8)
-    started, release, calls = threading.Event(), threading.Event(), []
-
-    def narrow(old):
-        calls.append('narrow')
+    def interrupted():
         started.set()
         release.wait(5)
-        return (100, 'narrow')
-    out = {}
-    t1 = threading.Thread(target=lambda: out.setdefault('a', c.get_or_compute('s', narrow, accept=lambda v: v[0] <= 100)))
-    t1.start()
+        raise KeyboardInterrupt
+
+    def owner():
+        try:
+            c.get_or_compute('k', interrupted)
+        except KeyboardInterrupt:
+            out.append('owner interrupted')
+
+    t = threading.Thread(target=owner)
+    t.start()
     started.wait(5)
-    t2 = threading.Thread(target=lambda: out.setdefault('b', c.get_or_compute(
-        's', lambda old: calls.append('wide') or (10, 'wide'), accept=lambda v: v[0] <= 10)))
-    t2.start()
+    w = threading.Thread(target=lambda: out.append(c.get_or_compute('k', lambda: 'retried')))
+    w.start()
     time.sleep(0.05)
     release.set()
-    t1.join(5)
-    t2.join(5)
-    assert out == {'a': (100, 'narrow'), 'b': (10, 'wide')} and calls == ['narrow', 'wide']
+    t.join(5)
+    w.join(5)
+    assert sorted(out) == ['owner interrupted', 'retried'] and c.stats()['in_flight'] == 0
+
+
+def test_changing_ttl_drops_entries_stored_under_the_old_one():
+    c = TTLCache(ttl=60, max_entries=8)
+    c.get_or_compute('k', lambda: 1)
+    c.ttl = 0
+    c.ttl = 60
+    assert len(c) == 0 and c.get_or_compute('k', lambda: 2) == 2
 
 
 def test_ttl_zero_disables_caching_but_still_computes():
     c = TTLCache(ttl=0, max_entries=8)
     n = [0]
     for _ in range(3):
-        c.get_or_compute('k', lambda old: n.__setitem__(0, n[0] + 1))
+        c.get_or_compute('k', lambda: n.__setitem__(0, n[0] + 1))
     assert n[0] == 3 and len(c) == 0
 
 
 def test_clear_and_stats_hold_no_keys_or_values():
     c = TTLCache(ttl=60, max_entries=8, name='routes')
-    c.get_or_compute(('secret-profile', 7), lambda old: {'payload': 'x'})
+    c.get_or_compute(('secret-profile', 7), lambda: {'payload': 'x'})
     s = c.stats()
     assert 'secret-profile' not in repr(s) and 'payload' not in repr(s) and s['name'] == 'routes'
     c.clear()

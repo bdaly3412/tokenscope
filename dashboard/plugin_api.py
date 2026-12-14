@@ -219,7 +219,7 @@ def get_cachebust():
         return {"status": "unavailable", "issues": [f"tokenscope.cachebust could not be imported by the dashboard process ({type(exc).__name__})"]}
     try:  # same bounded, single-flight cache as the v2 routes
         with _busy():
-            return _routes().get_or_compute(("cachebust", str(db)), lambda _old: {"status": "ok", **report(db)})
+            return _routes().get_or_compute(("cachebust", str(db)), lambda: {"status": "ok", **report(db)})
     except Exception as exc:  # health: allow BLE001 -- class name only
         return {"status": "error", "issues": [f"cachebust raised {type(exc).__name__}"]}
 
@@ -230,46 +230,75 @@ CACHE_TTL = 30  # seconds; keeps repeated page loads cheap
 # under ~1 MB; keys are route x profile x clamped days. One computation per key at a time (single flight).
 ROUTE_CACHE_MAX = 256
 _route_cache = None
-_active = 0  # routes running right now; at zero the shared scans are released (an idle page holds no rows)
+_init_guard = threading.Lock()
+SCAN_IDLE_GRACE = 5.0  # seconds without a running route before the shared scans are released
+_active = 0  # routes running right now
+_idle_timer = None
 _active_guard = threading.Lock()
 
 
 def _routes():
     global _route_cache
     if _route_cache is None:
-        from tokenscope.ttlcache import TTLCache
-        _route_cache = TTLCache(ttl=CACHE_TTL, max_entries=ROUTE_CACHE_MAX, name="routes")
-    _route_cache.ttl = CACHE_TTL
+        with _init_guard:  # two first requests must share one cache (and so one flight)
+            if _route_cache is None:
+                from tokenscope.ttlcache import TTLCache
+                _route_cache = TTLCache(ttl=CACHE_TTL, max_entries=ROUTE_CACHE_MAX, name="routes")
+    _route_cache.ttl = CACHE_TTL  # a no-op unless CACHE_TTL changed (then entries stored under the old TTL go)
     return _route_cache
 
 
+def _release_scans():
+    src = sys.modules.get("tokenscope.sources")
+    if src is not None and hasattr(src, "scan_cache_clear"):
+        src.scan_cache_clear()
+
+
+def _release_if_idle():
+    global _idle_timer
+    with _active_guard:
+        _idle_timer = None
+        if _active == 0:
+            _release_scans()
+
+
 class _busy:
-    """Counts running routes; the last one out drops the shared ledger/state.db scans (they exist only so routes
-    fired together by one page load share a scan; the small route payloads stay cached for CACHE_TTL)."""
+    """Counts running routes. SCAN_IDLE_GRACE after the last one finishes, the shared ledger/state.db scans are
+    dropped: they exist so routes of one page load share a scan, and a browser staggers those requests (connection
+    limit, script order), so releasing at the first idle instant would make each route rescan. The small route
+    payloads stay cached for CACHE_TTL. At most one timer exists; new activity cancels it."""
 
     def __enter__(self):
-        global _active
+        global _active, _idle_timer
         with _active_guard:
             _active += 1
+            if _idle_timer is not None:
+                _idle_timer.cancel()
+                _idle_timer = None
 
     def __exit__(self, *exc):
-        global _active
+        global _active, _idle_timer
         with _active_guard:
             _active -= 1
-            idle = _active == 0
-        if idle:
-            src = sys.modules.get("tokenscope.sources")
-            if src is not None and hasattr(src, "scan_cache_clear"):
-                src.scan_cache_clear()
+            if _active == 0 and _idle_timer is None:
+                if SCAN_IDLE_GRACE <= 0:
+                    _release_scans()
+                else:
+                    _idle_timer = threading.Timer(SCAN_IDLE_GRACE, _release_if_idle)
+                    _idle_timer.daemon = True
+                    _idle_timer.start()
 
 
 def cache_clear():
     """Drop every cached route payload and shared scan."""
+    global _idle_timer
     if _route_cache is not None:
         _route_cache.clear()
-    src = sys.modules.get("tokenscope.sources")
-    if src is not None and hasattr(src, "scan_cache_clear"):
-        src.scan_cache_clear()
+    with _active_guard:
+        if _idle_timer is not None:
+            _idle_timer.cancel()
+            _idle_timer = None
+    _release_scans()
 
 
 def cache_stats():
@@ -303,13 +332,13 @@ def _v2(name, profile, all_profiles, days, build, fresh=None):
         days = dashboard_data.clamp_days(days)
         only = [profile] if profile else None
 
-        def compute(_old):
+        def compute():
             return {"status": "ok", "scope": {"mode": "profile" if profile else "all", "profile": profile},
                     **build(dashboard_data, root, only, days)}
         with _busy():
             # context carries chat age: never cached. Everything else: one computation per route+scope per CACHE_TTL;
             # a failure is shared with concurrent waiters and never cached.
-            out = compute(None) if name == "context" else _routes().get_or_compute((name, str(root), profile, days), compute)
+            out = compute() if name == "context" else _routes().get_or_compute((name, str(root), profile, days), compute)
             return fresh(dashboard_data, root, only, out) if fresh else out
     except Exception as exc:  # health: allow BLE001 -- class name only
         return {"status": "error", "issues": [f"{name} raised {type(exc).__name__}"]}

@@ -98,8 +98,6 @@ def test_cachebust_shares_the_bounded_route_cache(api, monkeypatch):
     import tokenscope.cachebust as cb
     n = [0]
     monkeypatch.setattr(cb, "report", lambda db: n.__setitem__(0, n[0] + 1) or {"busts": 0})
-    from tokenscope import core
-    core.ensure_schema if hasattr(core, "ensure_schema") else None
     db = api.home / "tokenscope" / "ledger.sqlite3"
     assert db.is_file()
     a, b = api.get_cachebust(), api.get_cachebust()
@@ -111,3 +109,18 @@ def test_stats_hold_no_names_paths_or_payloads(api):
     api.get_overview(profile="coder")
     s = repr(api.cache_stats())
     assert "coder" not in s and str(api.home) not in s and "calls" not in s
+
+
+def test_scans_survive_staggered_requests_and_are_released_after_the_grace(api, monkeypatch):
+    """A browser staggers the page's requests: the shared scans must outlive a brief idle gap, then go."""
+    monkeypatch.setattr(api, "SCAN_IDLE_GRACE", 0.3)
+    api.get_tools(days=7)
+    scans = sys.modules["tokenscope.sources"].scan_cache_stats
+    held = scans()["entries"]
+    assert held > 0 and api._idle_timer is not None
+    api.get_waste(days=7)  # arrives inside the grace: reuses the scans (no new miss for the shared tool-result scan)
+    assert scans()["hits"] + scans()["coalesced"] > 0
+    deadline = time.monotonic() + 5
+    while scans()["entries"] and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert scans()["entries"] == 0 and api._idle_timer is None and api.cache_stats()["active_routes"] == 0
