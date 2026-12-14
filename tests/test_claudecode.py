@@ -280,6 +280,35 @@ def test_streaming_capture_is_completed_by_reingest(tmp_path):  # review 4
         assert db.execute('SELECT output_tokens FROM requests ORDER BY output_tokens').fetchall() == [(5,), (409,)]
 
 
+def test_partially_stored_response_is_upgraded_by_a_later_run(tmp_path):
+    """A response stored mid-stream (one content block > IN_PROGRESS s) used to keep its partial output_tokens forever
+    (docs/claude-code.md limit). A later run raises it, fills unknown input parts, never lowers anything, and adds
+    no second row."""
+    part = {'input_tokens': 2, 'output_tokens': 5}
+    proj = write(tmp_path, [asst(0, 'm1', 'r1', usage=part)])  # aged file: stored at once, with 5
+    assert claudecode.ingest(proj, tmp_path / 'h')['written'] == 1
+    done = {'input_tokens': 2, 'cache_read_input_tokens': 100, 'cache_creation_input_tokens': 10, 'output_tokens': 409}
+    proj = write(tmp_path, [asst(0, 'm1', 'r1', usage=part), asst(1, 'm1', 'r1', usage=done)])
+    out = claudecode.ingest(proj, tmp_path / 'h')
+    assert (out['calls'], out['written'], out['duplicates'], out['upgraded']) == (1, 0, 1, 1)
+    db_path = sdk.ledger_path(tmp_path / 'h', 'claude-code')
+    q = 'SELECT input_tokens, output_tokens, cached_input_tokens, cache_write_tokens FROM requests'
+    with sqlite3.connect(db_path) as db:
+        assert db.execute(q).fetchall() == [(112, 409, 100, 10)]
+    again = claudecode.ingest(proj, tmp_path / 'h')  # idempotent
+    assert (again['written'], again['upgraded']) == (0, 0)
+    proj = write(tmp_path, [asst(0, 'm1', 'r1', usage={'input_tokens': 1, 'output_tokens': 3})])  # an older copy
+    assert claudecode.ingest(proj, tmp_path / 'h')['upgraded'] == 0
+    with sqlite3.connect(db_path) as db:
+        assert db.execute(q).fetchall() == [(112, 409, 100, 10)]
+
+
+def test_upgrade_is_skipped_on_dry_run_and_for_events_this_run_wrote(tmp_path):
+    proj = write(tmp_path, [asst(0, 'm1', 'r1', usage={'output_tokens': 5})])
+    assert claudecode.ingest(proj, tmp_path / 'h', dry_run=True)['upgraded'] == 0
+    assert claudecode.ingest(proj, tmp_path / 'h')['upgraded'] == 0
+
+
 def test_merge_across_files_uses_max_and_fills_parts(tmp_path):  # review 4, 7
     full = {'input_tokens': 2, 'cache_read_input_tokens': 100, 'cache_creation_input_tokens': 10, 'output_tokens': 50}
     write(tmp_path, [asst(0, 'm1', 'r1', usage={'input_tokens': 2, 'output_tokens': 5})], name='a')

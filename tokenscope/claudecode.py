@@ -14,10 +14,11 @@ import sqlite3
 import sys
 import time
 from collections import Counter
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import sdk
+from . import core, sdk, sources
 from .sources import _words, command_family, distinctive
 
 AGENT = 'claude-code'
@@ -208,15 +209,44 @@ def ingest(claude_dir, home=None, since_days=None, dry_run=False, now=None):
             events.append(e)
         except ValueError:
             skipped['rejected_invalid'] += 1
-    calls, written, rejected = len(events), 0, 0
+    calls, written, rejected, upgraded = len(events), 0, 0, 0
     if events and not dry_run:
         written, bad = sdk.record_many(events, home)
         rejected = len(bad)
         skipped['rejected_invalid'] += rejected
+        if calls - written - rejected > 0:  # some were already stored: complete any that were stored mid-stream
+            upgraded = _upgrade(events, home)
     merged = skipped.pop('merged_repeat_lines', 0)  # repeated lines of one response: informational, not skipped calls
     skipped = {k: v for k, v in sorted(skipped.items()) if v}
     return {'files': len(files), 'calls': calls, 'merged_lines': merged, 'written': written,
-            'duplicates': 0 if dry_run else calls - written - rejected, 'skipped': skipped, 'dry_run': dry_run}
+            'duplicates': 0 if dry_run else calls - written - rejected, 'upgraded': upgraded, 'skipped': skipped,
+            'dry_run': dry_run}
+
+
+# A stored response is only ever completed, never rewritten: output_tokens grows while a response streams, so a larger
+# value is the more complete one; an input part is filled only where the stored one is unknown. Nothing is lowered and
+# no row is added, so re-running ingest stays idempotent and a stale copy of a transcript cannot undo a later run.
+_UPGRADE = '''UPDATE requests SET
+    output_tokens = CASE WHEN :out IS NOT NULL AND (output_tokens IS NULL OR output_tokens < :out) THEN :out ELSE output_tokens END,
+    input_tokens = COALESCE(input_tokens, :inp),
+    cached_input_tokens = COALESCE(cached_input_tokens, :cached),
+    cache_write_tokens = COALESCE(cache_write_tokens, :write)
+WHERE event_id = :id AND ((:out IS NOT NULL AND (output_tokens IS NULL OR output_tokens < :out))
+    OR (input_tokens IS NULL AND :inp IS NOT NULL) OR (cached_input_tokens IS NULL AND :cached IS NOT NULL)
+    OR (cache_write_tokens IS NULL AND :write IS NOT NULL))'''
+
+
+def _upgrade(events, home):
+    """Complete already-stored rows of these events (see _UPGRADE); returns how many rows changed."""
+    path = sdk.ledger_path(sources.hermes_home(home), AGENT)
+    if not path.is_file():
+        return 0
+    params = [{'id': e['event_id'], 'out': e['output_tokens'], 'inp': e['input_tokens'],
+               'cached': e['cached_input_tokens'], 'write': e['cache_write_tokens']} for e in events]
+    with closing(core.connect_writer(path)) as db, core.writer_transaction(db):
+        before = db.total_changes
+        db.executemany(_UPGRADE, params)
+        return db.total_changes - before
 
 
 def run(args):
