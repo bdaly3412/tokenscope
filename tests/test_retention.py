@@ -180,6 +180,7 @@ def test_maintain_survives_a_ledger_without_a_retention_row(tmp_path):
         db.commit()
     db = core.connect_writer(path, max_bytes=64 * 1024 * 1024, retention_seconds=60)
     try:
+        assert db.execute('SELECT COUNT(*) FROM ledger_retention').fetchone()[0] == 0  # the case under test
         core.maintain(db, path, 64 * 1024 * 1024)
     finally:
         db.close()

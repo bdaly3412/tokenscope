@@ -414,8 +414,9 @@ DISTRIBUTIONS = ('tokenscope-ai', 'tokenscope')
 def installed_version():
     """Version of the installed distribution that owns this package, or None.
 
-    A distribution counts only if its files put `tokenscope/` exactly where this module lives, so an unrelated
-    package that happens to be called `tokenscope` in the same environment is never reported.
+    A distribution counts only if its recorded files include `tokenscope/__init__.py` and that file sits exactly where
+    this module lives, so an unrelated package that happens to be called `tokenscope` in the same environment is never
+    reported. An editable install records no package files, so it falls back to plugin.yaml in `_version()`.
     """
     try:
         from importlib import metadata
@@ -425,9 +426,11 @@ def installed_version():
     for name in DISTRIBUTIONS:
         try:
             dist = metadata.distribution(name)
+            if not any(str(f).replace('\\', '/') == 'tokenscope/__init__.py' for f in dist.files or ()):
+                continue
             if Path(str(dist.locate_file('tokenscope/__init__.py'))).resolve().parent == here:
                 return dist.version
-        except (metadata.PackageNotFoundError, OSError, TypeError, ValueError):
+        except (metadata.PackageNotFoundError, OSError, RuntimeError, TypeError, ValueError):
             continue
     return None
 

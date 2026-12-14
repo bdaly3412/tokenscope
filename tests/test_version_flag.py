@@ -34,8 +34,8 @@ def test_version_falls_back_to_plugin_yaml(tmp_path, monkeypatch):
 
 
 class _Dist:
-    def __init__(self, root, version):
-        self.root, self.version = Path(root), version
+    def __init__(self, root, version, files=('tokenscope/__init__.py', 'tokenscope/cli.py')):
+        self.root, self.version, self.files = Path(root), version, list(files)
 
     def locate_file(self, path):
         return self.root / path
@@ -70,3 +70,22 @@ def test_an_unrelated_tokenscope_distribution_is_never_reported(tmp_path, monkey
     (tmp_path / 'site-packages' / 'plugin.yaml').write_text('version: "4.5.6"\n', encoding='utf-8')
     assert cli.installed_version() is None
     assert cli._version() == '4.5.6'
+
+
+def test_a_distribution_that_does_not_record_the_package_is_ignored(tmp_path, monkeypatch):
+    """Same site-packages, but its RECORD does not list tokenscope/__init__.py (e.g. a different top-level package)."""
+    _package(tmp_path, monkeypatch, {'tokenscope': lambda site: _Dist(site, '0.2.0', files=['token_scope/__init__.py'])})
+    assert cli.installed_version() is None
+
+
+def test_an_editable_install_falls_back_to_plugin_yaml(tmp_path, monkeypatch):
+    """PEP 660 editable installs record no package files; the version then comes from plugin.yaml in the checkout."""
+    _package(tmp_path, monkeypatch, {'tokenscope-ai': lambda site: _Dist(site, '0.0.0', files=['__editable__.pth'])})
+    (tmp_path / 'site-packages' / 'plugin.yaml').write_text('version: "7.7.7"\n', encoding='utf-8')
+    assert cli._version() == '7.7.7'
+
+
+def test_export_uses_the_same_version_lookup(tmp_path, monkeypatch):
+    from tokenscope import export
+    _package(tmp_path, monkeypatch, {'tokenscope-ai': lambda site: _Dist(site, '3.2.1')})
+    assert export._version() == '3.2.1'

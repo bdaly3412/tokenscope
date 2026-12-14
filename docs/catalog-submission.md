@@ -33,19 +33,21 @@ description: >-
   weighted units, a proxy, never a bill. The same CLI runs standalone (PyPI distribution
   `tokenscope-ai`) on Claude Code transcripts and OTLP files.
   Disclosure — no Python dependencies, no network calls, no telemetry, no credentials read or
-  stored, no self-update, no Hermes core patching. Stores usage metadata only, never prompt or
-  response text, under `<profile home>/tokenscope/` (seven days by default, 64 MiB cap; kept when
-  the plugin is disabled or removed). A writer thread runs from load to unload. Reads Hermes
-  `state.db` and session files read-only; Claude Code transcripts only with `ingest claude-code`.
-  Context alert (pre_llm_call, on for the default profile's top-level chats, `alert off` stops it):
-  at 120K/150K prompt tokens, or 60K after an idle hour, adds one note to the user message asking
-  the agent to tell you and write a handoff in the working folder with its own tools; with
-  `--auto-file on` (off by default) the plugin writes `.hermes-handoff/auto-*.md` there itself,
-  reading `.git` files without running git, and adds the folder to `.git/info/exclude`.
-  pre_api_request is registered only after `cachebust on` (off by default); it then stores an HMAC
-  key and keyed digests of request prefixes, which `cachebust off` deletes. `otlp-receiver` listens
-  on loopback only, in the foreground. `outcome run`, `eval run` and `compress-experiment run` run
-  commands you supply (never from a hook) and can spend model quota; compress-experiment needs
+  stored, no self-update, no Hermes core patching. Stores usage metadata and its settings, never
+  prompt or response text, under `<profile home>/tokenscope/` (seven days by default, 64 MiB cap;
+  kept when the plugin is disabled or removed). A writer thread runs from load to unload. Reads
+  Hermes `state.db` and session files read-only; Claude Code transcripts only with `ingest
+  claude-code`. Context alert (pre_llm_call, on for the default profile's top-level chats, `alert
+  off` stops it): at 120K/150K prompt tokens, or 60K after an idle hour, adds one note to the user
+  message asking the agent to tell you and write a handoff in the working folder with its own
+  tools; with `--auto-file on` (off by default) a short-lived daemon thread writes
+  `.hermes-handoff/auto-*.md` there (date, branch, recent file names; reads `.git` files, never
+  runs git) and adds the folder to `.git/info/exclude`. pre_api_request is registered only after
+  `cachebust on` (off by default); it then stores an HMAC key and keyed digests of request
+  prefixes, which `cachebust off` deletes. CLI-only, never from a hook: `otlp-receiver` listens on
+  loopback only, in the foreground; `experiment` writes `~/Documents/TokenScope-Reports/`;
+  `outcome run`, `eval run` and `compress-experiment run` run commands you supply (and `taskkill`
+  on Windows to stop a timed-out one) and can spend model quota; compress-experiment needs
   `--confirm-spend` for that, and none can set HERMES_YOLO_MODE.
 maintainer: bdaly3412
 tier: community

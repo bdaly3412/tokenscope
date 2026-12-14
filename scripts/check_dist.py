@@ -48,7 +48,8 @@ def check_wheel_metadata(wheel, version):
         if not meta_name:
             fail(f'{wheel.name} has no METADATA')
         meta = Parser().parsestr(zf.read(meta_name).decode('utf-8'))
-        entry_points = zf.read(meta_name.replace('METADATA', 'entry_points.txt')).decode('utf-8')
+        ep_name = meta_name.replace('METADATA', 'entry_points.txt')
+        entry_points = zf.read(ep_name).decode('utf-8') if ep_name in names else ''
     if meta['Name'] != DIST or meta['Version'] != version:
         fail(f"metadata says {meta['Name']} {meta['Version']}, expected {DIST} {version}")
     if meta.get_all('Requires-Dist'):
