@@ -12,6 +12,7 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 - `tokenscope route recommend --quality-target P [--to MODEL ...] [--holdout-days N] [--write FILE] [--json]`: offline search for a routing policy built on `route simulate` (every evaluation is the simulator). Candidate rules use pre-call features only; a target is admissible only when its recorded outcomes' Wilson lower bound reaches P; greedy composition; recommended only when the high end of the token-ratio band, with the switch penalty on, is still below actual units. In-sample unless `--holdout-days` is given. `--write` saves a policy `route simulate` accepts. Nothing is routed; `schema: tokenscope.route.recommend.v1`. See `docs/routing.md`.
 
 ### Changed
+- Security: commands TokenScope runs for you (`outcome run`, `eval run`, `compress-experiment run`) no longer inherit `HERMES_YOLO_MODE`, and a suite or arm that sets it is refused, so a Hermes they start still asks for approval (plugin catalog rule 12).
 - `plugin.yaml` declares `requires_hermes: ">=1.0.0"` (the README's documented floor), so Hermes refuses an install it cannot run, as the plugin catalog requires.
 - README and SECURITY.md now list every behaviour a user should know before installing: the opt-in loopback OTLP receiver, read-only reads of Hermes `state.db` and (on request) Claude Code transcripts, and the commands `outcome run`, `eval run` and `compress-experiment run` execute for you.
 

@@ -74,15 +74,7 @@ def _task(t, seen):
         raise SuiteError(f"{t['id']}.llm: expected true or false")
 
 
-# Hermes' approval bypass. A suite's commands run under an approval that covered only the `eval run` line, so they must
-# not inherit YOLO mode from an agent that launched TokenScope (catalog rule 12). Session markers (cron, gateway,
-# interactive) are kept: removing them could make a child Hermes wait for a person who is not there.
-NO_INHERIT = frozenset({'HERMES_YOLO_MODE'})
-
-
-def child_env():
-    """os.environ for a suite command, without the approval-bypass variables in NO_INHERIT."""
-    return {k: v for k, v in os.environ.items() if k.upper() not in NO_INHERIT}
+NO_INHERIT, child_env = outcomes.NO_INHERIT, outcomes.child_env  # approval-bypass filter (catalog rule 12)
 
 
 def validate(s):
