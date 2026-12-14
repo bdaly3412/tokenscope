@@ -82,9 +82,9 @@ def first_action(d):
     if best:
         return f"{best['kind'].replace('_', ' ')} ({best['tokens']:,} tokens, worst: {best['worst']}): {best['fix']}"
     if d['by_model'] and d['by_model'][0][1] >= 50:  # usage share alone is no evidence for a model change (optimise R05)
-        from .optimise import summary_action
-
-        return summary_action(*d['by_model'][0])
+        model, pct = d['by_model'][0]
+        return (f'{model} is {pct}% of weighted use; usage share alone does not justify a model change '
+                '(record outcomes, then run `tokenscope optimise`)')
     return 'no waste finding in this period; nothing to change first'
 
 

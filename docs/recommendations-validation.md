@@ -1,8 +1,8 @@
 # `tokenscope optimise`: real-environment validation
 
-Status: one environment validated (Benjamin, 2026-12-14). Tayler's environment has not been run yet; the procedure is below. No experiment has been run, so **no improvement is claimed**.
+Status: one environment validated (environment A, 2026-12-14). Environment B, an independent Hermes install, has not been run yet; the procedure is below. No experiment has been run, so **no improvement is claimed**.
 
-## Environment A (Benjamin): anonymised
+## Environment A
 
 | | |
 | --- | --- |
@@ -13,7 +13,7 @@ Status: one environment validated (Benjamin, 2026-12-14). Tayler's environment h
 | Outcomes | 3 recorded and joined tasks (needs 30 for any outcome-based claim) |
 | Run | `tokenscope optimise` 3.7 s wall, 146 MB peak working set (see [performance](performance.md)) |
 
-### Findings (9; top 5 shown by default)
+### Findings (8; top 5 shown by default)
 
 | # | Rule | Status | Evidence | Size (share of window) | Verdict on review |
 | --- | --- | --- | --- | --- | --- |
@@ -23,9 +23,9 @@ Status: one environment validated (Benjamin, 2026-12-14). Tayler's environment h
 | 4 | R01 execute_code | observation | observed | up to 66M est. context exposure (5.6%) | **Partly redundant.** This is real volume, but it is mostly the same long sessions as #1; `overlaps_with` says so. |
 | 5 | R01 read_file | observation | observed | up to 35M (2.9%) | Same as #4. |
 | 6 | R04 idle | observation | observed | 2.4M cache-write tokens (0.2%) | **Correctly demoted.** This was `profile`'s "first fix" before. Here it ranks below the rewrite pattern, which is 6x larger. |
-| 7 | R08 anomalies | observation | observed | 9 session alerts (cache-rebuild rate) | **Weak.** The baseline is under 7 days, and every alert is against a baseline median of 0. |
-| 8 | R02 repeated reads | observation | inferred | 125K est. tokens (<0.1%) | **Correctly minor.** 73 different-size re-reads (edits and slices) were excluded; 12 identical-size repeats remain. |
-| 9 | R10 quality | collect_evidence | insufficient | 3 of 30 tasks | **Correct abstention.** |
+| – | R08 anomalies | – | – | 9 session alerts, all against a baseline median of 0 | **False positive, now suppressed.** The first run showed these. Alerts with a zero baseline are no longer reported (`zero_baseline_alerts_excluded`). |
+| 7 | R02 repeated reads | observation | inferred | 125K est. tokens (<0.1%) | **Correctly minor.** 73 different-size re-reads (edits and slices) were excluded; 12 identical-size repeats remain. |
+| 8 | R10 quality | collect_evidence | insufficient | 3 of 30 tasks | **Correct abstention.** |
 
 The old `today` fallback would have said "route routine work to a cheaper model" from usage share alone. R05 did not fire: no model reaches the 50% share on this ledger's weights. Even if one did, it would ask for outcomes first.
 
@@ -48,7 +48,7 @@ The old `today` fallback would have said "route routine work to a cheaper model"
 
 ### False positives and unresolved findings
 
-* R08's 9 alerts are likely noise: a short baseline and a median of 0. *Unresolved*: the anomaly engine's minimum baseline is per day, not per session metric.
+* R08's 9 alerts were noise: every one was against a baseline median of 0, so they are now dropped. *Unresolved*: the anomaly engine itself still emits them for `tokenscope anomalies`.
 * R01 exposure is an upper bound (`chars / 4` × later calls) and overstates cached re-reads.
 * R03 uses the configured meter threshold (120K), not the model's real window. For a 1M-context model this may be normal operation.
 
@@ -59,18 +59,18 @@ Nothing has been run. Running it spends Max quota and needs the owner's go-ahead
 | | |
 | --- | --- |
 | Question | Does less frequent compaction cut cache writes per verified task without lowering the pass rate? |
-| Baseline | Current hub settings (`compression.threshold: 0.50`, `threshold_tokens: 160000`) |
+| Baseline | Current compaction settings of the affected profile |
 | Treatment | One change only, e.g. a higher compaction threshold (or a larger pruning interval if that is the active mechanism; confirm with `tokenscope cachebust on` for one day first, which records digests only) |
-| Workload | 20–30 representative hub tasks with a checkable result (tests pass, file produced). Run both arms on the same tasks in interleaved blocks: A, B, B, A |
+| Workload | Representative tasks from the affected profile, each with a checkable result (tests pass, file produced), run in both arms in interleaved blocks (A, B, B, A). Size: at least 30 tasks per arm (`outcomes.min_reliable_n`). At that size the Wilson 95% half-width on a pass rate is about 15 points, so a tight margin cannot be shown; see acceptance |
 | Outcome | `tokenscope outcome run --task … -- <check>` per task |
 | Metrics | cache-write tokens and weighted units per verified success; pass rate (Wilson 95%) |
-| Acceptance | Pass-rate difference within -5 points (predeclared non-inferiority margin), *and* the bootstrap CI of weighted units per success excludes 0 in the treatment's favour |
+| Acceptance | Predeclared before running. Quality: the **lower bound** of the 95% CI for the pass-rate difference (treatment minus baseline) is above -15 points. With 30–40 paired tasks this is the tightest margin the data can support; showing -5 needs several hundred tasks. Efficiency: the 95% bootstrap CI of cache-write tokens per verified success lies entirely below the baseline's. A result passes only if both hold. Otherwise it is "not shown", not "worse" |
 | Confounders | Task difficulty mix, Hermes or model upgrades between blocks, idle gaps (keep sessions active), cache state at block start |
 | Commands | `tokenscope outcome run`, `tokenscope outcomes --group-by profile`, `tokenscope optimise --explain R04` before and after |
 
-## Environment B (Tayler): procedure
+## Environment B: procedure
 
-No access to Tayler's data or machine is needed or requested. On that machine:
+No access to the other owner's data or machine is needed or requested. On that machine:
 
 ```bash
 pip install "git+https://github.com/bdaly3412/tokenscope@feat/optimise"   # or the release that ships optimise

@@ -37,8 +37,7 @@ R01_VOLUME_MIN_N = 10     # volume needs recurrence: one huge result is not a pa
 R02_MIN_REPEATS = 10      # same-size re-reads of one file in one session, not across a compaction
 R03_MIN_CALLS_OVER = 10   # calls at/above the hand-off threshold in one session
 DROP = 0.6                # input below 60% of the previous call = context dropped (compaction or hand-off)
-R04_TREATMENT = dict(idle='related work batched into fewer, denser sessions', model_switch='one model per session',
-                     context_drop='hand-off at a planned point instead of mid-task', context_rewrite='less frequent, larger compaction',
+R04_TREATMENT = dict(idle='related work batched into fewer, denser sessions', context_rewrite='less frequent, larger compaction',
                      unexplained='stable prompt prefix (fixed toolset, injected context appended, not inserted)')
 APPEND = 0.9              # cache read >= 90% of the previous call's input = prefix intact (a large append, not a rebuild)
 R04_MIN_REBUILDS = 10
@@ -48,7 +47,20 @@ MIN_TASKS = 30            # outcomes' min_reliable_n: below it quality-adjusted 
 R10_MIN_GROUP = 10
 MAX_EXPERIMENTS = 5       # compression experiments read per run (bounded)
 DEFAULT_TOP = 5
-_CTRL = re.compile(r'[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]')
+_CTRL = re.compile(r'[\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u2069\ufeff]')
+
+
+SAFE_NAME = re.compile(r'[A-Za-z0-9._-]{1,64}')  # experiment names allowed inside a suggested command
+MAX_DAYS = 366
+
+
+def _bound_days(days):
+    """A positive, finite window of at most MAX_DAYS: larger values would only scan more and can push timestamps
+    before the epoch (OSError on Windows)."""
+    d = float(days)
+    if not math.isfinite(d) or d <= 0:
+        raise ValueError('days must be a positive number')
+    return min(d, MAX_DAYS) if not isinstance(days, int) else min(days, MAX_DAYS)
 
 
 def clean(v, limit=80):
@@ -78,7 +90,8 @@ class Snapshot:
     """Everything the rules read, loaded once for one bounded window. Rows are the ledger's successful calls."""
 
     def __init__(self, home, only=None, days=7, now=None, source='hermes', claude_dir=None, multipliers=None):
-        self.home, self.days, self.source = Path(home), days, source
+        self.home, self.days, self.source = Path(home), _bound_days(days), source
+        days = self.days
         self.now = now or time.time()
         self.since = self.now - days * 86400
         self.only = [profile.CLAUDE_AGENT] if source == 'claude-code' else (list(only) if only else None)
@@ -102,8 +115,8 @@ class Snapshot:
             self.tasks = outcomes.load_store(self.home, days)[0]
         except outcomes.NoOutcomes:
             self.tasks = []
-        except outcomes.InputError as e:
-            self.tasks, self.outcome_note = [], f'outcome store unreadable: {clean(e, 200)}'
+        except (outcomes.InputError, OSError, ValueError) as e:  # unreadable store: degrade, never crash or echo paths
+            self.tasks, self.outcome_note = [], f'outcome store unreadable ({type(e).__name__})'
         self.experiments = _experiments(self.home)
         self._derive()
 
@@ -112,7 +125,8 @@ class Snapshot:
            source='hermes', mult=None, route_limits=None, limits=None, base_rows=()):
         """A snapshot from in-memory data (tests, future adapters): same derived fields as a ledger read."""
         s = cls.__new__(cls)
-        s.home, s.days, s.source, s.only = Path('.'), days, source, None
+        s.home, s.days, s.source, s.only = Path('.'), _bound_days(days), source, None
+        days = s.days
         s.now = now or time.time()
         s.since = s.now - days * 86400
         s.rows = [r for r in rows if r['started_at'] >= s.since]
@@ -145,7 +159,7 @@ def _experiments(home):
     if not d.is_dir():
         return []
     out = []
-    for p in sorted(d.glob('*.json'))[:MAX_EXPERIMENTS]:
+    for p in sorted(d.glob('*.json'), key=lambda p: (-p.stat().st_mtime, p.name))[:MAX_EXPERIMENTS]:  # newest first
         try:
             out.append((p.stem, compressexp.report(home, p.stem, resamples=200)))
         except Exception:  # noqa: BLE001 - a broken manifest must not break the report; it is listed as unreadable
@@ -156,7 +170,6 @@ def _experiments(home):
 # ---- coverage and capabilities -------------------------------------------------------------------------------------
 
 def coverage(s):
-    from .core import retention_window
     start = s.start
     covered_from = max(s.since, start) if start is not None else None
     covered = round((s.now - covered_from) / 86400, 2) if covered_from is not None else 0.0
@@ -166,7 +179,6 @@ def coverage(s):
     return dict(
         requested_days=s.days, window_start=_iso(s.since), window_end=_iso(s.now), ledger_start=_iso(start),
         covered_days=covered, retention_limited=bool(start is not None and start > s.since + 3600),
-        retention_days_this_process=round(retention_window() / 86400, 2),
         retention_note='the observer prunes rows older than its retention (default 7 days, TOKENSCOPE_RETENTION_SECONDS); '
                        'days before the earliest row are not observed, never zero',
         calls=len(s.rows), main_calls=sum(r['kind'] == 'main' for r in s.rows), unknown_usage_calls=len(s.rows) - known,
@@ -201,7 +213,7 @@ def capabilities(s):
             tools, deleg = 'unavailable', 'unavailable'
         out[kind] = dict(calls=len(rs), token_usage=level(len(known), len(rs)), cache_accounting=level(len(cache), len(rs)),
                          tool_attribution=tools, delegation=deleg,
-                         failed_calls=('available' if kind == 'hermes' else 'unavailable'),
+                         failed_calls=(('available' if s.failed else 'none recorded (observer hook)') if kind == 'hermes' else 'unavailable'),
                          verified_outcomes='available' if s.tasks else 'not recorded',
                          provider_billing='not established')
     return out
@@ -315,14 +327,15 @@ def r02_repeated_reads(s):
     extra = sum(r['chars'] // 4 for r in same)
     exposure = sum(r['chars'] // 4 * r['later_calls'] for r in same)
     share = _share(exposure, s.input_total)
-    worst = max(files, key=lambda k: len(groups[k]))
+    worst = max(sorted(files), key=lambda k: len(groups[k]))  # sorted first: ties resolve the same way every run
     return [finding(
         'R02', 'reads', category='repeated_reads', title='The same file is read again with identical size in one session',
         status=_tier_by_share(share), level='inferred', scope=dict(source=s.source, tool='read_file'),
         observation=dict(identical_size_repeats=len(same), files=len(files), sessions=len(sess),
                          different_size_repeats_excluded=diff, possibly_across_compaction_excluded=across,
                          extra_read_est_tokens=extra, estimated_reread_tokens=exposure,
-                         worst_file=clean(Path(worst[1]).name), worst_reads=len(groups[worst]), window_days=s.days),
+                         worst_file=clean(re.split(r'[\\/]', worst[1] or '')[-1]),  # base name only, / or \ paths
+                         worst_reads=len(groups[worst]), window_days=s.days),
         impact=dict(metric='estimated_context_exposure_tokens', value=exposure, qualifier='upper_bound',
                     share_of_window_input=share, basis='repeat chars/4 x later turns; identical size is not proof the content was unchanged'),
         action='Re-use the earlier read, or read only the needed lines (offsets, grep, code search) when revisiting a file.',
@@ -404,9 +417,9 @@ def r04_cache_rebuilds(s):
     counts = {k: dict(rebuilds=len(v), cache_write_tokens=sum(t for _, t in v)) for k, v in groups.items()}
     out = []
     specs = (
-        ('idle', 'Caches are rebuilt after chats sit idle',
+        ('idle', 'Large cache writes follow idle gaps',
          'Batch related work, or hand off before leaving a session idle past the cache lifetime.',
-         'Large cache writes followed gaps over 5 minutes; the default prompt-cache lifetime is about 5 minutes',
+         'Large cache writes followed gaps over 5 minutes; some providers expire prompt caches after about 5 minutes by default (e.g. Anthropic)',
          ['Batching can delay interactive work', 'A hand-off also writes a new cache'],
          'Idle gap is an association; expiry is not recorded by the provider here'),
         ('context_rewrite', 'Context compaction or pruning keeps rewriting cached history',
@@ -565,7 +578,9 @@ def r08_anomalies(s):
         a = anomalies.report(s.all_rows, s.meta, s.now, s.days, s.mult, covered_from=s.start)
     except Exception:  # noqa: BLE001 - anomalies with too little data must not break the report
         return []
-    alerts = a.get('alerts') or []
+    raw = a.get('alerts') or []
+    # an outlier against a baseline median of 0 (e.g. the first rebuild after quiet days) is not a usable comparison
+    alerts = [x for x in raw if x.get('baseline_median')]
     if not alerts:
         return []
     days = [x for x in alerts if x['scope'] == 'day']
@@ -577,7 +592,7 @@ def r08_anomalies(s):
     return [finding(
         'R08', 'anomalies', category='anomalies', title='Some sessions or days are unusual against your own baseline',
         status='observation', level='observed', scope=dict(source=s.source),
-        observation=dict(day_alerts=len(days), session_alerts=len(sess), by_metric=dict(sorted(metrics.items())),
+        observation=dict(day_alerts=len(days), session_alerts=len(sess), zero_baseline_alerts_excluded=len(raw) - len(alerts), by_metric=dict(sorted(metrics.items())),
                          top=[dict(scope=x['scope'], key=clean(x['key']), metric=x['metric'], value=x['value'],
                                    baseline_median=x['baseline_median'], score=x['score']) for x in alerts[:5]],
                          method=a.get('method'), threshold=a.get('threshold'),
@@ -637,7 +652,8 @@ def r10_quality(s):
     g = outcomes.grouped(s.joined, 'profile', resamples=500)
     ok = [x for x in g['groups'] if x['joined'] >= R10_MIN_GROUP and x['weighted_per_success_ci95']
           and len(x['weighted_per_success_ci95']) == 2 and x['group'] not in ('mixed', 'unjoined', 'unknown usage')]
-    pairs = [(hi, lo) for hi in ok for lo in ok if hi['weighted_per_success_ci95'][0] > lo['weighted_per_success_ci95'][1]]
+    pairs = [(hi, lo) for hi in ok for lo in ok if hi['weighted_per_success_ci95'][0] > lo['weighted_per_success_ci95'][1]
+             and lo['weighted_per_success']]
     if not pairs:
         return []
     hi, lo = max(pairs, key=lambda p: (p[0]['weighted_per_success'] / p[1]['weighted_per_success'], p[0]['group']))
@@ -646,7 +662,7 @@ def r10_quality(s):
         title=f'{clean(hi["group"])} uses more per verified success than {clean(lo["group"])}',
         status='experiment', level='inferred', scope=dict(source=s.source, profiles=[clean(hi['group']), clean(lo['group'])]),
         observation=dict(groups=[{k: x[k] for k in ('group', 'joined', 'pass_rate', 'pass_rate_wilson95', 'weighted_per_success',
-                                                    'weighted_per_success_ci95')} for x in (hi, lo)], comparisons=len(ok) * (len(ok) - 1),
+                                                    'weighted_per_success_ci95')} for x in (hi, lo)], comparisons=len(ok) * (len(ok) - 1) // 2,
                          window_days=s.days),
         impact=dict(metric='weighted_units_per_verified_success', value=hi['weighted_per_success'], qualifier='observed',
                     share_of_window_input=None, basis='bootstrap 95% intervals do not overlap; different tasks per profile'),
@@ -676,9 +692,9 @@ def r12_compression(s):
             action='Consider adopting the recommended arm for these task types; it is not enabled automatically.',
             reason='Non-inferior within the predeclared margin and cheaper with a bounded interval, on the experiment suite',
             tradeoffs=['Results hold for the experiment\'s task types and suite, not for all work'],
-            verification=dict(method='completed_paired_experiment', commands=[f'tokenscope compress-experiment report {name}'],
-                              automatic=False),
-            limitations=list(rep.get('caveats') or [])[:3], inspect=['tokenscope compress-experiment list']))
+            verification=dict(method='completed_paired_experiment', automatic=False,
+                              commands=[f'tokenscope compress-experiment report {name}'] if SAFE_NAME.fullmatch(name) else []),
+            limitations=[clean(c, 160) for c in list(rep.get('caveats') or [])[:3]], inspect=['tokenscope compress-experiment list']))
     return out
 
 
@@ -695,9 +711,11 @@ def _share_of(f):
 
 
 def rank_key(f):
-    """Tier, then evidence strength, then the finding's share of its own window total (dimensionless, so input-token
-    and weighted-unit findings sort together without a unit conversion), then rule and id for determinism."""
-    return (TIERS.index(f['status']), LEVELS.index(f['evidence_level']), -_share_of(f), f['rule'], f['id'])
+    """Tier, then evidence strength, then measured before upper-bound sizes, then the finding's share of its own window
+    total, then rule and id for determinism. Shares of different totals (input tokens vs weighted units) are not one
+    scale; they only order findings that already tie on tier, evidence and size basis."""
+    return (TIERS.index(f['status']), LEVELS.index(f['evidence_level']), f['impact']['qualifier'] == 'upper_bound',
+            -_share_of(f), f['rule'], f['id'])
 
 
 OVERLAP = 0.5  # findings overlap when >= half of the smaller one's sessions are shared
@@ -735,7 +753,7 @@ def build(home, only=None, days=7, now=None, source='hermes', claude_dir=None, m
         f['priority'] = i
         f.pop('_sessions', None)
     actionable = [f for f in fs if f['status'] in ('verified', 'investigate', 'experiment')]
-    doc = dict(schema=SCHEMA, label=LABEL, generated_at=_iso(s.now), window_days=days, source=source,
+    doc = dict(schema=SCHEMA, label=LABEL, generated_at=_iso(s.now), window_days=s.days, source=s.source,
                profiles=sorted({clean(r['profile']) for r in s.rows}),
                observed=dict(calls=len(s.rows), input_tokens=s.input_total, output_tokens=sum(r['output_tokens'] for r in s.rows if usage_known(r)),
                              cache_read_share_of_input=_share(sum(r['cached_input_tokens'] or 0 for r in s.rows if usage_known(r)), s.input_total),
@@ -755,12 +773,6 @@ def explain(doc, fid):
     """The finding whose id is `fid`, or whose rule is `fid` when that rule produced exactly one finding."""
     hits = [f for f in doc['findings'] if f['id'] == fid] or [f for f in doc['findings'] if f['rule'] == fid.upper()]
     return hits[0] if len(hits) == 1 else None
-
-
-def summary_action(model, pct):
-    """The today/week fallback line when one model dominates usage: never a routing change without outcome evidence."""
-    return (f'{clean(model)} is {pct}% of weighted use; usage share alone does not justify a model change '
-            '(record outcomes, then run `tokenscope optimise`)')
 
 
 # ---- text rendering ------------------------------------------------------------------------------------------------

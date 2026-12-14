@@ -64,7 +64,7 @@ ledger + state.db + tool results + outcomes + compression experiments   (read on
 | R05 | `model_allocation` | one model >= 50% of weighted units | insufficient evidence below 30 joined outcomes; else counterfactual: simulated, or "keep" | `counterfactual.compare`, `outcomes.join` |
 | R06 | `delegation` | >= 5 child sessions carrying >= 25% of weighted units | observed (overhead, not waste) | state.db `parent_session_id` |
 | R07 | `failures` | >= 10 failed calls and >= 2% of main calls, or >= 5 failed verified tasks | observed | latency rows (`outcome != success`) |
-| R08 | `anomalies` | the anomaly engine flags a day or session | observed | `anomalies.report` (modified z, 28-day baseline) |
+| R08 | `anomalies` | the anomaly engine flags a day or session against a non-zero baseline median | observed | `anomalies.report` (modified z, 28-day baseline) |
 | R09 | `budget_pressure` | a configured `limits.json` route budget >= 80% used in a rolling window | observed | `attrib.windows_report` |
 | R10 | `quality_adjusted` | below 30 joined outcomes: always, as "collect evidence"; otherwise when two profiles' bootstrap CIs of weighted-per-success do not overlap | insufficient evidence / inferred | `outcomes.grouped` |
 | R11 | `semantic_cache` | **not in the fast report.** `cache-sim` scans request text and is not bounded enough for a default run; `coverage.not_assessed` says so | | `tokenscope cache-sim` |
@@ -94,8 +94,9 @@ Findings are sorted by a fixed key, not a score:
 
 1. **Status tier**: `verified` → `investigate` → `experiment` → `observation` → `collect_evidence`. A finding is `investigate` when it touches >= 1% of the window's input tokens (or weighted units for R03); otherwise it is an `observation`. R05/R10 with too few outcomes are `collect_evidence`.
 2. **Evidence level**, strongest first.
-3. **Share of its own window total.** This is dimensionless, so a token finding and a weighted-unit finding can be ordered without converting one unit into the other.
-4. Rule, then id, for determinism.
+3. **Measured sizes before upper bounds** (`chars/4 × later calls` estimates rank after observed values).
+4. **Share of its own window total** (input tokens or weighted units). Shares of different totals are not one scale. They only break ties between findings that already match on tier, evidence and size basis. No unit is converted.
+5. Rule, then id, for determinism.
 
 The text view shows 5 findings (`--top N`, `--all`). The dashboard and report show the top 5.
 

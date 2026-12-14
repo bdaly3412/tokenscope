@@ -296,7 +296,7 @@ def test_ranking_is_deterministic_tiered_and_findings_are_not_summed():
     tiers = [op.TIERS.index(f['status']) for f in a['findings']]
     assert tiers == sorted(tiers) and [f['priority'] for f in a['findings']] == list(range(1, len(a['findings']) + 1))
     assert all(f['impact']['additive'] is False for f in a['findings'])
-    assert not any(k for k in json.dumps(a) if False) and 'total_savings' not in json.dumps(a)
+    assert 'total_savings' not in json.dumps(a)
     shared = {f['rule']: f['overlaps_with'] for f in a['findings']}
     assert any(x.startswith('R03') for x in shared['R01']) and any(x.startswith('R01') for x in shared['R03'])
 
@@ -350,6 +350,94 @@ def test_explain_by_id_or_unique_rule():
     assert op.explain(d, f['id']) is f and op.explain(d, 'nope') is None
     full = '\n'.join(op.render_finding(f, full=True))
     assert 'Limitations:' in full and 'Verify:' in full
+
+
+# ---- review fixes: privacy, determinism, bounds ---------------------------------------------------------------------
+
+def test_r02_windows_paths_reduce_to_a_base_name_and_ties_are_deterministic():
+    rs = []
+    for path in ('C:\\Users\\ben\\secret\\a.py', 'C:\\Users\\ben\\secret\\b.py'):  # tie: 6 identical reads each
+        rs += [result('a', 'read_file', 8_000, T0 + i, path=path) for i in range(6)]
+    names = {op.r02_repeated_reads(snap(rows=long_session('a'), results=rs))[0]['observation']['worst_file'] for _ in range(5)}
+    assert names == {'a.py'}
+    code = ('import json,sys;sys.path.insert(0,"tests");from test_optimise import *;'
+            'rs=[result("a","read_file",8000,T0+i,path=p) for p in ("x/b.py","x/a.py") for i in range(6)];'
+            'print(op.r02_repeated_reads(snap(rows=long_session("a"),results=rs))[0]["observation"]["worst_file"])')
+    seen = {subprocess.run([sys.executable, '-c', code], cwd=ROOT, capture_output=True, text=True,
+                           env={**__import__('os').environ, 'PYTHONHASHSEED': str(seed)}).stdout.strip() for seed in (1, 2, 3)}
+    assert seen == {'a.py'}
+
+
+def test_outcome_store_error_text_is_not_exposed(tmp_path, monkeypatch):
+    from test_v2 import make_home
+    home = make_home(tmp_path)
+    monkeypatch.setattr(outcomes, 'load_store', lambda *a, **k: (_ for _ in ()).throw(OSError(f'{home}/outcomes.jsonl secret')))
+    d = op.build(home, days=7)
+    assert d['coverage']['outcomes']['note'] == 'outcome store unreadable (OSError)' and 'secret' not in json.dumps(d)
+
+
+def test_r12_names_and_caveats_are_sanitised():
+    rep = dict(status='complete', baseline='full', margin=0.05, recommendations={'t': {'arm': 'a'}}, comparisons=[],
+               caveats=['\x1b[2Jboom'])
+    (ok,) = op.r12_compression(snap(experiments=[('exp-1', rep)]))
+    assert ok['verification']['commands'] == ['tokenscope compress-experiment report exp-1']
+    assert '\x1b' not in json.dumps(ok['limitations'], ensure_ascii=False)
+    (bad,) = op.r12_compression(snap(experiments=[('x; rm -rf ~ \x1b[2J', rep)]))
+    assert bad['verification']['commands'] == [] and '\x1b' not in bad['title']
+
+
+def test_days_are_bounded():
+    assert op.Snapshot.of(days=10_000, now=NOW).days == op.MAX_DAYS
+    for bad in (0, -1, float('nan'), float('inf')):
+        with pytest.raises(ValueError):
+            op.Snapshot.of(days=bad, now=NOW)
+
+
+def test_dashboard_route_clamps_days(tmp_path, monkeypatch):
+    import importlib.util
+    import types
+    from test_dashboard_support import DASHBOARD
+    from test_v2 import make_home
+    home = make_home(tmp_path)
+    hc = types.ModuleType('hermes_constants')
+    hc.get_hermes_home = lambda: home
+    monkeypatch.setitem(sys.modules, 'hermes_constants', hc)
+    spec = importlib.util.spec_from_file_location('ts_plugin_api_days', DASHBOARD / 'plugin_api.py')
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.get_optimise(days=10**9)['days'] == 90 and mod.get_optimise(days=-5)['days'] == 1
+
+
+def test_no_network_is_opened(monkeypatch):
+    import socket
+    monkeypatch.setattr(socket.socket, 'connect', lambda *a, **k: pytest.fail('optimise must not open a connection'))
+    monkeypatch.setattr(socket, 'create_connection', lambda *a, **k: pytest.fail('optimise must not open a connection'))
+    assert doc_of(busy_snapshot())['findings']
+
+
+def test_r08_zero_baseline_alerts_are_dropped(monkeypatch):
+    from tokenscope import anomalies
+    alerts = [dict(scope='session', key='k', metric='rebuilds', value=4, baseline_median=0, score=9.0)]
+    monkeypatch.setattr(anomalies, 'report', lambda *a, **k: dict(alerts=alerts))
+    assert op.r08_anomalies(snap(rows=long_session('a'))) == []
+    monkeypatch.setattr(anomalies, 'report', lambda *a, **k: dict(alerts=alerts + [dict(alerts[0], baseline_median=1.0)]))
+    (f,) = op.r08_anomalies(snap(rows=long_session('a')))
+    assert f['observation']['zero_baseline_alerts_excluded'] == 1
+
+
+def test_upper_bound_sizes_rank_after_measured_ones_in_a_tier():
+    d = doc_of(busy_snapshot())
+    for tier in op.TIERS:
+        for lvl in op.LEVELS:
+            q = [f['impact']['qualifier'] == 'upper_bound' for f in d['findings'] if f['status'] == tier and f['evidence_level'] == lvl]
+            assert q == sorted(q)
+
+
+def test_r07_failed_tasks_branch():
+    sids = [f'f{i}' for i in range(6)]
+    rows = [r for sid in sids for r in long_session(sid, n=2)]
+    (f,) = op.r07_failures(snap(rows=rows, tasks=tasks_for(sids, [False] * 6)))
+    assert f['rule'] == 'R07'
 
 
 # ---- security: untrusted names --------------------------------------------------------------------------------------
