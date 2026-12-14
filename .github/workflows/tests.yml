@@ -91,7 +91,8 @@ jobs:
         run: |
           wheel=$(ls "$PWD"/dist/*.whl)
           cd "$RUNNER_TEMP"
-          pipx install --python "$(command -v python)" --pip-args=--no-index "$wheel"
+          # No --pip-args=--no-index: pipx applies it to its own pip upgrade too. check_dist.py covers "nothing else installed".
+          pipx install --python "$(command -v python)" "$wheel"
           "$PIPX_BIN_DIR/tokenscope" --version
           "$PIPX_BIN_DIR/tokenscope" demo --out pipx-demo
           "$PIPX_BIN_DIR/tokenscope" today --home pipx-demo
