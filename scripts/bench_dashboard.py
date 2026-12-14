@@ -80,6 +80,7 @@ def open_handles():
         n = wintypes.DWORD()
         k32 = ctypes.windll.kernel32
         k32.GetCurrentProcess.restype = wintypes.HANDLE
+        k32.GetProcessHandleCount.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
         k32.GetProcessHandleCount(k32.GetCurrentProcess(), ctypes.byref(n))
         return n.value
     for d in ('/proc/self/fd', '/dev/fd'):
