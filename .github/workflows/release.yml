@@ -304,13 +304,16 @@ jobs:
             sums=release/SHA256SUMS
             host=pypi.org
           else
-            sums=dist/SHA256SUMS  # TestPyPI takes this run's rebuild; the GitHub release is not involved
+            # TestPyPI takes this run's rebuild; the GitHub release is not involved. A rebuilt sdist never matches one
+            # already on TestPyPI, so trying the same version twice fails here by design: bump the version instead.
+            sums=dist/SHA256SUMS
             host=test.pypi.org
           fi
           mkdir upload
           for file in "tokenscope_ai-$DIST_VERSION-py3-none-any.whl" "tokenscope_ai-$DIST_VERSION.tar.gz"; do
             [ -f "dist/$file" ] || { echo "::error::dist/$file is missing"; exit 1; }
-            line=$(grep -E "^[0-9a-f]{64}  $file\$" "$sums") || { echo "::error::$file is not in $sums"; exit 1; }
+            line=$(awk -v f="$file" '$2 == f && length($1) == 64' "$sums")
+            [ -n "$line" ] || { echo "::error::$file is not in $sums"; exit 1; }
             (cd dist && printf '%s\n' "$line" | sha256sum --strict -c -)
             cp "dist/$file" upload/
           done
@@ -334,5 +337,26 @@ jobs:
         with:
           packages-dir: upload/
           repository-url: ${{ needs.verify.outputs.index == 'testpypi' && 'https://test.pypi.org/legacy/' || 'https://upload.pypi.org/legacy/' }}
-          skip-existing: true # only for files checked identical above
+          skip-existing: true # only for files checked identical above; re-checked below in case the index lagged
           print-hash: true
+      - name: the index now holds exactly these bytes
+        env:
+          INDEX: ${{ needs.verify.outputs.index }}
+          DIST_VERSION: ${{ needs.verify.outputs.dist_version }}
+        run: |
+          host=pypi.org; [ "$INDEX" = testpypi ] && host=test.pypi.org
+          for attempt in 1 2 3 4 5 6; do
+            # The JSON API sits behind a CDN; the query string asks for a fresh copy.
+            curl -sS -o index.json "https://$host/pypi/tokenscope-ai/$DIST_VERSION/json?nocache=$GITHUB_RUN_ID-$attempt" \
+              && python3 - <<'EOF' && exit 0
+          import hashlib, json, pathlib, sys
+          files = {f['filename']: f['digests']['sha256'] for f in json.load(open('index.json')).get('urls', [])}
+          for path in sorted(pathlib.Path('upload').iterdir()):
+              if files.get(path.name) != hashlib.sha256(path.read_bytes()).hexdigest():
+                  print(f'{path.name}: not (yet) identical on the index'); sys.exit(1)
+              print(f'{path.name}: identical on the index')
+          EOF
+            sleep 20
+          done
+          echo "::error::the index does not hold these exact files for tokenscope-ai $DIST_VERSION"
+          exit 1
