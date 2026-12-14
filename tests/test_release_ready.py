@@ -26,6 +26,10 @@ def test_requires_hermes_is_a_semver_floor():
     floor = re.search(r'^requires_hermes: "([^"]+)"\s*$', (ROOT / 'plugin.yaml').read_text(encoding='utf-8'), re.M)
     assert floor and re.fullmatch(r'>=\d+\.\d+\.\d+', floor[1])
     assert int(floor[1][2:].split('.')[0]) < 2000  # not a CalVer year
+    entry = (ROOT / 'docs' / 'catalog-submission.md').read_text(encoding='utf-8')
+    assert f'requires_hermes: "{floor[1]}"' in entry
+    major, minor = floor[1][2:].split('.')[:2]
+    assert f'Hermes-v{major}.{minor}%2B' in (ROOT / 'README.md').read_text(encoding='utf-8')
 
 
 def test_versions_agree():
@@ -33,6 +37,8 @@ def test_versions_agree():
     plug = re.search(r'^version: "([^"]+)"', (ROOT / 'plugin.yaml').read_text(encoding='utf-8'), re.M)[1]
     dash = json.loads((ROOT / 'dashboard' / 'manifest.json').read_text(encoding='utf-8'))['version']
     assert py == plug == dash
+    entry = (ROOT / 'docs' / 'catalog-submission.md').read_text(encoding='utf-8')
+    assert f'version: "{plug}"' in entry  # the draft catalog entry labels the same code
 
 
 def test_pyproject_does_not_look_like_a_python_dependency_to_hermes():
