@@ -262,6 +262,18 @@ def command_family(command, depth=0):
 
 
 _MEMO_MAX_LEN = 4000  # longer commands are rare and one-off; caching them would only pin memory
+_PLAIN_ID = re.compile(r'[A-Za-z0-9_.:-]{1,200}')  # tool-call ids as providers issue them (call_..., toolu_...)
+
+
+def _sqlite_order(v):
+    """Sort key matching SQLite's ORDER BY across storage classes: NULL < numbers < text < blobs."""
+    if v is None:
+        return (0,)
+    if isinstance(v, (int, float)):
+        return (1, v)
+    if isinstance(v, str):
+        return (2, v.encode('utf-8', 'surrogatepass'))  # BINARY collation compares UTF-8 bytes
+    return (3, bytes(v))
 
 
 def _lex_family(command, depth):
@@ -365,12 +377,12 @@ def _load_tool_results(home, only=None, since=None, big_tokens=20_000):
                 rows.reverse()
                 built[sid] = rows
 
-            def last(m, key, at, value):
-                if key not in m or m[key][:2] <= at:
-                    m[key] = (*at, value)
+            def last(m, key, at, value):  # keep the definition v0.8.1's `ORDER BY session_id, id` walk saw last
+                if key not in m or m[key][0] <= at:
+                    m[key] = (at, value)
 
             def calls(sid, mid, tc, live_session=True):
-                at = (sid, mid)
+                at = (_sqlite_order(sid), _sqlite_order(mid))
                 try:
                     for call in json.loads(tc):
                         fn = call.get('function') or {}
@@ -420,10 +432,13 @@ def _load_tool_results(home, only=None, since=None, big_tokens=20_000):
                 (row['tool'] in READ_TOOLS and (row['session'], cid) not in args)
                 or ('family' in row and (row['session'], cid) not in fams))}
             if orphans:
-                few = len(orphans) <= 16
+                # Plain ids (the provider alphabet) appear verbatim in the JSON text, so a regex skips the json.loads of
+                # rows that cannot match. Any other id (escaped, non-str) disables the shortcut: every row is parsed.
+                plain = len(orphans) <= 512 and all(isinstance(o, str) and _PLAIN_ID.fullmatch(o) for o in orphans)
+                needle = re.compile('|'.join(map(re.escape, sorted(orphans)))).search if plain else None
                 for sid, mid, tc in db.execute("SELECT session_id, id, tool_calls FROM messages "
                                                "WHERE role='assistant' AND tool_calls IS NOT NULL"):
-                    if sid in live or not isinstance(tc, str) or (few and not any(o in tc for o in orphans)):
+                    if sid in live or (needle is not None and isinstance(tc, str) and not needle(tc)):
                         continue
                     calls(sid, mid, tc, live_session=False)
             # Only commands a reported result points at are classified (shlex was ~70% of this scan when every terminal
@@ -436,9 +451,9 @@ def _load_tool_results(home, only=None, since=None, big_tokens=20_000):
                 return memo[cmd]
             for row, cid in fix:
                 key = row['session'], cid
-                row['path'] = args[key] if key in args else (args_any[cid][2] if cid in args_any else None)
+                row['path'] = args[key] if key in args else (args_any[cid][1] if cid in args_any else None)
                 if 'family' in row:
-                    row['family'] = family(fams[key]) if key in fams else (family(fams_any[cid][2]) if cid in fams_any else 'other')
+                    row['family'] = family(fams[key]) if key in fams else (family(fams_any[cid][1]) if cid in fams_any else 'other')
             for sid in seq:
                 out.extend(built.get(sid, ()))
         except sqlite3.Error:
@@ -480,7 +495,7 @@ def _memo(kind, home, only, since, extra, load, ts_key):
     floor = since - since % 60
     key = (kind, str(Path(home)), tuple(only) if only is not None else None, floor, extra)
     _scans.ttl = SCAN_TTL
-    rows = _scans.get_or_compute(key, lambda _old: load(home, only, floor))
+    rows = _scans.get_or_compute(key, lambda: load(home, only, floor))
     return [dict(r) for r in rows if (r.get(ts_key) or 0) >= since]
 
 

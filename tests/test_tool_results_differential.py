@@ -65,7 +65,7 @@ def test_matches_reference(tmp_path, seed):
         assert got == want
 
 
-def make_cross(path, rng, sessions=12):
+def make_cross(path, rng, sessions=12, odd=False):
     """Sessions spread over time whose tool calls may sit in ANOTHER session (compression continuations, copied
     histories), with colliding call ids, inactive rows and big results: the windowed loader must resolve paths and
     families exactly as v0.8.1 did."""
@@ -73,8 +73,13 @@ def make_cross(path, rng, sessions=12):
         c.execute('CREATE TABLE messages (session_id, role, content, tool_call_id, tool_calls, tool_name, timestamp, '
                   '_compressed_summary INTEGER DEFAULT 0, active INTEGER DEFAULT 1, id INTEGER PRIMARY KEY AUTOINCREMENT)')
         ts, pool = 1000, []
+        cmds = ['git log', 'pytest -q', 'ls', 'cd repo && git status | head', "bash -c 'npm test'", 'FOO=1 sudo make',
+                'echo "unterminated', 'powershell -Command "Get-ChildItem"', 'for f in *; do done', 'x' * 4100,
+                r'C:\\tools\\rg.exe -n foo', 'python -m pytest; rm -rf build']
         for s in range(sessions):
             sid = f's{rng.randint(0, 99):02d}x{s}'  # ids not in time order
+            if odd and rng.random() < 0.15:
+                sid = rng.choice([None, s, f'é{s}'])  # NULL, integer and non-ASCII session ids
             for i in range(rng.randint(2, 30)):
                 ts += rng.randint(1, 50)
                 kind = rng.choice(['assistant', 'assistant', 'tool', 'tool', 'boundary', 'user'])
@@ -83,9 +88,11 @@ def make_cross(path, rng, sessions=12):
                     calls = []
                     for _ in range(rng.randint(0, 3)):
                         cid = rng.choice(pool) if pool and rng.random() < 0.3 else f'c{rng.randint(0, 400)}'
+                        if odd and rng.random() < 0.1:
+                            cid = rng.choice([rng.randint(0, 50), f'c"{rng.randint(0, 9)}', f'cé{rng.randint(0, 9)}', 'a/b'])
                         pool.append(cid)
                         name = rng.choice(['read_file', 'terminal', 'web', 'read_file'])
-                        arg = {'path': 'D:\\r\\' + rng.choice(WORDS)} if name == 'read_file' else {'command': rng.choice(['git log', 'pytest -q', 'ls'])}
+                        arg = {'path': 'D:\\r\\' + rng.choice(WORDS)} if name == 'read_file' else {'command': rng.choice(cmds)}
                         calls.append({'id' if rng.random() < 0.8 else 'call_id': cid, 'function': {'name': name, 'arguments': json.dumps(arg)}})
                     text = ' '.join(rng.choice(WORDS) for _ in range(rng.randint(0, 20)))
                     c.execute('INSERT INTO messages (session_id, role, content, tool_calls, timestamp, active) VALUES (?,?,?,?,?,?)',
@@ -97,6 +104,8 @@ def make_cross(path, rng, sessions=12):
                     c.execute('INSERT INTO messages (session_id, role, content, tool_call_id, tool_name, timestamp, active) '
                               'VALUES (?,?,?,?,?,?,?)', (sid, 'tool', text, cid, rng.choice(['read_file', 'terminal', 'mcp__a__b']),
                                                          ts if rng.random() > 0.03 else None, active))
+                    if odd and rng.random() < 0.05:
+                        c.execute('UPDATE messages SET tool_name = NULL WHERE id = last_insert_rowid()')
                 elif kind == 'boundary':
                     c.execute('INSERT INTO messages (session_id, role, content, timestamp, _compressed_summary) VALUES (?,?,?,?,1)',
                               (sid, 'user', 'summary', ts))
@@ -105,13 +114,13 @@ def make_cross(path, rng, sessions=12):
         return ts
 
 
-@pytest.mark.parametrize('seed', range(30))
+@pytest.mark.parametrize('seed', range(40))
 def test_windowed_scan_matches_v081_with_cross_session_calls(tmp_path, seed):
     from _reference_tool_results_v081 import load_tool_results_v081
     rng = random.Random(seed)
     home = tmp_path / 'h'
     home.mkdir()
-    last = make_cross(home / 'state.db', rng)
+    last = make_cross(home / 'state.db', rng, odd=seed >= 20)  # 20 seeds of clean data, 20 with dirty ids/names
     def consumed(rows):  # `path` is read only for read-tool results (attrib.py, optimise.py); every other field exactly
         return [r if r['tool'] in sources.READ_TOOLS else {k: v for k, v in r.items() if k != 'path'} for r in rows]
     for since in (None, 0, 1000 + (last - 1000) // 2, last - 200, last - 10, last + 1):
