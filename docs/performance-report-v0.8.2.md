@@ -98,7 +98,7 @@ Synthetic demo, seed 1, `--now 1797232450`: 650 days = about 100k calls (963 MB)
   100k and 0.74 s at 1M, the same in both builds.
 * **Cold time is superlinear in data size.** For 10x the calls, v0.8.2 takes about 85x as long. The `/tools`,
   `/waste` and `/optimise` routes are 1.6 to 2.4 s at 100k and about 195 s at 1M; at 1M they are essentially the
-  whole page. The fix removed per-session SQL round trips (99.9% fewer statements at both sizes) but not whatever
+  whole page. The fix removed per-session SQL round trips (98.8% fewer statements at 100k, 99.9% at 1M) but not whatever
   dominates here. v0.8.1 has the same cost, so this is not a regression.
 * **Cause not yet identified.** It has not been profiled; do not read the cost as SQL, sorting or Python without
   that. Profiling the `tools` and `waste` routes at 1M calls is planned as a separate change.
