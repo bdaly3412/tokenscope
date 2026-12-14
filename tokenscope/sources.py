@@ -424,19 +424,25 @@ def _memo(kind, home, only, since, extra, load, ts_key):
     if SCAN_TTL <= 0 or since is None:
         return load(home, only, since)
     floor = since - since % 60
-    key = (kind, str(Path(home)), tuple(only) if only else None, floor, extra)
+    key = (kind, str(Path(home)), tuple(only) if only is not None else None, floor, extra)
     with _scan_guard:
         lock = _scan_locks.setdefault(key, threading.Lock())
     with lock:  # single flight: concurrent identical scans wait here and then hit the cache
         hit = _scan.get(key)
         if not hit or time.monotonic() - hit[0] >= SCAN_TTL:
-            rows = load(home, only, floor)
+            try:
+                rows = load(home, only, floor)
+            except BaseException:
+                with _scan_guard:  # a failed scan caches nothing; drop its lock so keys that never succeed don't leak
+                    if key not in _scan:
+                        _scan_locks.pop(key, None)
+                raise
+            hit = (time.monotonic(), rows)  # keep a local: another thread may evict the key right after the guard
             with _scan_guard:
-                _scan[key] = (time.monotonic(), rows)
+                _scan[key] = hit
                 for k in sorted(_scan, key=lambda k: _scan[k][0])[:max(0, len(_scan) - _SCAN_MAX)]:
                     _scan.pop(k, None)
                     _scan_locks.pop(k, None)
-            hit = _scan[key]
     return [dict(r) for r in hit[1] if (r.get(ts_key) or 0) >= since]
 
 
