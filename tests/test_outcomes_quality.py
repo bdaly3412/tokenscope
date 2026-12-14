@@ -281,11 +281,11 @@ def test_batch_file_refused_on_windows(home, capsys, monkeypatch, tmp_path):
 
 
 def test_signals_map_to_shell_exit_codes(home, monkeypatch):
-    def kb(_):
+    def kb(_, **__):
         raise KeyboardInterrupt
     monkeypatch.setattr(outcomes.subprocess, 'call', kb)
     assert run_cmd(home, 'pass', '--id', 'k') == 130
-    monkeypatch.setattr(outcomes.subprocess, 'call', lambda _: -9)
+    monkeypatch.setattr(outcomes.subprocess, 'call', lambda _, **__: -9)
     assert run_cmd(home, 'pass', '--id', 'sig') == 137
     rows = {r['id']: r for r in map(json.loads, out_file(home).read_text().splitlines())}
     assert rows['k']['passed'] is False and rows['sig']['passed'] is False
