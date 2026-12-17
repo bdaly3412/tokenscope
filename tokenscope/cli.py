@@ -825,6 +825,11 @@ def build_parser():
     wd.add_argument('--no-open', action='store_true', help='print the URL and do not open a browser')
     wd.add_argument('--days', type=_days_arg, default=7, help='day range the page opens with, 1-90 (default 7)')
     wd.add_argument('--home', type=Path, help=home_help)
+    mc = commands.add_parser('mcp', help='read-only MCP server over stdio exposing these reports as tools (no network, no writes)')
+    mc.add_argument('--home', type=Path, help=home_help)
+    sl = commands.add_parser('statusline', help="one-line status for Claude Code's statusLine setting (reads its JSON on stdin)")
+    from .statusline import add_arguments
+    add_arguments(sl)
     pc = commands.add_parser('pilot-check', help='compare recorded Hermes sessions with ledger coverage')
     pc.add_argument('--state-db', type=Path, required=True)
     pc.add_argument('--ledger', type=Path, action='append', required=True,
@@ -843,12 +848,25 @@ def build_parser():
 
 
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] == ['statusline']:  # runs on every Claude Code prompt: skip the ~80 ms full parser build
+        from . import statusline
+
+        return statusline.main(argv[1:])
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.command == 'experiment' and args.store is None:
         from . import experiment
 
         args.store = experiment.STORE
+    if args.command == 'mcp':
+        from . import mcpserver
+
+        return mcpserver.run(args)
+    if args.command == 'statusline':
+        from . import statusline
+
+        return statusline.run(args)
     if args.command == 'pilot-check':
         from .pilot_check import EXIT_CODES, check
 
