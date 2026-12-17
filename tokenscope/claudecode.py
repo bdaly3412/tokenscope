@@ -97,6 +97,8 @@ def _lines(path, skipped, keep=None, opener=open):
                     continue
                 if not raw.strip():
                     continue
+                if keep and not any(k in raw for k in keep):
+                    continue
                 try:
                     obj = json.loads(raw)
                 except (ValueError, RecursionError):

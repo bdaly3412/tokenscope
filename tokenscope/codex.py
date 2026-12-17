@@ -3,14 +3,17 @@
 Usage rows: one ``tokenscope.usage.v1`` event per model response, written through ``sdk.record_many`` as agent
 ``codex`` (idempotent on ``event_id``). Invariants: session files are only read; no prompt, reply, tool content, path,
 cwd, git data, instruction text or account/user id is written anywhere; unreadable or unknown lines are skipped and
-counted, errors never echo content. Plan-window percentages (``load_limits``) are read at report time, never stored.
+counted, errors never echo content. Plan-window percentages (``load_limits``) are read by `ingest codex`, never stored.
 """
 
 import hashlib
 import json
+import math
 import os
+import re
 import sqlite3
 import sys
+import tempfile
 import time
 from collections import Counter
 from datetime import datetime, timezone
@@ -27,9 +30,16 @@ except ImportError:
 AGENT = 'codex'
 KEEP = ('"session_meta"', '"turn_context"', '"token_usage_record"', '"token_count"', '"task_complete"')
 CHECKPOINT = 'codex-checkpoint.json'
+MAX_EPOCH = 253402300800  # 10000-01-01; larger values overflow datetime
+MAX_LIMIT_FILES = 50
+PLAN = re.compile(r'[A-Za-z0-9_.-]{1,32}')
 FIELDS = {'input_tokens': 'input_tokens', 'cached_input_tokens': 'cached_input_tokens',
           'cache_write_tokens': 'cache_write_input_tokens', 'output_tokens': 'output_tokens',
           'reasoning_tokens': 'reasoning_output_tokens'}
+
+
+class ReadError(Exception):
+    """Reading Codex files failed (message is only the OSError class name)."""
 
 
 def default_dir(arg=None):
@@ -62,8 +72,8 @@ def _usage(u):
 
 
 def _file_events(path, skipped, stats):
-    """Events of one session file (before ``since`` and validation). Only token_usage_record lines count when the
-    file has any; token_count is the fallback for older builds, so a response is never counted from both."""
+    """Events of one session file (before ``since`` and validation). token_usage_record lines count; token_count
+    (older builds) only covers the span before the file's first token_usage_record, so no response counts twice."""
     state = {'provider': 'openai', 'model': None, 'turn': None, 'session': None}
     records, counts, last_total = [], [], None
     try:
@@ -87,40 +97,42 @@ def _file_events(path, skipped, stats):
                     err = p['error'].get('codex_error_info')
                     stats['usage_limit_turns'] += err == 'usage_limit_exceeded'
             elif kind == 'token_usage_record':
-                records.append((obj, p, dict(state)))
+                u = _usage(p.get('usage'))
+                records.append((_epoch(obj.get('timestamp')), u, _s(p.get('thread_id')) or _s(p.get('session_id')),
+                                _s(p.get('response_id')), _s(p.get('model')), _s(p.get('turn_id')), dict(state)))
             elif kind == 'event_msg' and p.get('type') == 'token_count':
                 info = p.get('info')
                 total = info.get('total_token_usage') if type(info) is dict else None
                 if type(info) is dict and type(info.get('last_token_usage')) is dict and total != last_total:
-                    counts.append((obj, info, dict(state)))
+                    tot = total.get('total_tokens') if type(total) is dict else None
+                    counts.append((_epoch(obj.get('timestamp')), _usage(info['last_token_usage']), _int(tot),
+                                   dict(state)))
                 last_total = total if total is not None else last_total
     except Exception:  # noqa: BLE001 - a corrupt .zst stream or similar: skip the rest of this file, never echo it
         skipped['unreadable_file'] += 1
     events = []
-    for obj, p, st in records:
-        use = _usage(p.get('usage'))
-        thread = _s(p.get('thread_id')) or _s(p.get('session_id')) or st['session']
-        rid = _s(p.get('response_id'))
+    for ts, use, thread, rid, model, turn, st in records:
+        thread = thread or st['session']
         if use is None or not rid or not thread:
             skipped['no_usage'] += 1
             continue
         digest = hashlib.sha256(f'{thread}\n{rid}'.encode()).hexdigest()[:32]
-        events.append(_event(obj, f'cx-{digest}', use, _s(p.get('model')) or st['model'], thread,
-                             _s(p.get('turn_id')) or st['turn'], st['provider'], skipped))
-    for obj, info, st in ([] if records else counts):
-        use = _usage(info['last_token_usage'])
-        total = info.get('total_token_usage')
-        total = total.get('total_tokens') if type(total) is dict else None
-        if use is None or _int(total) is None or not st['session']:
+        events.append(_event(ts, f'cx-{digest}', use, model or st['model'], thread, turn or st['turn'],
+                             st['provider'], skipped))
+    stamps = [r[0] for r in records if r[0] is not None]
+    first = min(stamps) if stamps else None
+    for ts, use, total, st in counts:
+        if records and (ts is None or first is None or ts >= first):
+            continue
+        if use is None or total is None or not st['session']:
             skipped['no_usage'] += 1
             continue
         digest = hashlib.sha256(f"{st['session']}\ntc\n{total}".encode()).hexdigest()[:32]
-        events.append(_event(obj, f'cx-{digest}', use, st['model'], st['session'], st['turn'], st['provider'], skipped))
+        events.append(_event(ts, f'cx-{digest}', use, st['model'], st['session'], st['turn'], st['provider'], skipped))
     return [e for e in events if e]
 
 
-def _event(obj, event_id, use, model, session, turn, provider, skipped):
-    ts = _epoch(obj.get('timestamp'))
+def _event(ts, event_id, use, model, session, turn, provider, skipped):
     if ts is None:
         skipped['bad_timestamp'] += 1
         return None
@@ -134,8 +146,13 @@ def _checkpoint_path(home):
     return sdk.ledger_path(sources.hermes_home(home), AGENT).parent / CHECKPOINT
 
 
-def _key(path):
-    return hashlib.sha256(str(path).encode('utf-8', 'replace')).hexdigest()
+def _key(path, root):
+    """Hash of the path relative to the Codex dir (posix form), so no absolute path or user name is derivable."""
+    try:
+        rel = Path(path).relative_to(root).as_posix()
+    except ValueError:
+        rel = Path(path).as_posix()
+    return hashlib.sha256(rel.encode('utf-8', 'replace')).hexdigest()
 
 
 def _load_checkpoint(home):
@@ -148,10 +165,18 @@ def _load_checkpoint(home):
 
 def _save_checkpoint(home, data):
     path = _checkpoint_path(home)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + '.tmp')
-    tmp.write_text(json.dumps(data, sort_keys=True), encoding='utf-8')
-    os.replace(tmp, path)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + '.', suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as fh:
+            json.dump(data, fh, sort_keys=True)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def ingest(codex_dir, home=None, since_days=None, dry_run=False, full=False, now=None):
@@ -160,8 +185,12 @@ def ingest(codex_dir, home=None, since_days=None, dry_run=False, full=False, now
     now = now or time.time()
     since = now - since_days * 86400 if since_days else None
     skipped, stats, found = Counter(), Counter(), {}
-    files = session_files(codex_dir, skipped)
+    try:
+        files = session_files(codex_dir, skipped)
+    except OSError as exc:
+        raise ReadError(type(exc).__name__) from None
     old = {} if full else _load_checkpoint(home)
+    old = {k: v for k, v in old.items() if type(v) is dict}  # an old/foreign checkpoint is just a full re-read
     new = {}
     for path in files:
         try:
@@ -170,18 +199,22 @@ def ingest(codex_dir, home=None, since_days=None, dry_run=False, full=False, now
             skipped['unreadable_file'] += 1
             continue
         mark = {'size': st.st_size, 'mtime_ns': st.st_mtime_ns}
-        if old.get(_key(path)) == mark:
+        if old.get(_key(path, codex_dir)) == mark:
             stats['unchanged_files'] += 1
-            new[_key(path)] = mark
+            new[_key(path, codex_dir)] = mark
             continue
         if str(path).endswith('.zst') and zstd is None:
             skipped['zst_unsupported'] += 1
             continue
         bad = skipped['unreadable_file']
-        for e in _file_events(path, skipped, stats):
+        try:
+            file_events = _file_events(path, skipped, stats)
+        except OSError as exc:
+            raise ReadError(type(exc).__name__) from None
+        for e in file_events:
             found.setdefault(e['event_id'], e)  # one call per response, even across forked/archived copies
         if skipped['unreadable_file'] == bad:  # an unreadable file is retried next run
-            new[_key(path)] = mark
+            new[_key(path, codex_dir)] = mark
     events = list(found.values())
     if since is not None:
         kept = [e for e in events if e['started_at'] >= since]
@@ -207,7 +240,11 @@ def ingest(codex_dir, home=None, since_days=None, dry_run=False, full=False, now
             'dry_run': dry_run}
 
 
-# --- plan windows (report time, never stored) ------------------------------------------------------------------
+# --- plan windows (shown by ingest codex, never stored) ------------------------------------------------------------------
+
+def _plan(v):
+    return v if type(v) is str and PLAN.fullmatch(v) else None
+
 
 def _label(minutes):
     return {300: '5h', 10080: 'weekly'}.get(minutes) or f'{minutes}m'
@@ -228,9 +265,7 @@ def load_limits(codex_dir, now=None):
         except OSError:
             pass
     best = None
-    for mtime, path in sorted(found, reverse=True):
-        if best and mtime < best[0]:
-            break
+    for mtime, path in sorted(found, reverse=True)[:MAX_LIMIT_FILES]:
         if str(path).endswith('.zst') and zstd is None:
             continue
         try:
@@ -242,20 +277,23 @@ def load_limits(codex_dir, now=None):
                     best = (ts, p['rate_limits'])
         except Exception:  # noqa: BLE001
             continue
+        if best:  # newest file that reports limits wins
+            break
     if best is None:
         return None
     ts, rl = best
     windows = []
     for name in ('primary', 'secondary'):
         w = rl.get(name)
-        if type(w) is not dict or type(w.get('used_percent')) not in (int, float):
+        pct = w.get('used_percent') if type(w) is dict else None
+        if type(pct) not in (int, float) or not math.isfinite(pct):
             continue
         minutes, reset = _int(w.get('window_minutes')), w.get('resets_at')
-        reset = reset if type(reset) in (int, float) and reset >= 0 else None
-        windows.append({'window': _label(minutes) if minutes else name, 'used_percent': w['used_percent'],
+        reset = reset if type(reset) in (int, float) and 0 <= reset < MAX_EPOCH else None
+        windows.append({'window': _label(minutes) if minutes else name, 'used_percent': pct,
                         'resets_at': _iso(reset) if reset is not None else None,
                         'stale': reset is not None and reset < now, 'source': 'reported by Codex'})
-    return {'at': _iso(ts), 'plan_type': _s(rl.get('plan_type')), 'windows': windows}
+    return {'at': _iso(ts), 'plan_type': _plan(rl.get('plan_type')), 'windows': windows}
 
 
 def _limits_text(limits):
@@ -273,6 +311,9 @@ def run(args):
     root = default_dir(args.codex_dir)
     try:
         out = ingest(root, args.home, args.since, args.dry_run, args.full)
+    except ReadError as exc:  # fixed text only: never a path or content
+        print(f'tokenscope ingest codex: could not read Codex files: {exc}', file=sys.stderr)
+        return 2
     except (OSError, sqlite3.Error) as exc:
         print(f'tokenscope ingest codex: could not write ledger: {type(exc).__name__}', file=sys.stderr)
         return 2
@@ -282,7 +323,7 @@ def run(args):
         return 3
     try:
         out['limits'] = load_limits(root)
-    except OSError:
+    except (OSError, ValueError, OverflowError):
         out['limits'] = None
     if args.json:
         print(json.dumps(out, indent=2))

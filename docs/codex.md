@@ -41,7 +41,7 @@ A file whose size and mtime match the checkpoint (`<home>/tokenscope/agents/code
 
 ## Plan windows
 
-The output also shows the newest `rate_limits` snapshot Codex wrote (5h and weekly windows, percent used, reset time, plan type). These are percentages **reported by Codex**, not TokenScope measurements; they are read at report time and never stored. A window whose reset time has passed is marked stale.
+The output also shows the newest `rate_limits` snapshot Codex wrote (5h and weekly windows, percent used, reset time, plan type). These are percentages **reported by Codex**, not TokenScope measurements; they are read by `tokenscope ingest codex` and never stored. A window whose reset time has passed is marked stale.
 
 ## Not visible
 

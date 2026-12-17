@@ -132,7 +132,7 @@ def test_checkpoint_skips_then_rereads_grown_file(tmp_path):
     grown = codex.ingest(cdir, home)
     assert (grown['calls'], grown['written'], grown['duplicates']) == (2, 1, 1)
     assert codex.ingest(cdir, home, full=True)['calls'] == 2
-    key = codex._key(f)
+    key = codex._key(f, cdir)
     assert key in json.loads(codex._checkpoint_path(home).read_text()) and str(f) not in codex._checkpoint_path(home).read_text()
 
 
@@ -218,3 +218,78 @@ def test_cli_and_privacy(tmp_path, capsys, monkeypatch):
     for f in home.rglob('*'):
         if f.is_file():
             assert SECRET.encode() not in f.read_bytes(), f
+
+
+def test_prefilter_counts_only_kept_corrupt_lines(tmp_path):
+    cdir, home = tmp_path / 'c', tmp_path / 'h'
+    write(cdir, [meta(), ctx(), '{"type": "response_item", broken', '{"type": "token_usage_record", broken', use(1, 'r1')])
+    assert codex.ingest(cdir, home)['skipped'] == {'corrupt_line': 1}
+
+
+def test_bad_resets_at_and_used_percent(tmp_path):
+    cdir = tmp_path / 'c'
+    rl = {'plan_type': 'plus', 'primary': {'used_percent': 5, 'window_minutes': 300, 'resets_at': 1e20},
+          'secondary': {'used_percent': 7, 'window_minutes': 10080, 'resets_at': '2026'}}
+    write(cdir, [meta(), count(1, 110, limits=rl)])
+    got = codex.load_limits(cdir)
+    assert [(w['used_percent'], w['resets_at'], w['stale']) for w in got['windows']] == [(5, None, False), (7, None, False)]
+    for bad in (float('nan'), float('inf'), True):
+        rl = {'primary': {'used_percent': bad}, 'secondary': {'used_percent': 3}}
+        write(cdir, [meta(), count(2, 110, limits=rl)], name='z.jsonl')
+        os.utime(cdir / 'sessions/2026/12/17/z.jsonl', (T0 + 5, T0 + 5))
+        assert [w['used_percent'] for w in codex.load_limits(cdir)['windows']] == [3]
+
+
+def test_plan_type_sanitised(tmp_path):
+    cdir = tmp_path / 'c'
+    rl = {'plan_type': '\x1b]52;c;QUJD\x07', 'primary': {'used_percent': 1}}
+    write(cdir, [meta(), count(1, 110, limits=rl)])
+    assert codex.load_limits(cdir)['plan_type'] is None
+
+
+def test_mixed_file_token_count_before_first_record(tmp_path):
+    cdir, home = tmp_path / 'c', tmp_path / 'h'
+    write(cdir, [meta(), ctx(), count(1, 110), count(2, 240, (120, 90, 10, 0)), use(5, 'r1', inp=7, cached=1), count(5, 360),
+                 use(6, 'r2', inp=8, cached=1), count(6, 480)])
+    assert codex.ingest(cdir, home)['calls'] == 4
+    assert sorted(r[5] for r in rows(home)) == [7, 8, 100, 120]
+
+
+def test_load_limits_stops_at_newest_file_with_limits(tmp_path):
+    cdir = tmp_path / 'c'
+    lim = {'primary': {'used_percent': 11, 'window_minutes': 300}}
+    old = write(cdir, [meta(), count(1, 110, limits={'primary': {'used_percent': 99}})], name='old.jsonl')
+    write(cdir, [meta(), count(2, 110, limits=lim)], name='new.jsonl')
+    os.utime(old, (T0 - 100, T0 - 100))
+    assert codex.load_limits(cdir)['windows'][0]['used_percent'] == 11
+
+
+def test_forked_and_archived_copies_dedupe(tmp_path):
+    cdir, home = tmp_path / 'c', tmp_path / 'h'
+    body = [meta(), ctx(), use(1, 'r1'), use(2, 'r2')]
+    write(cdir, body, name='a.jsonl')
+    write(cdir, body + [use(3, 'r3')], name='fork.jsonl', sub='sessions/2026/12/18')
+    write(cdir, body, name='arch.jsonl', sub='archived_sessions')
+    out = codex.ingest(cdir, home)
+    assert (out['calls'], out['written']) == (3, 3) and len(rows(home)) == 3
+
+
+def test_since_with_existing_checkpoint(tmp_path):
+    cdir, home = tmp_path / 'c', tmp_path / 'h'
+    f = write(cdir, [meta(), ctx(), use(-86400 * 5, 'old')])
+    assert codex.ingest(cdir, home)['written'] == 1
+    before = codex._checkpoint_path(home).read_text()
+    with open(f, 'a', encoding='utf-8') as fh:
+        fh.write(json.dumps(use(1, 'new')) + '\n')
+    out = codex.ingest(cdir, home, since_days=1)
+    assert (out['calls'], out['written']) == (1, 1)
+    assert codex._checkpoint_path(home).read_text() == before  # not advanced by a cut-off run
+    assert codex.ingest(cdir, home)['calls'] == 2
+
+
+def test_old_format_checkpoint_ignored(tmp_path):
+    cdir, home = tmp_path / 'c', tmp_path / 'h'
+    write(cdir, [meta(), ctx(), use(1, 'r1')])
+    codex._checkpoint_path(home).parent.mkdir(parents=True)
+    codex._checkpoint_path(home).write_text('{"abc": 1, "def": {"size": 1}}')
+    assert codex.ingest(cdir, home)['written'] == 1
