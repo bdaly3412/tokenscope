@@ -47,12 +47,13 @@ STALE = 86400  # a cached value this old is still shown, marked with a trailing 
 
 
 def _sum_24h(home, since):
-    """(rows, rows with known usage, tokens) over every ledger, summed in SQL. Raises TimeoutError past BUDGET."""
+    """(rows, rows with known usage, tokens, a ledger was skipped) over every ledger, summed in SQL. Raises TimeoutError past BUDGET."""
     from .core import reader
     from .sources import profile_dirs
 
     deadline = time.monotonic() + BUDGET
     rows = known = total = 0
+    skipped = False
     for _name, d in profile_dirs(home):
         try:
             with reader(d / 'tokenscope' / 'ledger.sqlite3') as db:
@@ -63,9 +64,10 @@ def _sum_24h(home, since):
         except (OSError, sqlite3.Error):
             if time.monotonic() > deadline:
                 raise TimeoutError from None
+            skipped = True
             continue
         rows, known, total = rows + n, known + k, total + (t or 0)
-    return rows, known, total
+    return rows, known, total, skipped
 
 
 def _read_cache(path, home, now):
@@ -95,19 +97,22 @@ def _write_cache(path, c):
 
 def tokens_24h(home, now=None):
     """(tokens known in the last 24 h, rows with unknown usage, stale) or None when no ledger has rows. Cached for TTL
-    seconds beside the ledgers; when a refresh fails or runs past BUDGET a cached value up to 24 h old is returned, stale."""
+    seconds beside the ledgers. A refresh that fails or runs past BUDGET serves the last value (up to 24 h old) as stale
+    and is not retried for TTL seconds; a sum that skipped an unreadable ledger is cached as stale too."""
     now = now or time.time()
     path = home / 'tokenscope' / CACHE
     c = _read_cache(path, home, now)
-    if c and now - c['at'] < TTL:
-        return (c['tokens'], c['unknown'], False) if c.get('rows') else None
+    if c and (now - c['at'] < TTL or now < c.get('retry_at', 0)):
+        return (c['tokens'], c['unknown'], bool(c.get('stale'))) if c.get('rows') else None
     try:
-        rows, known, total = _sum_24h(home, now - 86400)
-    except Exception:  # noqa: BLE001 - slow or broken ledger: show the last value, marked stale
+        rows, known, total, skipped = _sum_24h(home, now - 86400)
+    except Exception:  # noqa: BLE001 - slow or broken ledger: show the last value, marked stale, back off for TTL
+        if c and path.parent.is_dir():
+            _write_cache(path, dict(c, stale=True, retry_at=now + TTL))
         return (c['tokens'], c['unknown'], True) if c and c.get('rows') else None
     if path.parent.is_dir():
-        _write_cache(path, {'home': str(home), 'at': now, 'tokens': total, 'unknown': rows - known, 'rows': rows > 0})
-    return (total, rows - known, False) if rows else None
+        _write_cache(path, {'home': str(home), 'at': now, 'tokens': total, 'unknown': rows - known, 'rows': rows > 0, 'stale': skipped})
+    return (total, rows - known, skipped) if rows else None
 
 
 def render(data, home, ascii_only=False, now=None):

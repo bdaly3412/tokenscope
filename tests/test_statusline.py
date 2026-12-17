@@ -101,3 +101,22 @@ def test_no_ledger_no_cache_file(tmp_path):
 
 def test_human():
     assert [statusline.human(n) for n in (0, 999, 1500, 2_000_000, 3_100_000_000)] == ['0', '999', '1.5k', '2M', '3.1B']
+
+
+def test_failed_refresh_backs_off_for_a_ttl(home, monkeypatch):
+    now = time.time()
+    statusline.tokens_24h(home, now)
+    calls = []
+    monkeypatch.setattr(statusline, '_sum_24h', lambda *a: calls.append(1) or (_ for _ in ()).throw(TimeoutError()))
+    assert statusline.tokens_24h(home, now + 100) == (1500, 1, True)
+    assert statusline.tokens_24h(home, now + 130) == (1500, 1, True)  # no second attempt inside the back-off
+    assert len(calls) == 1
+    statusline.tokens_24h(home, now + 170)
+    assert len(calls) == 2
+
+
+def test_unreadable_ledger_marks_the_sum_stale(home):
+    bad = home / 'tokenscope' / 'agents' / 'claude-code' / 'tokenscope'
+    bad.mkdir(parents=True)
+    (bad / 'ledger.sqlite3').write_bytes(b'not a database' * 100)
+    assert statusline.tokens_24h(home, time.time()) == (1500, 1, True)
