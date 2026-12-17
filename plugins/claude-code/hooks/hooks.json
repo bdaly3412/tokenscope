@@ -6,6 +6,7 @@
           {
             "type": "command",
             "command": "command -v tokenscope >/dev/null 2>&1 && tokenscope hook claude-code --event SessionStart || true",
+            "async": true,
             "timeout": 5
           }
         ]
@@ -17,6 +18,7 @@
           {
             "type": "command",
             "command": "command -v tokenscope >/dev/null 2>&1 && tokenscope hook claude-code --event Stop || true",
+            "async": true,
             "timeout": 5
           }
         ]

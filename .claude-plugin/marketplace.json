@@ -12,7 +12,7 @@
       "name": "tokenscope",
       "source": "./plugins/claude-code",
       "description": "Local-first token usage profiler: after each Claude Code session it refreshes your TokenScope ledger in the background, and ships skills to review usage, context waste and optimisation advice. Needs the tokenscope CLI (PyPI: tokenscope-ai).",
-      "version": "0.9.0",
+      "version": "0.10.0",
       "author": {
         "name": "TokenScope contributors",
         "url": "https://github.com/bdaly3412/tokenscope"
@@ -26,7 +26,7 @@
         "observability",
         "local-first"
       ],
-      "category": "monitoring"
+      "category": "Productivity"
     }
   ]
 }

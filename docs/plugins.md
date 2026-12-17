@@ -30,7 +30,9 @@ Codex skips plugin hooks until you trust them: run `/hooks` in the Codex CLI, re
 | Uninstall | `claude plugin uninstall tokenscope@tokenscope` | `codex plugin remove tokenscope@tokenscope` |
 | Remove the marketplace | `claude plugin marketplace remove tokenscope` | `codex plugin marketplace remove tokenscope` |
 
-Plugin versions follow the repository version, so an update arrives when a release bumps it.
+Plugin versions follow the repository version (0.10.0 is the first release that ships `tokenscope hook`), so an update arrives when a release bumps it.
+
+`marketplace add bdaly3412/tokenscope` tracks the default branch, and a push to it changes the hook commands you run. To pin a release, add the marketplace at a tag: `claude plugin marketplace add bdaly3412/tokenscope#v0.10.0` (Claude Code) or `codex plugin marketplace add bdaly3412/tokenscope@v0.10.0` (Codex). Claude Code compares plugin versions to find updates, so a change to the hooks reaches you only with a version bump.
 
 ## What the hooks do
 
@@ -39,11 +41,15 @@ Both plugins hook `SessionStart`, `Stop` and `SessionEnd` and run `tokenscope ho
 `tokenscope hook claude-code|codex`:
 
 - reads and discards at most 64 KiB of stdin and never waits for it;
-- starts one detached `tokenscope ingest <agent> --since 2` (the first ever run has no `--since`, so existing history is ingested) and returns in well under a second, because a Claude Code `SessionEnd` hook has 1.5 s and Codex 3 s while the ingest takes seconds;
-- runs at most one ingest per agent at a time and at most one per 60 s (state in `<home>/tokenscope/hooks/`: `<agent>.lock` with the child pid, ignored once the process is gone or after 10 minutes; `<agent>.stamp`);
-- always exits 0, prints nothing for Claude Code and `{}` for Codex, and on an error writes one fixed-text line (time, agent, event, exception class) to a 50-line `hook.log`. It never exits 2, which would block `Stop` in Claude Code.
+- starts one detached ingest and returns. Measured cold start on Windows 11 with Python 3.14, five runs of `python -m tokenscope.cli hook claude-code </dev/null`: 318 to 363 ms (median 357 ms; the run that spawns the child is included). A Claude Code `SessionEnd` hook has 1.5 s and Codex 3 s, so there is room, but the number depends on your machine and disk cache. `SessionStart` and `Stop` run `async` in Claude Code; `SessionEnd` stays synchronous;
+- the child runs `tokenscope ingest <agent>` and records `<agent>.ok` only when that exits 0. With no `.ok` (a first run, or one that failed) it ingests everything, so a failed first ingest is retried by the next hook. Otherwise it passes `--since` N days, N = max(2, days since the last successful start rounded up, plus 1), so a debounced or skipped run is covered by the next one;
+- runs at most one ingest per agent at a time and starts at most one per 60 s. State is in `<home>/tokenscope/hooks/` (mode 0700 on POSIX): `<agent>.lock` (the child pid; reclaimed when the process is gone or after 6 hours), `<agent>.stamp` (last start), `<agent>.ok` (last successful start), `hook.log`. Two concurrent ingests would not corrupt the ledger (WAL, 50 ms busy timeout): the loser exits non-zero without an `.ok` and the next hook retries;
+- runs the child with the hook-state directory as its working directory and `python -P` (3.11+), so a `tokenscope` package in the repo you are working in is never imported. The Codex Windows command sets `NoDefaultCurrentDirectoryInExePath=1`, so a `tokenscope.cmd` in the current directory is not run. `tokenscope` is resolved through `PATH`, so the order of your `PATH` is trusted;
+- always exits 0 (an unknown agent name too, silently), prints nothing for Claude Code and `{}` for Codex, and on an error writes one fixed-text line (time, agent, event, exception class) to a 50-line `hook.log`. It never exits 2, which would block `Stop` in Claude Code.
 
-Ingestion is idempotent, so a skipped or repeated run loses nothing. `<home>` is resolved as for every other command (`TOKENSCOPE_HOME`, else the Hermes home).
+If a hook is skipped and no later hook runs, nothing is ingested until the next session or a manual `tokenscope ingest <agent>`; ingestion is idempotent, so repeating it is safe. `<home>` is resolved as for every other command (`TOKENSCOPE_HOME`, else the Hermes home).
+
+Claude Code on Windows runs hook commands in Git Bash (or PowerShell when Git Bash is missing; the guard `command -v` then fails and the hook does nothing). Git Bash does not search the current directory for commands.
 
 ## Privacy
 
