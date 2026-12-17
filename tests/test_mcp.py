@@ -289,7 +289,14 @@ def test_encoded_project_dirs_drop_home_keep_hyphenated_names(monkeypatch):
     assert not any(w in ' '.join(out.values()) for w in ('alice', 'smith', 'bob', 'secret'))
 
 
+@pytest.mark.skipif(not sys.platform.startswith('win'), reason='Path understands drive letters only on Windows')
 def test_windows_style_encoded_home(monkeypatch):
     monkeypatch.setattr(mcpserver.Path, 'home', classmethod(lambda cls: cls('C:/Users/jpdal')))
-    if mcpserver.Path('C:/Users/jpdal').drive:  # only meaningful where Path understands drive letters
-        assert mcpserver._scrub({'a': 'C--Users-jpdal-source-repos-tokenscope'})['a'] == 'source-repos-tokenscope'
+    assert mcpserver._scrub({'a': 'C--Users-jpdal-source-repos-tokenscope'})['a'] == 'source-repos-tokenscope'
+
+
+def test_wsl_and_root_encoded_dirs_are_opaque(monkeypatch):
+    monkeypatch.setattr(mcpserver.Path, 'home', classmethod(lambda cls: cls('/home/me')))
+    out = mcpserver._scrub({'a': '-mnt-c-Users-alice-app', 'b': '-root-secret-app'})
+    assert out['a'].startswith('project-') and out['b'].startswith('project-')
+    assert not any(w in ' '.join(out.values()) for w in ('alice', 'secret'))

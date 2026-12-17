@@ -209,7 +209,7 @@ _PATHISH = re.compile(r'[A-Za-z]:[\\/]\S*|(?:[\\/][\w.~-]+){2,}[\\/]?')
 # real directory cannot be recovered. This machine's home dir is stripped from the front (Claude Code encodes every
 # non-alphanumeric as '-'), which keeps hyphenated names intact: 'source-repos-my-app'. A dir that does not start with
 # it (another user or machine) cannot be split safely, so it becomes an opaque 'project-<8 hex>'.
-_ENCODED = re.compile(r'\b[A-Za-z]--[\w.-]+|(?<![\w-])-(?:Users|home)-[\w.-]+')
+_ENCODED = re.compile(r'\b[A-Za-z]--[\w.-]+|(?<![\w-])-(?:Users|home|mnt|root)-[\w.-]+')  # mnt: WSL -mnt-c-Users-…
 
 
 def _project(m):

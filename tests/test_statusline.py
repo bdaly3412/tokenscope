@@ -115,6 +115,17 @@ def test_failed_refresh_backs_off_for_a_ttl(home, monkeypatch):
     assert len(calls) == 2
 
 
+def test_failed_first_refresh_backs_off_without_a_cache(home, monkeypatch):
+    now = time.time()
+    calls = []
+    monkeypatch.setattr(statusline, '_sum_24h', lambda *a: calls.append(1) or (_ for _ in ()).throw(TimeoutError()))
+    assert statusline.tokens_24h(home, now) is None
+    assert statusline.tokens_24h(home, now + 30) is None  # backed off: no second 1 s attempt
+    assert len(calls) == 1
+    statusline.tokens_24h(home, now + statusline.TTL + 1)
+    assert len(calls) == 2
+
+
 def test_unreadable_ledger_marks_the_sum_stale(home):
     bad = home / 'tokenscope' / 'agents' / 'claude-code' / 'tokenscope'
     bad.mkdir(parents=True)

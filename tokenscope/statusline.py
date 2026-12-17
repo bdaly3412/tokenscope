@@ -107,8 +107,10 @@ def tokens_24h(home, now=None):
     try:
         rows, known, total, skipped = _sum_24h(home, now - 86400)
     except Exception:  # noqa: BLE001 - slow or broken ledger: show the last value, marked stale, back off for TTL
-        if c and path.parent.is_dir():
-            _write_cache(path, dict(c, stale=True, retry_at=now + TTL))
+        if path.parent.is_dir():  # no usable cache: record the failure anyway so the next render does not re-pay BUDGET
+            _write_cache(path, dict(c, stale=True, retry_at=now + TTL) if c else
+                         {'home': str(home), 'at': now, 'tokens': 0, 'unknown': 0, 'rows': False, 'stale': True,
+                          'retry_at': now + TTL})
         return (c['tokens'], c['unknown'], True) if c and c.get('rows') else None
     if path.parent.is_dir():
         _write_cache(path, {'home': str(home), 'at': now, 'tokens': total, 'unknown': rows - known, 'rows': rows > 0, 'stale': skipped})
