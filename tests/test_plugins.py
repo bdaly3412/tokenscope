@@ -93,6 +93,15 @@ def test_windows_hook_ignores_a_tokenscope_planted_in_the_cwd(tmp_path):
     assert not (repo / 'planted.txt').exists() and (repo / 'real.txt').exists()
 
 
+def test_codex_marketplace_policy_matches_the_documented_schema():
+    # Codex requires policy.installation and policy.authentication on every entry. The only authentication values are
+    # ON_INSTALL and ON_USE (there is no "none"); ON_INSTALL is the default and prompts for nothing on a plugin
+    # without auth. Source: https://developers.openai.com/plugins/build/plugins ("Marketplace metadata") and the
+    # plugin-creator spec https://raw.githubusercontent.com/openai/plugins/main/.agents/skills/plugin-creator/references/plugin-json-spec.md
+    (entry,) = load(MARKETPLACES['codex'])['plugins']
+    assert entry['policy'] == {'installation': 'AVAILABLE', 'authentication': 'ON_INSTALL'}
+
+
 def test_no_symlinks_or_escaping_paths_under_plugins():
     for path in (ROOT / 'plugins').rglob('*'):
         assert not path.is_symlink(), path

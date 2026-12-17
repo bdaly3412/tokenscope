@@ -9,6 +9,7 @@ import sqlite3
 import sys
 from pathlib import Path
 
+from . import core
 from .core import LEDGER_SCHEMA_VERSION, inspect_task, reader, summary
 from .diagnose import DEFAULT_WEIGHTS
 
@@ -858,7 +859,22 @@ def _parse(parser, argv):
         return None
 
 
-def main(argv=None):
+def _ingest(args):
+    if args.source == 'codex':
+        from . import codex
+
+        return codex.run(args)
+    if args.source == 'claude-code':
+        from . import claudecode
+
+        return claudecode.run(args)
+    from . import otel
+
+    return otel.run_ingest(args)
+
+
+def main(argv=None, *, ingest_timeout=10.0):
+    """``ingest_timeout``: seconds an ingest waits for a busy ledger. The hook's child passes the short default."""
     parser = build_parser()
     args = _parse(parser, argv)
     if args is None:
@@ -903,18 +919,16 @@ def main(argv=None):
         from . import compressexp
 
         return compressexp.run(args)
-    if args.command == 'ingest' and args.source == 'codex':
-        from . import codex
-
-        return codex.run(args)
-    if args.command == 'ingest' and args.source == 'claude-code':
-        from . import claudecode
-
-        return claudecode.run(args)
-    if args.command in ('ingest', 'otlp-receiver'):
+    if args.command == 'ingest':
+        previous, core.WRITER_TIMEOUT = core.WRITER_TIMEOUT, ingest_timeout  # a person is waiting: outwait a background ingest
+        try:
+            return _ingest(args)
+        finally:
+            core.WRITER_TIMEOUT = previous
+    if args.command == 'otlp-receiver':
         from . import otel
 
-        return otel.run_ingest(args) if args.command == 'ingest' else otel.run_receiver(args)
+        return otel.run_receiver(args)
     if args.command == 'outcome':
         from . import outcomes
 

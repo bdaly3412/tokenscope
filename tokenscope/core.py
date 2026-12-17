@@ -256,6 +256,9 @@ def _additive_schema_current(db):
     return all(name in columns for name, _ in FINGERPRINT_ADDED) and _has_table(db, 'request_timing')
 
 
+WRITER_TIMEOUT = 0.05  # seconds a writer waits for a busy ledger: short, so a hot path never stalls; `ingest` raises it
+
+
 def connect_writer(db_path, *, max_bytes=None, retention_seconds=None):
     max_bytes = max_ledger_bytes() if max_bytes is None else max_bytes
     retention_seconds = retention_window() if retention_seconds is None else retention_seconds
@@ -263,7 +266,7 @@ def connect_writer(db_path, *, max_bytes=None, retention_seconds=None):
     path.parent.mkdir(parents=True, exist_ok=True)
     if not path.exists() and ledger_bytes(path) + 256 * 1024 > max_bytes:
         raise LedgerFull('TokenScope ledger disk budget exhausted')
-    db = sqlite3.connect(path, timeout=0.05)
+    db = sqlite3.connect(path, timeout=WRITER_TIMEOUT)
     try:
         # First, before any pragma or write that could touch a ledger from a newer tokenscope.
         if (version := _ledger_version(db)) > LEDGER_SCHEMA_VERSION:

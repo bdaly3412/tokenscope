@@ -23,6 +23,7 @@ AGENTS = ('claude-code', 'codex')
 DEBOUNCE_SECONDS = 60
 STALE_LOCK_SECONDS = 6 * 3600
 YOUNG_LOCK_SECONDS = 5
+RETRY_FULL_SECONDS = 3600  # with no .ok, a failing full ingest is retried at most this often
 MIN_SINCE_DAYS = 2
 STDIN_LIMIT = 64 * 1024
 LOG_LINES = 50
@@ -89,9 +90,9 @@ def _lock_is_live(path, now):
         pid = int(path.read_text(encoding='ascii').strip() or 0)
     except (OSError, ValueError):
         pid = 0
-    if pid <= 0 or age < YOUNG_LOCK_SECONDS:  # half-written or just taken: the owner is still starting
+    if age < YOUNG_LOCK_SECONDS:  # just taken: its owner is still writing the pid
         return True
-    return age < STALE_LOCK_SECONDS and _alive(pid)
+    return pid > 0 and age < STALE_LOCK_SECONDS and _alive(pid)  # an old empty lock is a crashed owner's
 
 
 def _acquire(path, now):
@@ -118,8 +119,12 @@ def _acquire(path, now):
             if live:
                 return False
             continue
-        with os.fdopen(fd, 'w', encoding='ascii') as f:
-            f.write(str(os.getpid()))
+        try:
+            with os.fdopen(fd, 'w', encoding='ascii') as f:
+                f.write(str(os.getpid()))
+        except BaseException:  # ENOSPC and the like: never leave an empty lock behind
+            path.unlink(missing_ok=True)
+            raise
         return True
     return False
 
@@ -173,6 +178,8 @@ def _since_days(ok, now):
 def _state_dir():
     directory = sources.hermes_home() / 'tokenscope' / 'hooks'
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if os.name != 'nt':
+        os.chmod(directory, 0o700)  # an existing directory too
     return directory
 
 
@@ -186,10 +193,12 @@ def trigger(agent, event=None, now=None):
         if not _acquire(lock, now):
             return False
         try:
-            if stamp.exists() and now - stamp.stat().st_mtime < DEBOUNCE_SECONDS:
+            ok = directory / f'{agent}.ok'
+            wait = DEBOUNCE_SECONDS if ok.exists() else RETRY_FULL_SECONDS
+            if stamp.exists() and now - stamp.stat().st_mtime < wait:
                 lock.unlink()
                 return False
-            proc = _spawn(agent, _since_days(directory / f'{agent}.ok', now), directory)
+            proc = _spawn(agent, _since_days(ok, now), directory)
             try:
                 with open(lock, 'r+', encoding='ascii') as f:  # hand the lock to the child; it may already be done
                     f.write(str(proc.pid))
@@ -208,14 +217,24 @@ def trigger(agent, event=None, now=None):
         return False
 
 
+def _release(lock):
+    """Unlink the lock only if it is still ours: this process's pid, or its launcher's (a venv python.exe redirector)."""
+    try:
+        if lock.read_text(encoding='ascii').strip() in (str(os.getpid()), str(os.getppid())):
+            lock.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 def run_ingest(args):
     """The detached child: ingest, record `<agent>.ok` (dated at the start) only on exit 0, release the lock."""
     started = time.time()
     directory = None
     try:
         directory = _state_dir()
-        from . import cli
-        rc = cli.main(['ingest', args.agent] + (['--since', str(args.since)] if args.since else []))
+        from . import cli, core
+        rc = cli.main(['ingest', args.agent] + (['--since', str(args.since)] if args.since else []),
+                      ingest_timeout=core.WRITER_TIMEOUT)  # background: never outwait a person's ingest
         if rc == 0:
             ok = directory / f'{args.agent}.ok'
             _write(ok, '')
@@ -227,7 +246,7 @@ def run_ingest(args):
             _log(directory, args.agent, 'ingest', type(exc).__name__)
     finally:
         if directory is not None:
-            (directory / f'{args.agent}.lock').unlink(missing_ok=True)
+            _release(directory / f'{args.agent}.lock')
     return 0
 
 
