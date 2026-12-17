@@ -37,6 +37,10 @@ def test_versions_agree():
     plug = re.search(r'^version: "([^"]+)"', (ROOT / 'plugin.yaml').read_text(encoding='utf-8'), re.M)[1]
     dash = json.loads((ROOT / 'dashboard' / 'manifest.json').read_text(encoding='utf-8'))['version']
     assert py == plug == dash
+    for manifest in ('plugins/claude-code/.claude-plugin/plugin.json', 'plugins/codex/plugin.json'):
+        assert json.loads((ROOT / manifest).read_text(encoding='utf-8'))['version'] == py
+    market = json.loads((ROOT / '.claude-plugin' / 'marketplace.json').read_text(encoding='utf-8'))
+    assert market['plugins'][0]['version'] == py
     entry = (ROOT / 'docs' / 'catalog-submission.md').read_text(encoding='utf-8')
     assert f'version: "{plug}"' in entry  # the draft catalog entry labels the same code
 
