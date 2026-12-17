@@ -2,9 +2,24 @@
 // textContent or setAttribute (no HTML strings are ever parsed). Unknown (null) is rendered as "not reported", never as 0.
 const NS = 'http://www.w3.org/2000/svg';
 const q = new URLSearchParams(location.search);
-const TOKEN = q.get('token') || '';
+// The token is read from the URL once, kept in sessionStorage (so a reload in this tab works) and removed from the
+// address bar, so it never lands in the browser's (possibly synced) history.
+const TOKEN = (() => {
+  let t = q.get('token') || '';
+  try { if (t) sessionStorage.setItem('tokenscope-token', t); else t = sessionStorage.getItem('tokenscope-token') || ''; } catch { /* storage blocked: the URL token only */ }
+  if (q.has('token')) { q.delete('token'); history.replaceState(null, '', location.pathname + (q.size ? '?' + q : '')); }
+  return t;
+})();
 const DAY_CHOICES = [1, 7, 14, 30, 90];
-const state = { source: q.get('source') || '', days: DAY_CHOICES.includes(+q.get('days')) ? +q.get('days') : (+q.get('days') || 7), sources: [], ctl: null };
+const clampDays = (v, dflt = 7) => { const n = Math.trunc(Number(v)); return v !== null && v !== '' && Number.isFinite(n) ? Math.min(90, Math.max(1, n)) : dflt; };
+const state = { source: q.get('source') || '', days: clampDays(q.get('days')), sources: [], ctl: null };
+const observers = new Map();  // one ResizeObserver per chart slot, disconnected when the chart is re-rendered
+function observe(slot, wrap, draw) {
+  if (observers.has(slot)) observers.get(slot).disconnect();
+  const ro = new ResizeObserver(() => { clearTimeout(draw.t); draw.t = setTimeout(draw, 80); });
+  ro.observe(wrap);
+  observers.set(slot, ro);
+}
 const labels = new Map();
 
 // ---- tiny DOM + formatting helpers ----
@@ -229,7 +244,7 @@ function renderTrend(d) {
   const rows = bs.map((b) => el('tr', '', el('td', '', b.day), el('td', '', b.covered ? num(b.calls) : 'no ledger'), el('td', '', b.covered ? num(b.weighted) : num(null)), el('td', 'opt', b.covered ? num(b.cache_read_share, { pct: true }) : num(null))));
   const tbl = el('table', 'tbl', el('thead', '', el('tr', '', ...['UTC day', 'Calls', 'Weighted', 'Cache read'].map((h, i) => Object.assign(el('th', i === 3 ? 'opt' : ''), { textContent: h, scope: 'col' })))), el('tbody', '', ...rows));
   body.append(el('details', '', el('summary', '', 'Show exact values'), el('div', 'tablewrap', tbl)));
-  new ResizeObserver(() => { clearTimeout(draw.t); draw.t = setTimeout(draw, 80); }).observe(wrap);
+  observe('trend', wrap, draw);
   state.trend = d;
 }
 
@@ -271,7 +286,7 @@ function lineChart(bs) {
     bs.forEach((b, i) => { if (i % every === 0 || i === bs.length - 1) s.append(svg('text', { x: x(i), y: H - 6, 'text-anchor': 'middle' }, b.day.slice(5))); });
     wrap.replaceChildren(s);
   };
-  new ResizeObserver(() => { clearTimeout(draw.t); draw.t = setTimeout(draw, 80); }).observe(wrap);
+  observe('cache-line', wrap, draw);
   queueMicrotask(draw);
   return wrap;
 }
@@ -348,7 +363,7 @@ function drawControls() {
   seg(document.getElementById('days'), dayItems.map((n) => [n, n === 1 ? '24h' : n + 'd']), state.days, (v) => { state.days = +v; refreshAll(); });
 }
 function syncUrl() {
-  const p = new URLSearchParams({ token: TOKEN, days: state.days });
+  const p = new URLSearchParams({ days: state.days });
   if (state.source) p.set('source', state.source);
   history.replaceState(null, '', '?' + p);
 }
@@ -393,17 +408,26 @@ function refreshAll(hard = false) {
   section('look', [['optimise', d], ['recommendations', d]], (o, r) => renderLook(o, r || {}), 'Findings', get, ctl);
 }
 
+// Fetch the ledger list (hard: bypass the server cache, so a ledger created while the page is open shows up).
+async function loadSources(hard) {
+  const res = await api('sources', hard ? { refresh: '1' } : {}, state.ctl.signal).catch(() => null);
+  if (res && res.status === 'ok') {
+    state.sources = res.sources;
+    labels.clear();
+    for (const s of res.sources) labels.set(s.id, s.label);
+    if (state.source && !labels.has(state.source)) state.source = '';
+  }
+  return res;
+}
+
 async function start() {
   if (!TOKEN) return onboarding('This page needs the URL that tokenscope dashboard printed');
   for (const k of Object.keys(SECTIONS)) skeleton(SECTIONS[k], k === 'head' ? 0 : 4);
   state.ctl = new AbortController();
-  document.getElementById('refresh').addEventListener('click', () => refreshAll(true));
+  document.getElementById('refresh').addEventListener('click', async () => { await loadSources(true); refreshAll(true); });
   seg(document.getElementById('days'), DAY_CHOICES.map((n) => [n, n === 1 ? '24h' : n + 'd']), state.days, () => {});
-  const res = await api('sources', {}, state.ctl.signal).catch(() => null);
+  const res = await loadSources(false);
   if (!res || res.status !== 'ok') return onboarding(res ? (res.issues || ['the server refused the request']).join('; ') : 'The local server did not answer');
-  state.sources = res.sources;
-  for (const s of res.sources) labels.set(s.id, s.label);
-  if (state.source && !labels.has(state.source)) state.source = '';
   if (!res.sources.length) { drawControls(); return onboarding('No ledgers found yet'); }
   refreshAll();
 }

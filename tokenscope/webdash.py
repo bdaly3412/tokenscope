@@ -14,19 +14,23 @@ Errors carry a ``status`` and the exception class name only, never HTTP 500 or a
 """
 
 import hmac
+import html
 import http.server
 import json
+import os
 import secrets
+import shutil
 import socket
 import sqlite3
 import sys
+import tempfile
 import threading
 import time
 import webbrowser
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from . import dashboard_data as dd
 from . import sources
@@ -42,6 +46,7 @@ CACHE_STALE = 300  # then served stale (with its age) while one background refre
 ROUTE_CACHE_MAX = 256
 SCAN_IDLE_GRACE = 5.0
 MAX_HANDLERS = 16
+HEADER_DEADLINE = 5.0  # seconds from accept to a fully read request line + headers (slowloris)
 TOKEN_HEADER = 'X-TokenScope-Token'
 KNOWN_LABELS = {'agent:claude-code': 'Claude Code', 'agent:codex': 'Codex'}
 
@@ -101,8 +106,9 @@ def headline(models):
     for key in ('input_tokens', 'output_tokens', 'cached_input_tokens'):
         value, unknown = _sum(rows, key)
         out[key] = dict(value=value, unknown_rows=unknown)
-    i, c = out['input_tokens']['value'], out['cached_input_tokens']['value']
-    out['cache_read_share'] = round(c / i, 3) if i and c is not None else None
+    both = [m for m in rows if m.get('input_tokens') is not None and m.get('cached_input_tokens') is not None]
+    i, c = sum(m['input_tokens'] for m in both), sum(m['cached_input_tokens'] for m in both)
+    out['cache_read_share'] = round(c / i, 3) if i else None  # only models that reported both: same population
     out.update(calls=models['calls'], weighted=models['weighted'], weighted_unknown_rows=models['weighted_unknown_rows'])
     return out
 
@@ -135,6 +141,12 @@ class _Busy:
             if self.n == 0:
                 sources.scan_cache_clear()
 
+    def stop(self):
+        with self.lock:
+            if self.timer:
+                self.timer.cancel()
+                self.timer = None
+
 
 class Service:
     """Scope resolution, validation, the route cache and the status semantics. No HTTP in here (testable alone)."""
@@ -144,10 +156,14 @@ class Service:
         self.cache = TTLCache(ttl=CACHE_TTL, max_entries=ROUTE_CACHE_MAX, name='web-routes', stale=CACHE_STALE)
         self.busy = _Busy()
         self.refresher = ThreadPoolExecutor(max_workers=1, thread_name_prefix='tokenscope-refresh')
+        self._scan_ttl = sources.SCAN_TTL  # the scan API has no per-call TTL: override the global, restore it in close()
         sources.SCAN_TTL = CACHE_TTL  # routes of one page load share one ledger scan
 
     def close(self):
         self.refresher.shutdown(wait=False, cancel_futures=True)
+        self.busy.stop()
+        sources.SCAN_TTL = self._scan_ttl
+        sources.scan_cache_clear()
 
     def _background(self, fn):
         def run():
@@ -159,6 +175,7 @@ class Service:
         key = ('sources', str(self.home))
         with self.busy:
             if refresh:
+                self.cache.invalidate(key)  # get_or_compute alone would serve a still-fresh entry
                 return self.cache.get_or_compute(key, lambda: self._sources())
             return self.cache.get_or_refresh(key, lambda: self._sources(), self._background)[0]
 
@@ -176,7 +193,9 @@ class Service:
             source = _last(query, 'source')
             known = [s['id'] for s in self.sources()['sources']]
             if source not in (None, '') and source not in known:  # compared, never used as a path
-                return 400, dict(status='error', issues=['unknown source'])
+                known = [s['id'] for s in self.sources(refresh=True)['sources']]  # a ledger may be newer than the cache
+                if source not in known:
+                    return 400, dict(status='error', issues=['unknown source'])
             only = [source] if source else None
             days = None
             if default_days is not None:
@@ -205,6 +224,7 @@ class Service:
                 return compute()
             key = (route, str(self.home), tuple(only or ()), days)
             if refresh:
+                self.cache.invalidate(key)  # refresh=1 must recompute, not serve a fresh cached payload
                 return self.cache.get_or_compute(key, compute)
             out, age = self.cache.get_or_refresh(key, compute, self._background)
             return dict(out, data_age_s=round(age)) if age >= CACHE_TTL else out
@@ -233,10 +253,27 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             except OSError:
                 pass
             return
+        # total wall-clock budget for the request line + headers: the per-recv timeout alone lets a byte every few seconds hold a slot
+        self._deadline = threading.Timer(HEADER_DEADLINE, self._abort)
+        self._deadline.daemon = True
+        self._deadline.start()
         try:
             super().handle()
         finally:
+            self._deadline.cancel()
             self.server.slots.release()
+
+    def _abort(self):
+        try:
+            self.connection.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+    def parse_request(self):
+        try:
+            return super().parse_request()
+        finally:
+            self._deadline.cancel()  # fully read (or rejected): the deadline has done its job
 
     def log_message(self, *args):
         """Silent: the default log prints the request line, and the page URL carries the token."""
@@ -287,7 +324,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     def _allowed_host(self):
         port = self.server.server_address[1]
         host = (self.headers.get('Host') or '').lower()
-        if host not in (f'127.0.0.1:{port}', f'localhost:{port}'):
+        if len(self.headers.get_all('Host') or ()) != 1 or host not in (f'127.0.0.1:{port}', f'localhost:{port}'):
             return False
         origin = self.headers.get('Origin')
         return origin is None or origin.lower() in (f'http://127.0.0.1:{port}', f'http://localhost:{port}')
@@ -333,12 +370,23 @@ class Server(http.server.ThreadingHTTPServer):
         super().__init__(('127.0.0.1', port), _Handler)
 
     def url(self, source=None, days=None):
-        q = f'token={self.token}' + (f'&days={days}' if days else '') + (f'&source={source}' if source else '')
+        q = urlencode([('token', self.token)] + ([('days', days)] if days else []) + ([('source', source)] if source else []))
         return f'http://127.0.0.1:{self.server_address[1]}/?{q}'
 
     def server_close(self):
         super().server_close()
         self.service.close()
+
+
+def _write_launcher(url):
+    """(dir, file): a private (0700 dir, 0600 file) redirect page, so the token never appears on a browser's command line."""
+    d = tempfile.mkdtemp(prefix='tokenscope-dash-')  # mkdtemp is 0700
+    path = os.path.join(d, 'open.html')
+    page = f'<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url={html.escape(url)}"><a href="{html.escape(url)}">Open the TokenScope dashboard</a>'
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, 'w', encoding='utf-8') as f:
+        f.write(page)
+    return d, path
 
 
 def run(args):
@@ -354,13 +402,17 @@ def run(args):
     print(f'tokenscope dashboard: reading {home}\n'
           f'  {url}\n'
           '  loopback only, read-only, this run\'s token is in the URL. Ctrl-C to stop.', flush=True)
-    if not args.no_open:
-        threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()
+    launcher = None
     try:
+        if not args.no_open:
+            launcher = _write_launcher(url)
+            threading.Thread(target=webbrowser.open, args=(Path(launcher[1]).as_uri(),), daemon=True).start()
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
         server.server_close()
+        if launcher:
+            shutil.rmtree(launcher[0], ignore_errors=True)
     print('tokenscope dashboard: stopped', file=sys.stderr)
     return 0

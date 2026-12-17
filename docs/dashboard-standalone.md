@@ -6,7 +6,7 @@ A local web page over every ledger TokenScope can read: Hermes profiles and `age
 tokenscope dashboard [--home HOME] [--port N] [--no-open] [--days N]
 ```
 
-It prints a URL such as `http://127.0.0.1:53124/?token=...` and opens it in your browser (`--no-open` to only print). `--port 0` (default) picks a free port. `--days` is the range the page opens with (1-90). Ctrl-C stops it. Import data first if the page is empty: `tokenscope ingest claude-code`, `tokenscope ingest codex`.
+It prints a URL such as `http://127.0.0.1:53124/?token=...` and opens it in your browser (`--no-open` to only print). `--port 0` (default) picks a free port. `--days` is the range the page opens with (1-90, anything else is rejected; the page also clamps `?days=` to 1-90). Ctrl-C stops it. Import data first if the page is empty: `tokenscope ingest claude-code`, `tokenscope ingest codex`.
 
 ## Security model
 
@@ -23,7 +23,7 @@ The server is read-only and meant for one person on one machine.
 | Logging | The request line is never logged (the page URL carries the token). Only the start-up banner is printed. |
 | Errors | Always a JSON body with `status` and the exception class name only (`"models raised RuntimeError"`), never a traceback or HTTP 500 from a builder. |
 
-The token sits in the URL of the open tab, so it is in that browser tab's history until you stop the server; it is worthless after that. Anyone who can run code as you on this machine can read your ledgers directly anyway; the token and Host check exist to stop *web pages* and other local *users* from reading the API, not to defend against your own account.
+The browser is opened on a private redirect file (a `0600` file in a `0700` temp directory, deleted when the server stops), so the token is never on a browser's command line (visible to other local users in `ps`/`/proc`). The page reads the token from its URL once, keeps it in the tab's `sessionStorage` (a reload in the same tab still works) and removes it from the address bar with `history.replaceState`, so it is not written to browser history by the page itself. The full URL is still printed to your terminal, and the first navigation (the redirect) may be recorded by the browser; the token is worthless after the server stops. A request line must be read within 5 s of connecting or the connection is closed (slow-client protection). Anyone who can run code as you on this machine can read your ledgers directly anyway; the token and Host check exist to stop *web pages* and other local *users* from reading the API, not to defend against your own account.
 
 ## Scope
 

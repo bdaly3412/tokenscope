@@ -2,10 +2,13 @@
 import http.client
 import json
 import re
+import socket
+import sys
 import threading
 import time
 import tomllib
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 import pytest
 
@@ -255,11 +258,122 @@ def test_cli_wiring_and_package_data():
 
 def test_run_binds_loopback_and_stops_on_ctrl_c(home, monkeypatch, capsys):
     opened = []
-    monkeypatch.setattr(webdash.webbrowser, 'open', lambda url: opened.append(url))
-    monkeypatch.setattr(webdash.Server, 'serve_forever', lambda self, *a: (_ for _ in ()).throw(KeyboardInterrupt))
+    done, seen = threading.Event(), {}
+
+    def fake_open(uri):  # runs on the opener thread while the (fake) server is "running"
+        opened.append(uri)
+        path = Path(urlsplit(uri).path.lstrip('/')) if urlsplit(uri).netloc == '' and ':' in uri[8:10] else Path(unquote(urlsplit(uri).path))
+        seen['file'] = path
+        seen['text'] = path.read_text(encoding='utf-8')
+        seen['dir_mode'] = path.parent.stat().st_mode & 0o777
+        seen['file_mode'] = path.stat().st_mode & 0o777
+        done.set()
+
+    def fake_serve(self, *a):
+        assert done.wait(10)  # deterministic: the opener has run before the server "stops"
+        raise KeyboardInterrupt
+    monkeypatch.setattr(webdash.webbrowser, 'open', fake_open)
+    monkeypatch.setattr(webdash.Server, 'serve_forever', fake_serve)
     assert main(['dashboard', '--home', str(home), '--port', '0']) == 0
-    time.sleep(0.2)
     out = capsys.readouterr()
     assert 'http://127.0.0.1:' in out.out and '?token=' in out.out and 'stopped' in out.err
-    assert opened and opened[0].startswith('http://127.0.0.1:')
+    token = re.search(r'token=([\w-]+)', out.out).group(1)
+    assert opened[0].startswith('file:') and 'token=' not in opened[0]  # nothing secret on the browser's command line
+    assert f'?token={token}' in seen['text'] and 'http://127.0.0.1:' in seen['text']  # the redirect page holds it
+    if sys.platform != 'win32':
+        assert seen['dir_mode'] == 0o700 and seen['file_mode'] == 0o600
+    assert not seen['file'].exists() and not seen['file'].parent.exists()  # removed on stop
     assert main(['dashboard', '--home', str(home), '--port', '0', '--no-open']) == 0
+
+
+def test_rejections_null_origin_missing_duplicate_and_trailing_dot_host(live):
+    assert live.req('/api/sources', headers={'Origin': 'null'})[0].status == 403
+    assert live.req('/api/sources', host=f'localhost.:{live.port}')[0].status == 403
+
+    def raw(request):
+        with socket.create_connection(('127.0.0.1', live.port), timeout=10) as s:
+            s.sendall(request)
+            data = b''
+            while chunk := s.recv(4096):
+                data += chunk
+        return int(data.split(b' ', 2)[1])
+    tok = f'{webdash.TOKEN_HEADER}: {live.token}\r\n'.encode()
+    assert raw(b'GET /api/sources HTTP/1.0\r\n' + tok + b'\r\n') == 403  # no Host
+    h = f'Host: 127.0.0.1:{live.port}\r\n'.encode()
+    assert raw(b'GET /api/sources HTTP/1.1\r\n' + h + tok + b'\r\n') == 200  # control: the same request with one Host
+    assert raw(b'GET /api/sources HTTP/1.1\r\n' + h + h + tok + b'\r\n') == 403  # duplicate Host
+
+
+def test_slow_header_client_is_cut_off_by_a_total_deadline(live, monkeypatch):
+    monkeypatch.setattr(webdash, 'HEADER_DEADLINE', 1.0)
+    t0 = time.monotonic()
+    with socket.create_connection(('127.0.0.1', live.port), timeout=10) as s:
+        try:
+            s.sendall(b'GET / HTTP/1.1\r\n')
+            for _ in range(20):  # a byte every 0.3 s: each recv is far inside the per-recv timeout
+                time.sleep(0.3)
+                s.sendall(b'X')
+        except OSError:
+            pass
+        s.settimeout(5)
+        try:
+            while s.recv(4096):
+                pass
+        except OSError:
+            pass
+    assert time.monotonic() - t0 < 4
+    assert live.api('sources')[0] == 200  # the slot was freed and a normal request works
+
+
+def test_service_scopes_and_restores_scan_ttl(home):
+    before = webdash.sources.SCAN_TTL
+    svc = webdash.Service(home)
+    assert webdash.sources.SCAN_TTL == webdash.CACHE_TTL
+    svc.close()
+    assert webdash.sources.SCAN_TTL == before
+
+
+def test_cache_read_share_uses_models_reporting_both():
+    row = lambda i, c: dict(input_tokens=i, cached_input_tokens=c, output_tokens=1, unknown_rows={})
+    models = dict(calls=3, weighted=None, weighted_unknown_rows=0, models=[row(100, 50), row(1000, None), row(None, 30)])
+    assert webdash.headline(models)['cache_read_share'] == 0.5
+    models['models'] = [row(1000, None), row(None, 30)]
+    assert webdash.headline(models)['cache_read_share'] is None
+
+
+def test_refresh_flag_bypasses_the_cache(home):
+    svc = webdash.Service(home)
+    svc.handle('models', {})
+    svc.handle('models', {})
+    misses = svc.cache.stats()['misses']
+    svc.handle('models', {'refresh': ['1']})
+    assert svc.cache.stats()['misses'] == misses + 1  # recomputed although the entry was fresh
+    svc.close()
+
+
+def test_unknown_source_revalidates_the_ledger_list_once(home, tmp_path):
+    h = tmp_path / 'home'
+    assert main(['demo', '--out', str(h), '--seed', '3']) == 0
+    svc = webdash.Service(h)
+    assert 'agent:late' not in [s['id'] for s in svc.sources()['sources']]
+    sdk.record_many([dict(agent='late', event_id='l-1', outcome='success', started_at=time.time() - 60, model='m',
+                          input_tokens=10, output_tokens=1)], h)
+    status, d = svc.handle('models', {'source': ['agent:late']})  # created after the list was cached
+    assert status == 200 and d['status'] == 'ok' and d['calls'] == 1
+    assert svc.handle('models', {'source': ['agent:nope']})[0] == 400
+    svc.close()
+
+
+def test_url_quotes_the_source(home):
+    server = webdash.Server(home, 0)
+    try:
+        assert 'source=agent%3Aa%26b%3D1' in server.url(source='agent:a&b=1', days=7)
+    finally:
+        server.server_close()
+
+
+def test_days_bounded_in_the_cli(capsys):
+    assert build_parser().parse_args(['dashboard', '--days', '90']).days == 90
+    for bad in ('91', '0', '-3'):
+        with pytest.raises(SystemExit):
+            build_parser().parse_args(['dashboard', '--days', bad])
