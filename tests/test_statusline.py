@@ -55,12 +55,43 @@ def test_print_config_edits_nothing(capsys, tmp_path, monkeypatch):
 
 def test_signal_is_cached_for_a_minute(home):
     now = time.time()
-    assert statusline.tokens_24h(home, now) == (1500, 1)
+    assert statusline.tokens_24h(home, now) == (1500, 1, False)
     cache = home / 'tokenscope' / statusline.CACHE
     assert json.loads(cache.read_text())['tokens'] == 1500
     sdk.record(dict(agent='codex', event_id='c', outcome='success', started_at=now, input_tokens=100, output_tokens=0), home)
-    assert statusline.tokens_24h(home, now + 30) == (1500, 1)  # served from the cache
-    assert statusline.tokens_24h(home, now + 61) == (1600, 1)  # refreshed after TTL
+    assert statusline.tokens_24h(home, now + 30) == (1500, 1, False)  # served from the cache
+    assert statusline.tokens_24h(home, now + 61) == (1600, 1, False)  # refreshed after TTL
+
+
+def test_stale_value_served_when_refresh_fails_and_expires_after_a_day(home, monkeypatch):
+    now = time.time()
+    assert statusline.tokens_24h(home, now) == (1500, 1, False)
+    monkeypatch.setattr(statusline, '_sum_24h', lambda *a: (_ for _ in ()).throw(TimeoutError()))
+    assert statusline.tokens_24h(home, now + 100) == (1500, 1, True)
+    assert statusline.render({}, home, True, now + 100) == '24h 1.5k tok+?~'
+    assert statusline.tokens_24h(home, now + 86401) is None
+
+
+def test_empty_window_renders_the_same_cold_and_cached(tmp_path):
+    now = time.time()
+    sdk.record(dict(agent='codex', event_id='old', outcome='success', started_at=now - 3 * 86400, input_tokens=5, output_tokens=5), tmp_path)
+    assert statusline.tokens_24h(tmp_path, now) is None
+    assert statusline.tokens_24h(tmp_path, now + 5) is None  # cached: still no '24h 0 tok'
+    assert not list((tmp_path / 'tokenscope').glob(f'{statusline.CACHE}.*'))
+
+
+def test_unknown_flag_still_exits_zero(home):
+    p = run({}, home, '--nonsense')
+    assert p.returncode == 0 and p.stdout == b'tokenscope\n'
+
+
+def test_statusline_only_adds_its_cache_file(home):
+    def files():
+        # SQLite recreates the empty -wal/-shm sidecars of a WAL ledger even for a mode=ro reader; no other file may appear
+        return {p.relative_to(home) for p in home.rglob('*') if p.is_file() and not p.name.endswith(('-wal', '-shm'))}
+    before = files()
+    assert run(FULL, home, '--ascii').returncode == 0
+    assert files() - before == {(home / 'tokenscope' / statusline.CACHE).relative_to(home)}
 
 
 def test_no_ledger_no_cache_file(tmp_path):

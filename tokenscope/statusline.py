@@ -7,6 +7,7 @@ cost field is ignored on purpose), never raises, always exits 0. Tokens are what
 import argparse
 import json
 import os
+import sqlite3
 import sys
 import time
 
@@ -38,29 +39,75 @@ def _name(text):
     return ''.join(c for c in str(text) if c.isprintable())[:24].strip()
 
 
-def tokens_24h(home, now=None):
-    """(tokens known in the last 24 h, rows with unknown usage) or None; cached for TTL seconds beside the ledgers."""
-    now = now or time.time()
-    path = home / 'tokenscope' / CACHE
+SUM_24H = ('SELECT COUNT(*), COUNT(CASE WHEN input_tokens IS NOT NULL OR output_tokens IS NOT NULL THEN 1 END), '
+           'SUM(COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0)) FROM requests WHERE outcome = \'success\' '
+           "AND typeof(started_at) IN ('integer', 'real') AND started_at >= ?")
+BUDGET = 1.0  # seconds a refresh may take before it is abandoned (the stale value is served instead)
+STALE = 86400  # a cached value this old is still shown, marked with a trailing ~
+
+
+def _sum_24h(home, since):
+    """(rows, rows with known usage, tokens) over every ledger, summed in SQL. Raises TimeoutError past BUDGET."""
+    from .core import reader
+    from .sources import profile_dirs
+
+    deadline = time.monotonic() + BUDGET
+    rows = known = total = 0
+    for _name, d in profile_dirs(home):
+        try:
+            with reader(d / 'tokenscope' / 'ledger.sqlite3') as db:
+                if db is None:
+                    continue
+                db.set_progress_handler(lambda: time.monotonic() > deadline, 20000)
+                n, k, t = db.execute(SUM_24H, (since,)).fetchone()
+        except (OSError, sqlite3.Error):
+            if time.monotonic() > deadline:
+                raise TimeoutError from None
+            continue
+        rows, known, total = rows + n, known + k, total + (t or 0)
+    return rows, known, total
+
+
+def _read_cache(path, home, now):
     try:
         c = json.loads(path.read_text())
-        if c['home'] == str(home) and 0 <= now - c['at'] < TTL and type(c['tokens']) is int:
-            return c['tokens'], c['unknown']
+        if c['home'] == str(home) and 0 <= now - c['at'] < STALE and type(c['tokens']) is int and type(c['unknown']) is int:
+            return c
     except (OSError, ValueError, KeyError, TypeError):
         pass
-    from . import sources
 
-    rows = sources.load_requests(home, None, now - 86400, columns=('started_at', 'input_tokens', 'output_tokens'))
-    known = [r for r in rows if r['input_tokens'] is not None or r['output_tokens'] is not None]
-    total, unknown = sum((r['input_tokens'] or 0) + (r['output_tokens'] or 0) for r in known), len(rows) - len(known)
+
+def _write_cache(path, c):
+    tmp = path.with_name(f'{CACHE}.{os.getpid()}')
     try:
-        if path.parent.is_dir():
-            tmp = path.with_name(f'{CACHE}.{os.getpid()}')
-            tmp.write_text(json.dumps({'home': str(home), 'at': now, 'tokens': total, 'unknown': unknown}))
-            os.replace(tmp, path)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+        with os.fdopen(fd, 'w') as f:
+            f.write(json.dumps(c))
+        os.replace(tmp, path)
     except OSError:
         pass
-    return (total, unknown) if rows else None
+    finally:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+
+
+def tokens_24h(home, now=None):
+    """(tokens known in the last 24 h, rows with unknown usage, stale) or None when no ledger has rows. Cached for TTL
+    seconds beside the ledgers; when a refresh fails or runs past BUDGET a cached value up to 24 h old is returned, stale."""
+    now = now or time.time()
+    path = home / 'tokenscope' / CACHE
+    c = _read_cache(path, home, now)
+    if c and now - c['at'] < TTL:
+        return (c['tokens'], c['unknown'], False) if c.get('rows') else None
+    try:
+        rows, known, total = _sum_24h(home, now - 86400)
+    except Exception:  # noqa: BLE001 - slow or broken ledger: show the last value, marked stale
+        return (c['tokens'], c['unknown'], True) if c and c.get('rows') else None
+    if path.parent.is_dir():
+        _write_cache(path, {'home': str(home), 'at': now, 'tokens': total, 'unknown': rows - known, 'rows': rows > 0})
+    return (total, rows - known, False) if rows else None
 
 
 def render(data, home, ascii_only=False, now=None):
@@ -79,7 +126,7 @@ def render(data, home, ascii_only=False, now=None):
     except Exception:  # noqa: BLE001 - a broken ledger must not break the status line
         seen = None
     if seen:
-        parts.append(f'24h {human(seen[0])} tok' + ('+?' if seen[1] else ''))
+        parts.append(f'24h {human(seen[0])} tok' + ('+?' if seen[1] else '') + ('~' if seen[2] else ''))
     line = (' | ' if ascii_only else ' \u00b7 ').join(parts) or 'tokenscope'
     return line.encode('ascii', 'replace').decode() if ascii_only else line
 
@@ -93,7 +140,12 @@ def add_arguments(p):
 def main(argv):
     p = argparse.ArgumentParser(prog='tokenscope statusline')
     add_arguments(p)
-    return run(p.parse_args(argv))
+    try:
+        args = p.parse_args(argv)
+    except SystemExit:  # a bad flag must not break the status bar
+        sys.stdout.buffer.write(b'tokenscope\n')
+        return 0
+    return run(args)
 
 
 def run(args):
