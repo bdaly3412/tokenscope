@@ -5,6 +5,7 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 ## [Unreleased]
 
 ### Added
+- `tokenscope init`: first-run onboarding. Finds Hermes ledgers, Claude Code transcripts and Codex sessions on this machine, ingests the last two with the same code as `ingest claude-code` / `ingest codex` (safe to repeat), and lists the next commands to run. `--dry-run` writes nothing, `--json` prints `tokenscope.init.v1`; a failure in one agent is reported on its own line. See [docs/quickstart.md](docs/quickstart.md).
 - `tokenscope ingest codex`: read-only, incremental ingestion of OpenAI Codex session files (`~/.codex`) as agent `codex`, with Codex-reported 5h/weekly plan windows shown by `tokenscope ingest codex`. See [docs/codex.md](docs/codex.md).
 - `tokenscope dashboard`: a standalone local web dashboard that does not need Hermes. Loopback-only, read-only, per-run URL token plus Host/Origin checks, strict CSP, no external requests; one page over all ledgers (Hermes profiles, Claude Code, Codex, SDK agents) with a source switcher, a ranked "what to look at" strip, measured-vs-estimate headline numbers, usage by agent and model, a daily trend that draws uncovered days as gaps, top sessions, context/cache and anomalies. Static files ship as package data. See [docs/dashboard-standalone.md](docs/dashboard-standalone.md).
 
