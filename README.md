@@ -85,6 +85,8 @@ tokenscope ingest claude-code       # reads ~/.claude/projects read-only, record
 tokenscope today
 ```
 
+**Claude Code and Codex plugins** (unreleased, see [docs/plugins.md](docs/plugins.md)): `claude plugin marketplace add bdaly3412/tokenscope` then `claude plugin install tokenscope@tokenscope`, or `codex plugin marketplace add bdaly3412/tokenscope` then `codex plugin add tokenscope@tokenscope`. They refresh your ledger in the background after sessions and add usage, context-waste, optimise and dashboard skills. They need the CLI above.
+
 Hermes-only: live recording, the context alert, cache-bust analysis and the dashboard and desktop tabs. Everything that reads a ledger or a transcript (`today`, `profile`, `tools`, `waste`, `report`, `export`, …) works in both.
 
 <details>
@@ -106,6 +108,7 @@ To find the SHA of the current release: `git ls-remote https://github.com/bdaly3
 
 - **Dashboard:** run `hermes dashboard` and open the **TokenScope** tab.
 - **Standalone dashboard (no Hermes needed):** run `tokenscope dashboard`. It serves one local page, on `127.0.0.1` only, over every ledger: Hermes profiles, Claude Code, Codex and SDK agents. Read-only, with a per-run token in the URL. See [docs/dashboard-standalone.md](docs/dashboard-standalone.md).
+- **MCP server and status line (unreleased):** `claude mcp add tokenscope -- tokenscope mcp` lets your agent ask TokenScope about your usage through six read-only tools (aggregates only, no prompts or paths). `tokenscope statusline --print-config` prints a Claude Code status-line setting. See [docs/mcp.md](docs/mcp.md) and [docs/statusline.md](docs/statusline.md).
 - **Desktop app:** open **Capabilities → Plugins**, find **TokenScope** and switch it on if it is off. The change takes effect immediately.
 
 ### Update and remove
