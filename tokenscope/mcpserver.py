@@ -6,12 +6,15 @@ stderr. Weighted units are a proxy, not billing.
 """
 
 import json
+import os
+import re
 import sys
 import time
 
 from . import breakdown, dashboard_data as dd, sources
+from .optimise import clean
 
-SUPPORTED = ('2025-06-18', '2025-03-26', '2024-11-05')
+SUPPORTED = ('2025-06-18', '2024-11-05')  # 2025-03-26 allowed JSON-RPC batches, which this server does not answer
 MAX_LINE = 1 << 20  # one request line
 MAX_TEXT = 64 * 1024  # one tool result (text and structuredContent each)
 AGENTS = ('all', 'hermes', 'claude-code', 'codex')
@@ -19,6 +22,8 @@ COMPARED = ('hermes', 'claude-code', 'codex')
 ANNOTATIONS = {'readOnlyHint': True, 'destructiveHint': False, 'openWorldHint': False, 'idempotentHint': True}
 ERR_READ = 'TokenScope could not read the ledgers. Run `tokenscope doctor` for details.'
 ERR_BIG = 'The result was too large. Use a smaller days value, or pick one agent.'
+WORST_KINDS = re.compile(r'idle_gap_cache_rebuilds|results_over_\d+k_tokens|unreferenced_large_results_heuristic')
+PROSE = frozenset({'action', 'fix', 'verify', 'limitations', 'note', 'heuristic_note', 'caveat', 'conclusion', 'text', 'title'})
 NOTE = 'Weighted units are a proxy for token load, not billing. Unknown usage is counted, never treated as zero.'
 CAVEATS = {
     'hermes': 'Hermes ledgers record request timing, so latency is available where the route reports it.',
@@ -27,6 +32,8 @@ CAVEATS = {
 }
 
 _DAYS = {'type': 'integer', 'minimum': 1, 'maximum': 90, 'default': 7, 'description': 'How many days back to look (1-90).'}
+# Tools that also read transcripts / tool results (the slow scan) look back at most 30 days.
+_DAYS30 = dict(_DAYS, maximum=30, description='How many days back to look (1-30).')
 _AGENT = {'type': 'string', 'enum': list(AGENTS), 'default': 'all',
           'description': "Which agent's ledgers: 'all', 'hermes', 'claude-code' or 'codex'."}
 _LIMIT = {'type': 'integer', 'minimum': 1, 'maximum': 50, 'default': 10, 'description': 'How many rows to return (1-50).'}
@@ -48,14 +55,14 @@ TOOLS = [
     _tool('context_waste', 'Context waste findings',
           'Use when the user asks why context fills up or what is wasted: repeated file reads, very large tool results '
           'and idle-gap cache rebuilds, with counts and token estimates, plus the current context-window meter.',
-          {'days': _DAYS, 'agent': _AGENT}),
+          {'days': _DAYS30, 'agent': _AGENT}),
     _tool('recommendations', 'Ranked recommendations',
           "Use when the user asks what to change to use fewer tokens. Returns TokenScope's rule-based findings with "
           'evidence level, impact, risk, limitations and how to verify. Nothing is applied and no savings are promised.',
-          {'days': _DAYS, 'agent': _AGENT}),
+          {'days': _DAYS30, 'agent': _AGENT}),
     _tool('cache_efficiency', 'Prompt-cache efficiency',
           'Use when the user asks about prompt caching: cache-read share of input, cache-write tokens, per day and per '
-          'model, and idle-gap cache rebuilds.', {'days': _DAYS, 'agent': _AGENT}),
+          'model, and idle-gap cache rebuilds.', {'days': _DAYS30, 'agent': _AGENT}),
     _tool('compare_agents', 'Compare agents',
           'Use when the user asks how Hermes, Claude Code and Codex compare: calls, weighted tokens, cache share, '
           'unknown counts and what each source can and cannot measure (for example no latency from transcripts).',
@@ -114,7 +121,7 @@ def usage_summary(home, a, now):
                by_day=days)
     text = (f"Last {a['days']} days ({a['agent']}): {total['calls']:,} calls, {_num(total['weighted'])} weighted units "
             f"({total['unknown_usage_calls']} calls with unknown usage). " +
-            ('; '.join(f"{m['model']} {_num(m['weighted'])}" for m in models[:3]) or 'No model data.') + f' {NOTE}')
+            ('; '.join(f"{_scrub(m['model'])} {_num(m['weighted'])}" for m in models[:3]) or 'No model data.') + f' {NOTE}')
     return text, out
 
 
@@ -135,9 +142,9 @@ def expensive_sessions(home, a, now):
 def _waste(home, only, days, now):
     d = dd.waste(home, only, days, now)
     found = []
-    for f in d['findings']:  # the 'worst' of a repeated-read finding is a file name: left out
+    for f in d['findings']:  # 'worst' only for kinds known to carry a tool name or an idle-gap bucket, never a file or command
         found.append({k: f[k] for k in ('kind', 'what', 'count', 'tokens', 'heuristic', 'fix')} |
-                     ({} if f['kind'] == 'repeated_file_reads' else {'worst': f['worst']}))
+                     ({'worst': f['worst']} if WORST_KINDS.fullmatch(f['kind']) else {}))
     return d, found
 
 
@@ -161,7 +168,7 @@ def recommendations(home, a, now):
     out = dict(days=a['days'], agent=a['agent'], note=d['note'], conclusion=d['conclusion'], coverage=d['coverage'],
                total=d['total'], findings=[{k: f[k] for k in keep} for f in d['findings']])
     text = (f"{d['conclusion']}: {d['total']} finding(s), last {a['days']} days. " +
-            ' '.join(f"{f['priority']}. {f['title']} [{f['evidence_level']}]." for f in out['findings']) + f" {d['note']}.")
+            ' '.join(f"{f['priority']}. {_scrub(f['title'], 'title')} [{f['evidence_level']}]." for f in out['findings']) + f" {d['note']}.")
     return text, out
 
 
@@ -196,6 +203,21 @@ RUN = dict(usage_summary=usage_summary, expensive_sessions=expensive_sessions, c
            recommendations=recommendations, cache_efficiency=cache_efficiency, compare_agents=compare_agents)
 
 
+_PATHISH = re.compile(r'[A-Za-z]:[\\/]\S*|(?:[\\/][\w.~-]+){2,}[\\/]?|\b[A-Za-z]-(?:-[\w.]+)+|^-(?:Users|home)-\S*')
+
+
+def _scrub(v, key=''):
+    """Text that came from session logs reaches the model: control characters and paths removed, every string capped
+    (80 characters; 300 for fixed advice prose). Applied recursively to the whole payload."""
+    if isinstance(v, str):
+        return clean(_PATHISH.sub('<path>', v), 300 if key in PROSE else 80)
+    if isinstance(v, dict):
+        return {k: _scrub(x, k) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_scrub(x, key) for x in v]
+    return v
+
+
 def _args(tool, given):
     """Validated arguments with defaults, or an error text naming the parameter (never its value)."""
     if given is None:
@@ -203,8 +225,8 @@ def _args(tool, given):
     if not isinstance(given, dict):
         return None, 'arguments must be an object'
     props = tool['inputSchema']['properties']
-    if extra := sorted(k for k in given if k not in props):
-        return None, f"unknown parameter: {extra[0][:40]}"
+    if any(k not in props for k in given):
+        return None, 'unknown parameter'
     out = {}
     for name, spec in props.items():
         v = given.get(name, spec['default'])
@@ -217,6 +239,25 @@ def _args(tool, given):
     return out, None
 
 
+MEMO_MAX = 32
+_memo = {}  # (tool, args, ledger stamp, minute) -> (text, data, json): a repeated question costs no second scan
+
+
+def _stamp(home):
+    """Size and mtime of every file a report reads: a changed ledger changes the key."""
+    out = []
+    for _n, d in sources.profile_dirs(home):
+        for f in ('tokenscope/ledger.sqlite3', 'tokenscope/ledger.sqlite3-wal', 'state.db', 'state.db-wal', 'tokenscope/limits.json'):
+            try:
+                st = os.stat(d / f)
+                if st.st_size == 0:
+                    continue  # a reader's empty -wal sidecar must not change the key
+                out.append((str(d / f), st.st_mtime_ns, st.st_size))
+            except OSError:
+                pass
+    return tuple(out)
+
+
 def call_tool(home, name, arguments, now=None):
     """A tools/call result dict. Fixed error texts only; details go to stderr."""
     def fail(text):
@@ -225,15 +266,27 @@ def call_tool(home, name, arguments, now=None):
     args, err = _args(BY_NAME[name], arguments)
     if err:
         return fail(f'Invalid arguments: {err}.')
-    try:
-        text, data = RUN[name](home, args, now or time.time())
-        blob = json.dumps(data, separators=(',', ':'))
-    except Exception as e:  # noqa: BLE001 - a broken ledger must not kill the server
-        print(f'tokenscope mcp: {name} failed: {type(e).__name__}', file=sys.stderr)
-        return fail(ERR_READ)
+    now = now or time.time()
+    key = (name, tuple(sorted(args.items())), _stamp(home), int(now // 60))
+    if key not in _memo:
+        saved, sources.SCAN_TTL = sources.SCAN_TTL, 30  # the loads inside one call share a ledger scan
+        try:
+            text, data = RUN[name](home, args, now)
+            data = _scrub(data)
+            blob = json.dumps(data, separators=(',', ':'))
+        except Exception as e:  # noqa: BLE001 - a broken ledger must not kill the server
+            print(f'tokenscope mcp: {name} failed: {type(e).__name__}', file=sys.stderr)
+            return fail(ERR_READ)
+        finally:
+            sources.SCAN_TTL = saved
+            sources.scan_cache_clear()
+        if len(_memo) >= MEMO_MAX:
+            _memo.pop(next(iter(_memo)))
+        _memo[key] = (text, data, blob)
+    text, data, blob = _memo[key]
     if len(blob) > MAX_TEXT:
         return fail(ERR_BIG)
-    return {'content': [{'type': 'text', 'text': text[:4000]}], 'structuredContent': data, 'isError': False}
+    return {'content': [{'type': 'text', 'text': clean(_PATHISH.sub('<path>', text), 4000)}], 'structuredContent': data, 'isError': False}
 
 
 def _err(rid, code, message):
@@ -303,7 +356,9 @@ def serve(stdin, stdout, home, now=None):
 
 def run(args):
     home = sources.hermes_home(args.home)
+    out = sys.stdout.buffer
+    sys.stdout = sys.stderr  # a stray print() in any imported module goes to stderr, never into the protocol stream
     try:
-        return serve(sys.stdin.buffer, sys.stdout.buffer, home)
-    except (BrokenPipeError, KeyboardInterrupt):
+        return serve(sys.stdin.buffer, out, home)
+    except (OSError, KeyboardInterrupt):  # a closed pipe is BrokenPipeError, or EINVAL on Windows
         return 0
