@@ -23,7 +23,7 @@ ANNOTATIONS = {'readOnlyHint': True, 'destructiveHint': False, 'openWorldHint': 
 ERR_READ = 'TokenScope could not read the ledgers. Run `tokenscope doctor` for details.'
 ERR_BIG = 'The result was too large. Use a smaller days value, or pick one agent.'
 WORST_KINDS = re.compile(r'idle_gap_cache_rebuilds|results_over_\d+k_tokens|unreferenced_large_results_heuristic')
-PROSE = frozenset({'action', 'fix', 'verify', 'limitations', 'note', 'heuristic_note', 'caveat', 'conclusion', 'text', 'title'})
+PROSE = frozenset({'action', 'fix', 'verify', 'limitations', 'risk', 'note', 'heuristic_note', 'caveat', 'conclusion', 'text', 'title'})
 NOTE = 'Weighted units are a proxy for token load, not billing. Unknown usage is counted, never treated as zero.'
 CAVEATS = {
     'hermes': 'Hermes ledgers record request timing, so latency is available where the route reports it.',
@@ -203,14 +203,21 @@ RUN = dict(usage_summary=usage_summary, expensive_sessions=expensive_sessions, c
            recommendations=recommendations, cache_efficiency=cache_efficiency, compare_agents=compare_agents)
 
 
-_PATHISH = re.compile(r'[A-Za-z]:[\\/]\S*|(?:[\\/][\w.~-]+){2,}[\\/]?|\b[A-Za-z]-(?:-[\w.]+)+|^-(?:Users|home)-\S*')
+_PATHISH = re.compile(r'[A-Za-z]:[\\/]\S*|(?:[\\/][\w.~-]+){2,}[\\/]?')
+# Claude Code's path-encoded project dirs (C--Users-me-repos-app, -home-me-app): kept as their last segment, so
+# distinct projects stay distinct without exposing the directory.
+_ENCODED = re.compile(r'\b[A-Za-z]--[\w.-]+|(?<![\w-])-(?:Users|home)-[\w.-]+')
+
+
+def _text(s):
+    return _PATHISH.sub('<path>', _ENCODED.sub(lambda m: m.group().rstrip('-').rsplit('-', 1)[-1], s))
 
 
 def _scrub(v, key=''):
     """Text that came from session logs reaches the model: control characters and paths removed, every string capped
     (80 characters; 300 for fixed advice prose). Applied recursively to the whole payload."""
     if isinstance(v, str):
-        return clean(_PATHISH.sub('<path>', v), 300 if key in PROSE else 80)
+        return clean(_text(v), 300 if key in PROSE else 80)
     if isinstance(v, dict):
         return {k: _scrub(x, k) for k, x in v.items()}
     if isinstance(v, list):
@@ -286,7 +293,7 @@ def call_tool(home, name, arguments, now=None):
     text, data, blob = _memo[key]
     if len(blob) > MAX_TEXT:
         return fail(ERR_BIG)
-    return {'content': [{'type': 'text', 'text': clean(_PATHISH.sub('<path>', text), 4000)}], 'structuredContent': data, 'isError': False}
+    return {'content': [{'type': 'text', 'text': clean(_text(text), 4000)}], 'structuredContent': data, 'isError': False}
 
 
 def _err(rid, code, message):
@@ -360,5 +367,8 @@ def run(args):
     sys.stdout = sys.stderr  # a stray print() in any imported module goes to stderr, never into the protocol stream
     try:
         return serve(sys.stdin.buffer, out, home)
-    except (OSError, KeyboardInterrupt):  # a closed pipe is BrokenPipeError, or EINVAL on Windows
+    except KeyboardInterrupt:
+        return 0
+    except OSError as e:  # a closed pipe is BrokenPipeError, or EINVAL on Windows: a clean exit, but say what it was
+        print(f'tokenscope mcp: I/O error, exiting: {type(e).__name__} {e.errno}', file=sys.stderr)
         return 0

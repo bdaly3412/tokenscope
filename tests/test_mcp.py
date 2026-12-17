@@ -254,3 +254,27 @@ def test_tools_create_no_files_in_the_data_dir(tmp_path):
     for name in mcpserver.BY_NAME:
         assert call(tmp_path, name, days=3)['isError'] is False
     assert files() == before
+
+
+def test_encoded_project_dirs_stay_distinct_and_hide_the_directory():
+    out = mcpserver._scrub({'a': 'C--Users-alice-source-repos-alpha', 'b': '-home-alice-beta', 'c': 'Project -home-alice-gamma is big'})
+    assert (out['a'], out['b'], out['c']) == ('alpha', 'beta', 'Project gamma is big')
+
+
+def test_fixed_text_is_never_truncated(home):
+    assert all(len(v) <= 300 for v in mcpserver.CAVEATS.values())
+    for name in mcpserver.BY_NAME:
+        res = call(home, name, days=3)
+        blob = json.dumps(res['structuredContent'], ensure_ascii=False)
+        assert '\u2026' not in blob and '\u2026' not in res['content'][0]['text']
+    agents = call(home, 'compare_agents', days=3)['structuredContent']['agents']
+    assert all(agents[n]['caveat'] == mcpserver.CAVEATS[n] for n in agents)
+
+
+def test_io_error_exit_is_logged(home, monkeypatch):
+    monkeypatch.setattr(mcpserver, 'serve', lambda *a: (_ for _ in ()).throw(OSError(22, 'Invalid argument')))
+    err = io.StringIO()
+    monkeypatch.setattr(sys, 'stdin', type('S', (), {'buffer': io.BytesIO()}))
+    monkeypatch.setattr(sys, 'stdout', type('S', (), {'buffer': io.BytesIO()}))
+    monkeypatch.setattr(sys, 'stderr', err)
+    assert mcpserver.run(type('A', (), {'home': str(home)})) == 0 and 'OSError 22' in err.getvalue()
