@@ -5,6 +5,8 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 ## [Unreleased]
 
 ### Added
+- Claude Code and Codex plugins (`plugins/claude-code`, `plugins/codex`) with self-hosted marketplaces (`.claude-plugin/marketplace.json`, `.agents/plugins/marketplace.json`): lifecycle hooks that refresh the ledger in the background, and `usage`, `context-waste`, `optimise` and `dashboard` skills. Not submitted to any directory; the Codex plugin has hooks and so is not eligible for OpenAI's public directory. See [docs/plugins.md](docs/plugins.md).
+- `tokenscope hook <claude-code|codex>`: the hooks' entry point. Starts one detached, single-flight, 60 s-debounced `ingest`, always exits 0, never blocks.
 - `tokenscope ingest codex`: read-only, incremental ingestion of OpenAI Codex session files (`~/.codex`) as agent `codex`, with Codex-reported 5h/weekly plan windows shown by `tokenscope ingest codex`. See [docs/codex.md](docs/codex.md).
 - `tokenscope dashboard`: a standalone local web dashboard that does not need Hermes. Loopback-only, read-only, per-run URL token plus Host/Origin checks, strict CSP, no external requests; one page over all ledgers (Hermes profiles, Claude Code, Codex, SDK agents) with a source switcher, a ranked "what to look at" strip, measured-vs-estimate headline numbers, usage by agent and model, a daily trend that draws uncovered days as gaps, top sessions, context/cache and anomalies. Static files ship as package data. See [docs/dashboard-standalone.md](docs/dashboard-standalone.md).
 
