@@ -10,6 +10,9 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 - `tokenscope ingest codex`: read-only, incremental ingestion of OpenAI Codex session files (`~/.codex`) as agent `codex`, with Codex-reported 5h/weekly plan windows shown by `tokenscope ingest codex`. See [docs/codex.md](docs/codex.md).
 - `tokenscope dashboard`: a standalone local web dashboard that does not need Hermes. Loopback-only, read-only, per-run URL token plus Host/Origin checks, strict CSP, no external requests; one page over all ledgers (Hermes profiles, Claude Code, Codex, SDK agents) with a source switcher, a ranked "what to look at" strip, measured-vs-estimate headline numbers, usage by agent and model, a daily trend that draws uncovered days as gaps, top sessions, context/cache and anomalies. Static files ship as package data. See [docs/dashboard-standalone.md](docs/dashboard-standalone.md).
 
+### Fixed
+- Two writers opening a brand-new ledger at the same moment (for example two first-ever `tokenscope ingest` runs) could fail one of them at once with "could not write ledger: OperationalError". SQLite does not wait on a busy ledger when switching it to WAL mode; TokenScope now waits there for the same time as for any busy write.
+
 ## [0.9.0] - 2026-12-17
 
 ### Added

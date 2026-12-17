@@ -259,6 +259,19 @@ def _additive_schema_current(db):
 WRITER_TIMEOUT = 0.05  # seconds a writer waits for a busy ledger: short, so a hot path never stalls; `ingest` raises it
 
 
+def _switch_to_wal(db):
+    """SQLite does not call the busy handler for a journal-mode change, so two writers opening a brand-new ledger
+    at once would fail one of them at once, whatever the timeout. Wait it out here, for the same WRITER_TIMEOUT."""
+    deadline = time.monotonic() + WRITER_TIMEOUT
+    while True:
+        try:
+            return db.execute('PRAGMA journal_mode=WAL').fetchone()[0]
+        except sqlite3.OperationalError as error:
+            if not _busy_error(error) or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.005)
+
+
 def connect_writer(db_path, *, max_bytes=None, retention_seconds=None):
     max_bytes = max_ledger_bytes() if max_bytes is None else max_bytes
     retention_seconds = retention_window() if retention_seconds is None else retention_seconds
@@ -275,7 +288,7 @@ def connect_writer(db_path, *, max_bytes=None, retention_seconds=None):
         if mode != 'wal':
             if ledger_bytes(path) + 256 * 1024 > max_bytes:
                 raise LedgerFull('TokenScope ledger disk budget exhausted')
-            if db.execute('PRAGMA journal_mode=WAL').fetchone()[0] != 'wal':
+            if _switch_to_wal(db) != 'wal':
                 raise sqlite3.OperationalError('TokenScope ledger requires WAL')
         db.execute('PRAGMA synchronous=FULL')
         db.execute('PRAGMA wal_autocheckpoint=0')

@@ -4,12 +4,20 @@ It starts one detached ingest and returns. It never exits non-zero, never reads 
 writes transcript content, and never waits for the ingest. The detached child is `tokenscope hook <agent>
 --_run-ingest`: it runs `ingest <agent>` and records `<agent>.ok` only when that exits 0.
 
-State lives in `<home>/tokenscope/hooks/` (mode 0700 on POSIX): `<agent>.lock` (holds the child pid; stale when that
-process is gone, or after 6 hours as a guard against pid reuse), `<agent>.stamp` (mtime of the last start; runs less
-than 60 s apart are skipped), `<agent>.ok` (mtime = start of the last successful ingest; no file means a full ingest,
-else `--since` covers the time since then) and `hook.log` (bounded, fixed text only).
+State lives in `<home>/tokenscope/hooks/` (mode 0700 on POSIX):
+
+- `<agent>.lock` holds the child pid. It is stale when that process is gone, or after 6 hours as a guard against
+  pid reuse.
+- `<agent>.lock.guard` is empty and never removed. An OS file lock on it is held only while the lock is checked,
+  taken or handed over, and the OS drops it if the holder dies.
+- `<agent>.stamp`: mtime of the last start. Runs less than 60 s apart are skipped.
+- `<agent>.ok`: mtime = start of the last successful ingest. No file means a full ingest, else `--since` covers
+  the time since then.
+- `hook.log`: bounded, fixed text only.
 """
 
+import contextlib
+import errno
 import math
 import os
 import subprocess
@@ -24,6 +32,9 @@ DEBOUNCE_SECONDS = 60
 STALE_LOCK_SECONDS = 6 * 3600
 YOUNG_LOCK_SECONDS = 5
 RETRY_FULL_SECONDS = 3600  # with no .ok, a failing full ingest is retried at most this often
+GUARD_WAIT_SECONDS = 0.3  # the guard is held for microseconds; a hook gives up rather than wait longer
+HANDOVER_WAIT_SECONDS = 0.1  # the hook has spawned by then and has little of its second left
+_BUSY = {errno.EWOULDBLOCK, errno.EAGAIN, errno.EACCES, getattr(errno, 'EDEADLOCK', errno.EDEADLK)}  # guard is held
 MIN_SINCE_DAYS = 2
 STDIN_LIMIT = 64 * 1024
 LOG_LINES = 50
@@ -90,35 +101,84 @@ def _lock_is_live(path, now):
         pid = int(path.read_text(encoding='ascii').strip() or 0)
     except (OSError, ValueError):
         pid = 0
-    if age < YOUNG_LOCK_SECONDS:  # just taken: its owner is still writing the pid
+    if age < YOUNG_LOCK_SECONDS:  # just taken or just handed to the child: the pid may be half-written
         return True
     return pid > 0 and age < STALE_LOCK_SECONDS and _alive(pid)  # an old empty lock is a crashed owner's
 
 
-def _acquire(path, now):
-    """Take the lock by O_EXCL with our pid in it from the first instant. A stale lock is reclaimed by an atomic
-    rename, so of several racing reclaimers only one proceeds; a rename that moved a live lock puts it back."""
-    for _ in range(2):
+def _guard_lock(fd):
+    """Exclusive and non-blocking; OSError while another process or thread holds it."""
+    if os.name == 'nt':
+        import msvcrt
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _guard_unlock(fd):
+    try:
+        if os.name == 'nt':
+            import msvcrt
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    except OSError:
+        pass  # closing the descriptor releases it anyway
+
+
+@contextlib.contextmanager
+def _guarded(path, wait=None):
+    """Hold the OS file lock on `<lock>.guard`; yields False if another hook keeps it past `wait` seconds
+    (GUARD_WAIT_SECONDS by default). Only contention is waited for: a filesystem that cannot lock raises at once
+    (and the caller logs it)."""
+    guard = os.open(f'{path}.guard', os.O_RDWR | os.O_CREAT | _NOFOLLOW, 0o600)
+    try:
+        deadline = time.monotonic() + (GUARD_WAIT_SECONDS if wait is None else wait)
+        held = False
+        while not held:
+            try:
+                _guard_lock(guard)
+                held = True
+            except OSError as exc:
+                if exc.errno not in _BUSY:
+                    raise
+            if not held:
+                if time.monotonic() >= deadline:
+                    break
+                time.sleep(0.01)
         try:
-            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | _NOFOLLOW, 0o600)
+            yield held
+        finally:
+            if held:
+                _guard_unlock(guard)
+    finally:
+        os.close(guard)
+
+
+def _acquire(path, now):
+    """Take the lock: create it by O_EXCL with our pid in it from the first instant. The look at an existing lock,
+    the removal of a stale one and the create all happen under the guard, so of several racing hooks exactly one
+    proceeds and none can remove a lock that another has just taken. (Renaming a stale lock aside is not enough: a
+    third hook can create the lock while it is away.)"""
+    with _guarded(path) as held:
+        if not held:
+            return False
+        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | _NOFOLLOW
+        try:
+            fd = os.open(path, flags, 0o600)
         except FileExistsError:
             if _lock_is_live(path, now):
                 return False
-            grave = path.with_name(f'{path.name}.stale.{os.getpid()}.{threading.get_ident()}')
             try:
-                os.rename(path, grave)
+                with contextlib.suppress(FileNotFoundError):  # its owner released it meanwhile
+                    os.unlink(path)
+                fd = os.open(path, flags, 0o600)
             except OSError:
                 return False
-            live = _lock_is_live(grave, now)  # replaced between our look and our rename?
-            if live:
-                try:
-                    os.link(grave, path)
-                except OSError:
-                    pass
-            grave.unlink(missing_ok=True)
-            if live:
-                return False
-            continue
         try:
             with os.fdopen(fd, 'w', encoding='ascii') as f:
                 f.write(str(os.getpid()))
@@ -126,7 +186,21 @@ def _acquire(path, now):
             path.unlink(missing_ok=True)
             raise
         return True
-    return False
+
+
+def _hand_over(path, pid):
+    """Put the child's pid in the lock, but only while it is still ours: a child that has already finished released
+    it, and another hook may hold it by now. Skipped if the guard is busy: the lock then keeps this hook's pid and
+    is protected by its age alone, which the debounce covers."""
+    with _guarded(path, HANDOVER_WAIT_SECONDS) as held:
+        if not held:
+            return
+        with open(path, 'r+', encoding='ascii') as f:
+            if f.read().strip() != str(os.getpid()):
+                return
+            f.seek(0)
+            f.write(str(pid))
+            f.truncate()
 
 
 def _log(directory, agent, event, error):
@@ -143,11 +217,27 @@ def _log(directory, agent, event, error):
         pass
 
 
+# The child loads this very package by its location and runs its CLI. `-m tokenscope.cli` would need the package on
+# the child's sys.path, which -P and the state-directory cwd rule out for a source checkout; putting the checkout on
+# PYTHONPATH would place a whole directory ahead of the standard library. This adds nothing to sys.path at all.
+_BOOTSTRAP = (
+    "import os, sys, importlib.util as u; d = sys.argv.pop(1); "
+    "s = u.spec_from_file_location('tokenscope', os.path.join(d, '__init__.py'), submodule_search_locations=[d]); "
+    "m = u.module_from_spec(s); sys.modules['tokenscope'] = m; s.loader.exec_module(m); "
+    "from tokenscope.cli import main; sys.exit(main(sys.argv[1:]))"
+)
+
+
 def _child_command(agent, since):
     cmd = [sys.executable]
     if sys.version_info >= (3, 11):
         cmd.append('-P')  # no cwd on sys.path: the host's cwd is an untrusted repo (not -I: it hides user site)
-    cmd += ['-m', 'tokenscope.cli', 'hook', agent, '--_run-ingest']
+    package = os.path.dirname(os.path.abspath(__file__))
+    if os.path.isfile(os.path.join(package, '__init__.py')):
+        cmd += ['-c', _BOOTSTRAP, package]
+    else:  # not a plain directory (a zip import): the installed name is all there is
+        cmd += ['-m', 'tokenscope.cli']
+    cmd += ['hook', agent, '--_run-ingest']
     if since:
         cmd += ['--since', str(since)]
     return cmd
@@ -200,9 +290,7 @@ def trigger(agent, event=None, now=None):
                 return False
             proc = _spawn(agent, _since_days(ok, now), directory)
             try:
-                with open(lock, 'r+', encoding='ascii') as f:  # hand the lock to the child; it may already be done
-                    f.write(str(proc.pid))
-                    f.truncate()
+                _hand_over(lock, proc.pid)
             except OSError:
                 pass
             _write(stamp, '')
