@@ -30,7 +30,7 @@ except ImportError:
 AGENT = 'codex'
 KEEP = ('"session_meta"', '"turn_context"', '"token_usage_record"', '"token_count"', '"task_complete"')
 CHECKPOINT = 'codex-checkpoint.json'
-MAX_EPOCH = 253402300800  # 10000-01-01; larger values overflow datetime
+MAX_EPOCH = 32503680000  # 3000-01-01; Windows gmtime fails a little past it, so later values are treated as absent
 MAX_LIMIT_FILES = 50
 PLAN = re.compile(r'[A-Za-z0-9_.-]{1,32}')
 FIELDS = {'input_tokens': 'input_tokens', 'cached_input_tokens': 'cached_input_tokens',
@@ -151,7 +151,10 @@ def _key(path, root):
     try:
         rel = Path(path).relative_to(root).as_posix()
     except ValueError:
-        rel = Path(path).as_posix()
+        try:
+            rel = Path(path).resolve().relative_to(Path(root).resolve()).as_posix()
+        except (OSError, ValueError):
+            rel = Path(path).name  # never the absolute path: the name holds only the thread id and a timestamp
     return hashlib.sha256(rel.encode('utf-8', 'replace')).hexdigest()
 
 
@@ -207,11 +210,7 @@ def ingest(codex_dir, home=None, since_days=None, dry_run=False, full=False, now
             skipped['zst_unsupported'] += 1
             continue
         bad = skipped['unreadable_file']
-        try:
-            file_events = _file_events(path, skipped, stats)
-        except OSError as exc:
-            raise ReadError(type(exc).__name__) from None
-        for e in file_events:
+        for e in _file_events(path, skipped, stats):  # read errors inside a file are counted as unreadable_file
             found.setdefault(e['event_id'], e)  # one call per response, even across forked/archived copies
         if skipped['unreadable_file'] == bad:  # an unreadable file is retried next run
             new[_key(path, codex_dir)] = mark
@@ -251,7 +250,10 @@ def _label(minutes):
 
 
 def _iso(epoch):
-    return datetime.fromtimestamp(epoch, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    try:
+        return datetime.fromtimestamp(epoch, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    except (OverflowError, OSError, ValueError):  # out of the platform's range (Windows: past year 3000)
+        return None
 
 
 def load_limits(codex_dir, now=None):
@@ -273,10 +275,10 @@ def load_limits(codex_dir, now=None):
                 p = obj.get('payload')
                 ts = _epoch(obj.get('timestamp'))
                 if type(p) is dict and p.get('type') == 'token_count' and type(p.get('rate_limits')) is dict \
-                        and ts is not None and (best is None or ts >= best[0]):
+                        and ts is not None and 0 <= ts < MAX_EPOCH and (best is None or ts >= best[0]):
                     best = (ts, p['rate_limits'])
-        except Exception:  # noqa: BLE001
-            continue
+        except Exception:  # noqa: BLE001 - a file that fails midway still ends the search if it yielded limits
+            pass
         if best:  # newest file that reports limits wins
             break
     if best is None:

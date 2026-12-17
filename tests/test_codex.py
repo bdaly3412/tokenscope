@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import sqlite3
@@ -293,3 +294,16 @@ def test_old_format_checkpoint_ignored(tmp_path):
     codex._checkpoint_path(home).parent.mkdir(parents=True)
     codex._checkpoint_path(home).write_text('{"abc": 1, "def": {"size": 1}}')
     assert codex.ingest(cdir, home)['written'] == 1
+
+def test_resets_at_past_year_3000_is_absent(tmp_path):
+    cdir = tmp_path / 'c'
+    rl = {'primary': {'used_percent': 5, 'window_minutes': 300, 'resets_at': 1e11}}  # Windows gmtime raises here
+    write(cdir, [meta(), count(1, 110, limits=rl)])
+    assert codex.load_limits(cdir)['windows'][0]['resets_at'] is None
+    assert codex._iso(1e30) is None
+
+
+def test_checkpoint_key_never_hashes_an_absolute_path(tmp_path):
+    root, outside = tmp_path / 'c', tmp_path / 'elsewhere' / 'rollout-x.jsonl'
+    assert codex._key(root / 'sessions' / 'a.jsonl', root) == hashlib.sha256(b'sessions/a.jsonl').hexdigest()
+    assert codex._key(outside, root) == hashlib.sha256(b'rollout-x.jsonl').hexdigest()
