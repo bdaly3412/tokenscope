@@ -317,7 +317,8 @@ def test_a_planted_tokenscope_in_the_host_cwd_is_not_imported_and_the_real_child
     monkeypatch.chdir(repo)
     monkeypatch.setenv('TOKENSCOPE_HOME', str(home))
     monkeypatch.setenv('CODEX_HOME', str(codex))
-    assert _hook(monkeypatch, 'codex') == 0  # real Popen, real child
+    monkeypatch.delenv('PYTHONPATH', raising=False)  # the by-location load must stand on its own
+    assert _hook(monkeypatch, 'codex') == 0  # real Popen, real child, the real _BOOTSTRAP
     hooks = _hooks(home)
     deadline = time.time() + 60
     while (hooks / 'codex.lock').exists() and time.time() < deadline:
