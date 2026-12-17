@@ -256,9 +256,6 @@ def test_tools_create_no_files_in_the_data_dir(tmp_path):
     assert files() == before
 
 
-def test_encoded_project_dirs_stay_distinct_and_hide_the_directory():
-    out = mcpserver._scrub({'a': 'C--Users-alice-source-repos-alpha', 'b': '-home-alice-beta', 'c': 'Project -home-alice-gamma is big'})
-    assert (out['a'], out['b'], out['c']) == ('alpha', 'beta', 'Project gamma is big')
 
 
 def test_fixed_text_is_never_truncated(home):
@@ -278,3 +275,21 @@ def test_io_error_exit_is_logged(home, monkeypatch):
     monkeypatch.setattr(sys, 'stdout', type('S', (), {'buffer': io.BytesIO()}))
     monkeypatch.setattr(sys, 'stderr', err)
     assert mcpserver.run(type('A', (), {'home': str(home)})) == 0 and 'OSError 22' in err.getvalue()
+
+
+def test_encoded_project_dirs_drop_home_keep_hyphenated_names(monkeypatch):
+    monkeypatch.setattr(mcpserver.Path, 'home', classmethod(lambda cls: cls('/home/alice-smith')))
+    out = mcpserver._scrub({'a': '-home-alice-smith-source-repos-agentic-ai-control-plane', 'b': '-home-alice-smith-work-control-plane',
+                            'c': 'Project -home-alice-smith-tokenscope-wt is big', 'd': '-home-bob-secret-app', 'e': '-home-alice-smith'})
+    assert out['a'] == 'source-repos-agentic-ai-control-plane'  # hyphenated name intact
+    assert out['a'] != out['b'] == 'work-control-plane'  # same last word, still distinct
+    assert out['c'] == 'Project tokenscope-wt is big'
+    assert out['d'].startswith('project-') and out['d'] != mcpserver._scrub({'d': '-home-carol-secret-app'})['d']  # other user: opaque, distinct
+    assert out['e'] == 'home'
+    assert not any(w in ' '.join(out.values()) for w in ('alice', 'smith', 'bob', 'secret'))
+
+
+def test_windows_style_encoded_home(monkeypatch):
+    monkeypatch.setattr(mcpserver.Path, 'home', classmethod(lambda cls: cls('C:/Users/jpdal')))
+    if mcpserver.Path('C:/Users/jpdal').drive:  # only meaningful where Path understands drive letters
+        assert mcpserver._scrub({'a': 'C--Users-jpdal-source-repos-tokenscope'})['a'] == 'source-repos-tokenscope'

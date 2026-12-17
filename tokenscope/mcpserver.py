@@ -10,6 +10,7 @@ import os
 import re
 import sys
 import time
+from pathlib import Path
 
 from . import breakdown, dashboard_data as dd, sources
 from .optimise import clean
@@ -204,13 +205,25 @@ RUN = dict(usage_summary=usage_summary, expensive_sessions=expensive_sessions, c
 
 
 _PATHISH = re.compile(r'[A-Za-z]:[\\/]\S*|(?:[\\/][\w.~-]+){2,}[\\/]?')
-# Claude Code's path-encoded project dirs (C--Users-me-repos-app, -home-me-app): kept as their last segment, so
-# distinct projects stay distinct without exposing the directory.
+# Claude Code's path-encoded project dirs (C--Users-me-source-repos-app, -home-me-app). The ledger carries no cwd, so the
+# real directory cannot be recovered. This machine's home dir is stripped from the front (Claude Code encodes every
+# non-alphanumeric as '-'), which keeps hyphenated names intact: 'source-repos-my-app'. A dir that does not start with
+# it (another user or machine) cannot be split safely, so it becomes an opaque 'project-<8 hex>'.
 _ENCODED = re.compile(r'\b[A-Za-z]--[\w.-]+|(?<![\w-])-(?:Users|home)-[\w.-]+')
 
 
+def _project(m):
+    enc = m.group().rstrip('-')
+    home = re.sub(r'[^A-Za-z0-9]', '-', str(Path.home())).rstrip('-').lower()
+    if enc.lower() == home:
+        return 'home'
+    if enc.lower().startswith(home + '-'):
+        return enc[len(home) + 1:]
+    return 'project-' + sources.sid8(enc)
+
+
 def _text(s):
-    return _PATHISH.sub('<path>', _ENCODED.sub(lambda m: m.group().rstrip('-').rsplit('-', 1)[-1], s))
+    return _PATHISH.sub('<path>', _ENCODED.sub(_project, s))
 
 
 def _scrub(v, key=''):
