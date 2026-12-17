@@ -1,6 +1,6 @@
 # MCP server (`tokenscope mcp`)
 
-Status: **unreleased**. A read-only MCP server that lets Claude Code, Codex or any MCP client ask TokenScope about your own token usage. It speaks JSON-RPC 2.0 over stdio (newline-delimited, protocol revision 2025-06-18; it also accepts 2025-03-26 and 2024-11-05). Standard library only.
+Status: **unreleased**. A read-only MCP server that lets Claude Code, Codex or any MCP client ask TokenScope about your own token usage. It speaks JSON-RPC 2.0 over stdio (newline-delimited, protocol revision 2025-06-18; it also accepts 2024-11-05; 2025-03-26 is not offered because it allows JSON-RPC batches, which are not supported). Standard library only.
 
 ## Set up
 
@@ -22,7 +22,7 @@ Add `--home <hermes home>` to point at a different ledger home (default: as for 
 
 ## Tools
 
-All tools take `days` (1-90, default 7) and, except `compare_agents`, `agent` (`all`, `hermes`, `claude-code`, `codex`; default `all`). Each returns a short text and `structuredContent`.
+All tools take `days` (1-90, default 7; `context_waste`, `recommendations` and `cache_efficiency` read tool results and are capped at 30) and, except `compare_agents`, `agent` (`all`, `hermes`, `claude-code`, `codex`; default `all`). Each returns a short text and `structuredContent`.
 
 | Tool | Use it when you ask | Returns |
 | --- | --- | --- |
@@ -40,6 +40,9 @@ Weighted units are a proxy for token load, not billing; no dollar or savings fig
 - Read-only: every tool is annotated `readOnlyHint: true`, `destructiveHint: false`, `openWorldHint: false`, `idempotentHint: true`. The server writes nothing, makes no network call and runs no model.
 - Results hold aggregates and identifiers already in your ledgers (model names, 8-hex session ids, tool names). They never include prompts, replies, file paths, file names or command lines.
 - Bounds: arguments are validated (unknown parameters are rejected, values are never echoed), a result is at most 64 KiB, a request line at most 1 MiB. A malformed or oversize line gets a JSON-RPC error and the server keeps running; it exits cleanly at end of input.
+- Text that originates in session logs (model, tool and project names, finding titles) is stripped of control characters and paths, capped at 80 characters (300 for advice prose), and project names are base names only. A finding's `worst` is returned only for kinds on an allow-list (tool name or idle-gap bucket), never a file or command.
+- Cost: a result is memoised for the same tool and arguments until a ledger file changes (or a minute passes), and the ledgers are scanned once per call. Unknown-parameter errors are a fixed text.
+- The server opens ledgers with SQLite `mode=ro`: it never creates or migrates a database, but SQLite itself may leave empty `-wal`/`-shm` files beside a WAL ledger. Stray `print` output from any module is routed to stderr.
 - Errors use fixed text (`isError: true`); details go to stderr. stdout carries only JSON-RPC.
 
 ## Directories
