@@ -820,6 +820,9 @@ def build_parser():
     cx.add_argument('--full', action='store_true', help='ignore the checkpoint and re-read every file')
     cx.add_argument('--json', action='store_true', help='print the counts and plan windows as JSON')
     cx.add_argument('--home', type=Path, help=home_help)
+    hk = commands.add_parser('hook', help='agent plugin entry: start one background ingest and return (always exits 0)')
+    hk.add_argument('agent', choices=('claude-code', 'codex'))
+    hk.add_argument('--event', help='hook event name, only for the one-line error log')
     wd = commands.add_parser('dashboard', help='local web dashboard over every ledger (loopback only, read-only; Ctrl-C stops)')
     wd.add_argument('--port', type=_port, default=0, metavar='PORT', help='default 0: a free port')
     wd.add_argument('--no-open', action='store_true', help='print the URL and do not open a browser')
@@ -849,6 +852,10 @@ def main(argv=None):
         from . import experiment
 
         args.store = experiment.STORE
+    if args.command == 'hook':
+        from . import hookrun
+
+        return hookrun.run(args)
     if args.command == 'pilot-check':
         from .pilot_check import EXIT_CODES, check
 
