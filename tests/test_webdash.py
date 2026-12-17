@@ -325,12 +325,47 @@ def test_slow_header_client_is_cut_off_by_a_total_deadline(live, monkeypatch):
     assert live.api('sources')[0] == 200  # the slot was freed and a normal request works
 
 
-def test_service_scopes_and_restores_scan_ttl(home):
+def test_service_scopes_and_restores_scan_ttl(home, monkeypatch):
+    monkeypatch.setattr(webdash, '_scan_users', 0)  # the module-scoped live server holds its own reference
     before = webdash.sources.SCAN_TTL
     svc = webdash.Service(home)
     assert webdash.sources.SCAN_TTL == webdash.CACHE_TTL
     svc.close()
     assert webdash.sources.SCAN_TTL == before
+
+
+def test_overlapping_services_restore_scan_ttl_when_the_last_closes(home, monkeypatch):
+    monkeypatch.setattr(webdash, '_scan_users', 0)  # the module-scoped live server holds its own reference
+    before = webdash.sources.SCAN_TTL
+    a, b = webdash.Service(home), webdash.Service(home)
+    a.close()  # closed in creation order, not LIFO
+    assert webdash.sources.SCAN_TTL == webdash.CACHE_TTL  # b still needs the shared scan
+    b.close()
+    a.close()  # idempotent: a second close must not release twice
+    assert webdash.sources.SCAN_TTL == before
+
+
+def test_unknown_source_revalidation_is_rate_limited(home, monkeypatch):
+    svc = webdash.Service(home)
+    calls = []
+    real = webdash.Service._sources
+    monkeypatch.setattr(webdash.Service, '_sources', lambda self: calls.append(1) or real(self))
+    svc.sources()
+    for _ in range(5):
+        assert svc.handle('models', {'source': ['agent:nope']})[0] == 400
+    assert len(calls) == 2  # the first list, then one revalidation for five bogus requests
+    svc.close()
+
+
+def test_run_survives_a_launcher_failure(home, monkeypatch, capsys):
+    def boom(url):
+        raise PermissionError('denied')
+    monkeypatch.setattr(webdash, '_write_launcher', boom)
+    monkeypatch.setattr(webdash.webbrowser, 'open', lambda uri: pytest.fail('nothing to open'))
+    monkeypatch.setattr(webdash.Server, 'serve_forever', lambda self, *a: (_ for _ in ()).throw(KeyboardInterrupt))
+    assert main(['dashboard', '--home', str(home), '--port', '0']) == 0
+    out = capsys.readouterr()
+    assert 'could not open a browser (PermissionError)' in out.err and '?token=' in out.out and 'denied' not in out.err
 
 
 def test_cache_read_share_uses_models_reporting_both():

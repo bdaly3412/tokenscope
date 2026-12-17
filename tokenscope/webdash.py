@@ -47,6 +47,7 @@ ROUTE_CACHE_MAX = 256
 SCAN_IDLE_GRACE = 5.0
 MAX_HANDLERS = 16
 HEADER_DEADLINE = 5.0  # seconds from accept to a fully read request line + headers (slowloris)
+REVALIDATE_MIN = 5.0  # an unknown source re-reads the ledger list at most this often
 TOKEN_HEADER = 'X-TokenScope-Token'
 KNOWN_LABELS = {'agent:claude-code': 'Claude Code', 'agent:codex': 'Codex'}
 
@@ -148,6 +149,29 @@ class _Busy:
                 self.timer = None
 
 
+_scan_lock = threading.Lock()
+_scan_users = 0  # refcounted: overlapping Services restore the original TTL once, when the last one closes
+_scan_saved = 0
+
+
+def _scan_acquire():
+    global _scan_users, _scan_saved
+    with _scan_lock:
+        if _scan_users == 0:
+            _scan_saved = sources.SCAN_TTL
+            sources.SCAN_TTL = CACHE_TTL  # routes of one page load share one ledger scan
+        _scan_users += 1
+
+
+def _scan_release():
+    global _scan_users
+    with _scan_lock:
+        _scan_users -= 1
+        if _scan_users == 0:
+            sources.SCAN_TTL = _scan_saved
+            sources.scan_cache_clear()
+
+
 class Service:
     """Scope resolution, validation, the route cache and the status semantics. No HTTP in here (testable alone)."""
 
@@ -156,14 +180,17 @@ class Service:
         self.cache = TTLCache(ttl=CACHE_TTL, max_entries=ROUTE_CACHE_MAX, name='web-routes', stale=CACHE_STALE)
         self.busy = _Busy()
         self.refresher = ThreadPoolExecutor(max_workers=1, thread_name_prefix='tokenscope-refresh')
-        self._scan_ttl = sources.SCAN_TTL  # the scan API has no per-call TTL: override the global, restore it in close()
-        sources.SCAN_TTL = CACHE_TTL  # routes of one page load share one ledger scan
+        self._revalidated = float('-inf')
+        self._closed = False
+        _scan_acquire()  # the scan API has no per-call TTL: a scoped, refcounted override of the module global
 
     def close(self):
+        if self._closed:
+            return
+        self._closed = True
         self.refresher.shutdown(wait=False, cancel_futures=True)
         self.busy.stop()
-        sources.SCAN_TTL = self._scan_ttl
-        sources.scan_cache_clear()
+        _scan_release()
 
     def _background(self, fn):
         def run():
@@ -193,7 +220,9 @@ class Service:
             source = _last(query, 'source')
             known = [s['id'] for s in self.sources()['sources']]
             if source not in (None, '') and source not in known:  # compared, never used as a path
-                known = [s['id'] for s in self.sources(refresh=True)['sources']]  # a ledger may be newer than the cache
+                if time.monotonic() - self._revalidated >= REVALIDATE_MIN:  # a ledger may be newer than the cache
+                    self._revalidated = time.monotonic()
+                    known = [s['id'] for s in self.sources(refresh=True)['sources']]
                 if source not in known:
                     return 400, dict(status='error', issues=['unknown source'])
             only = [source] if source else None
@@ -403,10 +432,17 @@ def run(args):
           f'  {url}\n'
           '  loopback only, read-only, this run\'s token is in the URL. Ctrl-C to stop.', flush=True)
     launcher = None
-    try:
-        if not args.no_open:
+    if not args.no_open:
+        try:
             launcher = _write_launcher(url)
+        except OSError as exc:
+            print(f'tokenscope dashboard: could not open a browser ({type(exc).__name__}); open the URL above',
+                  file=sys.stderr)
+        else:
             threading.Thread(target=webbrowser.open, args=(Path(launcher[1]).as_uri(),), daemon=True).start()
+            if sys.platform.startswith('linux'):  # snap/Flatpak browsers cannot read /tmp files
+                print('  If the browser shows "file not found" (snap or Flatpak browser), open the URL above.', flush=True)
+    try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass

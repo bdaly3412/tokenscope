@@ -7,7 +7,7 @@ const q = new URLSearchParams(location.search);
 const TOKEN = (() => {
   let t = q.get('token') || '';
   try { if (t) sessionStorage.setItem('tokenscope-token', t); else t = sessionStorage.getItem('tokenscope-token') || ''; } catch { /* storage blocked: the URL token only */ }
-  if (q.has('token')) { q.delete('token'); history.replaceState(null, '', location.pathname + (q.size ? '?' + q : '')); }
+  if (q.has('token')) { q.delete('token'); history.replaceState(null, '', location.pathname + (q.toString() ? '?' + q : '')); }
   return t;
 })();
 const DAY_CHOICES = [1, 7, 14, 30, 90];
