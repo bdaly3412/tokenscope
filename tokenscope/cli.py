@@ -823,6 +823,8 @@ def build_parser():
     hk = commands.add_parser('hook', help='agent plugin entry: start one background ingest and return (always exits 0)')
     hk.add_argument('agent', choices=('claude-code', 'codex'))
     hk.add_argument('--event', help='hook event name, only for the one-line error log')
+    hk.add_argument('--_run-ingest', dest='run_ingest', action='store_true', help=argparse.SUPPRESS)  # the detached child
+    hk.add_argument('--since', type=_positive, help=argparse.SUPPRESS)
     wd = commands.add_parser('dashboard', help='local web dashboard over every ledger (loopback only, read-only; Ctrl-C stops)')
     wd.add_argument('--port', type=_port, default=0, metavar='PORT', help='default 0: a free port')
     wd.add_argument('--no-open', action='store_true', help='print the URL and do not open a browser')
@@ -845,9 +847,22 @@ def build_parser():
     return parser
 
 
+def _parse(parser, argv):
+    """parse_args, except that a bad `hook` line (an unknown agent) exits 0 and silent: a hook never fails its host."""
+    if (sys.argv[1:] if argv is None else argv)[:1] != ['hook']:
+        return parser.parse_args(argv)
+    try:
+        with open(os.devnull, 'w') as quiet, contextlib.redirect_stderr(quiet):
+            return parser.parse_args(argv)
+    except SystemExit:
+        return None
+
+
 def main(argv=None):
     parser = build_parser()
-    args = parser.parse_args(argv)
+    args = _parse(parser, argv)
+    if args is None:
+        return 0
     if args.command == 'experiment' and args.store is None:
         from . import experiment
 
