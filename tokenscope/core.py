@@ -299,7 +299,7 @@ def connect_writer(db_path, *, max_bytes=None, retention_seconds=None):
     path.parent.mkdir(parents=True, exist_ok=True)
     if not path.exists() and ledger_bytes(path) + 256 * 1024 > max_bytes:
         raise LedgerFull('TokenScope ledger disk budget exhausted')
-    db = sqlite3.connect(path, timeout=WRITER_TIMEOUT)
+    db = sqlite3.connect(path, timeout=WRITER_TIMEOUT, factory=_Connection)
     try:
         # First, before any pragma or write that could touch a ledger from a newer tokenscope.
         if (version := _ledger_version(db)) > LEDGER_SCHEMA_VERSION:
@@ -450,8 +450,19 @@ def purge_fingerprints(db, key_id):
     return db.execute('DELETE FROM cache_fingerprints WHERE key_id = ?', (key_id,)).rowcount
 
 
+class _Connection(sqlite3.Connection):
+    has_split = False  # set once the split columns are seen (a column never goes away)
+
+
 def _has_split(db):
-    return {r[1] for r in db.execute('PRAGMA table_info(requests)')} >= set(SPLIT_COLUMNS)
+    """Only a positive answer is cached, on a connection from connect_writer: if this open's migration failed the
+    columns are absent and the check repeats, so a failed migration is never mistaken for a present column."""
+    if getattr(db, 'has_split', False):
+        return True
+    found = {r[1] for r in db.execute('PRAGMA table_info(requests)')} >= set(SPLIT_COLUMNS)
+    if found and isinstance(db, _Connection):
+        db.has_split = True
+    return found
 
 
 def insert(db, row, retention_seconds):
@@ -476,12 +487,21 @@ def add_health(db, counts):
 
 
 ERROR_TEXT_MAX = 200
-_PATH = re.compile(r"""[A-Za-z]:[\\/][^\s'"]*|(?<![\w:])/[^\s'"]+""")
+_PATH = re.compile('|'.join((
+    r"""(['"])(?:[A-Za-z]:[\\/]|\\\\|~[\\/]|\.{0,2}[\\/]|[\w.-]+[\\/])[^'"]*\1""",  # quoted: to the closing quote, spaces and all
+    r"""[A-Za-z]:[\\/][^\s'"]*""",  # drive path
+    r"""\\\\[^\s'"]+""",  # UNC \\host\share\...
+    r"""~[\\/][^\s'"]*""",  # home-relative
+    r"""(?<![\w:])\.{0,2}[\\/][^\s'"]+""",  # rooted or ./ ../ POSIX path
+    # relative path with a separator: profiles\alice\x, or a/b/c (a lone a/b, as in "disk I/O", is prose)
+    r"""(?<![\w.-])[\w.-]+(?:\\|(?:/[^\s'"/]+){2})[^\s'"]*""",
+)))
 
 
 def error_text(error):
-    """``ClassName: message`` for the ledger meta table: paths (they carry user names) replaced, one line, at most
-    ERROR_TEXT_MAX characters. SQLite and OS error messages hold no secrets; request data never reaches them."""
+    """``ClassName: message`` for the ledger meta table: paths (they carry user names) replaced first, then one line,
+    at most ERROR_TEXT_MAX characters (so a cut can never leave half a path). SQLite and OS error messages hold no
+    secrets; request data never reaches them."""
     return f"{type(error).__name__}: {' '.join(_PATH.sub('<path>', str(error)).split())}"[:ERROR_TEXT_MAX]
 
 

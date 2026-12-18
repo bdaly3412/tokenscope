@@ -48,7 +48,7 @@ def test_v3_ledger_upgrades_in_place_and_split_stays_null(tmp_path):
         assert db.execute('PRAGMA user_version').fetchone()[0] == core.LEDGER_SCHEMA_VERSION == 4
 
 
-def test_older_tokenscope_refuses_a_newer_ledger(tmp_path):
+def test_this_code_refuses_a_schema_5_ledger_it_does_not_know(tmp_path):
     path = tmp_path / 'ledger.sqlite3'
     record(path, 'post_api_request', {'api_request_id': 'a', 'started_at': NOW})
     with closing(sqlite3.connect(path)) as db:
