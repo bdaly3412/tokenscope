@@ -5,7 +5,9 @@ import contextlib
 import json
 import math
 import os
+import shutil
 import sqlite3
+import subprocess
 import sys
 from pathlib import Path
 
@@ -37,6 +39,10 @@ def _health(db_path, doctor=False):
         result['ledger'] = 'initialized'
         result['counters'] = dict(db.execute('SELECT name, count FROM observer_health'))
         result['last_completion_at'] = db.execute('SELECT max(ended_at) FROM requests').fetchone()[0]
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'ledger_meta'").fetchone():
+            errors = dict(db.execute("SELECT name, value FROM ledger_meta WHERE name IN ('last_write_error', 'last_maintenance_error')"))
+            if errors:  # text of the newest failure behind the write_errors / maintenance_errors counters
+                result['last_errors'] = errors
         if doctor:
             result['journal_mode'] = db.execute('PRAGMA journal_mode').fetchone()[0]
             result['schema_version'] = db.execute('PRAGMA user_version').fetchone()[0]
@@ -46,8 +52,69 @@ def _health(db_path, doctor=False):
     return result
 
 
+FIX_SHIM = 'uv tool install --force --reinstall git+https://github.com/bdaly3412/tokenscope  (or pipx install --force ...)'
+
+
+def _shim_problem():
+    """(path, reason) when the `tokenscope` found on PATH cannot start (a tool environment that was deleted leaves its
+    launcher behind), else None. Only runs `<it> --version`; nothing is changed or written."""
+    exe = shutil.which('tokenscope')
+    if exe is None:
+        return None
+    if os.path.islink(exe) and not os.path.exists(exe):
+        return exe, 'dangling symlink'
+    try:
+        done = subprocess.run([exe, '--version'], capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError) as error:
+        return exe, type(error).__name__
+    if done.returncode == 0:
+        return None
+    lines = (done.stderr or done.stdout).strip().splitlines()
+    return exe, core.error_text(RuntimeError(lines[0] if lines else f'exit {done.returncode}'))
+
+
+def _doctor_extras(db_path):
+    """Checks beyond the ledger itself: study mode, and a PATH launcher whose environment is gone. Warnings only."""
+    out, warnings = {'study_mode': core.study_mode()}, []
+    if out['study_mode']:
+        try:
+            used, ceiling = core.ledger_bytes(db_path), core.max_ledger_bytes()
+        except (OSError, ValueError):
+            used = ceiling = None
+        share = f' ({used / ceiling:.0%} of the {ceiling:,}-byte ceiling TOKENSCOPE_MAX_BYTES)' if ceiling else ''
+        warnings.append('TOKENSCOPE_STUDY=1: time-based pruning is OFF, the ledger grows until its size ceiling' + share
+                        + '; at the ceiling new rows are REFUSED (counted as dropped). Export or archive before then.')
+        if ceiling and used / ceiling >= 0.9:
+            warnings.append('study mode: the ledger is above 90% of its size ceiling; raise TOKENSCOPE_MAX_BYTES or export now')
+    shim = _shim_problem()
+    if shim:
+        out['shim'] = {'path': shim[0], 'problem': shim[1], 'fix': FIX_SHIM}
+        warnings.append(f'the `tokenscope` on PATH ({shim[0]}) does not start ({shim[1]}). Fix: {FIX_SHIM}')
+    out['warnings'] = warnings
+    return out
+
+
 V2 = {'tools', 'projects', 'waste', 'windows', 'today', 'week', 'context', 'whatif', 'compress-audit', 'models', 'sessions', 'trend',
       'anomalies', 'latency'}
+
+
+# Commands that read the ledger given by the global --db. Every other report reads the ledgers under a home.
+DB_COMMANDS = frozenset({'stats', 'status', 'doctor', 'diagnose', 'cachebust', 'task'})
+
+
+def _scope_to_db(args):
+    """A home-based report was given --db. Honour it as the profile dir that holds that ledger
+    (``<dir>/tokenscope/ledger.sqlite3``): that one ledger is read, and it is said on stderr. Anything else fails
+    loudly rather than silently reading every ledger under the default home."""
+    db = Path(args.db)
+    if db.name == 'ledger.sqlite3' and db.parent.name == 'tokenscope' and hasattr(args, 'home') and hasattr(args, 'profile'):
+        args.home, args.profile = db.parent.parent, ['default']
+        print(f'tokenscope: --db scopes `{args.command}` to the one ledger {db}', file=sys.stderr)
+        return True
+    print(f'tokenscope {args.command}: --db is not supported here (it reads the ledgers under a Hermes home). '
+          'Use --home <dir>, where <dir>/tokenscope/ledger.sqlite3 is your ledger, or --db <dir>/tokenscope/ledger.sqlite3.',
+          file=sys.stderr)
+    return False
 
 
 def _tool_results(args, home, only, since, big=20_000):
@@ -634,6 +701,8 @@ def build_parser():
     dg = commands.add_parser('diagnose', help='weighted proxy, context growth and cache-rebuild diagnostics')
     dg.add_argument('--state-db', type=Path, help='Hermes state.db (read-only) to resolve missing model names')
     dg.add_argument('--weights', type=_weights, default={}, help='JSON overrides, e.g. {"output": 4}')
+    dg.add_argument('--ttl-split', action='store_true',
+                    help='weigh 1h cache writes at 2.0 (5m at the cache_write weight) where the ledger has the split; default is flat')
     dg.add_argument('--multipliers', type=_num_map, default={}, help='JSON model-substring multipliers, e.g. {"opus": 1.67}')
     dg.add_argument('--cap', type=int, default=200_000, help='flag sessions above this context with no compression')
     dg.add_argument('--rebuild-min', type=int, default=30_000, help='cache-write tokens that count as a rebuild')
@@ -903,6 +972,9 @@ def main(argv=None, *, ingest_timeout=10.0):
         from . import experiment
 
         args.store = experiment.STORE
+    if (args.db is not None and args.command not in DB_COMMANDS | {'hook'}
+            and not (args.command == 'context' and args.action == 'inspect') and not _scope_to_db(args)):
+        return 2
     if args.command == 'mcp':
         from . import mcpserver
 
@@ -1031,7 +1103,7 @@ def main(argv=None, *, ingest_timeout=10.0):
         elif args.command == 'diagnose':
             from .diagnose import diagnose
 
-            data = diagnose(db, args.state_db, args.weights, args.multipliers, args.cap, args.rebuild_min)
+            data = diagnose(db, args.state_db, args.weights, args.multipliers, args.cap, args.rebuild_min, args.ttl_split)
         elif args.command == 'cachebust':
             from .cachebust import render, report
 
@@ -1048,6 +1120,8 @@ def main(argv=None, *, ingest_timeout=10.0):
             data = rows if args.action == 'export' else {'task_id': args.task_id, 'requests': rows}
         else:
             health = _health(db, doctor=args.command == 'doctor')
+            if args.command == 'doctor':
+                health.update(_doctor_extras(db))
             print(json.dumps(health, indent=2))
             return int(args.command == 'doctor' and (health['integrity'] != 'ok' or health.get('journal_mode') != 'wal'
                                                      or health.get('schema_version', 0) > LEDGER_SCHEMA_VERSION))

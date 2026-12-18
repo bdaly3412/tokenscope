@@ -13,7 +13,17 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 - `tokenscope ingest codex`: read-only, incremental ingestion of OpenAI Codex session files (`~/.codex`) as agent `codex`, with Codex-reported 5h/weekly plan windows shown by `tokenscope ingest codex`. See [docs/codex.md](docs/codex.md).
 - `tokenscope dashboard`: a standalone local web dashboard that does not need Hermes. Loopback-only, read-only, per-run URL token plus Host/Origin checks, strict CSP, no external requests; one page over all ledgers (Hermes profiles, Claude Code, Codex, SDK agents) with a source switcher, a ranked "what to look at" strip, measured-vs-estimate headline numbers, usage by agent and model, a daily trend that draws uncovered days as gaps, top sessions, context/cache and anomalies. Static files ship as package data. See [docs/dashboard-standalone.md](docs/dashboard-standalone.md).
 
+- Ledger schema 4 (instrument integrity): `requests.cache_write_5m_tokens` and `cache_write_1h_tokens`, the cache-write TTL split (NULL = unknown, never 0; `cache_write_tokens` stays the total and the parts add up to it), and a `ledger_meta` table. A 0.9 ledger upgrades in place on the next write; an older tokenscope refuses a v4 ledger. Filled by `ingest claude-code` (also completes already-stored rows on a re-run), `tokenscope record` / the SDK (`cache_write_5m_tokens`, `cache_write_1h_tokens`) and OTLP spans carrying `tokenscope.cache_write_5m_tokens` / `_1h_tokens`; carried by `export` (csv, jsonl, OTLP) as new trailing columns.
+- `tokenscope.prices`: an opt-in dated per-model price sheet with `price()` / `reprice_row()` in USD. Unverified entries or missing counters give None, never 0. No report uses it. See [docs/prices.md](docs/prices.md).
+- `tokenscope diagnose --ttl-split`: weigh 1h cache writes at 2.0 where the split is known. Default weights are unchanged (flat 1.25).
+- `TOKENSCOPE_STUDY=1`: opt-in study mode with no time-based pruning; the `TOKENSCOPE_MAX_BYTES` ceiling still applies and `doctor` warns. Default retention is unchanged. See [docs/everyday-use.md](docs/everyday-use.md).
+- `status` and `doctor` show `last_errors` (error class and up to 200 characters, paths replaced) behind the `write_errors` and `maintenance_errors` counters. `doctor` also reports `study_mode` and `warnings`, including a `tokenscope` launcher on PATH that no longer starts (with the fix command; nothing is changed automatically).
+
+### Changed
+- The Hermes observer records `response_model` as the model when the hook payload has no `model`, so the model no longer depends on a later join with `state.db`.
+
 ### Fixed
+- `--db` was ignored by every report that reads a Hermes home (for example `models --db FILE` aggregated the whole home while `stats --db FILE` was scoped). Those reports now read only `<dir>/tokenscope/ledger.sqlite3` when given that path (and say so on stderr), and exit 2 with an explanation for any other `--db` value.
 - Two writers opening a brand-new ledger at the same moment (for example two first-ever `tokenscope ingest` runs) could fail one of them at once with "could not write ledger: OperationalError". SQLite does not wait on a busy ledger when switching it to WAL mode; TokenScope now waits there for the same time as for any busy write.
 
 ## [0.9.0] - 2026-12-17

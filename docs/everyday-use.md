@@ -37,6 +37,7 @@ Set in the environment that starts the profile's Hermes processes, then restart 
 | --- | --- | --- |
 | `TOKENSCOPE_MAX_BYTES` | 67,108,864 (64 MiB) | 262,144 to 1,099,511,627,776 |
 | `TOKENSCOPE_RETENTION_SECONDS` | 604,800 (7 days) | 1 to 315,360,000 |
+| `TOKENSCOPE_STUDY` | off | `1` turns **study mode** on: no time-based pruning, so a study keeps all its rows. `TOKENSCOPE_MAX_BYTES` still caps the ledger; at the cap new rows are refused and counted as dropped. `doctor` warns while it is on. Default behaviour is unchanged |
 | `TOKENSCOPE_QUEUE_CAPACITY` | 512 | 1 to 8,192 |
 | `TOKENSCOPE_WRITE_RETRIES` | 3 | 0 to 5 |
 
