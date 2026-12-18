@@ -90,8 +90,9 @@ def _check_consistent(e):
     if total is not None and cached is not None and wrote is not None and cached + wrote > total:
         raise ValueError('cached_input_tokens + cache_write_tokens must not exceed input_tokens')
     five, hour = (e[k] for k in SPLIT_COLUMNS)
-    if wrote is not None and ((five is not None and hour is not None and five + hour != wrote)
-                              or any(v is not None and v > wrote for v in (five, hour))):
+    if (five is None) != (hour is None):
+        raise ValueError('cache_write_5m_tokens and cache_write_1h_tokens must be given together or not at all')
+    if five is not None and (wrote is None or five + hour != wrote):
         raise ValueError('cache_write_5m_tokens + cache_write_1h_tokens must equal cache_write_tokens')
     if out is not None and reasoning is not None and reasoning > out:
         raise ValueError('reasoning_tokens must not exceed output_tokens')

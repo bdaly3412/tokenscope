@@ -157,8 +157,8 @@ def _merge(old, e):
 
 def _final(e):
     parts, split = e.pop('_p'), e.pop('_w')
-    if parts[2] is not None and None not in split and sum(split) != parts[2]:
-        split = [None, None]  # a split that does not add up to the total is not trusted; the total stays
+    if None in split or parts[2] is None or sum(split) != parts[2]:
+        split = [None, None]  # a half split, or one that does not add up to a known total, is not trusted; the total stays
     return {'agent': AGENT, 'outcome': 'success', 'provider': 'anthropic', **e,
             'input_tokens': None if None in parts else sum(parts), 'cached_input_tokens': parts[1],
             'cache_write_tokens': parts[2], 'cache_write_5m_tokens': split[0], 'cache_write_1h_tokens': split[1]}
@@ -250,13 +250,13 @@ _UPGRADE = """UPDATE requests SET
     input_tokens = CASE WHEN input_tokens IS NULL THEN :inp ELSE input_tokens END,
     cached_input_tokens = CASE WHEN input_tokens IS NULL THEN :cached ELSE cached_input_tokens END,
     cache_write_tokens = CASE WHEN input_tokens IS NULL THEN :write ELSE cache_write_tokens END,
-    cache_write_5m_tokens = CASE WHEN cache_write_5m_tokens IS NULL AND cache_write_tokens = :w5 + :w1 THEN :w5
-                            ELSE cache_write_5m_tokens END,
-    cache_write_1h_tokens = CASE WHEN cache_write_1h_tokens IS NULL AND cache_write_tokens = :w5 + :w1 THEN :w1
-                            ELSE cache_write_1h_tokens END
+    cache_write_5m_tokens = CASE WHEN cache_write_5m_tokens IS NULL AND cache_write_1h_tokens IS NULL
+                                 AND cache_write_tokens = :w5 + :w1 THEN :w5 ELSE cache_write_5m_tokens END,
+    cache_write_1h_tokens = CASE WHEN cache_write_5m_tokens IS NULL AND cache_write_1h_tokens IS NULL
+                                 AND cache_write_tokens = :w5 + :w1 THEN :w1 ELSE cache_write_1h_tokens END
 WHERE event_id = :id AND ((:out IS NOT NULL AND (output_tokens IS NULL OR output_tokens < :out))
     OR (input_tokens IS NULL AND :inp IS NOT NULL)
-    OR ((cache_write_5m_tokens IS NULL OR cache_write_1h_tokens IS NULL) AND cache_write_tokens = :w5 + :w1))"""
+    OR (cache_write_5m_tokens IS NULL AND cache_write_1h_tokens IS NULL AND cache_write_tokens = :w5 + :w1))"""
 _UPGRADE_BATCH = 500  # statements per transaction: a re-ingest of a long history never holds the writer lock long
 
 
