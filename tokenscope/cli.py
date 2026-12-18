@@ -9,11 +9,12 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from . import core
 from .core import LEDGER_SCHEMA_VERSION, inspect_task, reader, summary
-from .diagnose import DEFAULT_WEIGHTS
+from .diagnose import DEFAULT_WEIGHTS, TTL_1H_WEIGHT
 
 
 def _default_db():
@@ -55,22 +56,59 @@ def _health(db_path, doctor=False):
 FIX_SHIM = 'uv tool install --force --reinstall git+https://github.com/bdaly3412/tokenscope  (or pipx install --force ...)'
 
 
+def _on_path(name):
+    """The first ``name`` on PATH, never one found in the current directory (Windows searches it first, and a file a
+    repository planted there must not be run by `doctor`). PATH entries are tried one at a time for that reason."""
+    cwd = os.path.normcase(str(Path.cwd().resolve()))
+    for entry in filter(None, os.environ.get('PATH', '').split(os.pathsep)):
+        hit = shutil.which(name, path=entry)
+        if hit and os.path.normcase(str(Path(hit).resolve().parent)) != cwd:
+            return hit
+    return None
+
+
+def _run_probe(cmd, timeout):
+    """Run ``cmd``; return (returncode, first line of stderr or stdout). Output goes to temp files, not pipes, so a
+    grandchild that inherits them cannot hold this call open; on a timeout the whole process tree is killed, then
+    ``subprocess.TimeoutExpired`` is raised."""
+    windows = os.name == 'nt'
+    with tempfile.TemporaryFile('w+', encoding='utf-8', errors='replace') as out, \
+            tempfile.TemporaryFile('w+', encoding='utf-8', errors='replace') as err:
+        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                **({'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP} if windows else {'start_new_session': True}))
+        try:
+            proc.wait(timeout)
+        except subprocess.TimeoutExpired:
+            if windows:
+                subprocess.run(['taskkill', '/T', '/F', '/PID', str(proc.pid)], stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+            else:
+                with contextlib.suppress(OSError):
+                    os.killpg(proc.pid, 9)
+            proc.kill()
+            proc.wait()
+            raise
+        err.seek(0)
+        out.seek(0)
+        lines = (err.read(4096) or out.read(4096)).strip().splitlines()
+        return proc.returncode, lines[0] if lines else ''
+
+
 def _shim_problem():
     """(path, reason) when the `tokenscope` found on PATH cannot start (a tool environment that was deleted leaves its
     launcher behind), else None. Only runs `<it> --version`; nothing is changed or written."""
-    exe = shutil.which('tokenscope')
+    exe = _on_path('tokenscope')
     if exe is None:
         return None
     if os.path.islink(exe) and not os.path.exists(exe):
         return exe, 'dangling symlink'
     try:
-        done = subprocess.run([exe, '--version'], capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL)
+        code, line = _run_probe([exe, '--version'], 15)
     except (OSError, subprocess.SubprocessError) as error:
         return exe, type(error).__name__
-    if done.returncode == 0:
+    if code == 0:
         return None
-    lines = (done.stderr or done.stdout).strip().splitlines()
-    return exe, core.error_text(RuntimeError(lines[0] if lines else f'exit {done.returncode}'))
+    return exe, core.error_text(RuntimeError(line or f'exit {code}'))
 
 
 def _doctor_extras(db_path):
@@ -106,8 +144,13 @@ def _scope_to_db(args):
     """A home-based report was given --db. Honour it as the profile dir that holds that ledger
     (``<dir>/tokenscope/ledger.sqlite3``): that one ledger is read, and it is said on stderr. Anything else fails
     loudly rather than silently reading every ledger under the default home."""
-    db = Path(args.db)
-    if db.name == 'ledger.sqlite3' and db.parent.name == 'tokenscope' and hasattr(args, 'home') and hasattr(args, 'profile'):
+    db = Path(args.db).resolve()  # a relative `ledger.sqlite3` counts only when the cwd is <dir>/tokenscope
+    if (db.name.casefold() == 'ledger.sqlite3' and db.parent.name.casefold() == 'tokenscope'
+            and hasattr(args, 'home') and hasattr(args, 'profile')):
+        if args.home is not None or args.profile:
+            print(f'tokenscope {args.command}: --db already names the one ledger to read; drop --home/--profile '
+                  'or drop --db.', file=sys.stderr)
+            return False
         args.home, args.profile = db.parent.parent, ['default']
         print(f'tokenscope: --db scopes `{args.command}` to the one ledger {db}', file=sys.stderr)
         return True
@@ -438,6 +481,10 @@ def _weights(text):
     return _num_map(text, DEFAULT_WEIGHTS)
 
 
+def _diagnose_weights(text):  # also `cache_write_1h`, which only --ttl-split uses
+    return _num_map(text, {**DEFAULT_WEIGHTS, 'cache_write_1h': TTL_1H_WEIGHT})
+
+
 def _alert(args):
     """Read or write <hermes root>/tokenscope/alert-settings.json (the main chat's profile). Never touches config.yaml."""
     from .alert import SETTINGS, settings
@@ -700,7 +747,8 @@ def build_parser():
         select.add_argument('--unallocated', action='store_true')
     dg = commands.add_parser('diagnose', help='weighted proxy, context growth and cache-rebuild diagnostics')
     dg.add_argument('--state-db', type=Path, help='Hermes state.db (read-only) to resolve missing model names')
-    dg.add_argument('--weights', type=_weights, default={}, help='JSON overrides, e.g. {"output": 4}')
+    dg.add_argument('--weights', type=_diagnose_weights, default={},
+                    help='JSON overrides, e.g. {"output": 4}; with --ttl-split also {"cache_write_1h": 2.0}')
     dg.add_argument('--ttl-split', action='store_true',
                     help='weigh 1h cache writes at 2.0 (5m at the cache_write weight) where the ledger has the split; default is flat')
     dg.add_argument('--multipliers', type=_num_map, default={}, help='JSON model-substring multipliers, e.g. {"opus": 1.67}')

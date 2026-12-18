@@ -79,7 +79,7 @@ def weighted(row, weights, mult=1.0, ttl_split=False):
     if ttl_split:
         five, hour = row.get('cache_write_5m_tokens'), row.get('cache_write_1h_tokens')
         if five is not None and hour is not None:
-            out['cache_write'] = (five * weights['cache_write'] + hour * TTL_1H_WEIGHT) * mult
+            out['cache_write'] = (five * weights['cache_write'] + hour * weights.get('cache_write_1h', TTL_1H_WEIGHT)) * mult
     return out
 
 
@@ -95,7 +95,7 @@ def _sid(session_id):
 
 
 def diagnose(db_path, state_db=None, weights=None, multipliers=None, cap=200_000, rebuild_min=30_000, ttl_split=False):
-    weights = {**DEFAULT_WEIGHTS, **(weights or {})}
+    weights = {**DEFAULT_WEIGHTS, **({'cache_write_1h': TTL_1H_WEIGHT} if ttl_split else {}), **(weights or {})}
     models, parents, state_status = state_sessions(state_db) if state_db else ({}, {}, None)
     with reader(db_path) as db:
         if db is None:
@@ -107,6 +107,8 @@ def diagnose(db_path, state_db=None, weights=None, multipliers=None, cap=200_000
         if r['model'] is None and r['session_id'] in models:
             r['model'], resolved = models[r['session_id']], resolved + 1
     by_model, total = defaultdict(lambda: defaultdict(float)), defaultdict(float)
+    writers = [r for r in rows if r['cache_write_tokens']]  # rows where the 5m/1h split matters
+    known = sum(r['cache_write_5m_tokens'] is not None and r['cache_write_1h_tokens'] is not None for r in writers)
     for r in rows:
         name = r['model'] or 'unknown'
         for k, v in weighted(r, weights, _multiplier(r['model'], multipliers), ttl_split).items():
@@ -153,7 +155,9 @@ def diagnose(db_path, state_db=None, weights=None, multipliers=None, cap=200_000
     report_sessions.sort(key=lambda s: -s['peak_context'])
     return {
         'weighted_units': {'label': LABEL, 'weights': weights, 'model_multipliers': multipliers or {},
-                           **({'cache_write_ttl_split': {'1h_weight': TTL_1H_WEIGHT}} if ttl_split else {}),
+                           **({'cache_write_ttl_split': {
+                               '1h_weight': weights['cache_write_1h'], 'rows_with_cache_writes': len(writers),
+                               'rows_split_known': known, 'rows_flat': len(writers) - known}} if ttl_split else {}),
                            'total': round(sum(total.values())),
                            'share': {k: round(v / grand, 3) for k, v in total.items()},
                            'by_model': {m: {k: round(v) for k, v in d.items()} for m, d in by_model.items()}},

@@ -4,9 +4,9 @@ import csv
 import io
 import json
 import sqlite3
-import subprocess
 import time
 from contextlib import closing
+from pathlib import Path
 
 import pytest
 
@@ -202,19 +202,21 @@ def test_observer_stores_the_failure_text_with_the_next_write(tmp_path):
 def test_doctor_reports_a_shim_that_cannot_start_and_changes_nothing(tmp_path, capsys, monkeypatch):
     shim = tmp_path / 'tokenscope.exe'
     shim.write_bytes(b'x')
-    monkeypatch.setattr(cli.shutil, 'which', lambda name: str(shim))
-    monkeypatch.setattr(cli.subprocess, 'run', lambda *a, **k: subprocess.CompletedProcess(
-        a[0], 2, '', f'error: Failed to canonicalize script path {tmp_path}\\venv\\Scripts\\tokenscope.exe'))
+    monkeypatch.setattr(cli, '_on_path', lambda name: str(shim))
+    monkeypatch.setattr(cli, '_run_probe', lambda cmd, timeout: (
+        2, f'error: Failed to canonicalize script path {tmp_path}\\venv\\Scripts\\tokenscope.exe'))
     path = tmp_path / 'ledger.sqlite3'
     record(path, 'post_api_request', {'api_request_id': 'a', 'started_at': NOW})
     assert main(['--db', str(path), 'doctor']) == 0  # a warning, not a ledger failure
     out = json.loads(capsys.readouterr().out)
     assert out['shim']['path'] == str(shim) and 'Failed to canonicalize' in out['shim']['problem']
+    for private in (str(tmp_path), tmp_path.name, tmp_path.parent.name, Path.home().name):  # path and user name
+        assert private not in out['shim']['problem']
     assert 'uv tool install --force' in out['shim']['fix'] and any('does not start' in w for w in out['warnings'])
     assert shim.exists()
-    monkeypatch.setattr(cli.subprocess, 'run', lambda *a, **k: subprocess.CompletedProcess(a[0], 0, 'tokenscope 1', ''))
+    monkeypatch.setattr(cli, '_run_probe', lambda cmd, timeout: (0, 'tokenscope 1'))
     assert cli._shim_problem() is None
-    monkeypatch.setattr(cli.shutil, 'which', lambda name: None)
+    monkeypatch.setattr(cli, '_on_path', lambda name: None)
     assert cli._shim_problem() is None
 
 
