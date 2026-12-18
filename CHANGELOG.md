@@ -20,9 +20,15 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 - `status` and `doctor` show `last_errors` (error class and up to 200 characters, paths replaced) behind the `write_errors` and `maintenance_errors` counters. `doctor` also reports `study_mode` and `warnings`, including a `tokenscope` launcher on PATH that no longer starts (with the fix command; nothing is changed automatically).
 
 ### Changed
-- The Hermes observer records `response_model` as the model when the hook payload has no `model`, so the model no longer depends on a later join with `state.db`.
+- **Rollout:** the first open by the new CLI or plugin upgrades a shared ledger to schema 4; older observers then refuse it (`LedgerTooNew`) and stop recording. Upgrade the plugin and the CLI together; there is no downgrade.
+- The Hermes observer records `response_model` as the model when the hook payload has no `model`, so the model no longer depends on a later join with `state.db`; `model` may now come from `response_model`.
+- `tokenscope.prices`: a Mythos 5.2 / Fable 5.2 row (the API id strings are unverified), a Haiku 5.5 output price and its above-100,000-token prompt tier, and `quote()` / `quote_row()` returning `(usd, as_of)`.
+- `diagnose --ttl-split` accepts `--weights '{"cache_write_1h": N}'` and reports how many rows used a known split and how many stayed flat.
+- `doctor` shows study mode from the environment of the shell that runs it (not the writer's). Turning study mode off resumes pruning: receipts past their retention are removed within a few housekeeping passes.
 
 ### Fixed
+- A cache-write TTL split is stored whole or not at all: the SDK rejects a half split or one without `cache_write_tokens`, `ingest claude-code` stores NULL for them, and a re-ingest completes a stored row's split only when both columns are NULL.
+- Error text in `status` / `doctor` also hides UNC paths, `~/` paths, quoted paths with spaces and relative paths with separators. The `tokenscope` launcher check no longer runs a launcher found in the current directory and kills a hung launcher's whole process tree. `--db` is resolved before it is matched (case-insensitively) and is refused together with an explicit `--home` / `--profile`.
 - `--db` was ignored by every report that reads a Hermes home (for example `models --db FILE` aggregated the whole home while `stats --db FILE` was scoped). Those reports now read only `<dir>/tokenscope/ledger.sqlite3` when given that path (and say so on stderr), and exit 2 with an explanation for any other `--db` value.
 - Two writers opening a brand-new ledger at the same moment (for example two first-ever `tokenscope ingest` runs) could fail one of them at once with "could not write ledger: OperationalError". SQLite does not wait on a busy ledger when switching it to WAL mode; TokenScope now waits there for the same time as for any busy write.
 
