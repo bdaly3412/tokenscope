@@ -263,14 +263,31 @@ def test_study_mode_off_by_default(monkeypatch):
 # --- price sheet -----------------------------------------------------------------------------------------------------
 
 def test_price_sheet_values_and_unknowns():
-    kw = dict(uncached=1_000_000, cache_read=1_000_000, cache_write_5m=1_000_000, cache_write_1h=1_000_000,
-              output=1_000_000)
-    assert prices.price('claude-sonnet-5-5', **kw) == pytest.approx(2 + 0.10 + 2.5 + 4 + 10)
-    assert prices.price('anthropic/claude-opus-5.5-20261201', **kw) == pytest.approx(4 + 0.20 + 5 + 8 + 20)
-    assert prices.price('claude-haiku-5-5', **kw) is None  # output price unverified: never priced as 0
-    assert prices.price('claude-haiku-5-5', **{**kw, 'output': 0}) == pytest.approx(0.10 + 0.01 + 0.125 + 0.20)
+    # Expected USD worked out by hand from the pricing page (read 2026-12-18), per 1M tokens, never from the sheet:
+    # 0.5M uncached, 2M cache read, 0.1M 5m write, 0.2M 1h write, 0.3M output.
+    kw = dict(uncached=500_000, cache_read=2_000_000, cache_write_5m=100_000, cache_write_1h=200_000, output=300_000)
+    # sonnet 2 / 0.10 / 2.5 / 4 / 10: 1.0 + 0.2 + 0.25 + 0.8 + 3.0
+    assert prices.price('claude-sonnet-5-5', **kw) == pytest.approx(5.25)
+    # opus 4 / 0.20 / 5 / 8 / 20: 2.0 + 0.4 + 0.5 + 1.6 + 6.0
+    assert prices.price('anthropic/claude-opus-5.5-20261201', **kw) == pytest.approx(10.5)
+    # mythos = fable 5.2: 8 / 0.20 / 10 / 16 / 40: 4.0 + 0.4 + 1.0 + 3.2 + 12.0
+    assert prices.price('claude-mythos-5-2', **kw) == pytest.approx(20.6)
+    assert prices.price('claude-fable-5-2', **kw) == pytest.approx(20.6)
+    # haiku, prompt <= 100k: 0.10 / 0.01 / 0.125 / 0.20 / 0.50
+    small = dict(uncached=50_000, cache_read=20_000, cache_write_5m=10_000, cache_write_1h=10_000, output=40_000)
+    assert prices.price('claude-haiku-5-5', **small) == pytest.approx(0.005 + 0.0002 + 0.00125 + 0.002 + 0.02)
+    # haiku, prompt > 100k (400k here): 0.50 / 0.05 / 0.625 / 1.00 / 2.50: 0.05 + 0.01 + 0.0625 + 0.1 + 0.25
+    big = dict(uncached=100_000, cache_read=200_000, cache_write_5m=100_000, cache_write_1h=100_000, output=100_000)
+    assert prices.price('claude-haiku-5-5', **big) == pytest.approx(0.4725)
+    edge = dict(small, cache_read=0, cache_write_5m=0, cache_write_1h=0, output=1_000_000)
+    assert prices.price('claude-haiku-5-5', **{**edge, 'uncached': 100_000}) == pytest.approx(0.01 + 0.50)  # tier 1
+    assert prices.price('claude-haiku-5-5', **{**edge, 'uncached': 100_001}) == pytest.approx(0.0500005 + 2.50)  # tier 2
+    # unknowns stay None, never 0
     assert prices.price('some-other-model', **kw) is None and prices.price(None, **kw) is None
     assert prices.price('claude-sonnet-5-5', **{**kw, 'output': None}) is None
+    # the date behind a number is available with it
+    assert prices.quote('claude-sonnet-5-5', **kw) == (pytest.approx(5.25), '2026-12-18')
+    assert prices.quote('claude-haiku-5-5', **big)[1] == '2026-12-18' and prices.quote('nope', **kw) is None
     for entry in prices.SHEET.values():
         assert entry.as_of and entry.source.startswith('https://')
 
@@ -282,3 +299,10 @@ def test_reprice_row_needs_a_known_split():
     assert prices.reprice_row({**row, 'cache_write_5m_tokens': 0, 'cache_write_1h_tokens': 1_000_000}) == pytest.approx(4)
     assert prices.reprice_row({**row, 'cache_write_tokens': 0, 'input_tokens': 1_000_000}) == pytest.approx(2)
     assert prices.reprice_row({**row, 'output_tokens': None}) is None
+    # a haiku row above 100k prompt tokens is priced at the long-prompt tier, by hand: 0.2M uncached at 0.50, 0.8M read at
+    # 0.05 and 1M output at 2.50 (tier 1 would give 0.02 + 0.008 + 0.50)
+    haiku = {**row, 'model': 'claude-haiku-5-5', 'input_tokens': 1_000_000, 'output_tokens': 1_000_000,
+             'cached_input_tokens': 800_000, 'cache_write_tokens': 0}
+    assert prices.reprice_row(haiku) == pytest.approx(0.1 + 0.04 + 2.5)
+    assert prices.quote_row(haiku) == (pytest.approx(2.64), '2026-12-18')
+    assert prices.quote_row({**haiku, 'model': None}) is None

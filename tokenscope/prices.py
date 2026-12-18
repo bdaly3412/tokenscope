@@ -22,15 +22,21 @@ class Price:
     cache_read: float | None
     output: float | None
     note: str = ''
+    above: 'tuple[int, Price] | None' = None  # (prompt tokens, the rates for a prompt strictly above that many)
 
+
+_HAIKU_LONG = Price('2026-12-18', ANTHROPIC, 0.50, 0.625, 1.00, 0.05, 2.50, 'prompts above 100,000 tokens')
+# Mythos 5.2 and Fable 5.2 are one price row on the page (read 2026-12-18). The exact API id strings for both are NOT
+# verified: confirm them before relying on a match, an id that is not listed is unknown (None), never priced.
+_MYTHOS = Price('2026-12-18', ANTHROPIC, 8.0, 10.0, 16.0, 0.20, 40.0, 'Mythos 5.2 = Fable 5.2; API id strings unverified')
 
 SHEET = {
     'claude-sonnet-5-5': Price('2026-12-18', ANTHROPIC, 2.0, 2.5, 4.0, 0.10, 10.0),
     'claude-opus-5-5': Price('2026-12-18', ANTHROPIC, 4.0, 5.0, 8.0, 0.20, 20.0),
-    # Output price not verified: unknown, so a haiku call that produced output tokens is not priced.
-    'claude-haiku-5-5': Price('2026-12-18', ANTHROPIC, 0.10, 0.125, 0.20, 0.01, None, 'prompts up to 100k tokens'),
-    # Model id and output price not verified (the id is as given with the prices; confirm it before relying on it).
-    'claude-mythos-5-2': Price('2026-12-18', ANTHROPIC, 8.0, 10.0, 16.0, 0.20, None, 'also sold as fable 5.2'),
+    'claude-haiku-5-5': Price('2026-12-18', ANTHROPIC, 0.10, 0.125, 0.20, 0.01, 0.50, 'prompts up to 100,000 tokens',
+                              (100_000, _HAIKU_LONG)),
+    'claude-mythos-5-2': _MYTHOS,
+    'claude-fable-5-2': _MYTHOS,
 }
 COUNTERS = ('uncached', 'cache_read', 'cache_write_5m', 'cache_write_1h', 'output')
 
@@ -46,9 +52,19 @@ def lookup(model):
 def price(model, **counters):
     """USD for token counters ``uncached``, ``cache_read``, ``cache_write_5m``, ``cache_write_1h``, ``output``, or None
     when the model is not on the sheet, a counter is unknown (None), or a counter above 0 has no verified price."""
+    return (quote(model, **counters) or (None,))[0]
+
+
+def quote(model, **counters):
+    """``(usd, as_of)`` for the counters (see ``price``), or None: the date says how old the rates behind the number
+    are. The rates are the model's long-prompt tier when the prompt (uncached + cache read + cache writes) is above
+    the tier's threshold."""
     entry = lookup(model)
     if entry is None or set(counters) != set(COUNTERS):
         return None
+    prompt = [counters[k] for k in ('uncached', 'cache_read', 'cache_write_5m', 'cache_write_1h')]
+    if entry.above and all(type(n) is int for n in prompt) and sum(prompt) > entry.above[0]:
+        entry = entry.above[1]
     total = 0.0
     for name in COUNTERS:
         tokens, rate = counters[name], getattr(entry, name)
@@ -57,12 +73,18 @@ def price(model, **counters):
         if tokens and rate is None:
             return None
         total += tokens * (rate or 0.0) / 1_000_000
-    return total
+    return total, entry.as_of
 
 
 def reprice_row(row):
-    """USD for one ledger row (a dict with the ``requests`` columns), or None when it cannot be priced exactly: unknown
-    model, usage not reported, or a cache write whose 5m/1h split is unknown (a split of 0 writes needs none)."""
+    """USD for one ledger row, or None (see ``quote_row``)."""
+    return (quote_row(row) or (None,))[0]
+
+
+def quote_row(row):
+    """``(usd, as_of)`` for one ledger row (a dict with the ``requests`` columns), or None when it cannot be priced
+    exactly: unknown model, usage not reported, or a cache write whose 5m/1h split is unknown (a split of 0 writes
+    needs none). A prompt above a model's long-prompt threshold is priced at that tier's rates."""
     inp, out, read, write = (row.get(k) for k in ('input_tokens', 'output_tokens', 'cached_input_tokens', 'cache_write_tokens'))
     if None in (inp, out, read, write):
         return None
@@ -71,5 +93,5 @@ def reprice_row(row):
         five = hour = 0
     if five is None or hour is None or inp - read - write < 0:
         return None
-    return price(row.get('model'), uncached=inp - read - write, cache_read=read, cache_write_5m=five,
+    return quote(row.get('model'), uncached=inp - read - write, cache_read=read, cache_write_5m=five,
                  cache_write_1h=hour, output=out)
