@@ -251,12 +251,12 @@ _UPGRADE = """UPDATE requests SET
     cached_input_tokens = CASE WHEN input_tokens IS NULL THEN :cached ELSE cached_input_tokens END,
     cache_write_tokens = CASE WHEN input_tokens IS NULL THEN :write ELSE cache_write_tokens END,
     cache_write_5m_tokens = CASE WHEN cache_write_5m_tokens IS NULL AND cache_write_1h_tokens IS NULL
-                                 AND cache_write_tokens = :w5 + :w1 THEN :w5 ELSE cache_write_5m_tokens END,
+                                 AND (CASE WHEN input_tokens IS NULL THEN :write ELSE cache_write_tokens END) = :w5 + :w1 THEN :w5 ELSE cache_write_5m_tokens END,
     cache_write_1h_tokens = CASE WHEN cache_write_5m_tokens IS NULL AND cache_write_1h_tokens IS NULL
-                                 AND cache_write_tokens = :w5 + :w1 THEN :w1 ELSE cache_write_1h_tokens END
+                                 AND (CASE WHEN input_tokens IS NULL THEN :write ELSE cache_write_tokens END) = :w5 + :w1 THEN :w1 ELSE cache_write_1h_tokens END
 WHERE event_id = :id AND ((:out IS NOT NULL AND (output_tokens IS NULL OR output_tokens < :out))
     OR (input_tokens IS NULL AND :inp IS NOT NULL)
-    OR (cache_write_5m_tokens IS NULL AND cache_write_1h_tokens IS NULL AND cache_write_tokens = :w5 + :w1))"""
+    OR (cache_write_5m_tokens IS NULL AND cache_write_1h_tokens IS NULL AND (CASE WHEN input_tokens IS NULL THEN :write ELSE cache_write_tokens END) = :w5 + :w1))"""
 _UPGRADE_BATCH = 500  # statements per transaction: a re-ingest of a long history never holds the writer lock long
 
 

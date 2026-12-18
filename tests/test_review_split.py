@@ -69,3 +69,15 @@ def test_upgrade_never_completes_one_half_of_a_stored_split(tmp_path):
         db.execute('UPDATE requests SET cache_write_5m_tokens = NULL')
     assert claudecode.ingest(proj, home, now=NOW + 9999)['upgraded'] == 1
     assert split_of(path) == [(0, 10)]
+
+
+def test_upgrade_fills_totals_and_split_in_the_same_pass(tmp_path):
+    home = tmp_path / 'h'
+    claudecode.ingest(transcript(tmp_path, None), home, now=NOW + 9999)
+    path = sdk.ledger_path(home, 'claude-code')
+    with closing(sqlite3.connect(path)) as db, db:  # an old row: totals unknown, split unknown
+        db.execute('UPDATE requests SET input_tokens = NULL, cached_input_tokens = NULL, cache_write_tokens = NULL, '
+                   'cache_write_5m_tokens = NULL, cache_write_1h_tokens = NULL')
+    proj = transcript(tmp_path, {'ephemeral_5m_input_tokens': 4, 'ephemeral_1h_input_tokens': 6})
+    assert claudecode.ingest(proj, home, now=NOW + 9999)['upgraded'] == 1
+    assert split_of(path) == [(4, 6)]  # not left for a second re-ingest

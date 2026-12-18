@@ -136,3 +136,14 @@ def test_commands_without_db_are_not_scoped(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv('TOKENSCOPE_HOME', str(home))
     monkeypatch.setattr(cli, '_scope_to_db', lambda args: pytest.fail('scoped without --db'))
     assert main(['models', '--json']) == 0 and 'model-x' in capsys.readouterr().out
+
+
+def test_relative_path_entry_is_never_searched(tmp_path, monkeypatch):
+    here = tmp_path / 'here'
+    (here / 'bin').mkdir(parents=True)
+    shim = here / 'bin' / ('tokenscope.exe' if sys.platform == 'win32' else 'tokenscope')
+    shim.write_bytes(b'x')
+    shim.chmod(0o755)
+    monkeypatch.chdir(here)
+    monkeypatch.setenv('PATH', 'bin')  # resolves against the cwd, where a repository can plant a file
+    assert cli._on_path('tokenscope') is None

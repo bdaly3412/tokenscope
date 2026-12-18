@@ -6,6 +6,7 @@ import json
 import math
 import os
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -61,8 +62,11 @@ def _on_path(name):
     repository planted there must not be run by `doctor`). PATH entries are tried one at a time for that reason."""
     cwd = os.path.normcase(str(Path.cwd().resolve()))
     for entry in filter(None, os.environ.get('PATH', '').split(os.pathsep)):
+        if not os.path.isabs(entry):  # a relative entry resolves against the cwd, where a repository can plant a file
+            continue
         hit = shutil.which(name, path=entry)
-        if hit and os.path.normcase(str(Path(hit).resolve().parent)) != cwd:
+        # the directory the file was found in, not where a symlink points
+        if hit and os.path.normcase(str(Path(hit).parent.resolve())) != cwd:
             return hit
     return None
 
@@ -81,10 +85,10 @@ def _run_probe(cmd, timeout):
         except subprocess.TimeoutExpired:
             if windows:
                 subprocess.run(['taskkill', '/T', '/F', '/PID', str(proc.pid)], stdin=subprocess.DEVNULL,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False, timeout=10)
             else:
                 with contextlib.suppress(OSError):
-                    os.killpg(proc.pid, 9)
+                    os.killpg(proc.pid, signal.SIGKILL)
             proc.kill()
             proc.wait()
             raise
@@ -145,7 +149,8 @@ def _scope_to_db(args):
     (``<dir>/tokenscope/ledger.sqlite3``): that one ledger is read, and it is said on stderr. Anything else fails
     loudly rather than silently reading every ledger under the default home."""
     db = Path(args.db).resolve()  # a relative `ledger.sqlite3` counts only when the cwd is <dir>/tokenscope
-    if (db.name.casefold() == 'ledger.sqlite3' and db.parent.name.casefold() == 'tokenscope'
+    fold = str.casefold if os.name == 'nt' else str  # Windows paths ignore case, POSIX ones do not
+    if (fold(db.name) == 'ledger.sqlite3' and fold(db.parent.name) == 'tokenscope'
             and hasattr(args, 'home') and hasattr(args, 'profile')):
         if args.home is not None or args.profile:
             print(f'tokenscope {args.command}: --db already names the one ledger to read; drop --home/--profile '
