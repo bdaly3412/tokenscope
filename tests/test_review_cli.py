@@ -260,3 +260,19 @@ def test_a_malformed_path_entry_is_skipped_not_a_crash(tmp_path, monkeypatch):
     monkeypatch.setenv('PATH', os.pathsep.join([str(bad), str(good)]))
     monkeypatch.setenv('PATHEXT', '.EXE')
     assert os.path.normcase(cli._on_path('tokenscope')) == os.path.normcase(str(exe))
+
+
+def test_evalharness_kill_uses_the_system32_taskkill(monkeypatch):
+    from tokenscope import evalharness
+    seen = []
+
+    class Proc:
+        pid = 7
+
+        def kill(self):
+            seen.append('kill')
+
+    monkeypatch.setattr(evalharness.os, 'name', 'nt')
+    monkeypatch.setattr(evalharness, 'taskkill_tree', lambda pid: seen.append(('tree', pid)))
+    evalharness._kill(Proc())
+    assert seen == [('tree', 7), 'kill']
