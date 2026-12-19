@@ -48,7 +48,9 @@ def _node_eval(fn_name, src_names, expr):
         assert m, name
         parts.append(m.group(0))
     prog = '\n'.join(parts) + f'\nprocess.stdout.write(JSON.stringify({expr}));'
-    return json.loads(subprocess.run([node, '-e', prog], capture_output=True, text=True, check=True, timeout=30).stdout)
+    # node writes UTF-8; decode it as such (Windows runners default to a legacy code page)
+    run = subprocess.run([node, '-e', prog], capture_output=True, encoding='utf-8', check=True, timeout=30)
+    return json.loads(run.stdout)
 
 
 def test_page_line_never_says_zero_when_nothing_was_scored():
