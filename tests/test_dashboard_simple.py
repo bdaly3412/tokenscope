@@ -102,6 +102,7 @@ def test_plain_finding_keeps_numbers_and_evidence_level():
     inferred = dd.plain(_finding(scope=dict(association='context_rewrite'), evidence_level='inferred',
                                  impact=dict(metric='cache_write_tokens', value=17e6, qualifier='upper_bound', share_of_window_input=0.02)), 1)
     assert inferred['observation'].startswith('up to 17M ') and 'last 1 day ' in inferred['observation']
+    assert 'shorter prompt (possibly' in inferred['observation']  # the observed change; the cause stays hedged
     assert not inferred['measured'] and 'not verified' in inferred['evidence']
 
 
@@ -142,3 +143,10 @@ def test_page_has_accessible_picker_and_disclosures():
         assert text in js, text
     assert "type: 'radio'" in js  # single choice, like the single `source` the server accepts
     assert "e.key === 'Escape'" in js and "e.key === 'ArrowDown'" in js
+    assert "addEventListener('change'" not in js  # arrowing through the radios must not apply (and refresh) each one
+
+
+def test_page_line_without_assessment_field_derives_it_like_the_server():
+    old = dict(summary=dict(days_flagged=0, sessions_flagged=0, metrics_scored=0, sessions_considered=3, sessions_unscored=3))
+    lead, assessed, _ = _node_eval('anomalyLine', ['anomalyLine'], f'anomalyLine({json.dumps(old)})')
+    assert not assessed and '0' not in lead

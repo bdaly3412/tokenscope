@@ -406,7 +406,8 @@ function renderContext(trend) {
 // The primary line never says "0 unusual" unless something was actually scored (assessment === 'assessed').
 function anomalyLine(d) {
   const s = d.summary || {};
-  const as = d.assessment || { days: s.metrics_scored ? 'assessed' : 'insufficient_history', sessions: 'assessed' };
+  const as = d.assessment || { days: s.metrics_scored ? 'assessed' : 'insufficient_history',
+    sessions: !s.sessions_considered ? 'nothing_to_assess' : s.sessions_considered - (s.sessions_unscored || 0) > 0 ? 'assessed' : 'insufficient_history' };
   const n = (k, word) => `${k || 0} unusual ${word}${k === 1 ? '' : 's'}`;
   if (as.days !== 'assessed' && as.sessions !== 'assessed') return ['Not enough history yet to assess unusual activity', false, null];
   const done = [], notYet = [];
@@ -472,7 +473,9 @@ function drawPicker() {
   const ul = document.getElementById('agent-list');
   const opt = (id, text, note, inactive) => {
     const inp = Object.assign(document.createElement('input'), { type: 'radio', name: 'agent', value: id, checked: id === state.source });
-    inp.addEventListener('change', () => { state.source = id; closePicker(true); refreshAll(); });
+    // Arrow keys only move the choice (native radio behaviour); a click, Enter, Space or Done applies it.
+    inp.addEventListener('click', (e) => { if (e.detail > 0) applyPick(id); });
+    inp.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); applyPick(id); } });
     return el('li', inactive ? 'inactive' : '', el('label', '', inp, el('span', 'ol', text), el('span', 'on', note)));
   };
   const items = [];
@@ -485,6 +488,12 @@ function drawPicker() {
   more.hidden = !!qv || active === total;
   more.textContent = picker.all ? 'Hide inactive agents' : `Show all (${total - active} inactive)`;
   more.setAttribute('aria-pressed', String(picker.all));
+}
+function applyPick(id) {
+  const changed = id !== state.source;
+  state.source = id;
+  closePicker(true);
+  if (changed) refreshAll();
 }
 function openPicker() {
   picker.open = true;
@@ -506,7 +515,10 @@ function wirePicker() {
   document.getElementById('agent-btn').addEventListener('click', () => (picker.open ? closePicker(false) : openPicker()));
   document.getElementById('agent-q').addEventListener('input', drawPicker);
   document.getElementById('agent-more').addEventListener('click', () => { picker.all = !picker.all; drawPicker(); });
-  document.getElementById('agent-done').addEventListener('click', () => closePicker(true));
+  document.getElementById('agent-done').addEventListener('click', () => {
+    const c = document.querySelector('#agent-list input:checked');
+    c ? applyPick(c.value) : closePicker(true);
+  });
   document.getElementById('agent-q').addEventListener('keydown', (e) => {
     if (e.key === 'ArrowDown') { e.preventDefault(); const f = document.querySelector('#agent-list input:checked') || document.querySelector('#agent-list input'); if (f) f.focus(); }
   });
@@ -544,6 +556,7 @@ function refreshAll(hard = false) {
   const ctl = state.ctl = new AbortController();
   oldest = 0;
   document.getElementById('age').textContent = '';
+  document.getElementById('lead-line').textContent = '';  // never leave the previous scope's leader visible
   syncUrl();
   drawControls();
   for (const k of Object.keys(SECTIONS)) busy(SECTIONS[k]);

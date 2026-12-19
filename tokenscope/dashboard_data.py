@@ -221,7 +221,7 @@ PLAIN = {
     'R02': 'The same file is read more than once in a session',
     'R03': 'Context is growing large in some chats',
     'R04:idle': 'Cache may be rebuilding after idle periods',
-    'R04:context_rewrite': 'Context clean-ups may be rebuilding the cache',
+    'R04:context_rewrite': 'Cache may be rebuilding after the prompt shrank',
     'R04:unexplained': 'The cache is rebuilding without a clear trigger',
     'R05': 'One model carries most of the usage',
     'R06': 'Delegated subagents use a large share',
@@ -231,7 +231,7 @@ PLAIN = {
     'R10': 'Some groups use more per verified success',
     'R10:collect_evidence': 'Too few recorded outcomes to compare efficiency yet',
     'R12': 'A compression experiment met its target',
-    'R13': 'Most call time is spent waiting for the first output',
+    'R13': 'Some calls mostly wait for the first output',
     'R14': 'One project stands out from comparable ones',
     'R15': 'A repeated tool pattern could be simplified',
     'R16': 'Usage per verified success changed over time',
@@ -240,9 +240,9 @@ PLAIN = {
 # What the observation sentence says the number is, by rule/association (else by impact metric).
 OBSERVED = {
     'R04:idle': '{v} cache-write tokens followed idle gaps',
-    'R04:context_rewrite': '{v} cache-write tokens followed context clean-ups',
+    'R04:context_rewrite': '{v} cache-write tokens followed a shorter prompt (possibly compaction or pruning)',
     'R04:unexplained': '{v} cache-write tokens were written with no idle gap, model switch or context change',
-    'R13': 'The median wait before the first output was {v} s',
+    'R13': 'In the affected groups of comparable calls, the median wait before the first output was {v} s',
 }
 METRIC_WORDS = {
     'cache_write_tokens': '{v} cache-write tokens', 'weighted_units': '{v} weighted units',
