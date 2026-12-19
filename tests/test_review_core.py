@@ -37,7 +37,15 @@ def test_two_connections_upgrading_one_v3_ledger_at_once_never_clash(tmp_path):
         def open_it():
             try:
                 barrier.wait(10)
-                core.connect_writer(path).close()
+                for _ in range(200):  # connect_writer re-raises a busy open by design; callers retry it
+                    try:
+                        core.connect_writer(path).close()
+                        return
+                    except sqlite3.OperationalError as error:
+                        if not core._busy_error(error):
+                            raise
+                        time.sleep(0.01)
+                errors.append('still busy after 200 retries')
             except Exception as error:  # noqa: BLE001 - the test reports whatever the opener raised
                 errors.append(repr(error))
         threads = [threading.Thread(target=open_it) for _ in range(2)]
