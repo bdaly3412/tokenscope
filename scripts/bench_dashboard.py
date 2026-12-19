@@ -86,7 +86,9 @@ def open_handles():
         k32.GetProcessHandleCount.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
         k32.GetProcessHandleCount(k32.GetCurrentProcess(), ctypes.byref(n))
         return n.value
-    try:  # Linux links /dev/fd to the per-process fd table; macOS has its own fdesc mount
+    # Linux links /dev/fd to the per-process fd table; macOS has its own fdesc mount. A minimal
+    # chroot or container without /dev/fd gets None (no handle count), fine for a dev benchmark.
+    try:
         return len(os.listdir('/dev/fd'))
     except OSError:
         return None
