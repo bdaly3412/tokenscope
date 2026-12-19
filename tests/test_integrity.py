@@ -226,7 +226,8 @@ def expired_ledger(tmp_path, monkeypatch):
     path = tmp_path / 'ledger.sqlite3'
     monkeypatch.setenv('TOKENSCOPE_RETENTION_SECONDS', '1')
     record(path, 'post_api_request', {'api_request_id': 'a', 'started_at': NOW})
-    monkeypatch.setattr(time, 'time', lambda: NOW + 100)  # the receipt has expired
+    later = time.time() + 100  # from the real clock: receipts are stamped with it, not with this module's import time
+    monkeypatch.setattr(time, 'time', lambda: later)  # the receipt has expired
     return path
 
 

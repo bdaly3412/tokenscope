@@ -5,7 +5,6 @@ import contextlib
 import json
 import math
 import os
-import shutil
 import signal
 import sqlite3
 import subprocess
@@ -58,16 +57,22 @@ FIX_SHIM = 'uv tool install --force --reinstall git+https://github.com/bdaly3412
 
 
 def _on_path(name):
-    """The first ``name`` on PATH, never one found in the current directory (Windows searches it first, and a file a
-    repository planted there must not be run by `doctor`). PATH entries are tried one at a time for that reason."""
+    """The first executable ``name`` on PATH, never one found in the current directory (Windows searches it first, and
+    a file a repository planted there must not be run by `doctor`) nor via a relative PATH entry. PATH is walked here
+    rather than through ``shutil.which`` so that rule holds on every Python and platform."""
     cwd = os.path.normcase(str(Path.cwd().resolve()))
+    # Windows cannot run an extensionless file (e.g. a bash shim), so only PATHEXT names count there, as in shutil.which
+    exts = [''] if os.name != 'nt' else [e for e in os.environ.get('PATHEXT', '.COM;.EXE;.BAT;.CMD').split(';') if e]
     for entry in filter(None, os.environ.get('PATH', '').split(os.pathsep)):
         if not os.path.isabs(entry):  # a relative entry resolves against the cwd, where a repository can plant a file
             continue
-        hit = shutil.which(name, path=entry)
-        # the directory the file was found in, not where a symlink points
-        if hit and os.path.normcase(str(Path(hit).parent.resolve())) != cwd:
-            return hit
+        folder = Path(entry)
+        if os.path.normcase(str(folder.resolve())) == cwd:  # the directory it was found in, not where a symlink points
+            continue
+        for ext in exts:
+            hit = folder / (name + ext)
+            if hit.is_file() and os.access(hit, os.X_OK):
+                return str(hit)
     return None
 
 

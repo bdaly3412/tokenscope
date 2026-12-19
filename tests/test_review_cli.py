@@ -117,9 +117,12 @@ def test_relative_db_counts_only_when_it_resolves_to_a_ledger_dir(tmp_path, monk
     assert '--db is not supported here' in capsys.readouterr().err
 
 
-def test_scope_compares_name_and_parent_casefolded(tmp_path):
+def test_scope_compares_names_the_way_the_filesystem_does(tmp_path):
     args = argparse.Namespace(db=tmp_path / 'p' / 'TokenScope' / 'LEDGER.sqlite3', home=None, profile=None,
                               command='models')
+    if os.name != 'nt':  # POSIX: `LEDGER.sqlite3` is a different file from `ledger.sqlite3`
+        assert cli._scope_to_db(args) is False
+        return
     assert cli._scope_to_db(args) is True
     assert Path(args.home).resolve() == (tmp_path / 'p').resolve() and args.profile == ['default']
 
