@@ -62,12 +62,13 @@ def _on_path(name):
     rather than through ``shutil.which`` so that rule holds on every Python and platform."""
     cwd = os.path.normcase(str(Path.cwd().resolve()))
     # Windows cannot run an extensionless file (e.g. a bash shim), so only PATHEXT names count there, as in shutil.which
-    exts = [''] if os.name != 'nt' else [e for e in os.environ.get('PATHEXT', '.COM;.EXE;.BAT;.CMD').split(';') if e]
+    pathext = os.environ.get('PATHEXT') or '.COM;.EXE;.BAT;.CMD'  # set-but-empty falls back too, as in shutil.which
+    exts = [''] if os.name != 'nt' else [e.strip() for e in pathext.split(';') if e.strip()]
     for entry in filter(None, os.environ.get('PATH', '').split(os.pathsep)):
         if not os.path.isabs(entry):  # a relative entry resolves against the cwd, where a repository can plant a file
             continue
         folder = Path(entry)
-        if os.path.normcase(str(folder.resolve())) == cwd:  # the directory it was found in, not where a symlink points
+        if os.path.normcase(str(folder.resolve())) == cwd:  # where the entry really points: a symlink to cwd is skipped
             continue
         for ext in exts:
             hit = folder / (name + ext)
@@ -154,9 +155,13 @@ def _scope_to_db(args):
     (``<dir>/tokenscope/ledger.sqlite3``): that one ledger is read, and it is said on stderr. Anything else fails
     loudly rather than silently reading every ledger under the default home."""
     db = Path(args.db).resolve()  # a relative `ledger.sqlite3` counts only when the cwd is <dir>/tokenscope
-    fold = str.casefold if os.name == 'nt' else str  # Windows paths ignore case, POSIX ones do not
-    if (fold(db.name) == 'ledger.sqlite3' and fold(db.parent.name) == 'tokenscope'
-            and hasattr(args, 'home') and hasattr(args, 'profile')):
+    fold = str.casefold if os.name == 'nt' else str  # Windows paths ignore case, POSIX names are compared exactly
+    canonical = db.parent.parent / 'tokenscope' / 'ledger.sqlite3'  # what the home-based reader will open
+    named = fold(db.name) == 'ledger.sqlite3' and fold(db.parent.name) == 'tokenscope'
+    if not named:  # a case-insensitive POSIX volume (macOS APFS default): the same file under another spelling
+        with contextlib.suppress(OSError):
+            named = db.is_file() and os.path.samefile(db, canonical)
+    if named and hasattr(args, 'home') and hasattr(args, 'profile'):
         if args.home is not None or args.profile:
             print(f'tokenscope {args.command}: --db already names the one ledger to read; drop --home/--profile '
                   'or drop --db.', file=sys.stderr)

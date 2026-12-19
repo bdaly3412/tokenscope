@@ -150,3 +150,75 @@ def test_relative_path_entry_is_never_searched(tmp_path, monkeypatch):
     monkeypatch.chdir(here)
     monkeypatch.setenv('PATH', 'bin')  # resolves against the cwd, where a repository can plant a file
     assert cli._on_path('tokenscope') is None
+
+
+WIN = sys.platform == 'win32'
+SHIM = 'tokenscope.exe' if WIN else 'tokenscope'
+
+
+def _plant(folder, name=SHIM, mode=0o755):
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / name
+    path.write_bytes(b'x')
+    path.chmod(mode)
+    return path
+
+
+@pytest.mark.parametrize('entry', ['.', '', 'bin', os.path.join('.', 'bin')] + (['C:bin'] if WIN else []))
+def test_relative_and_empty_path_entries_are_skipped(tmp_path, monkeypatch, entry):
+    here = tmp_path / 'here'
+    _plant(here)
+    _plant(here / 'bin')
+    monkeypatch.chdir(here)
+    monkeypatch.setenv('PATH', entry)
+    assert cli._on_path('tokenscope') is None
+
+
+def test_path_entry_symlinked_to_the_cwd_is_skipped(tmp_path, monkeypatch):
+    here, link = tmp_path / 'here', tmp_path / 'link'
+    _plant(here)
+    try:
+        link.symlink_to(here, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip('symlinks unavailable')
+    monkeypatch.chdir(here)
+    monkeypatch.setenv('PATH', str(link))
+    assert cli._on_path('tokenscope') is None
+
+
+def test_directory_named_like_the_launcher_is_not_returned(tmp_path, monkeypatch):
+    bin_ = tmp_path / 'bin'
+    (bin_ / SHIM).mkdir(parents=True)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv('PATH', str(bin_))
+    assert cli._on_path('tokenscope') is None
+
+
+@pytest.mark.skipif(WIN, reason='POSIX exec bit')
+def test_file_without_the_exec_bit_is_not_returned(tmp_path, monkeypatch):
+    _plant(tmp_path / 'bin', mode=0o644)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv('PATH', str(tmp_path / 'bin'))
+    assert cli._on_path('tokenscope') is None
+
+
+@pytest.mark.skipif(not WIN, reason='Windows PATHEXT')
+def test_windows_skips_an_extensionless_file_and_honours_pathext(tmp_path, monkeypatch):
+    bin_ = tmp_path / 'bin'
+    _plant(bin_, name='tokenscope')  # a bash shim Windows cannot run
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv('PATH', str(bin_))
+    assert cli._on_path('tokenscope') is None
+    exe = _plant(bin_)
+    monkeypatch.setenv('PATHEXT', '')  # set but empty: the default list still applies
+    assert Path(cli._on_path('tokenscope')) == exe
+    monkeypatch.setenv('PATHEXT', ' .exe ;')  # case and stray spaces
+    assert Path(cli._on_path('tokenscope')).resolve() == exe.resolve()
+
+
+def test_existing_ledger_named_in_another_case_is_honoured_only_when_it_is_the_same_file(tmp_path):
+    home = scoped_home(tmp_path)
+    other = home / 'TokenScope' / 'LEDGER.sqlite3'
+    args = argparse.Namespace(db=other, home=None, profile=None, command='models')
+    same = other.is_file()  # True on a case-insensitive volume (Windows, macOS default), False on Linux
+    assert cli._scope_to_db(args) is same
