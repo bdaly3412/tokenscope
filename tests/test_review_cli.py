@@ -222,3 +222,41 @@ def test_existing_ledger_named_in_another_case_is_honoured_only_when_it_is_the_s
     args = argparse.Namespace(db=other, home=None, profile=None, command='models')
     same = other.is_file()  # True on a case-insensitive volume (Windows, macOS default), False on Linux
     assert cli._scope_to_db(args) is same
+
+
+# --- security review fixes (PR #78) ------------------------------------------------------------------------------------
+
+def test_db_never_redirects_a_command_that_writes_under_the_home(tmp_path, capsys):
+    home = scoped_home(tmp_path)
+    assert main(['--db', str(home / 'tokenscope' / 'ledger.sqlite3'), 'budgets', 'suggest', '--write']) == 2
+    assert '--db is not supported here' in capsys.readouterr().err
+    assert not (home / 'tokenscope' / 'budgets.json').exists()
+
+
+def test_taskkill_runs_from_system32_not_the_cwd(monkeypatch):
+    from tokenscope import core
+    seen = []
+    monkeypatch.setenv('SystemRoot', r'C:\Win')
+    monkeypatch.setattr(subprocess, 'run', lambda cmd, **kw: seen.append(cmd))
+    core.taskkill_tree(42)
+    assert seen == [[os.path.join(r'C:\Win', 'System32', 'taskkill.exe'), '/T', '/F', '/PID', '42']]
+
+
+def test_a_malformed_path_entry_is_skipped_not_a_crash(tmp_path, monkeypatch):
+    good = tmp_path / 'bin'
+    good.mkdir()
+    exe = good / ('tokenscope.exe' if os.name == 'nt' else 'tokenscope')
+    exe.write_bytes(b'x')
+    exe.chmod(0o755)
+    bad = tmp_path / 'unreachable'
+    real = Path.resolve
+
+    def resolve(self, *a, **kw):  # an unreachable share or bad characters raise from resolve()
+        if self == bad:
+            raise OSError('[WinError 53] The network path was not found')
+        return real(self, *a, **kw)
+
+    monkeypatch.setattr(Path, 'resolve', resolve)
+    monkeypatch.setenv('PATH', os.pathsep.join([str(bad), str(good)]))
+    monkeypatch.setenv('PATHEXT', '.EXE')
+    assert os.path.normcase(cli._on_path('tokenscope')) == os.path.normcase(str(exe))

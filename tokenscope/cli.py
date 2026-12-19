@@ -67,13 +67,16 @@ def _on_path(name):
     for entry in filter(None, os.environ.get('PATH', '').split(os.pathsep)):
         if not os.path.isabs(entry):  # a relative entry resolves against the cwd, where a repository can plant a file
             continue
-        folder = Path(entry)
-        if os.path.normcase(str(folder.resolve())) == cwd:  # where the entry really points: a symlink to cwd is skipped
+        try:  # a malformed entry (bad characters, unreachable UNC share) is skipped, not a doctor crash
+            folder = Path(entry)
+            if os.path.normcase(str(folder.resolve())) == cwd:  # where it really points: a symlink to cwd is skipped
+                continue
+            for ext in exts:
+                hit = folder / (name + ext)
+                if hit.is_file() and os.access(hit, os.X_OK):
+                    return str(hit)
+        except (OSError, ValueError):
             continue
-        for ext in exts:
-            hit = folder / (name + ext)
-            if hit.is_file() and os.access(hit, os.X_OK):
-                return str(hit)
     return None
 
 
@@ -90,8 +93,8 @@ def _run_probe(cmd, timeout):
             proc.wait(timeout)
         except subprocess.TimeoutExpired:
             if windows:
-                subprocess.run(['taskkill', '/T', '/F', '/PID', str(proc.pid)], stdin=subprocess.DEVNULL,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False, timeout=10)
+                with contextlib.suppress(OSError, subprocess.SubprocessError):
+                    core.taskkill_tree(proc.pid)
             else:
                 with contextlib.suppress(OSError):
                     os.killpg(proc.pid, signal.SIGKILL)
@@ -148,6 +151,10 @@ V2 = {'tools', 'projects', 'waste', 'windows', 'today', 'week', 'context', 'what
 
 # Commands that read the ledger given by the global --db. Every other report reads the ledgers under a home.
 DB_COMMANDS = frozenset({'stats', 'status', 'doctor', 'diagnose', 'cachebust', 'task'})
+# Home-based reports that only read: --db may scope these to one ledger (see _scope_to_db). Commands that write
+# under the home (budgets --write) or elsewhere (ingest, alert) refuse --db rather than redirect their writes.
+DB_SCOPED = frozenset(V2 | {'profile', 'optimise', 'optimize', 'export', 'report', 'check', 'outcomes', 'counterfactual',
+                           'cache-sim'})
 
 
 def _scope_to_db(args):
@@ -161,7 +168,7 @@ def _scope_to_db(args):
     if not named:  # a case-insensitive POSIX volume (macOS APFS default): the same file under another spelling
         with contextlib.suppress(OSError):
             named = db.is_file() and os.path.samefile(db, canonical)
-    if named and hasattr(args, 'home') and hasattr(args, 'profile'):
+    if named and args.command in DB_SCOPED and hasattr(args, 'home') and hasattr(args, 'profile'):
         if args.home is not None or args.profile:
             print(f'tokenscope {args.command}: --db already names the one ledger to read; drop --home/--profile '
                   'or drop --db.', file=sys.stderr)

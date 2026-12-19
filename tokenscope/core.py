@@ -486,6 +486,16 @@ def add_health(db, counts):
         ON CONFLICT(name) DO UPDATE SET count = count + excluded.count''', counts.items())
 
 
+def taskkill_tree(pid):
+    """Windows: force-kill ``pid`` and its descendants. Runs System32's taskkill by absolute path: a bare name is
+    searched in the current directory first, where a repository could plant its own taskkill.exe."""
+    import subprocess  # local: core loads in every Hermes process; this runs only after a probe timed out
+
+    exe = os.path.join(os.environ.get('SystemRoot') or r'C:\Windows', 'System32', 'taskkill.exe')
+    subprocess.run([exe, '/T', '/F', '/PID', str(pid)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL, check=False, timeout=10)
+
+
 ERROR_TEXT_MAX = 200
 _PATH = re.compile('|'.join((
     r"""(['"])(?:[A-Za-z]:[\\/]|\\\\|~[\\/]|\.{0,2}[\\/]|[\w.-]+[\\/])[^'"]*\1""",  # quoted: to the closing quote, spaces and all
