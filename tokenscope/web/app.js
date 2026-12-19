@@ -457,7 +457,7 @@ function seg(host, items, current, pick) {
 }
 
 // Agent picker: one choice (the server takes a single source). Active = a call inside the selected date range.
-const picker = { open: false, all: false };
+const picker = { open: false, all: false, nav: false };
 const isActive = (s) => !!s.last_call && Date.now() - Date.parse(s.last_call) <= state.days * 86400e3;
 function pickerItems() {
   const qv = document.getElementById('agent-q').value.trim().toLowerCase();
@@ -473,8 +473,10 @@ function drawPicker() {
   const ul = document.getElementById('agent-list');
   const opt = (id, text, note, inactive) => {
     const inp = Object.assign(document.createElement('input'), { type: 'radio', name: 'agent', value: id, checked: id === state.source });
-    // Arrow keys only move the choice (native radio behaviour); a click, Enter, Space or Done applies it.
-    inp.addEventListener('click', (e) => { if (e.detail > 0) applyPick(id); });
+    // Arrow keys only move the choice (native radio behaviour); any other activation (pointer, assistive technology,
+    // Enter, Space, Done) applies it. An arrow key fires a click synchronously after its keydown, so the flag set
+    // there and cleared on the next task tells the two apart without relying on click.detail.
+    inp.addEventListener('click', () => { if (!picker.nav) applyPick(id); });
     inp.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); applyPick(id); } });
     return el('li', inactive ? 'inactive' : '', el('label', '', inp, el('span', 'ol', text), el('span', 'on', note)));
   };
@@ -514,6 +516,9 @@ function closePicker(focus) {
 function wirePicker() {
   document.getElementById('agent-btn').addEventListener('click', () => (picker.open ? closePicker(false) : openPicker()));
   document.getElementById('agent-q').addEventListener('input', drawPicker);
+  document.getElementById('agent-list').addEventListener('keydown', (e) => {
+    if (e.key.startsWith('Arrow')) { picker.nav = true; setTimeout(() => { picker.nav = false; }); }
+  });
   document.getElementById('agent-more').addEventListener('click', () => { picker.all = !picker.all; drawPicker(); });
   document.getElementById('agent-done').addEventListener('click', () => {
     const c = document.querySelector('#agent-list input:checked');

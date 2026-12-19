@@ -242,7 +242,7 @@ OBSERVED = {
     'R04:idle': '{v} cache-write tokens followed idle gaps',
     'R04:context_rewrite': '{v} cache-write tokens followed a shorter prompt (possibly compaction or pruning)',
     'R04:unexplained': '{v} cache-write tokens were written with no idle gap, model switch or context change',
-    'R13': 'In the affected groups of comparable calls, the median wait before the first output was {v} s',
+    'R13': 'In the largest affected group of comparable calls, the median wait before the first output was {v} s',
 }
 METRIC_WORDS = {
     'cache_write_tokens': '{v} cache-write tokens', 'weighted_units': '{v} weighted units',
