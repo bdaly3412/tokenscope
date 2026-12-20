@@ -11,6 +11,7 @@ zero.
 
 import hashlib
 import json
+import math
 import os
 import sqlite3
 import sys
@@ -69,19 +70,20 @@ def databases(data_dir, skipped):
 
 
 def _ro(path):
-    """Open the database strictly read-only. The file is never modified and no journal or WAL sidecar is created."""
-    return sqlite3.connect(f'file:{path}?mode=ro', uri=True)
+    """Open the database strictly read-only: the database file is never modified. (SQLite may still create its ``-shm``
+    sidecar when OpenCode keeps the database in WAL mode.)"""
+    return sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True)  # as_uri escapes ? # % in the path
 
 
 def _ms(v):
     """Epoch seconds of a millisecond timestamp (a JSON number), else None."""
-    if type(v) in (int, float) and 0 < v < 32503680000000:  # 3000-01-01 in ms; later values are not trusted
+    if type(v) in (int, float) and math.isfinite(v) and 0 < v < 32503680000000:  # 3000-01-01 in ms; later values are not trusted
         return v / 1000
     return None
 
 
 def _num(v):
-    return int(v) if type(v) in (int, float) and int(v) == v and 0 <= v <= 2**31 - 1 else None
+    return int(v) if type(v) in (int, float) and math.isfinite(v) and 0 <= v <= 2**31 - 1 and int(v) == v else None
 
 
 def _text(v):
@@ -140,14 +142,12 @@ def ingest(data_dir, home=None, since_days=None, dry_run=False, now=None):
     for path in files:
         try:
             with closing(_ro(path)) as db:
-                rows = list(_rows(db, skipped) or [])
+                for row in _rows(db, skipped):
+                    e = _event(row, skipped)
+                    if e is not None:
+                        found.setdefault(e['event_id'], e)
         except (OSError, sqlite3.Error):
             skipped['unreadable_db'] += 1
-            continue
-        for row in rows:
-            e = _event(row, skipped)
-            if e is not None:
-                found.setdefault(e['event_id'], e)
     events = []
     for e in found.values():
         if since is not None and e['started_at'] < since:

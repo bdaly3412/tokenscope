@@ -184,3 +184,22 @@ def test_unreadable_db_counted(tmp_path):
     (root / 'opencode.db').write_bytes(b'not a database')
     out = opencode.ingest(root, tmp_path / 'h')
     assert out['skipped'] == {'unreadable_db': 1}
+
+
+def test_path_with_uri_special_characters(tmp_path):
+    data = tmp_path / 'a#b 100%'
+    make_db(data / 'opencode.db', [assistant('msg_1', 1)])
+    out = opencode.ingest(data, tmp_path / 'h')
+    assert (out['files'], out['calls'], out['skipped']) == (1, 1, {})
+
+
+def test_non_finite_and_non_string_values_do_not_crash(tmp_path):
+    raw = ('{"time":{"created":%d,"completed":%d},"model":{"providerID":"p","id":{"x":"%s"}},"finish":["%s"],'
+           '"tokens":{"input":1e999,"output":5,"reasoning":0,"cache":{"read":0,"write":0}}}') % (
+        ms(1), ms(2), SECRET, SECRET)
+    data = write_default(tmp_path, [('msg_1', SID, 'assistant', 1, ms(1), ms(1), raw)])
+    out = opencode.ingest(data, tmp_path / 'h')
+    assert out['calls'] == 1
+    r = rows(tmp_path / 'h')[0]
+    assert (r['input_tokens'], r['output_tokens'], r['model'], r['provider']) == (None, 5, None, 'p')
+    assert SECRET.encode() not in sdk.ledger_path(tmp_path / 'h', 'opencode').read_bytes()
