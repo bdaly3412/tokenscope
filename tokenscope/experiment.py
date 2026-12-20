@@ -311,10 +311,11 @@ def pass_rate_diff(kb, nb, ka, na):
 def _side(tasks):
     if not tasks:
         return dict(outcomes=0, passed=0, pass_rate=None, weighted_per_success=None, weighted_per_success_ci95=None,
-                    partially_unknown=0)
+                    partially_unknown=0, cost_unknown=0)
     r = outcomes.report(tasks)
     return dict(outcomes=r['tasks'], passed=r['passed'], pass_rate=r['pass_rate'], weighted_per_success=r['weighted_per_success'],
-                weighted_per_success_ci95=r['weighted_per_success_ci95'], partially_unknown=r['partially_unknown'])
+                weighted_per_success_ci95=r['weighted_per_success_ci95'], partially_unknown=r['partially_unknown'],
+                cost_unknown=r['unjoined'])
 
 
 def _task_keys(t, tree, rows, profiles):
@@ -336,7 +337,7 @@ def quality(tasks, rows, meta, mult, profiles, windows, reason=None):
         info = {outcomes._key(r): (r['started_at'], r['profile']) for r in rows}
         tree = outcomes.subtree_rows(rows, meta, mult)
         for t in outcomes.join(tasks, rows, meta, mult, window_profiles=profiles):
-            if t['cost'] is None:
+            if t['cost'] is None and not t['usage_unknown']:  # all-unknown-usage tasks still count for pass rate
                 skipped['not joined to the ledger'] += 1
                 continue
             ks = _task_keys(t, tree, rows, profiles)
@@ -504,7 +505,8 @@ def render(r):
         if s_['outcomes']:
             L.append(f"  {side}: {s_['passed']}/{s_['outcomes']} passed ({pc1(s_['pass_rate'])}), weighted per verified success "
                      + ('undefined' if s_['weighted_per_success'] is None else f"{s_['weighted_per_success']:,.1f}")
-                     + (f" ({s_['partially_unknown']} with some unknown usage: a lower bound)" if s_['partially_unknown'] else ''))
+                     + (f" ({s_['partially_unknown']} with some unknown usage: a lower bound)" if s_['partially_unknown'] else '')
+                     + (f"; {s_['cost_unknown']} with no usage reported count for pass rate only" if s_['cost_unknown'] else ''))
     if q['skipped']:
         L.append('  outcomes not counted: ' + ', '.join(f'{n} {k}' for k, n in sorted(q['skipped'].items())))
     L.append(f"{'metric':<30}{'before':>12}{'after':>12}{'14d base':>12}")

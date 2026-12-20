@@ -159,6 +159,37 @@ def test_unreadable_outcomes_reason_has_no_path_or_ids(tmp_path):
     assert ts is None and 'secret' not in why and why.startswith('outcomes unreadable (InputError)')
 
 
+def test_all_unknown_usage_task_counts_for_pass_rate_not_cost():
+    rows = rows_with_ids(build(*CHEAPER))
+    for r in rows:
+        if r['session_id'] == 'a0':
+            r['input_tokens'] = r['output_tokens'] = None
+    r = rep(rows, tasks('b', 30, 30) + [outcomes._task('a-t0', False, sid='a0')] + tasks('a', 30, 30)[1:])
+    a = r['quality']['after']
+    assert (a['outcomes'], a['passed'], a['cost_unknown']) == (30, 29, 1) and 'not joined to the ledger' not in r['quality']['skipped']
+    assert 'no usage reported count for pass rate only' in ex.render(r)
+
+
+def test_time_window_tasks_join_by_affected_profile_window():
+    rows = rows_with_ids(build(*CHEAPER))
+    first = {}
+    for r in rows:
+        first.setdefault(r['session_id'], r['started_at'])
+    ts = [outcomes._task(f'w{sid}', True, start=t0 - 1, end=t0 + 1) for sid, t0 in sorted(first.items()) if sid[0] in 'ab']
+    q = rep(rows, ts)['quality']
+    assert q['before']['outcomes'] == q['after']['outcomes'] == 30 and not q['skipped']
+
+
+def test_margin_rows_do_not_change_cost_verdict():
+    rows = rows_with_ids(build(*CHEAPER))
+    early = rows_with_ids(sessions('p', 3, S - 15 * DAY, (1000, 0, 0), 'early'))  # before the 14d baseline, inside the 2-day margin
+    for i, r in enumerate(early):
+        r['event_id'] = f'm{i}'
+    plain, extra = rep(rows, None), rep(rows + early, None)
+    for k in ('vs_same_length', 'vs_14d_baseline', 'before', 'after', 'baseline_14d'):
+        assert plain[k] == extra[k], k
+
+
 def test_render_shows_verdict_quality_and_next():
     text = ex.render(rep(rows_with_ids(build(*CHEAPER)), tasks('b', 30, 27) + tasks('a', 30, 30)))
     lines = text.splitlines()
