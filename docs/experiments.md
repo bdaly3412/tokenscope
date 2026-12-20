@@ -7,7 +7,7 @@ only records it and reads `config.yaml` (values of five keys) to check it was re
 ```
 tokenscope experiment start E1 --lever idle_compact_after_seconds=3600 --from now --profile default --note "..."
 tokenscope experiment list
-tokenscope experiment report E1 [--control PROFILE] [--json]
+tokenscope experiment report E1 [--control PROFILE] [--results FILE ...] [--json]
 tokenscope experiment stop E1
 tokenscope compress-audit [--days 30] [--profile P] [--json]
 ```
@@ -38,6 +38,16 @@ last part (`compression.threshold_tokens` -> `threshold_tokens`); `=VALUE` is wh
   10% threshold). The same comparison is made against the 14-day baseline.
 - **Neutral control.** The same windows and comparison on a profile the lever does not touch (busiest other profile,
   or `--control`). Its change is shown as "control profile change"; if it moved the same way (or its interval overlaps), `improved` is downgraded to `inconclusive (control moved similarly)`, and a model-mix shift above 15 points gives `inconclusive (model mix shifted)`.
+- **Quality guard.** Outcomes (the outcome store written by `tokenscope outcome record|run`, or `--results` files) are
+  joined to the ledger as in `tokenscope outcomes`. An outcome counts only if it joined at least one call of an affected
+  profile; it falls in BEFORE or AFTER by its start (its time window, else its earliest joined call). Per side: pass rate
+  and weighted units per verified success. With >=10 outcomes each side, the 90% Newcombe (hybrid score) interval of
+  after - before pass rate gives `held` (lower end >= -10 points), `regressed` (interval entirely below 0) or `unclear`;
+  fewer outcomes give `not checked`. The top-level `VERDICT` is the cost verdict gated by quality: `improved` stays only
+  when quality `held`; otherwise it reads `improved (quality unclear)` / `improved (quality not checked)`, a regression
+  turns it into `rejected (quality regressed)`, and any other verdict gains `(quality regressed)`. `vs_same_length`
+  keeps the ungated cost verdict. Outcomes skipped (not joined, other profiles only, outside both windows) are counted.
+- **Next steps.** The report ends with `NEXT:` lines: keep it running, record outcomes, revert, or keep the change.
 - **Config check.** The lever keys (`threshold_tokens`, `proactive_prune_tokens`, `idle_compact_after_seconds`,
   `target_ratio`, `protect_last_n`) are read at `start`. The report warns if the lever was not set at start, differs from
   the expected value, or has changed since.
@@ -45,8 +55,9 @@ last part (`compression.threshold_tokens` -> `threshold_tokens`); `=VALUE` is wh
 
 ## What "meaningful" means (declared before looking)
 
->=10% fewer weighted units per call, 90% interval excluding 0, no rise in compression-after-rebuilds, and no quality
-regression flagged by the human. Quality is not measured by the tool.
+>=10% fewer weighted units per call, 90% interval excluding 0, no rise in compression-after-rebuilds, and pass rate
+held: >=10 outcomes each side and a 90% interval that rules out a drop of more than 10 points. Quality is only as good as
+the outcomes you record (tests, exit codes, reviews); with none, the verdict says `quality not checked`.
 
 ## Catalogue
 
