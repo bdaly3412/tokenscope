@@ -29,7 +29,7 @@ MIN_SESSIONS, MIN_SESSIONS_DAYS, MIN_DAYS, THRESHOLD, MIX_FLAG = 30, 10, 3, 0.10
 NOTE = 'association, not proof; proxy, not billing'
 # Quality guard, declared before looking: >= QUALITY_MIN joined outcomes each side; 'held' when the 90% Newcombe interval
 # of (after - before) pass rate rules out a drop larger than QUALITY_MARGIN, 'regressed' when it lies entirely below 0.
-QUALITY_MIN, QUALITY_MARGIN, Z90 = 10, 0.10, 1.6449
+QUALITY_MIN, QUALITY_MARGIN, Z90, QUALITY_LOAD_MARGIN = 10, 0.10, 1.6449, 2 * 86400
 
 
 # ---- store -----------------------------------------------------------------------------------------------------------
@@ -310,37 +310,64 @@ def pass_rate_diff(kb, nb, ka, na):
 
 def _side(tasks):
     if not tasks:
-        return dict(outcomes=0, passed=0, pass_rate=None, weighted_per_success=None, weighted_per_success_ci95=None)
+        return dict(outcomes=0, passed=0, pass_rate=None, weighted_per_success=None, weighted_per_success_ci95=None,
+                    partially_unknown=0)
     r = outcomes.report(tasks)
     return dict(outcomes=r['tasks'], passed=r['passed'], pass_rate=r['pass_rate'], weighted_per_success=r['weighted_per_success'],
-                weighted_per_success_ci95=r['weighted_per_success_ci95'])
+                weighted_per_success_ci95=r['weighted_per_success_ci95'], partially_unknown=r['partially_unknown'])
+
+
+def _task_keys(t, tree, rows, profiles):
+    """Every ledger row a joined task covers, known usage or not (join() keeps only the known ones in rowweights)."""
+    if t['session_id']:
+        return [k for k, _ in tree.get(t['session_id'], ())]
+    return [outcomes._key(r) for r in rows if r['profile'] in profiles and t['start'] <= r['started_at'] <= t['end']]
 
 
 def quality(tasks, rows, meta, mult, profiles, windows, reason=None):
     """Pass rate and weighted units per verified success, before vs after, from outcomes joined to the ledger. A task
-    counts for the experiment only if it joined at least one call of an affected profile; it falls in the window that
-    holds its start (its time window, else its earliest joined call). status: held | regressed | unclear | not checked."""
+    counts only if it covers at least one call of an affected profile and ALL its calls fall inside one window, so its
+    cost never crosses the start; spanning tasks are skipped and counted. Outcomes that share calls are not independent
+    observations: the guard is then withheld. status: held | regressed | unclear | not checked."""
     b0, a0, e = windows
-    sides, skipped = {'before': [], 'after': []}, Counter()
+    sides, skipped, profiles = {'before': [], 'after': []}, Counter(), set(profiles)
+    keys = {}
     if tasks:
-        start = {outcomes._key(r): r['started_at'] for r in rows}
+        info = {outcomes._key(r): (r['started_at'], r['profile']) for r in rows}
+        tree = outcomes.subtree_rows(rows, meta, mult)
         for t in outcomes.join(tasks, rows, meta, mult, window_profiles=profiles):
             if t['cost'] is None:
                 skipped['not joined to the ledger'] += 1
-            elif not {p for _, p in t['rowmeta'].values()} & set(profiles):
+                continue
+            ks = _task_keys(t, tree, rows, profiles)
+            if not {info[k][1] for k in ks} & profiles:
                 skipped['other profiles only'] += 1
+                continue
+            lo, hi = min(info[k][0] for k in ks), max(info[k][0] for k in ks)
+            side = 'before' if b0 <= lo and hi < a0 else 'after' if a0 <= lo and hi < e else None
+            if side:
+                sides[side].append(t)
+                keys[t['id']] = ks
+            elif hi < b0 or lo >= e:
+                skipped['outside both windows'] += 1
             else:
-                ts = t['start'] if t['start'] is not None else min(start[k] for k in t['rowweights'])
-                side = 'before' if b0 <= ts < a0 else 'after' if a0 <= ts < e else None
-                if side:
-                    sides[side].append(t)
-                else:
-                    skipped['outside both windows'] += 1
+                skipped['spans a window edge'] += 1
     before, after = _side(sides['before']), _side(sides['after'])
-    out = dict(before=before, after=after, skipped=dict(skipped), diff=None, interval=None, min_outcomes=QUALITY_MIN, margin=QUALITY_MARGIN)
+    uses = Counter(k for ks in keys.values() for k in set(ks))
+    shared = sum(any(uses[k] > 1 for k in ks) for ks in keys.values())
+    out = dict(before=before, after=after, skipped=dict(skipped), shared_calls=shared, diff=None, interval=None,
+               min_outcomes=QUALITY_MIN, margin=QUALITY_MARGIN)
     nb, na = before['outcomes'], after['outcomes']
     if min(nb, na) < QUALITY_MIN:
-        out.update(status='not checked', reason=reason or f'{nb} before / {na} after joined outcomes; need >={QUALITY_MIN} each side')
+        why = reason or f'{nb} before / {na} after joined outcomes; need >={QUALITY_MIN} each side'
+    elif shared:
+        why = f'{shared} outcomes share calls with another, so they are not independent; record one outcome per session'
+    elif not before['passed'] + after['passed']:
+        why = 'no verified successes on either side'
+    else:
+        why = None
+    if why:
+        out.update(status='not checked', reason=why)
         return out
     d, lo, hi = pass_rate_diff(before['passed'], nb, after['passed'], na)
     status = 'regressed' if hi < 0 else 'held' if lo >= -QUALITY_MARGIN else 'unclear'
@@ -353,13 +380,14 @@ def quality(tasks, rows, meta, mult, profiles, windows, reason=None):
 
 def load_outcomes(home, results=None):
     """(tasks or None, reason) for the quality guard: --results files, else the outcome store. Never raises on input:
-    a missing store means 'no outcomes recorded'; an unreadable one gives its error so the guard says why."""
+    a missing store means 'no outcomes recorded'; an unreadable one is named by error class only (its message can
+    carry paths or task ids, and the reason lands in --json)."""
     try:
         return (outcomes.load_tasks(results) if results else outcomes.load_store(Path(home))[0]), None
     except outcomes.NoOutcomes:
         return None, 'no outcomes recorded'
     except outcomes.InputError as e:
-        return None, f'outcomes unreadable: {e}'
+        return None, f'outcomes unreadable ({type(e).__name__}); `tokenscope outcomes` shows why'
 
 
 def gated(verdict, q):
@@ -386,8 +414,9 @@ def next_steps(r):
         else:
             out.append(f'keep it running: {sb} sessions before / {sa} after; need >=30 each side (or >=10 and >=3 active days)')
     if q['status'] == 'not checked':
-        out.append(f"record outcomes while you work, e.g. `tokenscope outcome run -- <your test command>`, or `tokenscope outcome "
-                   f"record --id ID --passed|--failed --session SID`; need >={QUALITY_MIN} on each side of the change")
+        out.append(f"record one outcome per agent session: `tokenscope outcome record --id ID --passed|--failed --session SID` "
+                   f"(or `tokenscope outcome run --session SID -- <your test command>`; without --session it only joins calls made "
+                   f"while the command runs); need >={QUALITY_MIN} on each side of the change")
     elif q['status'] == 'unclear':
         out.append('record more outcomes: the pass rate cannot yet rule out a drop')
     if v == 'rejected (quality regressed)' or v.endswith('(quality regressed)'):
@@ -443,9 +472,11 @@ def status(exp, rows, meta, mult, home, now=None, tasks=None, outcomes_reason=No
 
 
 def lower_bound(exp, now):
-    """Earliest ledger timestamp report() needs: the same-length before window or the 14-day baseline, whichever is older."""
+    """Earliest ledger timestamp report() needs: the same-length before window or the 14-day baseline, whichever is older,
+    less QUALITY_LOAD_MARGIN so an outcome's session that began just before the before window shows its earlier calls
+    (and is skipped as spanning) instead of being anchored at its first loaded call."""
     s = exp['started_at']
-    return min(s - max((exp['stopped_at'] or now) - s, 0), s - BASELINE_DAYS * 86400)
+    return min(s - max((exp['stopped_at'] or now) - s, 0), s - BASELINE_DAYS * 86400) - QUALITY_LOAD_MARGIN
 
 
 # ---- rendering -------------------------------------------------------------------------------------------------------
@@ -472,7 +503,8 @@ def render(r):
         s_ = q[side]
         if s_['outcomes']:
             L.append(f"  {side}: {s_['passed']}/{s_['outcomes']} passed ({pc1(s_['pass_rate'])}), weighted per verified success "
-                     + ('undefined' if s_['weighted_per_success'] is None else f"{s_['weighted_per_success']:,.1f}"))
+                     + ('undefined' if s_['weighted_per_success'] is None else f"{s_['weighted_per_success']:,.1f}")
+                     + (f" ({s_['partially_unknown']} with some unknown usage: a lower bound)" if s_['partially_unknown'] else ''))
     if q['skipped']:
         L.append('  outcomes not counted: ' + ', '.join(f'{n} {k}' for k, n in sorted(q['skipped'].items())))
     L.append(f"{'metric':<30}{'before':>12}{'after':>12}{'14d base':>12}")

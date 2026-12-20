@@ -39,14 +39,18 @@ last part (`compression.threshold_tokens` -> `threshold_tokens`); `=VALUE` is wh
 - **Neutral control.** The same windows and comparison on a profile the lever does not touch (busiest other profile,
   or `--control`). Its change is shown as "control profile change"; if it moved the same way (or its interval overlaps), `improved` is downgraded to `inconclusive (control moved similarly)`, and a model-mix shift above 15 points gives `inconclusive (model mix shifted)`.
 - **Quality guard.** Outcomes (the outcome store written by `tokenscope outcome record|run`, or `--results` files) are
-  joined to the ledger as in `tokenscope outcomes`. An outcome counts only if it joined at least one call of an affected
-  profile; it falls in BEFORE or AFTER by its start (its time window, else its earliest joined call). Per side: pass rate
-  and weighted units per verified success. With >=10 outcomes each side, the 90% Newcombe (hybrid score) interval of
-  after - before pass rate gives `held` (lower end >= -10 points), `regressed` (interval entirely below 0) or `unclear`;
-  fewer outcomes give `not checked`. The top-level `VERDICT` is the cost verdict gated by quality: `improved` stays only
-  when quality `held`; otherwise it reads `improved (quality unclear)` / `improved (quality not checked)`, a regression
-  turns it into `rejected (quality regressed)`, and any other verdict gains `(quality regressed)`. `vs_same_length`
-  keeps the ungated cost verdict. Outcomes skipped (not joined, other profiles only, outside both windows) are counted.
+  joined to the ledger as in `tokenscope outcomes`. An outcome counts only if it covers at least one call of an affected
+  profile (known usage or not) and ALL its calls fall inside BEFORE or inside AFTER, so its cost never crosses the start;
+  an outcome whose session spans a window edge is skipped and counted. Per side: pass rate and weighted units per
+  verified success (a lower bound when some calls have unknown usage, which the report says). With >=10 outcomes each
+  side, the 90% Newcombe (hybrid score) interval of after - before pass rate gives `held` (lower end >= -10 points),
+  `regressed` (interval entirely below 0) or `unclear`. It is `not checked` with fewer outcomes, with no verified success
+  on either side, or when two outcomes share a call (they are not independent: record one outcome per session). The
+  ledger is read from 2 days before the earliest window so a session that began earlier shows as spanning; a session
+  with a longer gap across that edge can still be anchored late. The top-level `VERDICT` is the cost verdict gated by
+  quality: `improved` stays only when quality `held`; otherwise it reads `improved (quality unclear)` /
+  `improved (quality not checked)`, a regression turns it into `rejected (quality regressed)`, and any other verdict
+  gains `(quality regressed)`. `vs_same_length` keeps the ungated cost verdict. Skipped outcomes are counted by reason.
 - **Next steps.** The report ends with `NEXT:` lines: keep it running, record outcomes, revert, or keep the change.
 - **Config check.** The lever keys (`threshold_tokens`, `proactive_prune_tokens`, `idle_compact_after_seconds`,
   `target_ratio`, `protect_last_n`) are read at `start`. The report warns if the lever was not set at start, differs from

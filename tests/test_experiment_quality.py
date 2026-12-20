@@ -120,6 +120,45 @@ def test_empty_before_window_says_restart_not_wait():
     assert any(s.startswith('keep it running: 3 sessions before') for s in thin['next'])
 
 
+def test_outcomes_sharing_calls_withhold_the_guard():
+    ts = tasks('b', 30, 30) + tasks('a', 30, 30) + [outcomes._task('dup', True, sid='a0')]  # second outcome on session a0
+    q = rep(rows_with_ids(build(*CHEAPER)), ts)['quality']
+    assert q['status'] == 'not checked' and q['shared_calls'] == 2 and 'not independent' in q['reason']
+
+
+def test_task_spanning_the_start_is_skipped_so_cost_never_crosses():
+    rows = rows_with_ids(build(*CHEAPER))
+    rows.append(dict(rows[0], session_id='b0', started_at=S + 100, ended_at=S + 101, event_id='late'))  # b0 runs past the start
+    q = rep(rows, tasks('b', 30, 30) + tasks('a', 30, 30))['quality']
+    assert q['skipped'] == {'spans a window edge': 1} and q['before']['outcomes'] == 29
+
+
+def test_unknown_usage_affected_call_still_makes_the_task_eligible():
+    rows = rows_with_ids(build(*CHEAPER))
+    for r in rows:  # session b0 runs on the control profile (known usage) plus one affected call with unknown usage
+        if r['session_id'] == 'b0':
+            r['profile'] = 'c'
+    rows.append(dict(rows[0], profile='p', session_id='b0', input_tokens=None, output_tokens=None, event_id='unk',
+                     started_at=rows[0]['started_at'] + 5))
+    q = rep(rows, tasks('b', 30, 30) + tasks('a', 30, 30))['quality']
+    assert 'other profiles only' not in q['skipped'] and q['before']['outcomes'] == 30 and q['before']['partially_unknown'] == 1
+    assert 'unknown usage: a lower bound' in ex.render(rep(rows, tasks('b', 30, 30) + tasks('a', 30, 30)))
+
+
+def test_all_fail_is_not_held_and_never_says_keep():
+    r = rep(rows_with_ids(build(*CHEAPER)), tasks('b', 30, 0) + tasks('a', 30, 0))
+    assert r['quality']['status'] == 'not checked' and r['quality']['reason'] == 'no verified successes on either side'
+    assert r['verdict'] == 'improved (quality not checked)' and not any(s.startswith('keep the change') for s in r['next'])
+
+
+def test_unreadable_outcomes_reason_has_no_path_or_ids(tmp_path):
+    bad = tmp_path / 'secret-dir' / 'r.jsonl'
+    bad.parent.mkdir()
+    bad.write_text(json.dumps(dict(id='secret-id', passed=True)) + '\n' + json.dumps(dict(id='secret-id', passed=False)) + '\n')
+    ts, why = ex.load_outcomes(tmp_path, [bad])
+    assert ts is None and 'secret' not in why and why.startswith('outcomes unreadable (InputError)')
+
+
 def test_render_shows_verdict_quality_and_next():
     text = ex.render(rep(rows_with_ids(build(*CHEAPER)), tasks('b', 30, 27) + tasks('a', 30, 30)))
     lines = text.splitlines()
