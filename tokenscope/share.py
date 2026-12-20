@@ -16,6 +16,11 @@ from . import sdk, sources
 
 SCHEMA = 'tokenscope.share.v1'
 RULE = re.compile(r'R\d{2}')
+NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_]{0,63}')  # an exception class name, or nothing
+VERSION = re.compile(r'[0-9][0-9A-Za-z.+-]{0,31}')
+OS_NAMES = frozenset({'Windows', 'Linux', 'Darwin', 'FreeBSD'})
+CAPABILITY_KEYS = frozenset({'token_usage', 'cache_accounting', 'tool_attribution', 'delegation', 'failed_calls',
+                             'verified_outcomes', 'provider_billing'})
 AGENTS = ('claude-code', 'codex', 'opencode')
 COVERAGE = ('requested_days', 'covered_days', 'retention_limited', 'calls', 'main_calls', 'unknown_usage_calls',
             'cache_unreported_calls', 'failed_calls_recorded', 'tool_results', 'tool_result_input_tokens',
@@ -51,12 +56,14 @@ def build(home, days=7, claude_dir=None):
         doc = optimise.build(home, days=days, source='all', claude_dir=claude_dir)
         error = None
     except Exception as exc:  # noqa: BLE001 - a failed analysis is itself the thing worth reporting; class name only
-        doc, error = None, type(exc).__name__
+        name = type(exc).__name__
+        doc, error = None, name if NAME.fullmatch(name) else 'Exception'
     seconds = round(time.perf_counter() - t, 2)
     from .cli import _version
 
-    out = {'schema': SCHEMA, 'note': NOTE, 'tokenscope': _version(),
-           'python': '.'.join(map(str, sys.version_info[:2])), 'os': platform.system() or 'unknown',
+    ver, system = str(_version()), platform.system()
+    out = {'schema': SCHEMA, 'note': NOTE, 'tokenscope': ver if VERSION.fullmatch(ver) else 'unknown',
+           'python': '.'.join(map(str, sys.version_info[:2])), 'os': system if system in OS_NAMES else 'other',
            'generated_on': time.strftime('%Y-%m-%d', time.gmtime()), 'ledger_rows': agents,
            'optimise': {'error': error, 'seconds': seconds}}
     if doc is None:
@@ -67,7 +74,8 @@ def build(home, days=7, claude_dir=None):
         'coverage': {k: (cov[k] if isinstance(cov.get(k), bool) else _num(cov.get(k))) for k in COVERAGE},
         'outcomes': {k: _num((cov.get('outcomes') or {}).get(k)) for k in ('tasks', 'joined')},
         # capability keys are fixed source names and values a closed set; anything else is dropped, not copied
-        'capabilities': {src: {k: v for k, v in caps.items() if isinstance(v, str) and v in CAPABILITY_VALUES}
+        'capabilities': {src: {k: v for k, v in caps.items()
+                               if k in CAPABILITY_KEYS and isinstance(v, str) and v in CAPABILITY_VALUES}
                          for src, caps in doc['capabilities'].items() if src in ('hermes', 'sdk', *AGENTS)},
         # rule, status and evidence level are checked against closed sets too, so even a malformed finding copies no text
         'findings': [{'rule': f['rule'] if RULE.fullmatch(str(f.get('rule'))) else None,

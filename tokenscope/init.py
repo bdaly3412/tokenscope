@@ -103,18 +103,18 @@ def first_finding(home, args):
     Read-only: the same rules and evidence levels as optimise, no new claim."""
     from . import optimise
 
-    try:
+    try:  # the whole step, not just build(): a malformed finding must not fail an ingest that already succeeded
         doc = optimise.build(home, source='all', claude_dir=args.claude_dir)
-    except Exception as exc:  # noqa: BLE001 - the ingest above already succeeded; never turn that into a failure
+        f = next((f for f in doc['findings'] if f['status'] in ACTIONABLE), None)
+        if f is None:
+            return {'id': None, 'findings': len(doc['findings'])}
+        imp = f['impact']
+        return {'id': f['id'], 'rule': f['rule'], 'status': f['status'], 'evidence_level': f['evidence_level'],
+                'title': f['title'], 'action': f['recommendation']['action'], 'impact': optimise._impact_line(f),
+                'share_of_window_input': imp.get('share_of_window_input'), 'inspect': list(f['inspect']),
+                'findings': len(doc['findings'])}
+    except Exception as exc:  # noqa: BLE001
         return {'error': type(exc).__name__}
-    f = next((f for f in doc['findings'] if f['status'] in ACTIONABLE), None)
-    if f is None:
-        return {'id': None, 'findings': len(doc['findings'])}
-    imp = f['impact']
-    return {'id': f['id'], 'rule': f['rule'], 'status': f['status'], 'evidence_level': f['evidence_level'],
-            'title': f['title'], 'action': f['recommendation']['action'], 'impact': optimise._impact_line(f),
-            'share_of_window_input': imp.get('share_of_window_input'), 'inspect': list(f['inspect']),
-            'findings': len(doc['findings'])}
 
 
 def _n(value):

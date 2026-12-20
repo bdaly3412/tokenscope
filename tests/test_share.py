@@ -95,7 +95,8 @@ def test_free_text_in_a_finding_or_capability_is_dropped(env, capsys, monkeypatc
              'title': 'SECRET', 'impact': {'share_of_window_input': 0.3, 'qualifier': 'SECRETQ'}}
         bad = {'rule': 'R01 SECRET', 'status': 'SECRET', 'evidence_level': 'SECRET', 'impact': {}}
         return {'window_days': 7, 'coverage': {'calls': 'SECRET', 'outcomes': {'tasks': 1}}, 'findings': [f, bad],
-                'capabilities': {'claude-code': {'token_usage': 'available', 'x': 'SECRETCAP'}, 'SECRETSRC': {}}}
+                'capabilities': {'claude-code': {'token_usage': 'available', 'x': 'SECRETCAP', '/SECRETKEY': 'available'},
+                                 'SECRETSRC': {}}}
 
     monkeypatch.setattr(optimise, 'build', build)
     out = json.dumps(share.build(env / 'h'))
@@ -127,3 +128,14 @@ def test_share_writes_nothing(env, capsys):
     before = files()
     assert main(['share', '--home', str(home), '--claude-dir', str(claude)]) == 0
     assert files() == before
+
+
+def test_odd_exception_class_name_is_not_copied(env, monkeypatch):
+    Weird = type('/home/SECRET user', (RuntimeError,), {})
+
+    def boom(*a, **k):
+        raise Weird()
+
+    monkeypatch.setattr(optimise, 'build', boom)
+    out = share.build(env / 'h')
+    assert out['optimise']['error'] == 'Exception' and 'SECRET' not in json.dumps(out)

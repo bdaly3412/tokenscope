@@ -349,3 +349,10 @@ def test_first_finding_is_what_optimise_ranks_first(env, capsys, monkeypatch):
     out = init(env, capsys)[1]
     assert 'First thing to look at  [INVESTIGATE]  R01-abc' in out and '(2 more finding(s))' in out
     assert out.index('First thing to look at') < out.index('Next')
+
+
+def test_malformed_finding_after_build_never_fails_init(env, capsys, monkeypatch):
+    make_opencode(env / 'opencode')
+    monkeypatch.setattr(optimise, 'build', lambda home, **kw: {'findings': [{'status': 'investigate'}]})
+    code, out = init(env, capsys)
+    assert code == 0 and 'could not run (KeyError)' in out
