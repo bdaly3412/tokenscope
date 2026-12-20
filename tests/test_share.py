@@ -93,7 +93,8 @@ def test_free_text_in_a_finding_or_capability_is_dropped(env, capsys, monkeypatc
     def build(home, **kw):
         f = {'rule': 'R01', 'status': 'investigate', 'evidence_level': 'observed', 'id': 'R01-SECRET',
              'title': 'SECRET', 'impact': {'share_of_window_input': 0.3, 'qualifier': 'SECRETQ'}}
-        return {'window_days': 7, 'coverage': {'calls': 'SECRET', 'outcomes': {'tasks': 1}}, 'findings': [f],
+        bad = {'rule': 'R01 SECRET', 'status': 'SECRET', 'evidence_level': 'SECRET', 'impact': {}}
+        return {'window_days': 7, 'coverage': {'calls': 'SECRET', 'outcomes': {'tasks': 1}}, 'findings': [f, bad],
                 'capabilities': {'claude-code': {'token_usage': 'available', 'x': 'SECRETCAP'}, 'SECRETSRC': {}}}
 
     monkeypatch.setattr(optimise, 'build', build)
@@ -101,6 +102,8 @@ def test_free_text_in_a_finding_or_capability_is_dropped(env, capsys, monkeypatc
     assert 'SECRET' not in out
     d = json.loads(out)['optimise']
     assert d['coverage']['calls'] is None and d['findings'][0]['impact_qualifier'] is None
+    assert d['findings'][0]['rule'] == 'R01' and d['findings'][1]['rule'] is None
+    assert d['findings'][1]['status'] is None and d['findings'][1]['evidence_level'] is None
     assert d['capabilities'] == {'claude-code': {'token_usage': 'available'}}
 
 

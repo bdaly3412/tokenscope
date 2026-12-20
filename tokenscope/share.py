@@ -8,12 +8,14 @@ could hold one is ever read into the output. Read-only; no network or model call
 
 import json
 import platform
+import re
 import sys
 import time
 
 from . import sdk, sources
 
 SCHEMA = 'tokenscope.share.v1'
+RULE = re.compile(r'R\d{2}')
 AGENTS = ('claude-code', 'codex', 'opencode')
 COVERAGE = ('requested_days', 'covered_days', 'retention_limited', 'calls', 'main_calls', 'unknown_usage_calls',
             'cache_unreported_calls', 'failed_calls_recorded', 'tool_results', 'tool_result_input_tokens',
@@ -67,7 +69,10 @@ def build(home, days=7, claude_dir=None):
         # capability keys are fixed source names and values a closed set; anything else is dropped, not copied
         'capabilities': {src: {k: v for k, v in caps.items() if isinstance(v, str) and v in CAPABILITY_VALUES}
                          for src, caps in doc['capabilities'].items() if src in ('hermes', 'sdk', *AGENTS)},
-        'findings': [{'rule': f['rule'], 'status': f['status'], 'evidence_level': f['evidence_level'],
+        # rule, status and evidence level are checked against closed sets too, so even a malformed finding copies no text
+        'findings': [{'rule': f['rule'] if RULE.fullmatch(str(f.get('rule'))) else None,
+                      'status': f['status'] if f.get('status') in optimise._TIER_TEXT else None,
+                      'evidence_level': f['evidence_level'] if f.get('evidence_level') in optimise._LEVEL_TEXT else None,
                       'share_of_window_input': _num(f['impact'].get('share_of_window_input')),
                       'impact_qualifier': f['impact'].get('qualifier') if f['impact'].get('qualifier') in optimise._QUAL else None}
                      for f in doc['findings']],
