@@ -138,12 +138,12 @@ def test_odd_exception_class_name_is_not_copied(env, monkeypatch):
 
     monkeypatch.setattr(optimise, 'build', boom)
     out = share.build(env / 'h')
-    assert out['optimise']['error'] == 'Exception' and 'SECRET' not in json.dumps(out)
+    assert out['optimise']['error'] == 'RuntimeError' and 'SECRET' not in json.dumps(out)  # base name only
 
 
 def test_custom_exception_names_and_local_versions_are_not_copied(env, monkeypatch):
-    class AliceSmith(RuntimeError):
-        pass
+    class AliceSmith(Exception):
+        __module__ = 'builtins'  # claiming a trusted module must not help
 
     def boom(*a, **k):
         raise AliceSmith()

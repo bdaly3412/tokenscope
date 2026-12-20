@@ -9,6 +9,7 @@ could hold one is ever read into the output. Read-only; no network or model call
 import json
 import platform
 import re
+import sqlite3
 import sys
 import time
 
@@ -17,7 +18,10 @@ from . import sdk, sources
 SCHEMA = 'tokenscope.share.v1'
 RULE = re.compile(r'R\d{2}')
 VERSION = re.compile(r'\d+(\.\d+){1,3}((a|b|rc|\.dev)\d+)?')  # a published release version; no local '+tag'
-ERROR_MODULES = frozenset({'builtins', 'sqlite3', 'json.decoder'})  # only library errors are named; others: 'Exception'
+# Errors are reported as the first listed class they are an instance of (most specific first), never by their own name
+ERRORS = (sqlite3.OperationalError, sqlite3.DatabaseError, json.JSONDecodeError, UnicodeDecodeError, PermissionError,
+          FileNotFoundError, OSError, MemoryError, RecursionError, KeyError, IndexError, TypeError, ValueError,
+          RuntimeError)
 OS_NAMES = frozenset({'Windows', 'Linux', 'Darwin', 'FreeBSD'})
 CAPABILITY_KEYS = frozenset({'token_usage', 'cache_accounting', 'tool_attribution', 'delegation', 'failed_calls',
                              'verified_outcomes', 'provider_billing'})
@@ -56,8 +60,7 @@ def build(home, days=7, claude_dir=None):
         doc = optimise.build(home, days=days, source='all', claude_dir=claude_dir)
         error = None
     except Exception as exc:  # noqa: BLE001 - a failed analysis is itself the thing worth reporting; class name only
-        kind = type(exc)
-        doc, error = None, kind.__name__ if kind.__module__ in ERROR_MODULES else 'Exception'
+        doc, error = None, next((c.__name__ for c in ERRORS if isinstance(exc, c)), 'Exception')
     seconds = round(time.perf_counter() - t, 2)
     from .cli import _version
 
