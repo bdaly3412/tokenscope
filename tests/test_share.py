@@ -139,3 +139,19 @@ def test_odd_exception_class_name_is_not_copied(env, monkeypatch):
     monkeypatch.setattr(optimise, 'build', boom)
     out = share.build(env / 'h')
     assert out['optimise']['error'] == 'Exception' and 'SECRET' not in json.dumps(out)
+
+
+def test_custom_exception_names_and_local_versions_are_not_copied(env, monkeypatch):
+    class AliceSmith(RuntimeError):
+        pass
+
+    def boom(*a, **k):
+        raise AliceSmith()
+
+    monkeypatch.setattr(optimise, 'build', boom)
+    monkeypatch.setattr('tokenscope.cli._version', lambda: '1.0.0+AliceSmith')
+    out = share.build(env / 'h')
+    assert (out['optimise']['error'], out['tokenscope']) == ('Exception', 'unknown')
+    assert 'Alice' not in json.dumps(out)
+    monkeypatch.setattr('tokenscope.cli._version', lambda: '0.10.0')
+    assert share.build(env / 'h')['tokenscope'] == '0.10.0'

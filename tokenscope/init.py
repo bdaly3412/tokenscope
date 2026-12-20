@@ -162,6 +162,13 @@ def render(report, args):
 
 
 def _finding_lines(f, home):
+    try:  # rendering is part of the finding step: an unexpected value must not fail an init that already ingested
+        return _render_finding(f, home)
+    except Exception as exc:  # noqa: BLE001
+        return ['', FINDING_FAILED.format(type(exc).__name__)]
+
+
+def _render_finding(f, home):
     if f is None:  # dry run: nothing was ingested, so there is nothing new to analyse
         return []
     if f.get('error'):

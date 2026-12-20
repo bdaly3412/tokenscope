@@ -356,3 +356,12 @@ def test_malformed_finding_after_build_never_fails_init(env, capsys, monkeypatch
     monkeypatch.setattr(optimise, 'build', lambda home, **kw: {'findings': [{'status': 'investigate'}]})
     code, out = init(env, capsys)
     assert code == 0 and 'could not run (KeyError)' in out
+
+
+def test_unexpected_value_in_rendering_never_fails_init(env, capsys, monkeypatch):
+    make_opencode(env / 'opencode')
+    bad = {'id': 'R01-x', 'rule': 'R01', 'status': 'investigate', 'evidence_level': 'weird', 'title': 't',
+           'recommendation': {'action': 'a'}, 'impact': {}, 'inspect': []}
+    monkeypatch.setattr(optimise, 'build', lambda home, **kw: {'findings': [bad]})
+    code, out = init(env, capsys)
+    assert code == 0 and 'could not run (KeyError)' in out and 'Next' in out

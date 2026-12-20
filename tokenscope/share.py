@@ -16,8 +16,8 @@ from . import sdk, sources
 
 SCHEMA = 'tokenscope.share.v1'
 RULE = re.compile(r'R\d{2}')
-NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_]{0,63}')  # an exception class name, or nothing
-VERSION = re.compile(r'[0-9][0-9A-Za-z.+-]{0,31}')
+VERSION = re.compile(r'\d+(\.\d+){1,3}((a|b|rc|\.dev)\d+)?')  # a published release version; no local '+tag'
+ERROR_MODULES = frozenset({'builtins', 'sqlite3', 'json.decoder'})  # only library errors are named; others: 'Exception'
 OS_NAMES = frozenset({'Windows', 'Linux', 'Darwin', 'FreeBSD'})
 CAPABILITY_KEYS = frozenset({'token_usage', 'cache_accounting', 'tool_attribution', 'delegation', 'failed_calls',
                              'verified_outcomes', 'provider_billing'})
@@ -56,8 +56,8 @@ def build(home, days=7, claude_dir=None):
         doc = optimise.build(home, days=days, source='all', claude_dir=claude_dir)
         error = None
     except Exception as exc:  # noqa: BLE001 - a failed analysis is itself the thing worth reporting; class name only
-        name = type(exc).__name__
-        doc, error = None, name if NAME.fullmatch(name) else 'Exception'
+        kind = type(exc)
+        doc, error = None, kind.__name__ if kind.__module__ in ERROR_MODULES else 'Exception'
     seconds = round(time.perf_counter() - t, 2)
     from .cli import _version
 
