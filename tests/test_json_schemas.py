@@ -168,3 +168,25 @@ def test_today_allows_a_fractional_route_limit(tmp_path):
     assert report["windows"][route]["5h"]["limit"] == 1000.5
     problems = check(SCHEMAS / "today.json", report)
     assert not problems, "\n".join(problems)
+
+
+def test_waste_report_matches_its_schema(tmp_path):
+    report = run_json(tmp_path, "waste")
+    problems = check(SCHEMAS / "waste.json", report)
+    assert not problems, "\n".join(problems)
+
+
+def test_waste_report_on_demo_data_matches_its_schema(tmp_path):
+    home = tmp_path / "home"
+    subprocess.run(
+        [sys.executable, "-m", "tokenscope", "demo", "--out", str(home), "--seed", "7"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=True,
+    )
+    report = run_json(home, "waste")
+    assert report["findings"], "demo data should produce at least one waste finding"
+    problems = check(SCHEMAS / "waste.json", report)
+    assert not problems, "\n".join(problems)
