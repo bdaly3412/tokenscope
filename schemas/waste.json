@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/bdaly3412/tokenscope/schemas/waste.json",
+  "title": "tokenscope waste --json",
+  "description": "The waste findings report printed by `tokenscope waste --json`.",
+  "type": "object",
+  "required": ["findings", "heuristic_note"],
+  "properties": {
+    "findings": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/finding" }
+    },
+    "heuristic_note": { "type": "string" }
+  },
+  "$defs": {
+    "finding": {
+      "type": "object",
+      "required": ["kind", "count", "tokens", "worst", "fix"],
+      "properties": {
+        "kind": { "type": "string" },
+        "count": { "type": "integer", "minimum": 0 },
+        "tokens": { "type": "integer", "minimum": 0 },
+        "worst": { "type": "string" },
+        "fix": { "type": "string" },
+        "heuristic": { "type": "boolean" }
+      }
+    }
+  }
+}

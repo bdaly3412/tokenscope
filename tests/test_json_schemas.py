@@ -9,6 +9,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from contextlib import closing
 from pathlib import Path
 
 from tokenscope import core
@@ -102,8 +103,7 @@ def test_today_report_matches_its_schema(tmp_path):
     assert not check(SCHEMAS / "today.json", report), "\n".join(check(SCHEMAS / "today.json", report))
 
 
-def test_today_report_on_demo_data_matches_its_schema(tmp_path):
-    home = tmp_path / "home"
+def write_demo(home):
     subprocess.run(
         [sys.executable, "-m", "tokenscope", "demo", "--out", str(home), "--seed", "7"],
         cwd=ROOT,
@@ -112,6 +112,11 @@ def test_today_report_on_demo_data_matches_its_schema(tmp_path):
         timeout=120,
         check=True,
     )
+
+
+def test_today_report_on_demo_data_matches_its_schema(tmp_path):
+    home = tmp_path / "home"
+    write_demo(home)
     report = run_json(home, "today")
     # A populated report is the case the schema has to describe: the empty one
     # leaves every array empty.
@@ -137,6 +142,38 @@ def write_unknown_usage_call(home, started_at):
     conn.close()
 
 
+def test_profile_report_on_demo_data_matches_its_schema(tmp_path):
+    home = tmp_path / "home"
+    write_demo(home)
+    report = run_json(home, "profile")
+    assert report["mode"] == "aggregate" and report["calls"] > 0
+    assert report["consumers"]["tools"] and report["outcomes"]["available"]
+    problems = check(SCHEMAS / "profile.json", report)
+    assert not problems, "\n".join(problems)
+
+
+def test_profile_report_on_an_empty_ledger_matches_its_schema(tmp_path):
+    # A missing ledger is a CLI error. Create the tables without inserting calls.
+    db = tmp_path / "tokenscope" / "ledger.sqlite3"
+    db.parent.mkdir()
+    with closing(sqlite3.connect(db)) as conn:
+        conn.executescript(core.SCHEMA)
+    report = run_json(tmp_path, "profile")
+    assert report["usage"]["empty_window"] and report["weighted"] == 0
+    assert not report["outcomes"]["available"]
+    problems = check(SCHEMAS / "profile.json", report)
+    assert not problems, "\n".join(problems)
+
+
+def test_profile_allows_unknown_usage(tmp_path):
+    write_unknown_usage_call(tmp_path, time.time() - 60)
+    report = run_json(tmp_path, "profile")
+    assert report["usage"]["unknown_usage_calls"] == 1
+    assert report["weighted"] is None and report["usage"]["input_tokens"] is None
+    problems = check(SCHEMAS / "profile.json", report)
+    assert not problems, "\n".join(problems)
+
+
 def test_today_allows_an_unknown_total_when_every_call_has_no_usage(tmp_path):
     """`summary.build` returns `weighted: None` when no call reported usage."""
     home = tmp_path / "home"
@@ -151,14 +188,7 @@ def test_today_allows_an_unknown_total_when_every_call_has_no_usage(tmp_path):
 def test_today_allows_a_fractional_route_limit(tmp_path):
     """`limits.json` accepts any positive number, and the report passes it on."""
     home = tmp_path / "home"
-    subprocess.run(
-        [sys.executable, "-m", "tokenscope", "demo", "--out", str(home), "--seed", "7"],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        timeout=120,
-        check=True,
-    )
+    write_demo(home)
     route = sorted(run_json(home, "today")["windows"])[0]
     (home / "tokenscope").mkdir(parents=True, exist_ok=True)
     (home / "tokenscope" / "limits.json").write_text(
@@ -167,4 +197,47 @@ def test_today_allows_a_fractional_route_limit(tmp_path):
     report = run_json(home, "today")
     assert report["windows"][route]["5h"]["limit"] == 1000.5
     problems = check(SCHEMAS / "today.json", report)
+    assert not problems, "\n".join(problems)
+
+
+def test_waste_report_matches_its_schema(tmp_path):
+    report = run_json(tmp_path, "waste")
+    problems = check(SCHEMAS / "waste.json", report)
+    assert not problems, "\n".join(problems)
+
+
+def test_waste_report_on_demo_data_matches_its_schema(tmp_path):
+    home = tmp_path / "home"
+    write_demo(home)
+    report = run_json(home, "waste")
+    assert report["findings"], "demo data should produce at least one waste finding"
+    problems = check(SCHEMAS / "waste.json", report)
+    assert not problems, "\n".join(problems)
+
+
+def test_week_empty_ledger_matches_its_schema(tmp_path):
+    report = run_json(tmp_path, "week")
+    assert report["days"] == 7 and report["calendar"] is False
+    assert report["calls"] == 0 and report["weighted"] == 0
+    problems = check(SCHEMAS / "week.json", report)
+    assert not problems, "\n".join(problems)
+
+
+def test_week_demo_matches_its_schema(tmp_path):
+    home = tmp_path / "home"
+    write_demo(home)
+    report = run_json(home, "week")
+    assert report["calls"] > 0 and report["by_model"] and report["windows"]
+    problems = check(SCHEMAS / "week.json", report)
+    assert not problems, "\n".join(problems)
+
+
+def test_week_unknown_usage_is_not_zero(tmp_path):
+    home = tmp_path / "home"
+    # A call outside today's rolling window still belongs to this week.
+    write_unknown_usage_call(home, time.time() - 3 * 86400)
+    report = run_json(home, "week")
+    assert report["calls"] == report["unknown_usage_calls"] == 1
+    assert report["weighted"] is None and report["change_pct"] is None
+    problems = check(SCHEMAS / "week.json", report)
     assert not problems, "\n".join(problems)

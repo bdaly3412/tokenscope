@@ -5,10 +5,13 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 ## [Unreleased]
 
 ### Added
+- `schemas/waste.json`: a JSON Schema for `tokenscope waste --json`, checked against empty and demo output by `tests/test_json_schemas.py` (#92).
+- Publish `schemas/week.json` for `tokenscope week --json`, including calendar weeks and unknown usage.
 - `tokenscope init` now finds and ingests OpenCode (`--opencode-dir`), and ends with the finding `tokenscope optimise` ranks first (top `investigate` / `experiment` / `verified` finding, same wording and evidence level), so a first run ends on something to act on. `--json` gains `first_finding` (`null` on a dry run). A failure in that step is reported by class name and never fails `init`. See [docs/quickstart.md](docs/quickstart.md).
 - `tokenscope share`: a sanitised, allowlisted summary (`tokenscope.share.v1`) for issues and independent testing: versions, OS family, per-agent row counts, coverage, capability levels and per-finding rule/status/evidence/share. No paths, identifiers, model, tool or file names, or free text. See [docs/validate.md](docs/validate.md).
 - `scripts/bench_firstrun.py`: a deterministic first-run benchmark on a synthetic home (Claude Code with planted waste, Codex, OpenCode) and the known-answer procedure in [docs/validate.md](docs/validate.md).
 - `optimise --json` `coverage.tool_result_input_tokens`: the denominator of the R01, R02 and R15 shares.
+- [JSON Schema for `tokenscope profile --json`](schemas/profile.json) covering the aggregate report, including empty windows and unknown usage.
 - `tokenscope experiment report` has a quality guard. It joins recorded outcomes (the outcome store, or `--results`) over the same before/after windows and reports pass rate and weighted units per verified success on each side. The top-level verdict stays `improved` only when the pass rate held (>=10 outcomes each side, 90% Newcombe interval rules out a drop over 10 points). Otherwise it reads `improved (quality unclear|not checked)`; a proven drop gives `rejected (quality regressed)`. The report ends with `NEXT:` steps. `--json` gains `quality` and `next`; `vs_same_length` keeps the cost-only verdict. See [docs/experiments.md](docs/experiments.md).
 
 ### Changed
