@@ -71,7 +71,8 @@
         "count": { "type": "integer", "minimum": 0 },
         "tokens": { "type": "integer", "minimum": 0 },
         "worst": { "type": "string" },
-        "fix": { "type": "string" }
+        "fix": { "type": "string" },
+        "heuristic": { "type": "boolean" }
       }
     },
     "metric": {
