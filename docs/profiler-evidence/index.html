@@ -19,12 +19,13 @@ img{width:100%}h2{font:14px monospace;color:#f9b181}p{padding:0 3vw;color:#b7bdc
 <p>10,000 synthetic calls across profiles · 1440 × 960 viewport · Open either capture at full resolution</p>
 <main>
 <section><h2>Before · 9745b80</h2><a href="before/web-dark.png"><img alt="Before redesign" src="before/web-dark.png"></a></section>
-<section><h2>After · working tree</h2><a href="after/web-dark.png"><img alt="After redesign" src="after/web-dark.png"></a></section>
+<section><h2>After · this change</h2><a href="after/web-dark.png"><img alt="After redesign" src="after/web-dark.png"></a></section>
 </main>
 <script>
+const SURFACES=['web','desktop','plugin'], THEMES=['dark','light'];
 function show(){
- const surface=document.querySelector('#surface').value;
- const theme=document.querySelector('#theme').value;
+ const surface=SURFACES[document.querySelector('#surface').selectedIndex];
+ const theme=THEMES[document.querySelector('#theme').selectedIndex];
  document.querySelectorAll('a').forEach((a,i)=>{
    a.href=(i?'after/':'before/')+surface+'-'+theme+'.png';
    a.firstChild.src=a.href;
