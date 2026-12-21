@@ -208,14 +208,7 @@ def test_waste_report_matches_its_schema(tmp_path):
 
 def test_waste_report_on_demo_data_matches_its_schema(tmp_path):
     home = tmp_path / "home"
-    subprocess.run(
-        [sys.executable, "-m", "tokenscope", "demo", "--out", str(home), "--seed", "7"],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        timeout=120,
-        check=True,
-    )
+    write_demo(home)
     report = run_json(home, "waste")
     assert report["findings"], "demo data should produce at least one waste finding"
     problems = check(SCHEMAS / "waste.json", report)
@@ -232,14 +225,7 @@ def test_week_empty_ledger_matches_its_schema(tmp_path):
 
 def test_week_demo_matches_its_schema(tmp_path):
     home = tmp_path / "home"
-    subprocess.run(
-        [sys.executable, "-m", "tokenscope", "demo", "--out", str(home), "--seed", "7"],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        timeout=120,
-        check=True,
-    )
+    write_demo(home)
     report = run_json(home, "week")
     assert report["calls"] > 0 and report["by_model"] and report["windows"]
     problems = check(SCHEMAS / "week.json", report)
