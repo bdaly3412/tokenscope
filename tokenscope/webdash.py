@@ -55,7 +55,7 @@ KNOWN_LABELS = {'agent:claude-code': 'Claude Code', 'agent:codex': 'Codex'}
 ROUTES = {
     'overview': (7, lambda h, o, d, n: dd.overview(h, o, d, n), True),
     'models': (7, lambda h, o, d, n: dd.models(h, o, d, n), True),
-    'sessions': (7, lambda h, o, d, n: dd.sessions(h, o, d, n), True),
+    'sessions': (7, lambda h, o, d, n: dd.sessions(h, o, d, n, profile_calls=True), True),
     'trend': (14, lambda h, o, d, n: dd.trend(h, o, d, n), True),
     'anomalies': (28, lambda h, o, d, n: dd.anomalies_report(h, o, d, n), True),
     'tools': (7, lambda h, o, d, n: dd.tools(h, o, d, n), True),

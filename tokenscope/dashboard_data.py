@@ -43,8 +43,10 @@ def overview(home, only=None, days=7, now=None):
         return {k: to_100([[n, round(100 * w / total)] for n, w in d[k]] if k == 'by_project' else d[k], d['truncated'][k] or (k == 'by_project' and sum(w for _, w in d[k]) < (d['weighted'] or 0)))  # left-out weight = cut
                 if k.startswith('by_') else d[k] for k in keep}
 
-    return dict(label=LABEL, week_days=days, today=pick(summary.build(home, _only(only), 1, now, light=True, scope_sessions=True)),  # light: no tool/waste scan the page never shows
-                week=pick(summary.build(home, _only(only), days, now, light=True, scope_sessions=True)))
+    # The 24-hour filter requests identical windows. Build once so both comparisons share the same snapshot.
+    today = pick(summary.build(home, _only(only), 1, now, light=True, scope_sessions=True))
+    week = today if days == 1 else pick(summary.build(home, _only(only), days, now, light=True, scope_sessions=True))
+    return dict(label=LABEL, week_days=days, today=today, week=week)
 
 
 def _breakdown(home, only, days, now, pad=0):
@@ -61,9 +63,9 @@ def models(home, only=None, days=7, now=None):
     return dict(breakdown.models_report(rows, meta, mult), days=days, weights=dict(DEFAULT_WEIGHTS), model_multipliers=bool(mult))
 
 
-def sessions(home, only=None, days=7, now=None):
+def sessions(home, only=None, days=7, now=None, *, profile_calls=False):
     rows, meta, mult, now = _breakdown(home, only, days, now)
-    return dict(breakdown.sessions_report(rows, meta, mult, TOP_SESSIONS), days=days)
+    return dict(breakdown.sessions_report(rows, meta, mult, TOP_SESSIONS, profile_calls=profile_calls), days=days)
 
 
 def trend(home, only=None, days=14, now=None):

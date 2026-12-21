@@ -139,7 +139,7 @@ def test_page_has_accessible_picker_and_disclosures():
     btn = found.group(0)
     assert 'aria-expanded="false"' in btn and 'aria-controls="agent-panel"' in btn
     assert '<label class="pl" for="agent-q">' in html and 'id="sources"' not in html
-    assert html.index('id="sec-attention"') < html.index('id="h-over"') < html.index('id="h-where"') < html.index('id="h-adv"')
+    assert html.index('id="h-over"') < html.index('id="h-where"') < html.index('id="sec-attention"') < html.index('id="sec-sessions"') < html.index('id="h-adv"')
     for text in ('All agents', 'Show all (', 'Why am I seeing this?', 'View all models', 'View session details', 'Show exact values',
                  'Per-agent context and thresholds', 'How is this calculated?', 'not a bill'):
         assert text in js, text

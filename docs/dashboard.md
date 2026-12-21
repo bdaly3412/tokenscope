@@ -1,7 +1,8 @@
 # TokenScope dashboard tab (v2)
 
-A tab in the Hermes web dashboard (`hermes dashboard`, verified against v0.23.3 and v1.0) that answers two questions in a
-10-second read: **where is my Hermes usage going** (a proxy, not quota or billing), and **what should I change**. Plain JS against the host's
+The TokenScope tab in Hermes shows where usage goes and what to change first. Usage leads. The profiler navigation jumps to Usage, Findings, Context, Optimise, Tools and Windows without changing the host route. Live hand-off warnings take priority within Diagnosis. See [design standards](../DESIGN.md).
+
+It uses plain JS against the host's
 `window.__HERMES_PLUGIN_SDK__` (no build step, no bundled React), inheriting the host theme. Data comes from the JSON
 routes in [`dashboard-v2-api.md`](dashboard-v2-api.md); all numbers are weighted units (`proxy, not billing`) or
 estimates. No dollar amounts, no savings claims.
@@ -18,7 +19,7 @@ dashboard/
 
 | Section | Route | Notes |
 |---|---|---|
-| **Context left in your chats**: the `default` profile's main chat ("your main chat") large, then up to two other profiles' latest chats; % of the cap, OK / Hand off soon / Hand off now, age of the last call. When the main chat is at hand-off it leads the page (above What to do first) with a bold "Do this:" and its duplicate recommendation is dropped | `context` | cap, ticks and the 75% / 94% text come from the payload (`cap`, `handoff_soon`, `handoff_now`); unknown shows `—`, never 0% |
+| **Context left in your chats**: the `default` profile's main chat ("your main chat") large, then up to two other profiles' latest chats; % of the cap, OK / Hand off soon / Hand off now, age of the last call. When the main chat is at hand-off it leads the diagnosis (above What to do first) with a bold "Do this:" and its duplicate recommendation is dropped | `context` | cap, ticks and the 75% / 94% text come from the payload (`cap`, `handoff_soon`, `handoff_now`); unknown shows `—`, never 0% |
 | **What to do first**: ranked by a fixed priority; #1 large, others compact; each has a bold one-line **Do this:** and secondary numbers | `recommendations?days=7` | **✓ Measured** (filled) vs **≈ Estimate** (dashed, italic); an upper bound reads **up to N** with a one-line note that it can exceed total usage |
 | **Usage**, Last 24 hours / Last 7 days toggle (default 7 days, to match the sections around it): calls, weighted units, change with both numbers (neutral colour: no threshold is defined); by model, profile, project (all percent) | `overview?days=7` | home-folder sessions read "no project (home folder)"; no earlier period reads "no earlier data to compare" |
 | **Tools that get re-read**: top tools and terminal command families by re-read estimate; **CCE (code search) calls: N** | `tools?days=7` | re-read = result size × later turns, *up to* when no compression boundary capped it; "How these are estimated" holds the API's own notes |

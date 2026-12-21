@@ -189,3 +189,23 @@
   .ts-first .ts-do, .ts-ctx-hot .ts-do { font-size: 1.0625rem; }
   .ts-toggle { flex: 1 1 100%; } .ts-seg { flex: 1; padding-inline: 0.5rem; }
 }
+
+/* Profiler navigation stays inside the host route. */
+.ts-page { --ts-r: 4px; gap: 1.35rem; color: var(--ts-fg); }
+.ts-page .ts-h1 { font-size: 1.25rem; }
+.ts-page .ts-sub, .ts-page .ts-fine { font-size: .85rem; max-width: 85ch; }
+.ts-nav { display: flex; gap: .25rem 1.25rem; flex-wrap: wrap; border-block: 1px solid var(--ts-hair); }
+.ts-nav button { color: var(--ts-fg); font: inherit; font-weight: 550; border: none; background: transparent; padding: .65rem 0; cursor: pointer; }
+.ts-nav button:hover { text-decoration: underline; }
+.ts-page :focus-visible { outline: 2px solid var(--ts-fg); outline-offset: 2px; }
+.ts-page .ts-stats { padding: 1rem; background: var(--ts-raise); border-inline-start: 3px solid var(--ts-fg); }
+.ts-stats div { flex-direction: column; }
+.ts-page .ts-stats dd { font-size: 1.6rem; font-variant-numeric: tabular-nums; }
+.ts-page .ts-first-sec, .ts-page .ts-ctx-sec { border-radius: var(--ts-r); padding: 1rem; }
+.ts-page .ts-first-title { font-size: 1.25rem; max-width: 50ch; }
+.ts-page .ts-first .ts-do { font-size: 1rem; }
+.ts-page .ts-first-top .ts-rank { width: 1.6rem; height: 1.6rem; font-size: .95rem; }
+.ts-page .ts-tag, .ts-page .ts-rank { border-radius: 3px; }
+.ts-page .ts-sec { gap: .75rem; }
+.ts-h2 { scroll-margin-top: 1rem; }
+.ts-page .ts-table tbody tr:hover { background: var(--ts-raise); }

@@ -254,3 +254,11 @@ def test_trend_is_scoped_to_the_profile_for_coverage(tmp_path):
     every = {b['day']: b for b in dashboard_data.trend(home, None, 14, T0)['buckets']}
     day = datetime.datetime.fromtimestamp(T0 - 3 * DAY, datetime.timezone.utc).date().isoformat()
     assert scoped[day]['covered'] is False and every[day]['covered'] is True
+
+
+def test_dashboard_comparison_separates_identical_session_ids_by_profile():
+    rows = [bare(profile='first', input_tokens=20), bare(profile='second', input_tokens=50)]
+    report = breakdown.sessions_report(rows, {}, profile_calls=True)
+    assert report['total_sessions'] == 2
+    assert {s['profile']: s['tokens']['input_tokens'] for s in report['sessions']} == {'first': 20, 'second': 50}
+    assert all('points' not in s for s in breakdown.sessions_report(rows, {})['sessions'])

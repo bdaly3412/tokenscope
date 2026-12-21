@@ -94,7 +94,7 @@
 
   function Section({ id, title, aside, children, className }) {
     return h("section", { className: cls("ts-sec", className), "aria-labelledby": "ts-" + id },
-      h("header", { className: "ts-sec-head" }, h("h2", { id: "ts-" + id, className: "ts-h2" }, title), aside ? h("span", { className: "ts-aside" }, aside) : null),
+      h("header", { className: "ts-sec-head" }, h("h2", { id: "ts-" + id, className: "ts-h2", tabIndex: -1 }, title), aside ? h("span", { className: "ts-aside" }, aside) : null),
       children);
   }
 
@@ -428,13 +428,20 @@
 
     return h("div", { className: "ts-page", "aria-busy": busy },
       h("header", { className: "ts-head" },
-        h("div", null, h("h1", { className: "ts-h1" }, "Where your Hermes usage goes (proxy)"),
+        h("div", null, h("h1", { className: "ts-h1" }, "TokenScope · Usage profiler"),
           h("p", { className: "ts-sub" }, scopeText(rec, ov) + "Figures are weighted units or estimates, never a bill.")),
         h("div", { className: "ts-actions" }, combinedOk ? h(ScopeToggle, { value: scope, onChange: setScope }) : null, h(Button, { onClick: refresh, disabled: busy, "aria-label": "Refresh all sections" }, busy ? "Refreshing\u2026" : "Refresh"))),
       unavailable ? h(Note, { kind: "unavailable" }, "TokenScope could not be loaded by the dashboard process, so nothing below can be read. See docs/dashboard.md (install).") : null,
+      h("nav", { className: "ts-nav", "aria-label": "Profiler" },
+        [["usage", "Usage"], ["first", "Findings"], ["ctx", "Context"], ["opt", "Optimise"], ["tools", "Tools"], ["win", "Windows"]].map(([id, title]) =>
+          h("button", { type: "button", key: id, onClick: (event) => {
+            const heading = event.currentTarget.closest(".ts-page").querySelector("#ts-" + id);
+            heading.focus({ preventScroll: true });
+            heading.scrollIntoView({ block: "start" });
+          } }, title))),
+      h(Section, { id: "usage", title: "Usage", aside: h("span", { className: "ts-aside-group" }, h("span", { className: "ts-aside-note" }, "Switches this section only. Tools, waste and windows below always cover the last " + DAYS + " days."), h(Toggle, { value: period, onChange: setPeriod })) }, h(Usage, { res: ov, period })),
       h("div", { className: cls("ts-top", hot && "ts-top-hot") }, hot ? [ctxSec, firstSec] : [firstSec, ctxSec]),
       h(Section, { id: "opt", title: "What to change, and how to verify it", aside: "tokenscope optimise \u00b7 last " + DAYS + " days" }, h(Optimise, { res: opt })),
-      h(Section, { id: "usage", title: "Usage", aside: h("span", { className: "ts-aside-group" }, h("span", { className: "ts-aside-note" }, "Switches this section only. Tools, waste and windows below always cover the last " + DAYS + " days."), h(Toggle, { value: period, onChange: setPeriod })) }, h(Usage, { res: ov, period })),
       h(Section, { id: "tools", title: "Tools that get re-read", aside: "Last " + DAYS + " days" }, h(Tools, { res: tools })),
       wasteListed(waste, skip) ? h("p", { className: "ts-oneline" }, h("strong", null, "Other waste found: "), "none beyond what is listed under What to do first (last " + DAYS + " days).") : null,
       h("div", { className: cls("ts-bottom", wasteListed(waste, skip) && "ts-bottom-one") },
