@@ -1,0 +1,351 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/bdaly3412/tokenscope/schemas/profile.json",
+  "title": "tokenscope profile --json",
+  "description": "The aggregate profile report printed by `tokenscope profile --json`. Session-specific output is a separate mode selected with --session.",
+  "type": "object",
+  "required": [
+    "schema",
+    "mode",
+    "label",
+    "window_days",
+    "calls",
+    "sessions",
+    "profiles",
+    "weighted",
+    "usage",
+    "consumers",
+    "waste",
+    "inefficient_sessions",
+    "flagged_sessions",
+    "outcomes",
+    "first_fix"
+  ],
+  "properties": {
+    "schema": {
+      "const": "tokenscope.profile.v1"
+    },
+    "mode": {
+      "const": "aggregate"
+    },
+    "label": {
+      "type": "string"
+    },
+    "window_days": {
+      "type": "number",
+      "minimum": 1
+    },
+    "calls": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "sessions": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "profiles": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "weighted": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "usage": {
+      "type": "object",
+      "required": [
+        "known_calls",
+        "unknown_usage_calls",
+        "cache_unreported_calls",
+        "empty_window",
+        "input_tokens",
+        "output_tokens",
+        "parts",
+        "cache_read_share_of_input_pct"
+      ],
+      "properties": {
+        "known_calls": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unknown_usage_calls": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cache_unreported_calls": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "empty_window": {
+          "type": "boolean"
+        },
+        "input_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "output_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "cache_read_share_of_input_pct": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "parts": {
+          "type": "object",
+          "required": [
+            "cache_read",
+            "cache_write",
+            "uncached",
+            "cache_unreported",
+            "output"
+          ],
+          "properties": {
+            "cache_read": {
+              "$ref": "#/$defs/usagePart"
+            },
+            "cache_write": {
+              "$ref": "#/$defs/usagePart"
+            },
+            "uncached": {
+              "$ref": "#/$defs/usagePart"
+            },
+            "cache_unreported": {
+              "$ref": "#/$defs/usagePart"
+            },
+            "output": {
+              "$ref": "#/$defs/usagePart"
+            }
+          }
+        }
+      }
+    },
+    "consumers": {
+      "type": "object",
+      "required": [
+        "available",
+        "cce_calls",
+        "cce_calls_terminal",
+        "cce_calls_mcp",
+        "terminal_families",
+        "terminal_note",
+        "note",
+        "tool_results",
+        "bounded_results",
+        "tools"
+      ],
+      "properties": {
+        "available": {
+          "type": "boolean"
+        },
+        "cce_calls": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cce_calls_terminal": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cce_calls_mcp": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "terminal_families": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "terminal_note": {
+          "type": "string"
+        },
+        "note": {
+          "type": "string"
+        },
+        "tool_results": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bounded_results": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        }
+      }
+    },
+    "waste": {
+      "type": "object",
+      "required": [
+        "findings",
+        "heuristic_note"
+      ],
+      "properties": {
+        "findings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/finding"
+          }
+        },
+        "heuristic_note": {
+          "type": "string"
+        }
+      }
+    },
+    "inefficient_sessions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "session",
+          "profile",
+          "calls",
+          "weighted",
+          "unknown_usage_calls",
+          "peak_prompt_tokens",
+          "cache_rebuilds",
+          "idle_rebuilds",
+          "flags"
+        ],
+        "properties": {
+          "session": {
+            "type": "string"
+          },
+          "profile": {
+            "type": "string"
+          },
+          "calls": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "weighted": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "unknown_usage_calls": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "peak_prompt_tokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "cache_rebuilds": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "idle_rebuilds": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "flags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "flagged_sessions": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "outcomes": {
+      "type": "object",
+      "required": [
+        "available"
+      ],
+      "properties": {
+        "available": {
+          "type": "boolean"
+        },
+        "hint": {
+          "type": "string"
+        }
+      }
+    },
+    "first_fix": {
+      "type": "string"
+    }
+  },
+  "$defs": {
+    "usagePart": {
+      "type": "object",
+      "required": [
+        "tokens",
+        "share_pct"
+      ],
+      "properties": {
+        "tokens": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "share_pct": {
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      }
+    },
+    "finding": {
+      "type": "object",
+      "required": [
+        "kind",
+        "count",
+        "tokens",
+        "worst",
+        "fix"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "tokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "worst": {
+          "type": "string"
+        },
+        "fix": {
+          "type": "string"
+        },
+        "heuristic": {
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}
