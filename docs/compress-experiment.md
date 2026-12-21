@@ -17,12 +17,15 @@ environment: `TOKENSCOPE_ARM=<label>` plus the arm's own `env`.
   "baseline": "full",
   "arms": [
     {"label": "full", "env": {}},
-    {"label": "prune-50", "env": {"MY_WRAPPER_PRUNE": "0.5"}, "kind": "prune"}
+    {"label": "prune-50", "env": {"MY_WRAPPER_PRUNE": "0.5"}, "kind": "prune",
+     "exposure": {"tools": ["prune_context"], "expect": "present"}}
   ],
   "blocks": 3,
   "task_types": {"fix-parser": "code", "summarise-doc": "writing"},
   "margin": 0.05,
-  "cooldown_s": 0
+  "cooldown_s": 0,
+  "sigma_prior": 0.32,
+  "target_saving": 0.2
 }
 ```
 
@@ -36,6 +39,16 @@ without one is grouped as `untyped` with a warning. `blocks` (default twice the 
 not a multiple of the number of arms (the arm order is then not fully balanced);
 `margin` (default 0.05) is the non-inferiority margin on pass rate; `cooldown_s` sleeps between arm-blocks.
 
+Optional, for cost power and treatment checks (see [experiment design](experiment-design.md)):
+
+- `sigma_prior` (default 0.32): the spread (σ) of ln(arm cost / baseline cost) per task. The default was measured in the
+  2026-12 CCE pilot with 4 tasks. Replace it with the `sd_log_ratio` from your own report as soon as you have one.
+- `target_saving` (default 0.2): the smallest cost saving worth finding. `plan` uses it to say whether the suite is large
+  enough.
+- Arm `exposure`: `{"tools": [...], "families": [...], "expect": "present" | "absent"}`. Tool names and terminal command
+  families (`cce`, `git`, ...) whose presence in an attempt's time window shows that the arm's treatment actually happened
+  (`present`), or that a control stayed clean (`absent`).
+
 ## Plan
 
 `compress-experiment plan FILE` prints, per block, the arm order (block *b* rotates the arm list by *b*, so two arms
@@ -43,6 +56,14 @@ alternate AB, BA, AB), the total attempts and how many are LLM attempts (tasks n
 nothing and states that running spends model quota. It also prints the fewest paired attempts per arm at which a result with
 zero discordance can show non-inferiority at the configured margin (73 at the default 0.05; the Newcombe half of the
 interval is the binding one), and any discordance needs more.
+
+It also prints **cost power**: the smallest cost saving the suite can detect with 80% power at `sigma_prior`, and how
+many tasks `target_saving` needs. When the suite has fewer tasks than that, `plan` warns that it is underpowered.
+`sigma_prior` is the spread of the per-task log ratio *at your number of blocks*: take it from a report run with the
+same blocks. More runs per task shrink only the run-to-run part of that spread, never the part where the arm helps some
+tasks more than others. The plan therefore counts tasks, and shows the optimistic figure (all spread is run noise) on a
+second line. `plan` also warns when no
+treatment arm declares `exposure`.
 
 ## Run
 
@@ -79,6 +100,23 @@ there are zero passes). For each non-baseline arm and task type:
 - Cost change = mean paired difference in weighted units over pairs where both attempts have known cost, with a seeded
   bootstrap over tasks. Unknown cost is never 0. The report shows known pairs/total pairs and known tasks/total tasks;
   with no known pair, cost change is absent.
+- **Cost ratio** (`cost_ratio`). The task is the unit. For each task, the log of (sum of arm units / sum of baseline
+  units) over its known-cost pairs. These are summarised as a geometric-mean ratio with a Student-t 95% interval, an exact
+  sign-flip p, and the observed `sd_log_ratio`. The verdict is `saves`, `costs more` or `no detectable difference`. The
+  report also gives `detectable_saving` (the smallest saving this many tasks could detect) and `tasks_needed` for
+  `target_saving`. When attempts carry the token split, `price_corners` repeats the analysis at 12 price assumptions
+  (cache read 0.025-0.1x, cache write 1.25-2x, output 4-5x of input). It reads `depends on price` when the verdict changes
+  across them. Why a ratio and not the cost change above: agent cost varies multiplicatively between runs, and
+  `benchmarks/paired_intervals.py` shows that the additive bootstrap under-covers at small n.
+- **Exposure** (`exposure`, per arm that declares one): how many of the arm's attempts show the marker in their own
+  tool results (`with_marker`), and how many have any tool results at all (`covered`). Results are scoped like cost,
+  and with arm `profiles` only those profiles are read. Attempts of tasks declared `llm: false` are not counted (they never call a model). `present` passes at 80% or more. `absent` needs evidence, not
+  silence: at least 80% covered and at most 20% with the marker. A comparison where the arm or the baseline fails its
+  check lists it in `exposure_failed` and is **never recommended**. Family names are checked against the known
+  families at load time, so a misspelt `absent` marker cannot pass vacuously.
+- Runs priced by an older attribution method (eval manifests without `"attribution": "scoped-v1"`), or over a different
+  profile set from the arm's `profiles` (else the suite's `config.profiles` at the first run), are listed under invalid runs. They are not paired, because that would mix
+  methods across arms. `run` refuses to resume over them; use `--restart --force`.
 - Runs whose eval manifest is missing, or whose suite hash, label or environment (the arm's stored env hashes and the `TOKENSCOPE_ARM` hash) differs from the experiment
 manifest, are listed
   (`missing_runs`, `invalid_runs`) and left out. The per-arm cells include attempts left unpaired by that, and the
@@ -87,19 +125,26 @@ manifest, are listed
 **Verdicts** (from the quality interval): `quality cost detected` when the upper bound is below 0; `non-inferior within
 margin` when the lower bound is at least `-margin`; otherwise `inconclusive`. Fewer than 10 paired tasks or fewer than 30 paired attempts: `too little
 data`. **Recommendation, per task type only:** an arm is recommended for a type when it is non-inferior, the upper
-bound of its cost change is below 0, *and* the cost evidence is sufficient: known-cost paired tasks are at least 10 and at
-least 80% of the paired tasks, **and** known-cost pairs are at least 80% of all paired attempts. Otherwise `no recommendation for <type>`. There is never a global recommendation
-across types. With several eligible arms the one with the lowest point cost change is named and all are listed.
+bound of its cost change is below 0, its cost ratio verdict is `saves` (the typical task is cheaper too, not only the
+total), the ratio also says `saves` at every price corner when the token split is known (`depends on price` and `unreliable` do
+not qualify), *and* the cost evidence is sufficient: known-cost paired tasks are at least 10 and at
+least 80% of the paired tasks, **and** known-cost pairs are at least 80% of all paired attempts, **and** no declared
+exposure check failed. Otherwise `no recommendation for <type>`. There is never a global recommendation
+across types. With several eligible arms the one with the lowest cost ratio is named and all are listed.
 
 `--resamples` must be 100-100000 (exit 3 otherwise). A malformed manifest exits 3. `--json` has `schema: tokenscope.compress.v1`. Report always exits 0 for a readable experiment, 3 for bad input.
 `list` shows experiments with status and completed arm-blocks.
 
 ## What it cannot tell you
 
-- **The setting took effect.** TokenScope cannot verify that your command honoured the arm. Make the wrapper log it.
+- **The setting took effect**, unless you declare `exposure`. Even then it checks a marker (a tool or command
+  family), not the internal setting; make the wrapper log it too. The 2026-12 CCE pilot shows why this matters: its "on"
+  arm never called CCE in any of its 4 runs, so it was an A/A comparison by accident.
 - **Cache effects.** Cache state differs across arms (cold vs warm); order balancing and `cooldown_s` reduce but do not
   remove it, and cost differences may partly be cache differences.
-- **Cost attribution** is by time window (see [eval](eval.md)): run on an otherwise idle Hermes home.
+- **Cost attribution** is by time window, minus sessions that started before the attempt (see [eval](eval.md)). Give
+  each arm its own Hermes profile and name it in the arm's `"profiles": ["cce-off"]`. On the 2026-12 CCE pilot,
+  time-window attribution without that turned a 5% saving into a reported 35% increase.
 - **Model drift.** Pin the model version for the whole experiment.
 - **Causality, other task types, other models.** Few tasks give wide intervals; a non-inferior verdict at one margin
   is not proof of no quality loss.

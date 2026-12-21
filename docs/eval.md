@@ -62,8 +62,23 @@ joined to the attempt and weighted with the existing proxy (`diagnose.DEFAULT_WE
 - Failed main calls in the window are counted separately (`failed_calls`), not priced.
 - Token totals are given for known attempts only; TTFC samples come from recorded `first_chunk_at`.
 
-**Caveat:** attribution is by time. Attempts are sequential so windows do not overlap, but any unrelated Hermes
-activity in the same home during an attempt is attributed to it. Run evals on an otherwise idle home.
+**Scoping.** Rows of a session that started before the attempt (or was delegated from one) cannot belong to it and are
+left out (`excluded_calls`). The usual source is the agent driving the experiment. Rows whose session start is unknown
+stay in on the time window alone (`unscoped_calls`). To count only some profiles' ledgers, set `config.profiles`
+(`["eval-arm"]`) or pass it per arm in `compress-experiment`. Running the arm in a dedicated profile and naming it here is
+the strongest guard, and the manifest records it (`profiles`).
+
+**Caveat:** without `profiles`, attribution is still by time. Sessions that start *during* an attempt, for example a
+chat you open in another window, are counted towards it. Measured on the 2026-12 CCE pilot (12 real attempts,
+`benchmarks/attribution_check.py`), per-attempt cost matched the per-session ground truth exactly in:
+
+| Attribution | Exact runs | Mean error | Worst error | Reported off → on cost |
+|---|---|---|---|---|
+| Time window only (before) | 5/12 | 26% | 134% | ×1.35 (CCE costs more) |
+| Scoped (default now) | 9/12 | 12% | 124% | ×1.21 |
+| Scoped + `profiles` | 12/12 | 0% | 0% | ×0.95 (the ground truth) |
+
+With time-window attribution, the direction of the result flipped. Use `profiles`, or run on an otherwise idle home.
 
 ## Compare
 

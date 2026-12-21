@@ -1,0 +1,407 @@
+{
+  "benchmark": "attribution_check",
+  "model_calls": 0,
+  "runs": 12,
+  "truth_off_to_on_ratio": 0.9498,
+  "modes": {
+    "window": {
+      "exact": 5,
+      "of": 12,
+      "mean_abs_rel_error": 0.263,
+      "max_abs_rel_error": 1.3419,
+      "off_to_on_ratio": 1.3536,
+      "off_to_on_interval95": [
+        0.5894,
+        3.1086
+      ],
+      "runs": [
+        {
+          "run": "tokenscope-224acc5d-B.off.1",
+          "task": "tokenscope-224acc5d-B",
+          "arm": "off",
+          "truth": 241548.0,
+          "units": 270031.2,
+          "rel_error": 0.1179,
+          "calls": 34,
+          "truth_calls": 31
+        },
+        {
+          "run": "tokenscope-224acc5d-B.on.1",
+          "task": "tokenscope-224acc5d-B",
+          "arm": "on",
+          "truth": 163024.0,
+          "units": 364597.35,
+          "rel_error": 1.2365,
+          "calls": 37,
+          "truth_calls": 18
+        },
+        {
+          "run": "tokenscope-224acc5d-B.onf.1",
+          "task": "tokenscope-224acc5d-B",
+          "arm": "onf",
+          "truth": 245419.7,
+          "units": 245419.7,
+          "rel_error": 0.0,
+          "calls": 26,
+          "truth_calls": 26
+        },
+        {
+          "run": "tokenscope-31cf4a03-T.off.1",
+          "task": "tokenscope-31cf4a03-T",
+          "arm": "off",
+          "truth": 200980.9,
+          "units": 239944.7,
+          "rel_error": 0.1939,
+          "calls": 14,
+          "truth_calls": 11
+        },
+        {
+          "run": "tokenscope-31cf4a03-T.on.1",
+          "task": "tokenscope-31cf4a03-T",
+          "arm": "on",
+          "truth": 268190.5,
+          "units": 628066.55,
+          "rel_error": 1.3419,
+          "calls": 38,
+          "truth_calls": 18
+        },
+        {
+          "run": "tokenscope-31cf4a03-T.onf.1",
+          "task": "tokenscope-31cf4a03-T",
+          "arm": "onf",
+          "truth": 232841.4,
+          "units": 232841.4,
+          "rel_error": 0.0,
+          "calls": 15,
+          "truth_calls": 15
+        },
+        {
+          "run": "tokenscope-677b23e6-T.off.1",
+          "task": "tokenscope-677b23e6-T",
+          "arm": "off",
+          "truth": 114603.8,
+          "units": 114603.75,
+          "rel_error": -0.0,
+          "calls": 16,
+          "truth_calls": 16
+        },
+        {
+          "run": "tokenscope-677b23e6-T.on.1",
+          "task": "tokenscope-677b23e6-T",
+          "arm": "on",
+          "truth": 137159.6,
+          "units": 149286.15,
+          "rel_error": 0.0884,
+          "calls": 16,
+          "truth_calls": 15
+        },
+        {
+          "run": "tokenscope-677b23e6-T.onf.1",
+          "task": "tokenscope-677b23e6-T",
+          "arm": "onf",
+          "truth": 103259.6,
+          "units": 103259.65,
+          "rel_error": 0.0,
+          "calls": 10,
+          "truth_calls": 10
+        },
+        {
+          "run": "tokenscope-bcced9ea-B.off.1",
+          "task": "tokenscope-bcced9ea-B",
+          "arm": "off",
+          "truth": 164784.3,
+          "units": 182575.5,
+          "rel_error": 0.108,
+          "calls": 18,
+          "truth_calls": 16
+        },
+        {
+          "run": "tokenscope-bcced9ea-B.on.1",
+          "task": "tokenscope-bcced9ea-B",
+          "arm": "on",
+          "truth": 124434.8,
+          "units": 133133.95,
+          "rel_error": 0.0699,
+          "calls": 13,
+          "truth_calls": 12
+        },
+        {
+          "run": "tokenscope-bcced9ea-B.onf.1",
+          "task": "tokenscope-bcced9ea-B",
+          "arm": "onf",
+          "truth": 89440.9,
+          "units": 89440.9,
+          "rel_error": 0.0,
+          "calls": 11,
+          "truth_calls": 11
+        }
+      ]
+    },
+    "scoped": {
+      "exact": 9,
+      "of": 12,
+      "mean_abs_rel_error": 0.1184,
+      "max_abs_rel_error": 1.2365,
+      "off_to_on_ratio": 1.2138,
+      "off_to_on_interval95": [
+        0.7264,
+        2.0282
+      ],
+      "runs": [
+        {
+          "run": "tokenscope-224acc5d-B.off.1",
+          "task": "tokenscope-224acc5d-B",
+          "arm": "off",
+          "truth": 241548.0,
+          "units": 241548.05,
+          "rel_error": 0.0,
+          "calls": 31,
+          "truth_calls": 31
+        },
+        {
+          "run": "tokenscope-224acc5d-B.on.1",
+          "task": "tokenscope-224acc5d-B",
+          "arm": "on",
+          "truth": 163024.0,
+          "units": 364597.35,
+          "rel_error": 1.2365,
+          "calls": 37,
+          "truth_calls": 18
+        },
+        {
+          "run": "tokenscope-224acc5d-B.onf.1",
+          "task": "tokenscope-224acc5d-B",
+          "arm": "onf",
+          "truth": 245419.7,
+          "units": 245419.7,
+          "rel_error": 0.0,
+          "calls": 26,
+          "truth_calls": 26
+        },
+        {
+          "run": "tokenscope-31cf4a03-T.off.1",
+          "task": "tokenscope-31cf4a03-T",
+          "arm": "off",
+          "truth": 200980.9,
+          "units": 200980.9,
+          "rel_error": 0.0,
+          "calls": 11,
+          "truth_calls": 11
+        },
+        {
+          "run": "tokenscope-31cf4a03-T.on.1",
+          "task": "tokenscope-31cf4a03-T",
+          "arm": "on",
+          "truth": 268190.5,
+          "units": 293805.8,
+          "rel_error": 0.0955,
+          "calls": 19,
+          "truth_calls": 18
+        },
+        {
+          "run": "tokenscope-31cf4a03-T.onf.1",
+          "task": "tokenscope-31cf4a03-T",
+          "arm": "onf",
+          "truth": 232841.4,
+          "units": 232841.4,
+          "rel_error": 0.0,
+          "calls": 15,
+          "truth_calls": 15
+        },
+        {
+          "run": "tokenscope-677b23e6-T.off.1",
+          "task": "tokenscope-677b23e6-T",
+          "arm": "off",
+          "truth": 114603.8,
+          "units": 114603.75,
+          "rel_error": -0.0,
+          "calls": 16,
+          "truth_calls": 16
+        },
+        {
+          "run": "tokenscope-677b23e6-T.on.1",
+          "task": "tokenscope-677b23e6-T",
+          "arm": "on",
+          "truth": 137159.6,
+          "units": 149286.15,
+          "rel_error": 0.0884,
+          "calls": 16,
+          "truth_calls": 15
+        },
+        {
+          "run": "tokenscope-677b23e6-T.onf.1",
+          "task": "tokenscope-677b23e6-T",
+          "arm": "onf",
+          "truth": 103259.6,
+          "units": 103259.65,
+          "rel_error": 0.0,
+          "calls": 10,
+          "truth_calls": 10
+        },
+        {
+          "run": "tokenscope-bcced9ea-B.off.1",
+          "task": "tokenscope-bcced9ea-B",
+          "arm": "off",
+          "truth": 164784.3,
+          "units": 164784.3,
+          "rel_error": 0.0,
+          "calls": 16,
+          "truth_calls": 16
+        },
+        {
+          "run": "tokenscope-bcced9ea-B.on.1",
+          "task": "tokenscope-bcced9ea-B",
+          "arm": "on",
+          "truth": 124434.8,
+          "units": 124434.75,
+          "rel_error": -0.0,
+          "calls": 12,
+          "truth_calls": 12
+        },
+        {
+          "run": "tokenscope-bcced9ea-B.onf.1",
+          "task": "tokenscope-bcced9ea-B",
+          "arm": "onf",
+          "truth": 89440.9,
+          "units": 89440.9,
+          "rel_error": 0.0,
+          "calls": 11,
+          "truth_calls": 11
+        }
+      ]
+    },
+    "profile": {
+      "exact": 12,
+      "of": 12,
+      "mean_abs_rel_error": 0.0,
+      "max_abs_rel_error": 0.0,
+      "off_to_on_ratio": 0.9498,
+      "off_to_on_interval95": [
+        0.5566,
+        1.6208
+      ],
+      "runs": [
+        {
+          "run": "tokenscope-224acc5d-B.off.1",
+          "task": "tokenscope-224acc5d-B",
+          "arm": "off",
+          "truth": 241548.0,
+          "units": 241548.05,
+          "rel_error": 0.0,
+          "calls": 31,
+          "truth_calls": 31
+        },
+        {
+          "run": "tokenscope-224acc5d-B.on.1",
+          "task": "tokenscope-224acc5d-B",
+          "arm": "on",
+          "truth": 163024.0,
+          "units": 163024.05,
+          "rel_error": 0.0,
+          "calls": 18,
+          "truth_calls": 18
+        },
+        {
+          "run": "tokenscope-224acc5d-B.onf.1",
+          "task": "tokenscope-224acc5d-B",
+          "arm": "onf",
+          "truth": 245419.7,
+          "units": 245419.7,
+          "rel_error": 0.0,
+          "calls": 26,
+          "truth_calls": 26
+        },
+        {
+          "run": "tokenscope-31cf4a03-T.off.1",
+          "task": "tokenscope-31cf4a03-T",
+          "arm": "off",
+          "truth": 200980.9,
+          "units": 200980.9,
+          "rel_error": 0.0,
+          "calls": 11,
+          "truth_calls": 11
+        },
+        {
+          "run": "tokenscope-31cf4a03-T.on.1",
+          "task": "tokenscope-31cf4a03-T",
+          "arm": "on",
+          "truth": 268190.5,
+          "units": 268190.55,
+          "rel_error": 0.0,
+          "calls": 18,
+          "truth_calls": 18
+        },
+        {
+          "run": "tokenscope-31cf4a03-T.onf.1",
+          "task": "tokenscope-31cf4a03-T",
+          "arm": "onf",
+          "truth": 232841.4,
+          "units": 232841.4,
+          "rel_error": 0.0,
+          "calls": 15,
+          "truth_calls": 15
+        },
+        {
+          "run": "tokenscope-677b23e6-T.off.1",
+          "task": "tokenscope-677b23e6-T",
+          "arm": "off",
+          "truth": 114603.8,
+          "units": 114603.75,
+          "rel_error": -0.0,
+          "calls": 16,
+          "truth_calls": 16
+        },
+        {
+          "run": "tokenscope-677b23e6-T.on.1",
+          "task": "tokenscope-677b23e6-T",
+          "arm": "on",
+          "truth": 137159.6,
+          "units": 137159.65,
+          "rel_error": 0.0,
+          "calls": 15,
+          "truth_calls": 15
+        },
+        {
+          "run": "tokenscope-677b23e6-T.onf.1",
+          "task": "tokenscope-677b23e6-T",
+          "arm": "onf",
+          "truth": 103259.6,
+          "units": 103259.65,
+          "rel_error": 0.0,
+          "calls": 10,
+          "truth_calls": 10
+        },
+        {
+          "run": "tokenscope-bcced9ea-B.off.1",
+          "task": "tokenscope-bcced9ea-B",
+          "arm": "off",
+          "truth": 164784.3,
+          "units": 164784.3,
+          "rel_error": 0.0,
+          "calls": 16,
+          "truth_calls": 16
+        },
+        {
+          "run": "tokenscope-bcced9ea-B.on.1",
+          "task": "tokenscope-bcced9ea-B",
+          "arm": "on",
+          "truth": 124434.8,
+          "units": 124434.75,
+          "rel_error": -0.0,
+          "calls": 12,
+          "truth_calls": 12
+        },
+        {
+          "run": "tokenscope-bcced9ea-B.onf.1",
+          "task": "tokenscope-bcced9ea-B",
+          "arm": "onf",
+          "truth": 89440.9,
+          "units": 89440.9,
+          "rel_error": 0.0,
+          "calls": 11,
+          "truth_calls": 11
+        }
+      ]
+    }
+  }
+}
