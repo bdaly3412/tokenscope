@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/bdaly3412/tokenscope/schemas/tools.json",
+  "title": "tokenscope tools --json",
+  "description": "The tool-result cost and re-read report printed by `tokenscope tools --json`.",
+  "type": "object",
+  "required": [
+    "cce_calls",
+    "cce_calls_terminal",
+    "cce_calls_mcp",
+    "terminal_families",
+    "terminal_note",
+    "note",
+    "tool_results",
+    "bounded_results",
+    "tools"
+  ],
+  "properties": {
+    "cce_calls": { "type": "integer", "minimum": 0 },
+    "cce_calls_terminal": { "type": "integer", "minimum": 0 },
+    "cce_calls_mcp": { "type": "integer", "minimum": 0 },
+    "terminal_families": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/terminal_family" }
+    },
+    "terminal_note": { "type": "string" },
+    "note": { "type": "string" },
+    "tool_results": { "type": "integer", "minimum": 0 },
+    "bounded_results": { "type": "integer", "minimum": 0 },
+    "tools": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/tool" }
+    }
+  },
+  "$defs": {
+    "terminal_family": {
+      "type": "object",
+      "required": ["family", "calls", "result_tokens", "reread_tokens", "upper_bound_calls"],
+      "properties": {
+        "family": { "type": "string" },
+        "calls": { "type": "integer", "minimum": 0 },
+        "result_tokens": { "type": "integer", "minimum": 0 },
+        "reread_tokens": { "type": "integer", "minimum": 0 },
+        "upper_bound_calls": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "tool": {
+      "type": "object",
+      "required": [
+        "tool",
+        "calls",
+        "result_tokens",
+        "reread_tokens",
+        "max_result_tokens",
+        "upper_bound_calls"
+      ],
+      "properties": {
+        "tool": { "type": "string" },
+        "calls": { "type": "integer", "minimum": 0 },
+        "result_tokens": { "type": "integer", "minimum": 0 },
+        "reread_tokens": { "type": "integer", "minimum": 0 },
+        "max_result_tokens": { "type": "integer", "minimum": 0 },
+        "upper_bound_calls": { "type": "integer", "minimum": 0 }
+      }
+    }
+  }
+}

@@ -1,0 +1,100 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/bdaly3412/tokenscope/schemas/outcomes.json",
+  "title": "tokenscope outcomes --json",
+  "description": "The outcome-joined efficiency report printed by `tokenscope outcomes --json`.",
+  "type": "object",
+  "required": [
+    "label",
+    "note",
+    "tasks",
+    "passed",
+    "failed",
+    "unjoined",
+    "unknown_usage",
+    "ignored_fields",
+    "unjoined_tasks",
+    "joined",
+    "joined_successes",
+    "total_weighted",
+    "partially_unknown",
+    "overlapping_tasks",
+    "mean_weighted_per_task",
+    "weighted_per_success",
+    "weighted_per_success_text",
+    "weighted_per_success_ci95",
+    "bootstrap",
+    "scored_tasks",
+    "score_out_of_range",
+    "weighted_per_quality_point",
+    "weighted_per_quality_point_text",
+    "weighted_per_quality_point_ci95",
+    "small_sample",
+    "min_reliable_n",
+    "pass_rate",
+    "pass_rate_wilson95",
+    "duplicates_ignored",
+    "unreadable_lines"
+  ],
+  "properties": {
+    "label": { "type": "string" },
+    "note": { "type": "string" },
+    "tasks": { "type": "integer", "minimum": 0 },
+    "passed": { "type": "integer", "minimum": 0 },
+    "failed": { "type": "integer", "minimum": 0 },
+    "unjoined": { "type": "integer", "minimum": 0 },
+    "unknown_usage": { "type": "integer", "minimum": 0 },
+    "ignored_fields": {
+      "type": "object",
+      "required": ["score", "kind", "labels", "recorded_at"],
+      "properties": {
+        "score": { "type": "integer", "minimum": 0 },
+        "kind": { "type": "integer", "minimum": 0 },
+        "labels": { "type": "integer", "minimum": 0 },
+        "recorded_at": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "unjoined_tasks": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "joined": { "type": "integer", "minimum": 0 },
+    "joined_successes": { "type": "integer", "minimum": 0 },
+    "total_weighted": { "type": ["number", "null"], "minimum": 0 },
+    "partially_unknown": { "type": "integer", "minimum": 0 },
+    "overlapping_tasks": { "type": "integer", "minimum": 0 },
+    "mean_weighted_per_task": { "type": ["number", "null"], "minimum": 0 },
+    "weighted_per_success": { "type": ["number", "null"], "minimum": 0 },
+    "weighted_per_success_text": { "type": "string" },
+    "weighted_per_success_ci95": { "$ref": "#/$defs/interval" },
+    "bootstrap": {
+      "type": "object",
+      "required": ["method", "seed", "resamples", "undefined_resamples"],
+      "properties": {
+        "method": { "type": "string" },
+        "seed": { "type": "integer" },
+        "resamples": { "type": "integer", "minimum": 0 },
+        "undefined_resamples": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "scored_tasks": { "type": "integer", "minimum": 0 },
+    "score_out_of_range": { "type": "integer", "minimum": 0 },
+    "weighted_per_quality_point": { "type": ["number", "null"], "minimum": 0 },
+    "weighted_per_quality_point_text": { "type": "string" },
+    "weighted_per_quality_point_ci95": { "$ref": "#/$defs/interval" },
+    "small_sample": { "type": "boolean" },
+    "min_reliable_n": { "type": "integer", "minimum": 0 },
+    "pass_rate": { "type": ["number", "null"], "minimum": 0 },
+    "pass_rate_wilson95": { "$ref": "#/$defs/interval" },
+    "duplicates_ignored": { "type": "integer", "minimum": 0 },
+    "unreadable_lines": { "type": "integer", "minimum": 0 }
+  },
+  "$defs": {
+    "interval": {
+      "type": ["array", "null"],
+      "minItems": 2,
+      "maxItems": 2,
+      "items": { "type": "number" }
+    }
+  }
+}

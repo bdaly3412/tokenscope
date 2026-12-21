@@ -1,0 +1,164 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/bdaly3412/tokenscope/schemas/profile.json",
+  "title": "tokenscope profile --json",
+  "description": "The aggregate profile report. Passing --session selects a separate per-call timeline.",
+  "type": "object",
+  "required": [
+    "schema", "mode", "label", "window_days", "calls", "sessions", "profiles", "weighted",
+    "usage", "consumers", "waste", "inefficient_sessions", "flagged_sessions", "outcomes", "first_fix"
+  ],
+  "properties": {
+    "schema": { "type": "string", "const": "tokenscope.profile.v1" },
+    "mode": { "type": "string", "const": "aggregate" },
+    "label": { "type": "string" },
+    "window_days": { "type": "number", "minimum": 1 },
+    "calls": { "$ref": "#/$defs/count" },
+    "sessions": { "$ref": "#/$defs/count" },
+    "profiles": { "type": "array", "items": { "type": "string" } },
+    "weighted": { "$ref": "#/$defs/nullableCount" },
+    "usage": {
+      "type": "object",
+      "required": [
+        "known_calls", "unknown_usage_calls", "cache_unreported_calls", "empty_window",
+        "input_tokens", "output_tokens", "parts", "cache_read_share_of_input_pct"
+      ],
+      "properties": {
+        "known_calls": { "$ref": "#/$defs/count" },
+        "unknown_usage_calls": { "$ref": "#/$defs/count" },
+        "cache_unreported_calls": { "$ref": "#/$defs/count" },
+        "empty_window": { "type": "boolean" },
+        "input_tokens": { "$ref": "#/$defs/nullableCount" },
+        "output_tokens": { "$ref": "#/$defs/nullableCount" },
+        "parts": {
+          "type": "object",
+          "required": ["cache_read", "cache_write", "uncached", "cache_unreported", "output"],
+          "additionalProperties": {
+            "type": "object",
+            "required": ["tokens", "share_pct"],
+            "properties": {
+              "tokens": { "$ref": "#/$defs/nullableCount" },
+              "share_pct": { "type": ["number", "null"] }
+            }
+          }
+        },
+        "cache_read_share_of_input_pct": { "type": ["number", "null"] }
+      }
+    },
+    "consumers": {
+      "type": "object",
+      "required": [
+        "available", "cce_calls", "cce_calls_terminal", "cce_calls_mcp", "terminal_families",
+        "terminal_note", "note", "tool_results", "bounded_results", "tools"
+      ],
+      "properties": {
+        "available": { "type": "boolean" },
+        "cce_calls": { "$ref": "#/$defs/count" },
+        "cce_calls_terminal": { "$ref": "#/$defs/count" },
+        "cce_calls_mcp": { "$ref": "#/$defs/count" },
+        "terminal_families": { "type": "array", "items": { "$ref": "#/$defs/family" } },
+        "terminal_note": { "type": "string" },
+        "note": { "type": "string" },
+        "tool_results": { "$ref": "#/$defs/count" },
+        "bounded_results": { "$ref": "#/$defs/count" },
+        "tools": { "type": "array", "items": { "$ref": "#/$defs/tool" } }
+      }
+    },
+    "waste": {
+      "type": "object",
+      "required": ["findings", "heuristic_note"],
+      "properties": {
+        "findings": { "type": "array", "items": { "$ref": "#/$defs/finding" } },
+        "heuristic_note": { "type": "string" }
+      }
+    },
+    "inefficient_sessions": { "type": "array", "items": { "$ref": "#/$defs/session" } },
+    "flagged_sessions": { "$ref": "#/$defs/count" },
+    "outcomes": {
+      "type": "object",
+      "required": ["available"],
+      "properties": {
+        "available": { "type": "boolean" },
+        "hint": { "type": "string" },
+        "tasks": { "$ref": "#/$defs/count" },
+        "passed": { "$ref": "#/$defs/count" },
+        "failed": { "$ref": "#/$defs/count" },
+        "joined": { "$ref": "#/$defs/count" },
+        "joined_successes": { "$ref": "#/$defs/count" },
+        "unjoined": { "$ref": "#/$defs/count" },
+        "unknown_usage": { "$ref": "#/$defs/count" },
+        "total_weighted": { "type": "number" },
+        "weighted_per_success": { "type": ["number", "null"] },
+        "weighted_per_success_text": { "type": "string" },
+        "weighted_per_success_ci95": {
+          "type": ["array", "null"],
+          "items": { "type": "number" },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "overlapping_tasks": { "$ref": "#/$defs/count" },
+        "small_sample": { "type": "boolean" },
+        "min_reliable_n": { "$ref": "#/$defs/count" },
+        "pass_rate": { "type": ["number", "null"] }
+      }
+    },
+    "first_fix": { "type": "string" }
+  },
+  "$defs": {
+    "count": { "type": "integer", "minimum": 0 },
+    "nullableCount": { "type": ["integer", "null"], "minimum": 0 },
+    "family": {
+      "type": "object",
+      "required": ["family", "calls", "result_tokens", "reread_tokens", "upper_bound_calls"],
+      "properties": {
+        "family": { "type": "string" },
+        "calls": { "$ref": "#/$defs/count" },
+        "result_tokens": { "$ref": "#/$defs/count" },
+        "reread_tokens": { "$ref": "#/$defs/count" },
+        "upper_bound_calls": { "$ref": "#/$defs/count" }
+      }
+    },
+    "tool": {
+      "type": "object",
+      "required": ["tool", "calls", "result_tokens", "reread_tokens", "max_result_tokens", "upper_bound_calls"],
+      "properties": {
+        "tool": { "type": "string" },
+        "calls": { "$ref": "#/$defs/count" },
+        "result_tokens": { "$ref": "#/$defs/count" },
+        "reread_tokens": { "$ref": "#/$defs/count" },
+        "max_result_tokens": { "$ref": "#/$defs/count" },
+        "upper_bound_calls": { "$ref": "#/$defs/count" }
+      }
+    },
+    "finding": {
+      "type": "object",
+      "required": ["kind", "count", "tokens", "worst", "fix"],
+      "properties": {
+        "kind": { "type": "string" },
+        "count": { "$ref": "#/$defs/count" },
+        "tokens": { "$ref": "#/$defs/count" },
+        "worst": { "type": "string" },
+        "fix": { "type": "string" },
+        "heuristic": { "type": "boolean" }
+      }
+    },
+    "session": {
+      "type": "object",
+      "required": [
+        "session", "profile", "calls", "weighted", "unknown_usage_calls", "peak_prompt_tokens",
+        "cache_rebuilds", "idle_rebuilds", "flags"
+      ],
+      "properties": {
+        "session": { "type": "string" },
+        "profile": { "type": "string" },
+        "calls": { "$ref": "#/$defs/count" },
+        "weighted": { "$ref": "#/$defs/nullableCount" },
+        "unknown_usage_calls": { "$ref": "#/$defs/count" },
+        "peak_prompt_tokens": { "$ref": "#/$defs/nullableCount" },
+        "cache_rebuilds": { "$ref": "#/$defs/count" },
+        "idle_rebuilds": { "$ref": "#/$defs/count" },
+        "flags": { "type": "array", "items": { "type": "string" } }
+      }
+    }
+  }
+}

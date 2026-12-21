@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/bdaly3412/tokenscope/schemas/check.json",
+  "title": "tokenscope check --json",
+  "description": "The budget check report printed by `tokenscope check --json`.",
+  "type": "object",
+  "required": ["label", "strict", "exit_code", "counts", "rules"],
+  "properties": {
+    "label": { "type": "string" },
+    "strict": { "type": "boolean" },
+    "exit_code": { "type": "integer", "minimum": 0 },
+    "counts": {
+      "type": "object",
+      "required": ["ok", "breach", "unknown"],
+      "properties": {
+        "ok": { "type": "integer", "minimum": 0 },
+        "breach": { "type": "integer", "minimum": 0 },
+        "unknown": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "rules": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/rule" }
+    }
+  },
+  "$defs": {
+    "rule": {
+      "type": "object",
+      "required": ["rule", "route", "limit", "observed", "status", "reason"],
+      "properties": {
+        "rule": { "type": "string" },
+        "route": { "type": ["string", "null"] },
+        "limit": { "type": ["number", "null"], "minimum": 0 },
+        "observed": { "type": ["number", "null"], "minimum": 0 },
+        "status": { "type": "string" },
+        "reason": { "type": "string" }
+      }
+    }
+  }
+}
