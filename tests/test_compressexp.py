@@ -650,7 +650,7 @@ def _with_tokens(home, split_for):
         for k, a in enumerate(e['attempts']):
             f_ = 1 + 0.03 * (k % 4) if e['label'] != 'a' else 1
             a['cost'].update(zip(('input_tokens', 'cache_read_tokens', 'cache_write_tokens', 'output_tokens'),
-                                 (round(x * f_) for x in split_for(e['label']))))
+                                 (None if x is None else round(x * f_) for x in split_for(e['label']))))
         f.write_text(json.dumps(e))
 
 
@@ -673,6 +673,12 @@ def test_price_corners_gate_the_recommendation_through_report(tmp_path):
     home = tmp_path / 'three' / 'h'
     synth(home, {'a': (SAME, 10.0), 'b': (SAME, 5.0)}, TASKS, TYPES)
     _with_tokens(home, lambda arm: (100, 600, 100, 100))
+    c = only(cx.report(home, 'x1', resamples=300))
+    assert c['cost_ratio']['price_corners']['robust'] == 'unreliable' and c['recommended'] is False
+    # cache writes not reported: unknown is not zero, so no corner verdict and no recommendation
+    home = tmp_path / 'four' / 'h'
+    synth(home, {'a': (SAME, 10.0), 'b': (SAME, 5.0)}, TASKS, TYPES)
+    _with_tokens(home, lambda arm: base if arm == 'a' else (500, 300, None, 50))
     c = only(cx.report(home, 'x1', resamples=300))
     assert c['cost_ratio']['price_corners']['robust'] == 'unreliable' and c['recommended'] is False
 

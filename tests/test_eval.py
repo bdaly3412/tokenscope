@@ -220,6 +220,13 @@ def test_window_cost_known_unknown_empty_and_declared_zero(tmp_path):
     assert zero['status'] == 'known' and zero['weighted'] == 0.0
 
 
+def test_token_sums_keep_unreported_cache_fields_unknown():
+    full = dict(input_tokens=10, output_tokens=1, cached_input_tokens=4, cache_write_tokens=2)
+    assert ev._tokens([full, full]) == dict(input_tokens=20, output_tokens=2, cache_read_tokens=8, cache_write_tokens=4)
+    t = ev._tokens([full, dict(full, cache_write_tokens=None)])
+    assert t['cache_write_tokens'] is None and t['cache_read_tokens'] == 8
+
+
 def test_unpriced_row_makes_cost_unknown_not_an_error(tmp_path, monkeypatch):
     home = tmp_path / 'h'
     ledger_row(home, 1, 100.0)

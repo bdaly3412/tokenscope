@@ -174,9 +174,12 @@ def attempt(task, base, env, show):
 
 
 def _tokens(rows):
-    return dict(input_tokens=sum(r['input_tokens'] for r in rows), output_tokens=sum(r['output_tokens'] for r in rows),
-                cache_read_tokens=sum(r.get('cached_input_tokens') or 0 for r in rows),
-                cache_write_tokens=sum(r.get('cache_write_tokens') or 0 for r in rows))
+    """Token sums of one attempt. A field any row did not report is None, never a partial sum."""
+    def total(key):
+        vals = [r.get(key) for r in rows]
+        return None if None in vals else sum(vals)
+    return dict(input_tokens=total('input_tokens'), output_tokens=total('output_tokens'),
+                cache_read_tokens=total('cached_input_tokens'), cache_write_tokens=total('cache_write_tokens'))
 
 
 # How attempt cost was attributed; recorded in every manifest so experiments never mix methods. Manifests without the

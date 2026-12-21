@@ -274,7 +274,7 @@ function renderHead(models, overview) {
   const input = t.input_tokens, output = t.output_tokens, read = t.cached_input_tokens;
   const complete = !input.unknown_rows && !output.unknown_rows && input.value != null && output.value != null;
   const split = !input.unknown_rows && !read.unknown_rows && read.value != null && input.value >= read.value && input.value != null;
-  const change = wk && wk.change_pct != null ? el('div', 'd', Math.round(wk.change_pct) + '% vs previous ' + state.days + ' days') : null;
+  const change = wk && wk.change_pct != null ? el('div', 'd', (wk.change_pct > 0 ? '+' : '') + Math.round(wk.change_pct) + '% vs previous ' + state.days + ' days') : null;
   SECTIONS.head.replaceChildren(
     stat('Total tokens', 'm', num(complete ? input.value + output.value : null),
       complete ? el('span', '', num(input.value), ' in / ', num(output.value), ' out') : t.calls ? 'Incomplete reporting' : 'No successful calls',

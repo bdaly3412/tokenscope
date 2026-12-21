@@ -470,12 +470,13 @@ def _cost_ratio(pairs, target):
     task's pairs with known cost; geometric mean over tasks with a Student-t 95% interval (benchmarks/paired_intervals.py),
     an exact sign-flip p, the observed σ (the planning input for the next run), the smallest saving this many tasks
     detects, and the same analysis at every price corner (paired.CORNERS) from the token counts."""
-    d, four = [], []
+    d, four, unreported = [], [], False
     for _, v in sorted(pairs.items()):
         kv = [(b, a) for b, a in v if b['cost']['status'] == a['cost']['status'] == 'known']
         sb, sa = sum(b['cost']['weighted'] for b, _ in kv), sum(a['cost']['weighted'] for _, a in kv)
         if kv and sb > 0 and sa > 0:
             d.append(math.log(sa / sb))
+            unreported |= any(k in x['cost'] and x['cost'][k] is None for p in kv for x in p for k in paired.COMPONENTS)
             with contextlib.suppress(KeyError, TypeError):
                 four.append((_sum4([b for b, _ in kv]), _sum4([a for _, a in kv])))
     iv = paired.ratio_interval(d)
@@ -490,7 +491,10 @@ def _cost_ratio(pairs, target):
                sd_log_ratio=round(iv['sd_log_ratio'], 4), signflip_p=round(paired.signflip_p(d), 4),
                detectable_saving=None if det is None else round(det, 4),
                tasks_needed=paired.pairs_needed(iv['sd_log_ratio'], target) if var else None)
-    if len(four) == len(d):
+    if unreported:
+        out['price_corners'] = dict(robust='unreliable', corners=[],
+                                    reason='some calls did not report cache reads or writes: the token split is unknown')
+    elif len(four) == len(d):
         # priced() takes input_tokens as the whole prompt (cache reads and writes inside it). A sum that is smaller than
         # its own cache tokens means the source reports input without cache, and every corner would be wrong.
         if any(x['input_tokens'] < x['cache_read_tokens'] + x['cache_write_tokens'] for pair in four for x in pair):
