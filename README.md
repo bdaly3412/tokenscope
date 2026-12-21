@@ -1,16 +1,42 @@
 # ![TokenScope icon](docs/img/icon-96.png) TokenScope
 
-**A local-first, open-source profiler for AI agent token usage, context waste and cache behaviour.** A token counter tells you how many tokens you used. TokenScope tells you where they went and why.
+**ccusage tells you how many tokens you used. TokenScope tells you why, and what to change first.**
 
 [![tests](https://github.com/bdaly3412/tokenscope/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/bdaly3412/tokenscope/actions/workflows/tests.yml) [![Release](https://img.shields.io/github/v/release/bdaly3412/tokenscope)](https://github.com/bdaly3412/tokenscope/releases/latest) [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/bdaly3412/tokenscope/badge)](https://scorecard.dev/viewer/?uri=github.com/bdaly3412/tokenscope) [![Licence: Apache-2.0](https://img.shields.io/badge/licence-Apache--2.0-blue)](LICENSE) ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue) ![Hermes v1.0+](https://img.shields.io/badge/Hermes-v1.0%2B-6b4fbb) ![No dependencies](https://img.shields.io/badge/dependencies-none-brightgreen)
+
+## Try it in one command
+
+Run it without installing anything:
+
+```bash
+uvx --from tokenscope-ai tokenscope init
+```
+
+No `uv`? `pipx run --spec tokenscope-ai tokenscope init` does the same. It reads your Claude Code, Codex and Hermes data without changing it ([what `init` reads and stores](docs/quickstart.md)). To keep the command, `uv tool install tokenscope-ai`; then `tokenscope today` is your first report.
+
+> **Latest `main` goes further.** OpenCode support and a top finding at the end of `init` are on `main` and ship in the next release. To try them now: `uvx --from git+https://github.com/bdaly3412/tokenscope tokenscope init`.
+
+[![A TokenScope finding opened with "Why am I seeing this?": the rule, the evidence, other possible causes, the trade-offs and how to check a change worked](docs/img/dashboard-finding.png)](docs/img/dashboard-finding.png)
+
+*A finding from the built-in synthetic demo (`tokenscope demo`). No personal data.*
+
+- **Finds the patterns behind your usage:** tool output that is re-read on every later turn, prompt caches rebuilt after an idle gap, files read again and again, chats close to a hand-off.
+- **Stays on your machine:** reading your agent data never changes it, and there is no account, API key or telemetry.
+- **Weighted token units per verified success, not per call**, once you record task outcomes. A proxy, not money.
+
+> **Observe-only and fully local.** It never changes a response, route or setting, makes no model calls and sends nothing off your computer: no account, API key, telemetry or dependencies. Figures are token counts and *weighted units*, a proxy and **not a bill**. TokenScope makes no dollar or savings claims.
+
+---
+
+## What it is
+
+**A local-first, open-source profiler for AI agent token usage, context waste and cache behaviour.**
 
 ![TokenScope: inspect, analyse, optimise](docs/img/banner.png)
 
 | Inspect | Analyse | Optimise |
 | --- | --- | --- |
 | Every model call: tokens in and out, cache reads and writes, timings, context size. | Which tools flood the context, which files are re-read, which idle chats rebuild their cache. | A ranked list of what to change, how strong the evidence is, and how to check it helped. |
-
-> **Observe-only and fully local.** It never changes a response, route or setting, makes no model calls and sends nothing off your computer: no account, API key, telemetry or dependencies. Figures are token counts and *weighted units*, a proxy and **not a bill**. TokenScope makes no dollar or savings claims.
 
 **Works with:** [Hermes Agent](https://hermes-agent.nousresearch.com/docs) (native plugin: live recording, context alert, dashboard and desktop tabs), [Claude Code](docs/claude-code.md), [OpenAI Codex](docs/codex.md), [OpenCode](docs/opencode.md) and any agent that emits [OpenTelemetry GenAI spans](docs/otel.md), through the standalone CLI.
 
@@ -71,7 +97,7 @@ Only Hermes gives you live recording, the context alert, cache-bust analysis and
 
 ```bash
 tokenscope --version
-tokenscope init                     # finds Claude Code, Codex, OpenCode and Hermes data, ingests it read-only, shows the top finding
+tokenscope init                     # finds Claude Code, Codex and Hermes data and ingests it read-only (OpenCode and a closing top finding: next release, on `main` now)
 tokenscope today                    # your first report
 tokenscope dashboard                # one local page over every ledger; loopback only, read-only
 ```

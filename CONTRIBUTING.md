@@ -13,6 +13,14 @@ These keep TokenScope safe to install. Pull requests that break them will be ask
 5. **Hooks must not block.** Anything on the request path returns immediately; slow work goes to a background thread.
 6. User-facing text addresses "you" or "the user", never a specific person.
 
+## Your first PR
+
+1. Pick an issue labelled [good first issue](https://github.com/bdaly3412/tokenscope/labels/good%20first%20issue), or fix a typo or unclear sentence in the docs. Comment on the issue so nobody duplicates the work.
+2. Fork the repo, clone your fork, and make a branch: `git clone https://github.com/<you>/tokenscope && cd tokenscope && git switch -c my-change`.
+3. Install the test dependencies and run the tests before you change anything: `python -m pip install --require-hashes -r tests/requirements.txt && python -m pytest -q`.
+4. Make a small change, add a test if behaviour changes, add a line to `CHANGELOG.md` under `Unreleased`, and run `python -m pytest -q` again.
+5. Push the branch and open a pull request. `ci-ok` must pass before it can merge; a maintainer will review it.
+
 ## Setup
 
 ```bash
