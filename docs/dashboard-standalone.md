@@ -1,6 +1,6 @@
 # Standalone dashboard (`tokenscope dashboard`)
 
-A local web page over every ledger TokenScope can read: Hermes profiles and `agent:<name>` ledgers (Claude Code, Codex, any SDK/OTLP agent). It does not need Hermes. The Hermes dashboard tab is unchanged; both use the same builders (`tokenscope/dashboard_data.py`) and the same payload shapes ([dashboard-v2-api.md](dashboard-v2-api.md)).
+A local web page over every ledger TokenScope can read: Hermes profiles and `agent:<name>` ledgers (Claude Code, Codex, any SDK/OTLP agent). It does not need Hermes. The Hermes dashboard tab has its own navigation. Both use shared builders (`tokenscope/dashboard_data.py`) and the same payload shapes ([dashboard-v2-api.md](dashboard-v2-api.md)).
 
 ```
 tokenscope dashboard [--home HOME] [--port N] [--no-open] [--days N]
@@ -31,16 +31,18 @@ Standalone mode defaults to **all sources** (the same as the CLI with no `--prof
 
 ## Layout
 
-The page reads top to bottom, most urgent first:
+See [design standards](../DESIGN.md) and [validation](dashboard-redesign.md).
 
-1. **Attention**: *context status* (a hand-off warning only for a live chat at or past a threshold, always with when it was measured; idle chats are shown as old readings, never as warnings; per-agent meters and thresholds behind a disclosure) and the *top three findings*. Each finding is a plain-English headline, one observation sentence with the engine's own number and qualifier ("up to", "about"), its evidence level ("Observed in your data", "Inferred: the cause is not verified") and a suggestion. The rule, evidence, possible cause, other explanations, trade-offs, how to check it worked and its limits are behind **Why am I seeing this?**. Cards follow the engine's order (evidence, then actionability, then breadth); sizes are not compared between cards.
-2. **Overview**: calls, input / output tokens, cache-read share and **relative usage** (weighted units), with the weighting formula behind **How is this calculated?**, and one line naming the leading agent and model.
-3. **Usage and where it comes from**: the daily trend (exact values behind **Show exact values**), the top agents and models (every model column behind **View all models**) and the three heaviest sessions (every column, including peak prompt, rebuilds and last call, behind **View session details**).
-4. **Advanced details**: unusual activity (the primary line says "Not enough history yet to assess unusual activity" until something could be scored, so a zero is only shown when an assessment happened; baseline and coverage behind a disclosure) and the cache-read share per day.
+- **Consumption** shows reported input plus output when both are complete. Reads are part of input. Select an agent in the source ranking to narrow the whole report. Use the day selector or a bar for exact UTC bucket values. The daily chart always includes at least seven calendar days. The overview uses rolling windows.
+- **Diagnosis** keeps urgent live hand-offs visible above consumption. Findings follow engine order by evidence, actionability and breadth. Expand **Why am I seeing this?** for alternatives, scope, trade-offs and verification. Related links open the corresponding report in the current scope. They do not identify individual causal calls.
+- **Session explorer** compares any two of the ten highest weighted sessions. The charts share a token scale. Select a bar or use the call menu. Each chart runs from its own first to last observed call. Elapsed time, task quality and price cannot be inferred from width.
+- **Tool exposure** loads on expansion. **Anomalies and reuse** shows baseline coverage (at least 14 days requested) and daily cache-read share. No assessment means insufficient evidence.
 
 Every disclosure is a native `<details>` element, so it opens with Enter or Space and is announced as expanded or collapsed.
 
 ## API
+
+Standalone `sessions` groups by profile and session ID. Summaries add `tokens` (null per incomplete field), `cache_share` (paired reporting rows), and up to 48 `points` with ordinal, start UTC, model, input, output, cache read and write. Longer sessions retain 47 evenly spaced call indices plus the largest reported prompt, deduplicated. Other clients keep the original response.
 
 All routes are `GET /api/<route>?days=&source=` with the token header. Payloads are the ones in [dashboard-v2-api.md](dashboard-v2-api.md) (`overview models sessions trend anomalies tools waste optimise recommendations context windows`), plus `status` and `scope: {source, label}`. `models` additionally carries `totals` (the headline sums) and `weights` (the default weighting, for the formula). Additive fields for the page: `anomalies.assessment` (`days` and `sessions`: `assessed`, `insufficient_history` or `nothing_to_assess`), `context.attention` (the chat a hand-off warning is about, or null) and `context.chats[].measured_at` (UTC), and per finding in `optimise` a `plain` card (`headline`, `observation`, `evidence`, `measured`) plus `reason`, `tradeoffs`, `cause` and `alternatives`; `optimise.order` says how cards are ordered. `refresh=1` bypasses the cache.
 

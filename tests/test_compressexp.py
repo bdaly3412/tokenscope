@@ -275,7 +275,7 @@ def synth(home, spec, tasks, types, blocks=3, margin=0.2, name='x1'):
             w = cost(i) if callable(cost) else cost
             c = dict(status='known', weighted=w + i * 0.01, ttfc_s=[]) if w is not None else dict(status='unknown', weighted=None, ttfc_s=[])
             atts.append(dict(task=t, attempt=1, passed=fn(i, s['block']), reason='x', started_at=1.0, ended_at=2.0, cost=c))
-        r = dict(version=1, run_id=s['run_id'], suite='s', suite_sha256='1' * 64, label=s['arm'], env={'TOKENSCOPE_ARM': hashlib.sha256(s['arm'].encode()).hexdigest()}, started_at=1.0,
+        r = dict(version=1, run_id=s['run_id'], suite='s', suite_sha256='1' * 64, label=s['arm'], attribution=cx.ev.ATTRIBUTION, env={'TOKENSCOPE_ARM': hashlib.sha256(s['arm'].encode()).hexdigest()}, started_at=1.0,
                  ended_at=2.0, started='t', ended='u', attempts=atts)
         (home / 'tokenscope' / 'eval' / f"{s['run_id']}.json").write_text(json.dumps(r), encoding='utf-8')
 
@@ -371,14 +371,14 @@ def test_json_schema_keys_missing_and_invalid_runs_and_determinism(tmp_path):
     (ed / 'x1.b.b2.json').write_text(json.dumps(bad))
     r = cx.report(home, 'x1', resamples=300)
     assert set(r) == {'schema', 'label', 'experiment', 'baseline', 'margin', 'resamples', 'seed', 'status', 'missing_runs',
-                      'invalid_runs', 'arms', 'comparisons', 'recommendations', 'caveats'}
+                      'invalid_runs', 'arms', 'exposure', 'comparisons', 'recommendations', 'caveats'}
     assert r['schema'] == 'tokenscope.compress.v1' and r['missing_runs'] == ['x1.b.b1']
     assert [i['run_id'] for i in r['invalid_runs']] == ['x1.b.b2']
     assert only(r)['paired_attempts'] == 12  # only block 0 pairs
     assert r['arms']['b']['types']['code']['attempts'] == 12 and r['arms']['a']['types']['code']['attempts'] == 36
     text = cx.render(r)
     assert 'invalid eval runs' in text and 'include attempts that are unpaired' in text
-    assert 'paired association, not proof' in r['label'] and any('cannot verify' in c for c in r['caveats'])
+    assert 'paired association, not proof' in r['label'] and any('exposure' in c for c in r['caveats'])
     assert r == cx.report(home, 'x1', resamples=300)
     assert {'paired_tasks', 'both_pass', 'arm_only_pass', 'base_only_pass', 'quality_difference', 'interval95', 'cost_change',
             'verdict'} <= set(only(r))
@@ -474,3 +474,265 @@ def test_run_children_never_see_yolo_mode_and_an_arm_cannot_set_it(tmp_path, cap
     assert got == [True, True]
     bad = setup(tmp_path, arms=[{'label': 'full'}, {'label': 'x', 'env': {'HERMES_YOLO_MODE': '1'}}])
     assert cli(capsys, 'run', bad, '--home', tmp_path / 'h2')[0] == 3
+
+
+# ---- power, cost ratio and exposure ----------------------------------------------------------------------------------
+
+def test_plan_reports_cost_power_and_missing_exposure(tmp_path, capsys):
+    out = cli(capsys, 'plan', setup(tmp_path))[1]
+    assert 'smallest saving this detects with 80% power is n/a' in out  # one task: no interval possible
+    assert 'warning: underpowered for a 20% saving' in out
+    assert 'no arm declares "exposure"' in out
+    tasks = [{'id': f't{i}', 'cmd': [PY, '-c', 'pass'], 'llm': False} for i in range(30)]
+    p = setup(tmp_path, tasks, sigma_prior=0.2, target_saving=0.3,
+              arms=[{'label': 'full'}, {'label': 'prune', 'kind': 'prune', 'exposure': {'tools': ['x'], 'expect': 'present'}}])
+    out = cli(capsys, 'plan', p)[1]
+    assert 'σ 0.2 of ln(cost ratio) per task (declared)' in out and 'underpowered' not in out and 'declares "exposure"' not in out
+
+
+@pytest.mark.parametrize('bad', [{'sigma_prior': 0}, {'sigma_prior': 'x'}, {'target_saving': 1}, {'target_saving': -0.1},
+                                 {'arms': [{'label': 'full'}, {'label': 'p', 'exposure': {'tools': ['x']}}]},
+                                 {'arms': [{'label': 'full'}, {'label': 'p', 'exposure': {'expect': 'present'}}]},
+                                 {'arms': [{'label': 'full'}, {'label': 'p', 'exposure': {'tools': 'x', 'expect': 'present'}}]},
+                                 {'arms': [{'label': 'full'}, {'label': 'p', 'exposure': {'tools': ['a b'], 'expect': 'present'}}]},
+                                 {'arms': [{'label': 'full'}, {'label': 'p', 'exposure': {'tools': ['x'], 'expect': 'maybe'}}]},
+                                 {'arms': [{'label': 'full'}, {'label': 'p', 'exposure': {'tools': ['x'], 'expect': 'present', 'z': 1}}]},
+                                 {'arms': [{'label': 'full'}, {'label': 'p', 'profiles': []}]},
+                                 {'arms': [{'label': 'full'}, {'label': 'p', 'profiles': 'cce-on'}]}])
+def test_bad_power_and_exposure_fields_rejected(tmp_path, capsys, bad):
+    assert cli(capsys, 'plan', setup(tmp_path, **bad))[0] == 3
+
+
+def test_cost_ratio_is_paired_log_ratio_per_task(tmp_path):
+    c = only(rep(tmp_path, {'a': (SAME, lambda i: 10.0 * (i + 1)), 'b': (SAME, lambda i: 5.0 * (i + 1) * (1 + 0.04 * (i % 3)))}))['cost_ratio']
+    assert c['unit'] == 'task' and c['tasks'] == 12
+    assert 0.5 < c['ratio'] < 0.53 and c['interval95'][1] < 1 and c['verdict'] == 'saves'
+    assert c['signflip_p'] < 0.001 and c['price_corners'] is None  # synthetic costs carry no token split
+
+
+def test_exposure_failure_blocks_recommendation(tmp_path):
+    home = tmp_path / 'h'
+    synth(home, {'a': (SAME, 10.0), 'b': (SAME, 5.0)}, TASKS, TYPES)
+    p = home / 'tokenscope' / 'compress' / 'x1.json'
+    m = json.loads(p.read_text())
+    m['arms'][1]['exposure'] = {'tools': ['cce'], 'families': ['cce'], 'expect': 'present'}
+    m['arms'][0]['exposure'] = {'families': ['cce'], 'expect': 'absent'}
+    p.write_text(json.dumps(m))
+    assert only(cx.report(home, 'x1', resamples=300, tool_rows=[]))['recommended'] is False
+    r = cx.report(home, 'x1', resamples=300, tool_rows=[])
+    assert r['exposure']['b'] == dict(expect='present', attempts=36, with_marker=0, covered=0, share=0.0, ok=False)
+    assert r['exposure']['a']['ok'] is False and only(r)['exposure_failed'] == ['a', 'b']  # no tool results: no evidence
+    assert 'exposure check failed for a, b' in cx.render(r) and 'FAILED' in cx.render(r)
+    rows = [dict(ts=1.5, tool='terminal', family='cce')]
+    r = cx.report(home, 'x1', resamples=300, tool_rows=rows)  # same window for both arms in synth: baseline contaminated
+    assert r['exposure']['b']['ok'] is True and r['exposure']['a']['ok'] is False
+    assert only(r)['exposure_failed'] == ['a'] and only(r)['recommended'] is False
+
+
+def test_additive_saving_driven_by_big_tasks_is_not_recommended(tmp_path):
+    """Half the tasks are large and halve in cost, half are small and rise 60%: the mean unit difference is clearly down
+    but the typical task is not cheaper, so the paired log-ratio gate refuses."""
+    r = rep(tmp_path, {'a': (SAME, lambda i: 100.0 if i % 2 == 0 else 1.0), 'b': (SAME, lambda i: 50.0 if i % 2 == 0 else 1.6)})
+    c = only(r)
+    assert c['verdict'] == 'non-inferior within margin' and c['cost_change']['interval95'][1] < 0
+    assert c['cost_ratio']['verdict'] == 'no detectable difference' and c['recommended'] is False
+
+
+def test_old_attribution_runs_are_invalid_not_paired(tmp_path):
+    home = tmp_path / 'h'
+    synth(home, {'a': (SAME, 10.0), 'b': (SAME, 5.0)}, TASKS, TYPES)
+    p = home / 'tokenscope' / 'eval' / 'x1.b.b0.json'
+    m = json.loads(p.read_text())
+    p.write_text(json.dumps({k: v for k, v in m.items() if k != 'attribution'}))  # priced before scoping existed
+    r = cx.report(home, 'x1', resamples=300, tool_rows=[], meta={})
+    assert [x['run_id'] for x in r['invalid_runs']] == ['x1.b.b0'] and 'time window (old)' in r['invalid_runs'][0]['reason']
+
+
+def test_exposure_absent_needs_tool_evidence_and_loads_per_arm_profiles(tmp_path, monkeypatch):
+    home = tmp_path / 'h'
+    synth(home, {'a': (SAME, 10.0), 'b': (SAME, 5.0)}, TASKS, TYPES)
+    p = home / 'tokenscope' / 'compress' / 'x1.json'
+    m = json.loads(p.read_text())
+    m['arms'][0]['exposure'] = {'families': ['cce'], 'expect': 'absent'}
+    m['arms'][0]['profiles'] = ['off']
+    m['arms'][1]['exposure'] = {'families': ['cce'], 'expect': 'present'}
+    m['arms'][1]['profiles'] = ['on']
+    p.write_text(json.dumps(m))
+    for f in (home / 'tokenscope' / 'eval').glob('x1.*.json'):
+        e = json.loads(f.read_text())
+        e['profiles'] = ['off'] if '.a.' in f.name else ['on']
+        f.write_text(json.dumps(e))
+    calls = []
+
+    def fake(h, only=None, since=None, big_tokens=0):
+        calls.append(only)
+        return [dict(ts=1.5, tool='terminal', family='cce', session='s')] if only == ['on'] else []
+    monkeypatch.setattr(cx.sources, 'load_tool_results', fake)
+    r = cx.report(home, 'x1', resamples=300, meta={})
+    assert sorted(calls) == [['off'], ['on']]  # one scan per profile set, each restricted
+    assert r['exposure']['b']['ok'] is True
+    a = r['exposure']['a']
+    assert a == dict(expect='absent', attempts=36, with_marker=0, covered=0, share=0.0, ok=False)  # silence is not evidence
+    assert only(r)['exposure_failed'] == ['a'] and only(r)['recommended'] is False
+
+
+def test_unknown_family_rejected(tmp_path, capsys):
+    p = setup(tmp_path, arms=[{'label': 'full'}, {'label': 'p', 'exposure': {'families': ['cec'], 'expect': 'present'}}])
+    code, _, err = cli(capsys, 'plan', p)
+    assert code == 3 and 'unknown command families' in err
+
+
+def _synth_with_profiles(tmp_path, suite_profiles=None, arm_profiles=None, run_profiles=None):
+    home = tmp_path / 'h'
+    synth(home, {'a': (SAME, 10.0), 'b': (SAME, 5.0)}, TASKS, TYPES)
+    p = home / 'tokenscope' / 'compress' / 'x1.json'
+    m = json.loads(p.read_text())
+    if suite_profiles:
+        m['suite_profiles'] = suite_profiles
+    for a, pr in zip(m['arms'], arm_profiles or [None, None]):
+        if pr:
+            a['profiles'] = pr
+    p.write_text(json.dumps(m))
+    for f in (home / 'tokenscope' / 'eval').glob('x1.*.json'):
+        e = json.loads(f.read_text())
+        pr = (run_profiles or {}).get('a' if '.a.' in f.name else 'b')
+        if pr:
+            e['profiles'] = pr
+        f.write_text(json.dumps(e))
+    return home
+
+
+def test_suite_profiles_are_part_of_the_pairing_check_for_arms_without_own_profiles(tmp_path):
+    home = _synth_with_profiles(tmp_path, suite_profiles=['p1'], run_profiles={'a': ['p1'], 'b': ['p1']})
+    assert cx.report(home, 'x1', resamples=300, tool_rows=[], meta={})['invalid_runs'] == []
+    home2 = _synth_with_profiles(tmp_path / 'two', suite_profiles=['p1'], run_profiles={'a': ['p1'], 'b': ['p2']})
+    inv = cx.report(home2, 'x1', resamples=300, tool_rows=[], meta={})['invalid_runs']
+    assert len(inv) == 3 and all('over profiles [\'p2\']' in x['reason'] for x in inv)  # all of b's blocks
+    home3 = _synth_with_profiles(tmp_path / 'three', suite_profiles=None, run_profiles={'a': ['p1'], 'b': None})
+    assert len(cx.report(home3, 'x1', resamples=300, tool_rows=[], meta={})['invalid_runs']) == 3  # a ran restricted, suite says all
+
+
+def test_eval_done_refuses_old_attribution_and_other_profiles_even_without_declared_profiles(tmp_path):
+    home = tmp_path / 'h'
+    synth(home, {'a': (SAME, 10.0), 'b': (SAME, 5.0)}, TASKS, TYPES)
+    env = {'TOKENSCOPE_ARM': 'a'}
+    assert cx._eval_done(home, 'x1.a.b0', '1' * 64, 'a', env, None) is True
+    with pytest.raises(cx.ExpError, match='another attribution method or profile set'):
+        cx._eval_done(home, 'x1.a.b0', '1' * 64, 'a', env, ['p1'])  # run was priced over every profile
+    p = home / 'tokenscope' / 'eval' / 'x1.a.b0.json'
+    e = json.loads(p.read_text())
+    e['profiles'] = ['p1']
+    p.write_text(json.dumps(e))
+    with pytest.raises(cx.ExpError, match='another attribution method or profile set'):
+        cx._eval_done(home, 'x1.a.b0', '1' * 64, 'a', env, None)  # suite no longer restricts, the run was
+    assert cx._eval_done(home, 'x1.a.b0', '1' * 64, 'a', env, ['p1']) is True
+    e.pop('attribution')
+    p.write_text(json.dumps(e))
+    with pytest.raises(cx.ExpError, match='another attribution method or profile set'):
+        cx._eval_done(home, 'x1.a.b0', '1' * 64, 'a', env, ['p1'])
+
+
+def test_scoping_warning_when_an_arm_with_profiles_had_older_sessions_in_its_window(tmp_path):
+    m = dict(arms=[dict(label='a', profiles=['pa']), dict(label='b'), dict(label='c')])
+    att = lambda ex: {(0, 't', 1): dict(cost=dict(excluded_calls=ex))}  # noqa: E731
+    by = {'a': att(3), 'b': att(5), 'c': att(0)}
+    w = cx._scoping_warnings(m, by)
+    assert len(w) == 1 and "arm 'a': 1 attempts" in w[0]  # b has no profile restriction: older sessions there are expected
+    assert len(cx._scoping_warnings(dict(m, suite_profiles=['p']), by)) == 2  # the suite's profiles restrict b too
+    assert cx._scoping_warnings(m, {'a': att(0)}) == []
+
+
+def _with_tokens(home, split_for):
+    """Give every attempt a token 4-vector: split_for(arm) -> (input, cache_read, cache_write, output); the arm's vector
+    differs by task (+0..9%) so the per-task ratios vary."""
+    for f in (home / 'tokenscope' / 'eval').glob('x1.*.json'):
+        e = json.loads(f.read_text())
+        for k, a in enumerate(e['attempts']):
+            f_ = 1 + 0.03 * (k % 4) if e['label'] != 'a' else 1
+            a['cost'].update(zip(('input_tokens', 'cache_read_tokens', 'cache_write_tokens', 'output_tokens'),
+                                 (None if x is None else round(x * f_) for x in split_for(e['label']))))
+        f.write_text(json.dumps(e))
+
+
+def test_price_corners_gate_the_recommendation_through_report(tmp_path):
+    base = (1000, 600, 100, 100)
+    # every token class halves: cheaper at every price
+    home = tmp_path / 'one' / 'h'
+    synth(home, {'a': (SAME, 10.0), 'b': (SAME, 5.0)}, TASKS, TYPES)
+    _with_tokens(home, lambda arm: base if arm == 'a' else (500, 300, 50, 50))
+    c = only(cx.report(home, 'x1', resamples=300))
+    assert c['cost_ratio']['price_corners']['robust'] == 'saves' and c['recommended'] is True
+    # the headline units say cheaper but the token split says dearer at every price (output tokens up 8x): not recommended
+    home = tmp_path / 'two' / 'h'
+    synth(home, {'a': (SAME, 10.0), 'b': (SAME, 5.0)}, TASKS, TYPES)
+    _with_tokens(home, lambda arm: base if arm == 'a' else (500, 300, 50, 800))
+    c = only(cx.report(home, 'x1', resamples=300))
+    assert c['cost_ratio']['verdict'] == 'saves' and c['cost_ratio']['price_corners']['robust'] == 'costs more'
+    assert c['recommended'] is False and 'across price corners: costs more' in cx.render(cx.report(home, 'x1', resamples=300))
+    # a source whose input_tokens excludes the cache: corners are unreliable, not silently clamped
+    home = tmp_path / 'three' / 'h'
+    synth(home, {'a': (SAME, 10.0), 'b': (SAME, 5.0)}, TASKS, TYPES)
+    _with_tokens(home, lambda arm: (100, 600, 100, 100))
+    c = only(cx.report(home, 'x1', resamples=300))
+    assert c['cost_ratio']['price_corners']['robust'] == 'unreliable' and c['recommended'] is False
+    # cache writes not reported: unknown is not zero, so no corner verdict and no recommendation
+    home = tmp_path / 'four' / 'h'
+    synth(home, {'a': (SAME, 10.0), 'b': (SAME, 5.0)}, TASKS, TYPES)
+    _with_tokens(home, lambda arm: base if arm == 'a' else (500, 300, None, 50))
+    c = only(cx.report(home, 'x1', resamples=300))
+    assert c['cost_ratio']['price_corners']['robust'] == 'unreliable' and c['recommended'] is False
+
+
+def test_exposure_ignores_sessions_older_than_the_attempt_and_no_llm_attempts(tmp_path):
+    home = tmp_path / 'h'
+    synth(home, {'a': (SAME, 10.0), 'b': (SAME, 5.0)}, TASKS, TYPES)
+    p = home / 'tokenscope' / 'compress' / 'x1.json'
+    m = json.loads(p.read_text())
+    m['arms'][1]['exposure'] = {'families': ['cce'], 'expect': 'present'}
+    p.write_text(json.dumps(m))
+    rows = [dict(ts=1.5, tool='terminal', family='cce', session='driver')]
+    r = cx.report(home, 'x1', resamples=300, tool_rows=rows, meta={'driver': dict(started=0.5)})  # started before the attempts (1.0)
+    assert r['exposure']['b']['with_marker'] == 0 and r['exposure']['b']['ok'] is False
+    r = cx.report(home, 'x1', resamples=300, tool_rows=rows, meta={'driver': dict(started=1.2)})  # started during them
+    assert r['exposure']['b']['with_marker'] == 36 and r['exposure']['b']['ok'] is True
+    for f in (home / 'tokenscope' / 'eval').glob('x1.b.*.json'):  # tasks t0..t3 declared llm:false
+        e = json.loads(f.read_text())
+        for a in e['attempts'][:4]:
+            a['cost'].update(status='known', reason='declared no llm', weighted=0.0)
+        f.write_text(json.dumps(e))
+    r = cx.report(home, 'x1', resamples=300, tool_rows=rows, meta={'driver': dict(started=1.2)})
+    assert r['exposure']['b']['attempts'] == 24 and r['exposure']['b']['with_marker'] == 24
+
+
+def test_exposure_through_the_real_tool_result_loader(tmp_path):
+    """No monkeypatching: state.db rows of the arm's profile reach the check with the keys it reads (session, ts, family)."""
+    import sqlite3
+    home = tmp_path / 'h'
+    synth(home, {'a': (SAME, 10.0), 'b': (SAME, 5.0)}, TASKS, TYPES)
+    p = home / 'tokenscope' / 'compress' / 'x1.json'
+    m = json.loads(p.read_text())
+    m['arms'][0]['exposure'] = {'families': ['cce'], 'expect': 'absent'}
+    m['arms'][0]['profiles'] = ['off']
+    m['arms'][1]['exposure'] = {'families': ['cce'], 'expect': 'present'}
+    m['arms'][1]['profiles'] = ['on']
+    p.write_text(json.dumps(m))
+    for f in (home / 'tokenscope' / 'eval').glob('x1.*.json'):
+        e = json.loads(f.read_text())
+        e['profiles'] = ['off'] if '.a.' in f.name else ['on']
+        f.write_text(json.dumps(e))
+
+    def state(profile, command):
+        d = home / 'profiles' / profile
+        d.mkdir(parents=True)
+        calls = json.dumps([{'id': 'c1', 'function': {'name': 'terminal', 'arguments': json.dumps({'command': command})}}])
+        with sqlite3.connect(d / 'state.db') as c:
+            c.execute('CREATE TABLE messages (session_id, role, content, tool_call_id, tool_calls, tool_name, timestamp,'
+                      ' _compressed_summary INTEGER DEFAULT 0, active INTEGER DEFAULT 1, id INTEGER PRIMARY KEY AUTOINCREMENT)')
+            c.executemany('INSERT INTO messages (session_id, role, content, tool_call_id, tool_calls, tool_name, timestamp)'
+                          ' VALUES (?,?,?,?,?,?,?)', [('s1', 'assistant', '', None, calls, None, 1.4),
+                                                      ('s1', 'tool', 'x' * 400, 'c1', None, 'terminal', 1.5)])
+    state('on', 'cce search "how does x work"')
+    state('off', 'ls -la')
+    r = cx.report(home, 'x1', resamples=300, meta={})
+    assert r['exposure']['b'] == dict(expect='present', attempts=36, with_marker=36, covered=36, share=1.0, ok=True)
+    assert r['exposure']['a'] == dict(expect='absent', attempts=36, with_marker=0, covered=36, share=0.0, ok=True)

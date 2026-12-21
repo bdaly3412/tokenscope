@@ -154,6 +154,11 @@ function renderCtx(ctx) {
   const sec = SECTIONS.ctx;
   const chats = ctx.chats || [];
   const nodes = [];
+  if (ctx.attention) {
+    const alert = document.getElementById('urgent');
+    alert.textContent = label(ctx.attention.profile) + ' · ' + ctx.attention.status + ' · Review context ↓';
+    alert.hidden = false;
+  }
   if (!chats.length) {
     nodes.push(el('p', 'lead quiet', 'No context reading for this scope'),
       el('p', 'hint', 'Context size is read from Hermes chats only. Claude Code and Codex ledgers do not record a live context size.'));
@@ -201,8 +206,14 @@ function renderLook(opt, rec) {
       ? 'No rule found a pattern strong enough to act on in this window. That is not proof there is nothing to improve: short or sparse history cannot support a finding.'
       : 'No findings for this scope.'));
   }
+  const signal = document.getElementById('signal');
+  signal.replaceChildren(el('b', '', 'Investigate'), el('span', '', shown[0].p.headline),
+    el('span', 'next', shown[0].action), el('span', '', 'View evidence ↓'));
+  signal.hidden = false;
   const list = el('ol', 'finds');
-  shown.forEach((it) => {
+  const more = el('ol', 'finds');
+  more.start = 4;
+  items.forEach((it, index) => {
     const c = el('li', 'find', el('h4', '', it.p.headline));
     if (it.p.observation) c.append(el('p', 'obs', it.p.observation));
     c.append(el('div', 'ev', tag(it.p.measured ? 'm' : 'e', it.p.evidence)));
@@ -210,6 +221,7 @@ function renderLook(opt, rec) {
     const why = [];
     if (it.title && it.title !== it.p.headline) why.push(row('Rule', `${it.rule ? it.rule + ': ' : ''}${it.title}`));
     if (it.impact && it.plain) why.push(row('Evidence', it.impact));
+    if (it.scope) why.push(row('Affected scope', it.scope));
     if (it.reason) why.push(row('Why it was raised', it.reason));
     if (it.cause) why.push(row('Possible cause', it.cause));
     if ((it.alternatives || []).length) why.push(row('Other explanations', it.alternatives.join(' \u00b7 ')));
@@ -217,14 +229,27 @@ function renderLook(opt, rec) {
     else if (it.risk) why.push(row('Trade-off', it.risk));
     if (it.verify) why.push(row('How to check it worked', it.verify));
     if ((it.limitations || []).length) why.push(row('Limits of this finding', it.limitations.join(' \u00b7 ')));
+    const destination = new Map([
+      ['tokenscope tools', ['sec-tools', 'Inspect tool exposure']],
+      ['tokenscope anomalies', ['sec-anoms', 'Inspect anomalies']],
+      ['tokenscope sessions', ['sec-sessions', 'Compare top sessions']],
+    ]).get(it.inspect);
+    if (destination || it.rule === 'R04') {
+      const [id, text] = destination || ['sec-sessions', 'Review cache writes in top sessions'];
+      const link = el('a', 'related', text);
+      link.href = '#' + id;
+      if (id === 'sec-tools') link.addEventListener('click', () => { document.getElementById('tools-report').open = true; });
+      c.append(link);
+    }
     if (it.inspect) why.push(row('Look closer', el('code', 'cmd', it.inspect)));
     if (why.length) c.append(disclose('Why am I seeing this?', el('dl', 'why', ...why)));
-    list.append(c);
+    (index < shown.length ? list : more).append(c);
   });
   const nodes = [list, el('p', 'hint order', opt.order || 'Ordered by strength of evidence. Sizes are not compared between cards.')];
+  if (opt.note) nodes.push(el('p', 'hint', opt.note));
+  if (opt.coverage?.retention_limited) nodes.push(el('p', 'hint', 'Retention limits coverage to ' + opt.coverage.covered_days + ' days.'));
   if (items.length > 3) {
-    const rest = el('ul', 'list', ...items.slice(3).map((it) => el('li', '', el('span', 'num', '\u2022'), el('span', '', `${it.p.headline}${it.p.observation ? ' \u2014 ' + it.p.observation : ''}`))));
-    nodes.push(disclose(`View ${items.length - 3} more finding${items.length - 3 === 1 ? '' : 's'}`, rest));
+    nodes.push(disclose(`View ${items.length - 3} more finding${items.length - 3 === 1 ? '' : 's'}`, more));
   }
   settle(sec, ...nodes);
 }
@@ -246,12 +271,18 @@ function renderHead(models, overview) {
   const t = models.totals, wk = overview && overview.week;
   const unk = (n) => (!t.calls ? 'no calls in this window' : n ? `${exact(n)} call${n === 1 ? '' : 's'} did not report this` : 'every call reported it');
   const stat = (k, kind, value, note, ...extra) => el('div', 'stat', el('div', 'k', el('span', '', k), tag(kind)), el('div', 'v', value), el('div', 'n', note), ...extra);
-  const inOut = el('span', '', num(t.input_tokens.value), el('small', '', ' in / '), num(t.output_tokens.value), el('small', '', ' out'));
-  const change = wk && wk.change_pct != null ? el('div', 'd', `${wk.change_pct > 0 ? '+' : ''}${Math.round(wk.change_pct)}% vs the previous ${state.days} days`) : null;
+  const input = t.input_tokens, output = t.output_tokens, read = t.cached_input_tokens;
+  const complete = !input.unknown_rows && !output.unknown_rows && input.value != null && output.value != null;
+  const split = !input.unknown_rows && !read.unknown_rows && read.value != null && input.value >= read.value && input.value != null;
+  const change = wk && wk.change_pct != null ? el('div', 'd', (wk.change_pct > 0 ? '+' : '') + Math.round(wk.change_pct) + '% vs previous ' + state.days + ' days') : null;
   SECTIONS.head.replaceChildren(
-    stat('Calls', 'm', num(t.calls, { full: true }), `successful model calls, last ${state.days} days`),
-    stat('Input / output tokens', 'm', inOut, unk(Math.max(t.input_tokens.unknown_rows, t.output_tokens.unknown_rows))),
-    stat('Cache-read share', 'm', num(t.cache_read_share, { pct: true }), 'of input tokens were served from the provider cache'),
+    stat('Total tokens', 'm', num(complete ? input.value + output.value : null),
+      complete ? el('span', '', num(input.value), ' in / ', num(output.value), ' out') : t.calls ? 'Incomplete reporting' : 'No successful calls',
+      el('div', 'n', num(t.calls, { full: true }), ' successful calls')),
+    stat('Input tokens', 'm', num(input.value), split ? el('span', '', num(input.value - read.value), ' uncached · ', num(read.value), ' cache reads') : unk(input.unknown_rows),
+      el('div', 'n', 'Output ', num(output.value), output.unknown_rows ? ' · partial or missing' : '')),
+    stat('Cache-read share', 'm', num(split ? t.cache_read_share : null, { pct: true }),
+      split ? 'of input served from cache' : 'Incomplete cache or input reporting'),
     stat('Relative usage', 'e', el('span', '', num(t.weighted), el('small', '', ' weighted units')),
       'an estimate for comparing usage, not a bill' + (t.weighted_unknown_rows ? `; ${exact(t.weighted_unknown_rows)} calls with unknown usage excluded` : ''),
       change, disclose('How is this calculated?', el('p', 'hint', weightsText(models)))),
@@ -266,9 +297,14 @@ function renderHead(models, overview) {
   line.textContent = parts.length ? parts.join(' \u00b7 ').replace(/^l/, 'L') + ' of relative usage.' : '';
 }
 
-function bars(items) {
-  return el('ul', 'agents', ...items.map(([name, pct, title]) => {
+function bars(items, filter) {
+  return el('ul', 'agents', ...items.map(([name, pct, title], i) => {
     const li = el('li', '', el('span', 'nm', name), share(pct ?? 0).firstChild, pct == null ? num(null) : Object.assign(el('span', 'num'), { textContent: Math.round(pct) + '%' }));
+    if (filter) {
+      const button = el('button', 'linkbtn nm', name);
+      button.addEventListener('click', () => filter(i));
+      li.firstChild.replaceWith(button);
+    }
     li.firstChild.title = title || name;
     return li;
   }));
@@ -292,7 +328,7 @@ function renderUsage(models, overview) {
   const by = (overview && overview.week && overview.week.by_profile) || [];
   if (by.length > 1 || (by.length === 1 && !state.source)) {
     nodes.push(el('p', 'sub', 'Agents'));
-    nodes.push(bars(by.slice(0, TOP).map(([name, pct]) => [label(name), pct])));
+    nodes.push(bars(by.slice(0, TOP).map(([name, pct]) => [label(name), pct]), (i) => applyPick(by[i][0])));
     if (by.length > TOP) nodes.push(el('p', 'hint', `${by.length - TOP} more agent${by.length - TOP === 1 ? '' : 's'} share the remaining ${Math.max(0, 100 - by.slice(0, TOP).reduce((s, [, p]) => s + p, 0)).toFixed(0)}%.`));
   }
   if (!models.models.length) { nodes.push(stateBox('No calls in this window', 'Widen the date range, or import usage:', GET_DATA)); return settle(sec, ...nodes); }
@@ -304,6 +340,11 @@ function renderUsage(models, overview) {
   }
   nodes.push(disclose(`View all models (${models.models.length})`, modelTable(models),
     models.weighted_unknown_rows ? el('p', 'hint', `${exact(models.weighted_unknown_rows)} calls have unknown usage: they count as calls but add nothing to token or weighted totals.`) : null));
+  const writes = models.models.map(m => m.cache_write_tokens);
+  const missing = models.models.some(m => m.cache_write_tokens == null || m.unknown_rows?.cache_write_tokens);
+  nodes.push(disclose('Cache accounting', el('p', 'hint', 'Reported writes: ',
+    missing ? 'incomplete coverage' : exact(writes.reduce((sum, n) => sum + n, 0)),
+    '. Reads are included in input. Writes populate a cache and are shown separately. Uncached input may repeat earlier text. Provider pricing varies.')));
   settle(sec, ...nodes);
 }
 
@@ -311,9 +352,22 @@ const niceMax = (v) => { const p = 10 ** Math.floor(Math.log10(v)); return [1, 2
 // Daily trend: bars per UTC day. Days before the ledger starts are gaps (dashed), never zero-height bars.
 function renderTrend(d) {
   const sec = SECTIONS.trend;
+  document.querySelector('#sec-trend .meta').textContent = 'weighted units · ' + d.days + ' UTC days';
   const bs = d.buckets;
   const covered = bs.filter((b) => b.covered);
   if (!covered.length) return settle(sec, stateBox('No covered days', 'The ledger starts after this window.', GET_DATA));
+  const picker = el('select');
+  const values = el('output', 'day-readout');
+  function inspect(i) {
+    picker.selectedIndex = i;
+    const b = bs[i];
+    values.replaceChildren(...(b.covered ? [num(b.calls), ' calls · ', num(b.weighted), ' units · ',
+      num(b.input_tokens), ' in · ', num(b.output_tokens), ' out · ', num(b.cache_read_share, { pct: true }), ' cache reads'] : ['Before ledger coverage']));
+    wrap.querySelectorAll('.selected').forEach(n => n.classList.remove('selected'));
+    wrap.querySelectorAll('[data-day="' + i + '"]').forEach(n => n.classList.add('selected'));
+  }
+  bs.forEach(b => picker.append(el('option', '', b.day)));
+  picker.addEventListener('input', () => inspect(picker.selectedIndex));
   const wrap = el('div', 'chart');
   const draw = () => {
     const W = Math.max(280, wrap.clientWidth || 480), H = W > 500 ? 250 : 200, L = 40, T = 10, B = 26, plotW = W - L - 4, plotH = H - T - B;
@@ -332,11 +386,17 @@ function renderTrend(d) {
       else if (b.calls === 0) s.append(svg('rect', { x: cx - bw / 2, y: y(0) - 2, width: bw, height: 2, class: 'zero' }));
       else if (b.weighted == null) s.append(svg('rect', { x: cx - bw / 2, y: y(max * 0.18), width: bw, height: y(0) - y(max * 0.18), class: 'b part' }));
       else s.append(svg('rect', { x: cx - bw / 2, y: Math.min(y(b.weighted), y(0) - 1), width: bw, height: Math.max(1, y(0) - y(b.weighted)), rx: 1, class: 'b' }));
-      if (i % every === 0 || i === bs.length - 1) s.append(svg('text', { x: cx, y: H - 8, 'text-anchor': 'middle' }, b.day.slice(5)));
+      s.lastChild.setAttribute('data-day', i);
+      const target = svg('rect', { x: cx - slot / 2, width: slot, y: T, height: plotH, class: 'hit' });
+      target.addEventListener('click', () => inspect(i));
+      s.append(target);
+      if ((i % every === 0 && bs.length - 1 - i >= every) || i === bs.length - 1) s.append(svg('text', { x: cx, y: H - 8, 'text-anchor': 'middle' }, b.day.slice(5)));
     });
     wrap.replaceChildren(s);
+    inspect(picker.selectedIndex);
   };
-  settle(sec, wrap, el('div', 'key', el('span', '', 'weighted units (relative usage)'), el('span', 'k-part', 'usage unknown'), el('span', 'k-gap', 'before ledger starts (unknown, not 0)')));
+  picker.selectedIndex = bs.indexOf(covered.reduce((a, b) => (b.weighted ?? -1) > (a.weighted ?? -1) ? b : a));
+  settle(sec, el('div', 'probe', el('label', '', 'Inspect UTC day ', picker), values), wrap, el('div', 'key', el('span', '', 'weighted units (relative usage)'), el('span', 'k-part', 'usage unknown'), el('span', 'k-gap', 'before ledger starts (unknown, not 0)')));
   draw();
   const body = bodyOf(sec);
   const rows = bs.map((b) => el('tr', '', el('td', '', b.day), el('td', '', b.covered ? num(b.calls) : 'no ledger'), el('td', '', b.covered ? num(b.weighted) : num(null)), el('td', '', b.covered ? num(b.cache_read_share, { pct: true }) : num(null))));
@@ -385,14 +445,90 @@ function sessionTable(d) {
   });
   return el('div', 'tablewrap', el('table', 'tbl', el('caption', 'sr', 'Heaviest sessions, all fields'), el('thead', '', head), el('tbody', '', ...rows)));
 }
+// Both traces share a zero baseline and peak. The horizontal axis is call order, never elapsed time.
+function promptTrace(session, peak) {
+  const points = session.points;
+  const chart = svg('svg', { viewBox: '0 0 480 104', role: 'img',
+    'aria-label': 'Prompt tokens in call order. Cache reads are nested. Use the call selector for exact values.' });
+  const picker = el('select');
+  const detail = el('output', 'day-readout');
+  const width = 480 / session.calls;
+  function select(i) {
+    picker.selectedIndex = i;
+    const p = points[i];
+    detail.textContent = [hhmm(p.at), p.model || 'unknown model', exact(p.input) + ' in',
+      exact(p.read) + ' read', exact(p.write) + ' written', exact(p.output) + ' out'].join(' · ');
+    chart.querySelectorAll('.hit').forEach((node, j) => node.classList.toggle('selected', i === j));
+  }
+  points.forEach((p, i) => {
+    picker.append(el('option', '', 'Call ' + p.call));
+    const x = (p.call - 0.5) * width;
+    const w = Math.min(32, Math.max(2, width * 0.72));
+    const bar = (value, cls) => {
+      const height = Math.max(1, 98 * value / peak);
+      chart.append(svg('rect', { x: x - w / 2, y: 101 - height, width: w, height, class: cls }));
+    };
+    if (p.input == null) chart.append(svg('text', { x, y: 95, 'text-anchor': 'middle' }, '?'));
+    else {
+      bar(p.input, 'b');
+      if (p.read > 0 && p.read <= p.input) bar(p.read, 'read');
+    }
+    const hit = svg('rect', { x: x - w / 2, y: 2, width: w, height: 100, class: 'hit' });
+    hit.addEventListener('click', () => select(i));
+    chart.append(hit);
+  });
+  select(Math.max(0, points.findIndex(p => p.input === session.peak_prompt_tokens)));
+  return el('div', 'chart trace', el('label', '', session.session + ' · ', picker),
+    el('span', 'hint', points.length < session.calls ? ' Sampled ' + points.length + ' of ' + session.calls : ' All calls'),
+    chart, detail);
+}
+
 function renderSessions(d) {
   const sec = SECTIONS.sessions;
   document.getElementById('sessions-meta').textContent = `${exact(d.total_sessions)} session${d.total_sessions === 1 ? '' : 's'} \u00b7 last ${state.days} days`;
   if (!d.sessions.length) return settle(sec, stateBox('No sessions in this window', 'Widen the date range, or import usage:', GET_DATA));
-  const top = el('ol', 'tops', ...d.sessions.slice(0, 3).map((s) => el('li', '',
-    el('span', 'mono', s.session), el('span', 'nm', label(s.profile) + (s.delegated ? ' \u00b7 delegated' : '')),
-    el('span', 'num', compact(s.weighted) == null ? 'usage not reported' : `${compact(s.weighted)} weighted units`),
-    el('span', 'num dim', s.peak_prompt_tokens == null ? '' : `peak prompt ${compact(s.peak_prompt_tokens)}`))));
+  const sessions = d.sessions;
+  const comparison = el('div', 'comparison');
+  comparison.setAttribute('aria-live', 'polite');
+  function selector(title, index) {
+    const select = el('select', '', ...sessions.map((s, i) => {
+      const option = el('option', '', s.session + ' · ' + label(s.profile) + ' · ' + s.model);
+      option.value = i;
+      return option;
+    }));
+    select.selectedIndex = index;
+    select.addEventListener('input', compare);
+    return el('label', '', title, select);
+  }
+  const left = selector('Session A', 0);
+  const right = sessions.length > 1 ? selector('Session B', 1) : null;
+  function compare() {
+    const a = sessions[left.lastChild.value], b = right && sessions[right.lastChild.value];
+    const pair = b && a !== b ? [a, b] : [a];
+    const fields = [
+      ['Project', s => s.project], ['Reported model', s => s.model],
+      ['Calls', s => exact(s.calls)],
+      ['Input / output', s => exact(s.tokens.input_tokens) + ' / ' + exact(s.tokens.output_tokens)],
+      ['Cache reads / writes', s => exact(s.tokens.cached_input_tokens) + ' / ' + exact(s.tokens.cache_write_tokens)],
+      ['Cache share (paired reports)', s => num(s.cache_share, { pct: true })],
+      ['Peak prompt', s => exact(s.peak_prompt_tokens)],
+      ['Cache rebuilds (≥30K written)', s => exact(s.cache_rebuilds)],
+      ['Weighted units', s => exact(s.weighted) + (s.weighted_unknown_rows ? ' (incomplete)' : '')],
+      ['First call', s => hhmm(s.first_call)], ['Last call', s => hhmm(s.last_call)],
+    ];
+    const body = el('tbody', '', ...fields.map(([title, value]) => el('tr', '',
+      Object.assign(el('th', 'l', title), { scope: 'row' }), ...pair.map(s => el('td', '', value(s))))));
+    const peak = Math.max(1, ...pair.map(s => s.peak_prompt_tokens || 0));
+    comparison.replaceChildren(
+      el('p', 'hint', 'Prompt size by call · shared scale 0–' + exact(peak) + ' tokens · orange shows remaining input, solid foreground shows cache reads. Missing cache splits appear unsplit. ? means missing input.'),
+      el('div', 'pair', ...pair.map(s => promptTrace(s, peak))),
+      el('div', 'tablewrap', el('table', 'tbl',
+      el('thead', '', el('tr', '', el('th', 'l', 'Observed in window'), ...pair.map(s => el('th', '', (s === a ? 'A · ' : 'B · ') + s.session)))), body)),
+      el('p', 'hint', a === b ? 'Choose a different session for B.' : 'Check that tasks and outcomes match. Lower usage alone cannot establish better performance.'));
+  }
+  compare();
+  const top = el('div', '', el('p', 'hint', 'Top ' + sessions.length + ' by weighted units. Totals require complete fields. Peak and rebuild counts use reported values only.'),
+    el('div', 'pair', left, right), comparison);
   settle(sec, top, disclose(`View session details (top ${d.sessions.length})`, sessionTable(d),
     el('p', 'hint', 'Session = 8-character hash, never the raw id. Rebuilds are calls that wrote 30K or more cache tokens (measured). Peak prompt is the largest prompt the session sent.')));
 }
@@ -442,6 +578,35 @@ function renderAnoms(d) {
   if ((d.notes || []).length) detail.push(el('p', 'hint', d.notes.slice(0, 3).join(' \u00b7 ')));
   nodes.push(disclose(items.length > 5 ? `Coverage, baseline and ${items.length - 5} more` : 'Coverage and baseline', ...detail));
   settle(sec, ...nodes);
+}
+
+// Tool scans run only on demand. A new scope aborts the old fetch and clears its result.
+function prepareTools(get, days, ctl) {
+  const report = document.getElementById('tools-report');
+  const body = document.getElementById('tools-body');
+  body.replaceChildren();
+  async function load() {
+    if (!report.open || body.childElementCount) return;
+    body.replaceChildren(el('p', 'hint', 'Reading tool results…'));
+    const data = await get('tools', days);
+    if (ctl.signal.aborted) return;
+    if (!data || data.status !== 'ok') {
+      body.replaceChildren(problem(data || { status: 'error' }, 'Tool results', () => refreshAll(true)));
+      return;
+    }
+    if (data.data_age_s != null) noteAge(data.data_age_s);
+    if (!data.tool_results) {
+      body.replaceChildren(el('p', 'hint', 'No tool results recorded for this scope.'));
+      return;
+    }
+    const rows = data.tools.map(t => el('tr', '', el('td', 'l', t.tool), el('td', '', num(t.calls)),
+      el('td', '', num(t.result_tokens)), el('td', '', t.upper_bound ? 'Up to ' : '', num(t.reread_tokens))));
+    body.replaceChildren(el('p', 'hint', 'Estimated re-reads multiply result size by later turns. Upper bounds can exceed total usage. Do not add them to measured tokens.'),
+      el('div', 'tablewrap', el('table', 'tbl', el('thead', '', el('tr', '',
+        ...['Tool', 'Calls', 'Result tokens (est.)', 'Re-reads (est.)'].map(t => el('th', '', t)))), el('tbody', '', ...rows))));
+  }
+  report.addEventListener('toggle', load, { signal: ctl.signal });
+  load();
 }
 
 // ---- controls ----
@@ -540,7 +705,7 @@ function drawControls() {
 function syncUrl() {
   const p = new URLSearchParams({ days: state.days });
   if (state.source) p.set('source', state.source);
-  history.replaceState(null, '', '?' + p);
+  history.replaceState(null, '', '?' + p + location.hash);
 }
 
 function onboarding(reason) {
@@ -553,6 +718,8 @@ function onboarding(reason) {
       el('li', '', el('code', 'cmd', 'tokenscope demo --out ./demo'), el('p', 'hint', ' writes synthetic data, then run tokenscope dashboard --home ./demo.'))),
     el('p', 'hint', 'Hermes Agent records live once the TokenScope plugin is enabled.'));
   document.querySelector('.controls').hidden = true;
+  document.querySelector('.rail').hidden = true;
+  document.querySelector('.skip').hidden = true;
   for (const s of document.querySelectorAll('main > section, main > .scope')) s.hidden = true;
 }
 
@@ -560,11 +727,14 @@ function refreshAll(hard = false) {
   if (state.ctl) state.ctl.abort();
   const ctl = state.ctl = new AbortController();
   oldest = 0;
+  document.getElementById('signal').hidden = true;
+  document.getElementById('urgent').hidden = true;
+  for (const id of ['look-meta', 'usage-meta', 'sessions-meta']) document.getElementById(id).textContent = '';
   document.getElementById('age').textContent = '';
   document.getElementById('lead-line').textContent = '';  // never leave the previous scope's leader visible
   syncUrl();
   drawControls();
-  for (const k of Object.keys(SECTIONS)) busy(SECTIONS[k]);
+  for (const k of Object.keys(SECTIONS)) { busy(SECTIONS[k]); skeleton(SECTIONS[k], k === 'head' ? 0 : 3); }
   const memo = new Map();  // one request per route+range per refresh, however many sections use it
   const get = (route, extra = {}) => {
     const key = route + JSON.stringify(extra);
@@ -575,14 +745,17 @@ function refreshAll(hard = false) {
     return memo.get(key);
   };
   const d = { days: state.days }, t = { days: Math.max(state.days, 7) }, a = { days: Math.max(state.days, 14) };
+  document.querySelector('#sec-anoms .meta').textContent = a.days + ' days against your baseline';
+  document.querySelector('#sec-context .meta').textContent = t.days + ' UTC days';
   section('ctx', [['context']], renderCtx, 'Context status', get, ctl);
-  section('look', [['optimise', d], ['recommendations', d]], (o, r) => renderLook(o, r || {}), 'Findings', get, ctl);
   section('head', [['models', d], ['overview', d]], renderHead, 'Overview', get, ctl);
+  section('look', [['optimise', d], ['recommendations', d]], (o, r) => renderLook(o, r || {}), 'Findings', get, ctl);
   section('trend', [['trend', t]], renderTrend, 'Trend', get, ctl);
   section('usage', [['models', d], ['overview', d]], renderUsage, 'Usage', get, ctl);
   section('sessions', [['sessions', d]], renderSessions, 'Sessions', get, ctl);
   section('anoms', [['anomalies', a]], renderAnoms, 'Unusual activity', get, ctl);
   section('context', [['trend', t]], renderContext, 'Cache', get, ctl);
+  prepareTools(get, d, ctl);
 }
 
 // Fetch the ledger list (hard: bypass the server cache, so a ledger created while the page is open shows up).
@@ -602,6 +775,19 @@ async function start() {
   for (const k of Object.keys(SECTIONS)) skeleton(SECTIONS[k], k === 'head' ? 0 : 3);
   state.ctl = new AbortController();
   wirePicker();
+  const links = Array.from(document.querySelectorAll('.rail a'));
+  let current;
+  function markSection() {
+    const active = links.filter(link => document.querySelector(link.hash).getBoundingClientRect().top <= 80).pop() || links[0];
+    if (current === active) return;
+    current = active;
+    for (const link of links) {
+      if (link === active) link.setAttribute('aria-current', 'location');
+      else link.removeAttribute('aria-current');
+    }
+  }
+  window.addEventListener('scroll', markSection, { passive: true });
+  markSection();
   document.getElementById('refresh').addEventListener('click', async () => { await loadSources(true); refreshAll(true); });
   seg(document.getElementById('days'), DAY_CHOICES.map((n) => [n, n === 1 ? '24h' : n + 'd']), state.days, () => {});
   const res = await loadSources(false);

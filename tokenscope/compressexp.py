@@ -19,7 +19,7 @@ import time
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from . import evalharness as ev
-from . import outcomes, sources
+from . import outcomes, paired, sources
 from .core import identifier
 from .export import write_atomic
 
@@ -30,15 +30,20 @@ MIN_TASKS = 10  # paired tasks per (arm, type) before any verdict ...
 MIN_PAIRS = 30  # ... and paired attempts
 MIN_KNOWN_SHARE = 0.8  # share of paired tasks with a known cost pair before cost counts as evidence
 RESAMPLES = (100, 100000)
-TOP = {'experiment', 'suite', 'arms', 'baseline', 'blocks', 'task_types', 'margin', 'cooldown_s'}
-ARM = {'label', 'env', 'kind'}
+TOP = {'experiment', 'suite', 'arms', 'baseline', 'blocks', 'task_types', 'margin', 'cooldown_s', 'sigma_prior', 'target_saving'}
+ARM = {'label', 'env', 'kind', 'exposure', 'profiles'}
+EXPOSURE = {'tools', 'families', 'expect'}
+SIGMA_PRIOR = 0.32  # σ of the per-task ln(cost ratio) at one block, from the 2026-12 CCE pilot (4 tasks: very uncertain)
+TARGET_SAVING = 0.2
+MIN_EXPOSED = 0.8  # share of an arm's attempts that must show the treatment before its cost result counts
 KINDS = ('prune', 'summarise', 'compress', 'other')
 NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}', re.ASCII)  # no dots: run ids are <experiment>.<arm>.b<n>
 LABEL = 'EXPERIMENT on this machine; paired association, not proof; weighted proxy units, not money'
 CAVEATS = [
-    'the arm is applied by your task command; TokenScope cannot verify the setting took effect (have the wrapper log it)',
+    'the arm is applied by your task command; declare "exposure" so the report checks a marker, and have the wrapper log it',
     'cache state differs across arms (cold vs warm); use cooldown_s and order-balanced blocks, and read cost with that in mind',
-    'cost is attributed by time window: run on an otherwise idle Hermes home',
+    'cost is attributed by time window minus sessions older than the attempt; give each arm its own profile ("profiles") '
+    'or run on an otherwise idle Hermes home',
     'pin the model version for the whole experiment',
 ]
 
@@ -89,6 +94,12 @@ def validate(e):
             raise ExpError(f"arm {a['label']!r}: TOKENSCOPE_ARM is set by TokenScope")
         if a.get('kind', 'other') not in KINDS:
             raise ExpError(f"arm {a['label']!r}: kind must be one of {', '.join(KINDS)}")
+        if 'exposure' in a:
+            _check_exposure(a['label'], a['exposure'])
+        try:
+            ev.check_profiles(a.get('profiles'), f"arm {a['label']!r}: profiles")
+        except ev.SuiteError as x:
+            raise ExpError(str(x)) from None
     if e['baseline'] not in seen:
         raise ExpError('baseline: must be the label of one of the arms')
     b = e.setdefault('blocks', 2 * len(arms))
@@ -103,7 +114,29 @@ def validate(e):
     tt = e.get('task_types', {})
     if not isinstance(tt, dict) or any(not identifier(k) or not (isinstance(v, str) and NAME.fullmatch(v)) for k, v in tt.items()):
         raise ExpError('task_types: expected {task-id: type}')
+    s = e.get('sigma_prior', SIGMA_PRIOR)
+    if not _num(s) or not 0 < s <= 5:
+        raise ExpError('sigma_prior: expected a number above 0 (σ of ln(cost ratio) per task pair), at most 5')
+    t = e.get('target_saving', TARGET_SAVING)
+    if not _num(t) or not 0 < t < 1:
+        raise ExpError('target_saving: expected a number between 0 and 1')
     return e
+
+
+def _check_exposure(label, x):
+    """An arm's treatment marker: tool names and/or terminal command families (sources.FAMILIES) seen in an attempt's
+    time window, and whether the arm expects them 'present' (the treatment) or 'absent' (a clean control)."""
+    if not isinstance(x, dict) or set(x) - EXPOSURE or x.get('expect') not in ('present', 'absent'):
+        raise ExpError(f'arm {label!r}: exposure expected {{"tools": [...], "families": [...], "expect": "present"|"absent"}}')
+    lists = (x.get('tools', []), x.get('families', []))
+    if any(not isinstance(v, list) for v in lists):
+        raise ExpError(f'arm {label!r}: exposure tools and families must be lists')
+    names = [*lists[0], *lists[1]]
+    if not names or any(not (isinstance(n, str) and identifier(n)) for n in names):
+        raise ExpError(f'arm {label!r}: exposure needs at least one tool or family name (identifiers)')
+    unknown = sorted(set(lists[1]) - set(sources.FAMILIES))
+    if unknown:  # a misspelt family never matches, which would pass an "absent" check vacuously
+        raise ExpError(f"arm {label!r}: unknown command families {unknown}; known: {', '.join(sorted(sources.FAMILIES))}")
 
 
 def load(path):
@@ -197,10 +230,11 @@ def _used_run_ids(home):
     return {(t.get('labels') or {}).get('run') for t in outcomes.load_store(home)[0]}
 
 
-def _eval_done(home, rid, sha, arm, env):
+def _eval_done(home, rid, sha, arm, env, profiles=None):
     """True when a complete eval manifest for rid exists and was produced by this suite, arm label and environment
-    (`env` = {NAME: value} the child gets: config.env + arm env + TOKENSCOPE_ARM, compared by hash); False when absent;
-    ExpError when unusable or different (never reported as complete)."""
+    (`env` = {NAME: value} the child gets: config.env + arm env + TOKENSCOPE_ARM, compared by hash), with the current
+    cost attribution over the same profiles; False when absent; ExpError when unusable or different (never reported as
+    complete)."""
     if not ev._manifest_path(home, rid).exists():
         return False
     try:
@@ -211,6 +245,9 @@ def _eval_done(home, rid, sha, arm, env):
     want = {k: hashlib.sha256(v.encode()).hexdigest() for k, v in sorted(env.items())}
     if msha != sha or label != arm or got != want:
         raise ExpError(f'{rid}: existing eval manifest used a different suite, arm label or environment; use --restart --force')
+    if m.get('attribution') != ev.ATTRIBUTION or sorted(m.get('profiles') or []) != sorted(profiles or []):
+        raise ExpError(f'{rid}: existing eval manifest priced cost with another attribution method or profile set; '
+                       'use --restart --force')
     return True
 
 
@@ -224,6 +261,28 @@ def min_pairs(margin):
     return n
 
 
+def _pct(x):
+    return 'n/a' if x is None else f'{x:.0%}'
+
+
+def power(e, suite):
+    """Cost power of the design before anything runs. The independent unit is the task: its blocks are summed into one
+    paired log ratio. `sigma_prior` is the σ of that per-task log ratio at the planned number of blocks (the report's
+    `sd_log_ratio` from a run with the same blocks). Extra blocks shrink only the run-to-run part of σ, never the
+    task-by-arm part, so the conservative plan counts tasks alone; `detectable_saving_if_run_noise` is the optimistic
+    bound if all of σ were run noise measured at one block."""
+    n, sigma = len(suite['tasks']), e.get('sigma_prior', SIGMA_PRIOR)
+    target, blocks = e.get('target_saving', TARGET_SAVING), max(1, e['blocks'] // len(e['arms']))
+    det = paired.detectable_saving(sigma, n) if n >= 2 else None
+    opt = paired.detectable_saving(sigma / math.sqrt(blocks), n) if n >= 2 and blocks > 1 and 'sigma_prior' not in e else None
+    need = paired.pairs_needed(sigma, target)
+    return dict(tasks=n, sigma=sigma, target_saving=target, detectable_saving=None if det is None else round(det, 4),
+                detectable_saving_if_run_noise=None if opt is None else round(opt, 4), tasks_needed=need,
+                underpowered=need is None or n < need,
+                sigma_source='declared' if 'sigma_prior' in e else
+                'default: 2026-12 CCE pilot, 4 tasks at one block; its 95% range is about 0.18-1.2')
+
+
 def plan_text(e, suite, warns):
     total, llm = counts(e, suite)
     lines = [f"tokenscope compress-experiment plan: {e['experiment']}  (baseline {e['baseline']}, margin {e.get('margin', 0.05)})"]
@@ -233,6 +292,19 @@ def plan_text(e, suite, warns):
     n = min_pairs(e.get('margin', 0.05))
     lines.append(f"to show non-inferiority at margin {e.get('margin', 0.05)} with zero discordance, a task type needs about {n} paired attempts "
                  f'per arm (at least {MIN_TASKS} tasks and {MIN_PAIRS} attempts); any discordance needs more')
+    p = power(e, suite)
+    lines.append(f"cost: {p['tasks']} tasks per arm comparison; at σ {p['sigma']} of ln(cost ratio) per task ({p['sigma_source']}) "
+                 f"the smallest saving this detects with 80% power is {_pct(p['detectable_saving'])}; a {_pct(p['target_saving'])} "
+                 f"saving needs about {p['tasks_needed'] or 'more than 10000'} tasks")
+    if p['underpowered']:
+        if p['detectable_saving_if_run_noise'] is not None:
+            lines.append(f"  (if all of σ is run-to-run noise, {e['blocks'] // len(e['arms'])} runs per arm and task would "
+                         f"bring that to {_pct(p['detectable_saving_if_run_noise'])}; task-by-arm variation does not shrink)")
+        lines.append(f"warning: underpowered for a {_pct(p['target_saving'])} saving: a 'no detectable difference' result "
+                     'will not mean there is no saving. Add tasks (blocks repeat the same tasks and do not add independent pairs)')
+    if not any('exposure' in a for a in e['arms'] if a['label'] != e['baseline']):
+        lines.append('warning: no arm declares "exposure", so the report cannot check that a treatment arm used the treatment '
+                     '(the 2026-12 CCE pilot ran an ON arm that never called CCE)')
     lines.append(f'{total} attempts in total, {llm} of them LLM attempts (tasks not declaring "llm": false)')
     lines.append('Running this spends model quota; `run` needs --confirm-spend when any attempt is an LLM attempt. Nothing was run.')
     return '\n'.join(lines)
@@ -268,19 +340,24 @@ def run_experiment(home, path, confirm, restart, force, show, sleep=time.sleep, 
         log(f'warning: {w}')
     m = dict(schema=SCHEMA, experiment=e['experiment'], experiment_sha256=sha, suite_sha256=ssha, generation=gen,
              baseline=e['baseline'], margin=e.get('margin', 0.05), blocks=e['blocks'], cooldown_s=e.get('cooldown_s', 0),
-             task_types=types_of(e, suite),
+             task_types=types_of(e, suite), sigma_prior=e.get('sigma_prior', SIGMA_PRIOR),
+             target_saving=e.get('target_saving', TARGET_SAVING), suite_profiles=suite['config'].get('profiles'),
              arms=[dict(label=a['label'], kind=a.get('kind', 'other'),
-                        env={k: hashlib.sha256(v.encode()).hexdigest() for k, v in sorted(a.get('env', {}).items())})
+                        env={k: hashlib.sha256(v.encode()).hexdigest() for k, v in sorted(a.get('env', {}).items())},
+                        **({'exposure': a['exposure']} if 'exposure' in a else {}),
+                        **({'profiles': a['profiles']} if 'profiles' in a else {}))
                    for a in e['arms']],
              schedule=sched, runs={s['run_id']: 'pending' for s in sched},
              started=datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z'))
     cfg = suite['config'].get('env', {})
     arm_env = {a['label']: a.get('env', {}) for a in e['arms']}
+    # the profile set that prices each arm's cost: its own, else the suite's config.profiles (None = every profile)
+    arm_profiles = {a['label']: a.get('profiles') or suite['config'].get('profiles') for a in e['arms']}
     env_of = {k: {**cfg, **v, 'TOKENSCOPE_ARM': k} for k, v in arm_env.items()}
     ran = False
     for s in sched:
         rid = s['run_id']
-        if _eval_done(home, rid, ssha, s['arm'], env_of[s['arm']]):
+        if _eval_done(home, rid, ssha, s['arm'], env_of[s['arm']], arm_profiles.get(s['arm'])):
             m['runs'][rid] = 'complete'
             log(f'skip {rid}: already complete')
             continue
@@ -288,7 +365,8 @@ def run_experiment(home, path, confirm, restart, force, show, sleep=time.sleep, 
         if ran and e.get('cooldown_s', 0):
             sleep(e['cooldown_s'])
         log(f"run  {rid} (block {s['block']}, arm {s['arm']})")
-        ev.run_suite(home, sp, label=s['arm'], run_id=rid, show=show, extra_env={**arm_env[s['arm']], 'TOKENSCOPE_ARM': s['arm']})
+        ev.run_suite(home, sp, label=s['arm'], run_id=rid, show=show, extra_env={**arm_env[s['arm']], 'TOKENSCOPE_ARM': s['arm']},
+                     profiles=arm_profiles.get(s['arm']))
         ran = True
         m['runs'][rid] = 'complete'
     m['status'] = 'complete'
@@ -348,14 +426,15 @@ def _newcombe_paired(a, b, c, d):
             dd + math.sqrt(max(0.0, hi[0] ** 2 + hi[1] ** 2 - 2 * phi * hi[0] * hi[1])))
 
 
-def _compare(pairs, margin, seed, reps, tag):
+def _compare(pairs, margin, seed, reps, tag, target=TARGET_SAVING):
     nt, npair = len(pairs), sum(len(v) for v in pairs.values())
     both = sum(b['passed'] and a['passed'] for v in pairs.values() for b, a in v)
     neither = sum(not b['passed'] and not a['passed'] for v in pairs.values() for b, a in v)
     arm_only = sum(a['passed'] and not b['passed'] for v in pairs.values() for b, a in v)
     base_only = sum(b['passed'] and not a['passed'] for v in pairs.values() for b, a in v)
     out = dict(paired_tasks=nt, paired_attempts=npair, both_pass=both, both_fail=neither, arm_only_pass=arm_only,
-               base_only_pass=base_only, quality_difference=None, interval95=None, cost_change=None, verdict='too little data')
+               base_only_pass=base_only, quality_difference=None, interval95=None, cost_change=None, cost_ratio=None,
+               verdict='too little data')
     if not npair:  # no paired attempt at all (pairs only holds tasks with at least one pair)
         return out
     q = [(sum(a['passed'] - b['passed'] for b, a in v), len(v)) for v in pairs.values()]
@@ -376,12 +455,118 @@ def _compare(pairs, margin, seed, reps, tag):
                                   eligible=len(cu) >= MIN_TASKS and len(cu) >= MIN_KNOWN_SHARE * nt and n >= MIN_KNOWN_SHARE * npair,
                                   mean_difference=round(diff, 4), interval95=[round(clo, 4), round(chi, 4)],
                                   relative_change=rel(diff), relative_interval95=[rel(clo), rel(chi)])
+    out['cost_ratio'] = _cost_ratio(pairs, target)
     if nt >= MIN_TASKS and npair >= MIN_PAIRS:
         out['verdict'] = 'quality cost detected' if hi < 0 else 'non-inferior within margin' if lo >= -margin else 'inconclusive'
     return out
 
 
-def report(home, name, resamples=2000, seed=0):
+def _sum4(attempts):
+    return {k: sum(a['cost'][k] for a in attempts) for k in paired.COMPONENTS}
+
+
+def _cost_ratio(pairs, target):
+    """Paired cost ratio arm/base with the task as the unit: per task, ln(sum of arm units / sum of base units) over the
+    task's pairs with known cost; geometric mean over tasks with a Student-t 95% interval (benchmarks/paired_intervals.py),
+    an exact sign-flip p, the observed σ (the planning input for the next run), the smallest saving this many tasks
+    detects, and the same analysis at every price corner (paired.CORNERS) from the token counts."""
+    d, four, unreported = [], [], False
+    for _, v in sorted(pairs.items()):
+        kv = [(b, a) for b, a in v if b['cost']['status'] == a['cost']['status'] == 'known']
+        sb, sa = sum(b['cost']['weighted'] for b, _ in kv), sum(a['cost']['weighted'] for _, a in kv)
+        if kv and sb > 0 and sa > 0:
+            d.append(math.log(sa / sb))
+            unreported |= any(k in x['cost'] and x['cost'][k] is None for p in kv for x in p for k in paired.COMPONENTS)
+            with contextlib.suppress(KeyError, TypeError):
+                four.append((_sum4([b for b, _ in kv]), _sum4([a for _, a in kv])))
+    iv = paired.ratio_interval(d)
+    out = dict(unit='task', tasks=len(d), method='paired log ratio, Student-t 95%', ratio=None, interval95=None,
+               sd_log_ratio=None, signflip_p=None, detectable_saving=None, tasks_needed=None, target_saving=target,
+               verdict=paired.verdict(iv), price_corners=None)
+    if iv is None:
+        return out
+    var = not iv['degenerate']
+    det = paired.detectable_saving(iv['sd_log_ratio'], len(d)) if var else None
+    out.update(ratio=round(iv['ratio'], 4), interval95=[round(x, 4) for x in iv['interval']],
+               sd_log_ratio=round(iv['sd_log_ratio'], 4), signflip_p=round(paired.signflip_p(d), 4),
+               detectable_saving=None if det is None else round(det, 4),
+               tasks_needed=paired.pairs_needed(iv['sd_log_ratio'], target) if var else None)
+    if unreported:
+        out['price_corners'] = dict(robust='unreliable', corners=[],
+                                    reason='some calls did not report cache reads or writes: the token split is unknown')
+    elif len(four) == len(d):
+        # priced() takes input_tokens as the whole prompt (cache reads and writes inside it). A sum that is smaller than
+        # its own cache tokens means the source reports input without cache, and every corner would be wrong.
+        if any(x['input_tokens'] < x['cache_read_tokens'] + x['cache_write_tokens'] for pair in four for x in pair):
+            out['price_corners'] = dict(robust='unreliable', corners=[],
+                                        reason='input_tokens is smaller than its cache tokens: the token split is not whole-prompt')
+        else:
+            out['price_corners'] = paired.corner_robustness(four)
+    return out
+
+
+def _exposure(m, by, home, tool_rows=None, meta=None):
+    """Per arm with a declared exposure: how many of its attempts show the marker (a tool name or a terminal command
+    family) among the tool results in the attempt's window, scoped like cost (sessions older than the attempt are left
+    out; with arm `profiles`, only those profiles' state.db are read). Sessions that start during the attempt still
+    count, so a concurrent chat can supply a marker: give each arm its own profile.
+
+    'present' passes when at least MIN_EXPOSED of the attempts show it. 'absent' needs evidence, not silence: at least
+    MIN_EXPOSED of the attempts must have tool results at all (`covered`), and at most 1 - MIN_EXPOSED the marker.
+    `tool_rows` (tests) replaces the state.db scan for every arm."""
+    decl = {a['label']: a['exposure'] for a in m['arms'] if 'exposure' in a}
+    if not decl:
+        return {}
+    prof = {a['label']: tuple(sorted(p)) for a in m['arms'] if (p := a.get('profiles') or m.get('suite_profiles'))}
+    starts = [a['started_at'] for v in by.values() for a in v.values()]
+    cache = {}
+
+    def rows_for(lab):
+        if tool_rows is not None:
+            return tool_rows
+        key = prof.get(lab)
+        if key not in cache:
+            cache[key] = sources.load_tool_results(home, only=list(key) if key else None, since=min(starts) - 1) if starts else []
+        return cache[key]
+    meta = sources.load_sessions(home) if meta is None else meta
+    out = {}
+    for lab, x in decl.items():
+        tools, fams = set(x.get('tools', [])), set(x.get('families', []))
+        # attempts of tasks declared llm:false never call a model: they can neither show a marker nor be covered
+        att = [a for a in by.get(lab, {}).values() if (a.get('cost') or {}).get('reason') != 'declared no llm']
+        rows = rows_for(lab)
+        win = [ev.scoped(rows, a['started_at'], a['ended_at'], meta, key='session', ts='ts')[0] for a in att]
+        hit = sum(any(r.get('tool') in tools or r.get('family') in fams for r in w) for w in win)
+        covered = sum(bool(w) for w in win)
+        n = len(att)
+        if not n:
+            ok = False
+        elif x['expect'] == 'present':
+            ok = hit / n >= MIN_EXPOSED
+        else:
+            ok = covered / n >= MIN_EXPOSED and hit / n <= 1 - MIN_EXPOSED
+        out[lab] = dict(expect=x['expect'], attempts=n, with_marker=hit, covered=covered,
+                        share=round(hit / n, 4) if n else None, ok=ok)
+    return out
+
+
+def _scoping_warnings(m, by):
+    """An arm restricted to its own profiles (or the suite's) should have nothing older than the attempt in its window. If it does, the
+    arm command most likely resumed an existing session (hermes --resume, a long-lived gateway), and scoping left that
+    session's calls out of the arm's cost."""
+    out = []
+    for a in m['arms']:
+        if not (a.get('profiles') or m.get('suite_profiles')):
+            continue
+        n = sum((x.get('cost') or {}).get('excluded_calls', 0) > 0 for x in by.get(a['label'], {}).values())
+        if n:
+            out.append(f"arm {a['label']!r}: {n} attempts had calls from sessions older than the attempt in its own "
+                       "profile and they were left out of cost; if the arm resumes a session, its cost is understated")
+    return out
+
+
+def report(home, name, resamples=2000, seed=0, tool_rows=None, meta=None):
+    """tool_rows / meta: tool results and session metadata for the exposure check (tests); None loads them."""
     m = load_manifest(home, name)
     by = {}  # arm -> {(block, task, attempt): attempt}
     missing, invalid = [], []
@@ -391,16 +576,25 @@ def report(home, name, resamples=2000, seed=0):
         except ev.SuiteError:
             missing.append(s['run_id'])
             continue
-        want = next(a for a in m['arms'] if a['label'] == s['arm'])['env']
+        arm = next(a for a in m['arms'] if a['label'] == s['arm'])
+        want = arm['env']
         env = r.get('env') or {}
         if (r['suite_sha256'] != m['suite_sha256'] or r['label'] != s['arm'] or not isinstance(env, dict)
                 or any(env.get(k) != v for k, v in want.items())
                 or env.get('TOKENSCOPE_ARM') != hashlib.sha256(s['arm'].encode()).hexdigest()):
             invalid.append(dict(run_id=s['run_id'], reason='suite hash, label or environment differs from the experiment manifest'))
             continue
+        want_prof = arm.get('profiles') or m.get('suite_profiles')  # the arm's own, else the suite's config.profiles at the first run
+        if r.get('attribution') != ev.ATTRIBUTION or sorted(r.get('profiles') or []) != sorted(want_prof or []):
+            # cost frozen by another attribution method or another profile set: pairing it would mix methods across arms
+            invalid.append(dict(run_id=s['run_id'], reason=f"cost attributed by {r.get('attribution', 'time window (old)')} "
+                                f"over profiles {r.get('profiles') or 'all'}; this experiment needs {ev.ATTRIBUTION} over "
+                                f"{want_prof or 'all profiles'}. Re-run it"))
+            continue
         for a in r['attempts']:
             by.setdefault(s['arm'], {})[(s['block'], a['task'], a['attempt'])] = a
     types = m['task_types']
+    expo = _exposure(m, by, home, tool_rows, meta)
     labels = [a['label'] for a in m['arms']]
     arms, comps, tnames = {}, [], sorted(set(types.values()))
     for lab in labels:
@@ -417,17 +611,30 @@ def report(home, name, resamples=2000, seed=0):
                 continue
             base = {k: a for k, a in by.get(m['baseline'], {}).items() if types.get(k[1]) == t}
             arm = {k: a for k, a in by.get(lab, {}).items() if types.get(k[1]) == t}
-            c = dict(arm=lab, task_type=t, **_compare(_pairs(base, arm), m['margin'], seed, resamples, f'{lab}:{t}'))
+            c = dict(arm=lab, task_type=t, **_compare(_pairs(base, arm), m['margin'], seed, resamples, f'{lab}:{t}',
+                                                      m.get('target_saving', TARGET_SAVING)))
             cc = c['cost_change']
+            bad = [x for x in (m['baseline'], lab) if x in expo and not expo[x]['ok']]
+            c['exposure_failed'] = bad
+            cr = c['cost_ratio']
+            # cost must be down on two estimands: the total (additive cost_change, dominated by large tasks) and the
+            # typical task (paired log-ratio t interval). Requiring both (an intersection-union rule) cannot raise the
+            # false-claim rate above the t interval's; it costs power. The t interval is what holds the rate near 5%: the
+            # additive percentile bootstrap alone claimed ~10% two-sided at 12 tasks (benchmarks/reports/paired-intervals.json)
+            # A saving that holds only at some assumed prices is not a verdict: when the token split is known, the ratio
+            # must say 'saves' at every price corner too (paired.CORNERS); without a split the corners cannot be run.
+            pc = None if cr is None else cr['price_corners']
             c['recommended'] = (c['verdict'] == 'non-inferior within margin' and cc is not None and cc['eligible']
-                                and cc['interval95'][1] < 0)
+                                and cc['interval95'][1] < 0 and cr is not None and cr['verdict'] == 'saves' and not bad
+                                and (pc is None or pc['robust'] == 'saves'))
             comps.append(c)
             if c['recommended']:
-                eligible.append((cc['mean_difference'], lab))
+                eligible.append((cr['ratio'], lab))
         recs[t] = dict(arm=min(eligible)[1], eligible=sorted(x[1] for x in eligible)) if eligible else None
     return dict(schema=SCHEMA, label=LABEL, experiment=m['experiment'], baseline=m['baseline'], margin=m['margin'],
                 resamples=resamples, seed=seed, status=m.get('status', 'incomplete'), missing_runs=missing, invalid_runs=invalid, arms=arms,
-                comparisons=comps, recommendations=recs, caveats=CAVEATS)
+                exposure=expo,
+                comparisons=comps, recommendations=recs, caveats=CAVEATS + _scoping_warnings(m, by))
 
 
 def _f(x, spec='.2f'):
@@ -455,6 +662,18 @@ def render(r):
                                          f"{cc['known_pairs']}/{cc['total_pairs']} pairs, {cc['known_tasks']}/{cc['total_tasks']} tasks)")
         lines.append(f"  {c['arm']} / {c['task_type']}: {c['verdict'].upper()}  tasks {c['paired_tasks']}, discordant "
                      f"{c['arm_only_pass']} arm-only / {c['base_only_pass']} base-only; quality {q}; cost {cost}")
+        cr = c.get('cost_ratio')
+        if cr and cr['ratio'] is not None:
+            pc = cr['price_corners']
+            lines.append(f"    cost ratio {cr['ratio']:.3f} (95% {cr['interval95']}, {cr['tasks']} tasks, sign-flip p {cr['signflip_p']}): "
+                         f"{cr['verdict']}; σ {cr['sd_log_ratio']}, smallest detectable saving {_pct(cr['detectable_saving'])}, "
+                         f"{_pct(cr['target_saving'])} needs ~{cr['tasks_needed'] or ('?' if cr['verdict'] == 'no variation' else '>10000')} tasks"
+                         + (f"; across price corners: {pc['robust']}" if pc else ''))
+        if c.get('exposure_failed'):
+            lines.append(f"    exposure check failed for {', '.join(c['exposure_failed'])}: the arm did not run as declared; not recommended")
+    for lab, x in r.get('exposure', {}).items():
+        lines.append(f"exposure {lab}: marker in {x['with_marker']}/{x['attempts']} attempts, tool results in {x['covered']} "
+                     f"(expected {x['expect']}) -> " + ('ok' if x['ok'] else 'FAILED'))
     for t, rec in r['recommendations'].items():
         lines.append(f"recommendation for {t}: " + (f"{rec['arm']} (non-inferior, cost down; eligible {rec['eligible']})" if rec
                                                     else f'no recommendation for {t}'))

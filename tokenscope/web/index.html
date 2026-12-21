@@ -35,33 +35,25 @@
   </div>
 </header>
 
+<nav class="rail" aria-label="Profiler">
+  <a href="#main">Overview</a><a href="#sec-trend">Sources</a><a href="#sec-look">Findings</a>
+  <a href="#sec-sessions">Sessions</a><a href="#sec-tools">Tools</a><a href="#sec-anoms">Anomalies</a><a href="#sec-context">Cache</a>
+</nav>
 <main id="main">
   <noscript><p class="notice">The dashboard needs JavaScript. Nothing is loaded from other sites.</p></noscript>
   <div id="onboarding" hidden></div>
   <p class="scope" id="scope-line" aria-live="polite"></p>
 
-  <section class="block" id="sec-attention" aria-labelledby="h-att">
-    <h2 class="sh" id="h-att">Attention</h2>
-    <div class="att">
-      <section class="panel ctxs" id="sec-ctx" aria-labelledby="h-ctx" aria-busy="true">
-        <div class="ph"><h3 id="h-ctx">Context status</h3></div>
-        <div class="body"></div>
-      </section>
-      <section class="panel look" id="sec-look" aria-labelledby="h-look" aria-busy="true">
-        <div class="ph"><h3 id="h-look">Top findings</h3><span class="meta" id="look-meta"></span></div>
-        <div class="body"></div>
-      </section>
-    </div>
-  </section>
-
   <section class="block" aria-labelledby="h-over">
-    <h2 class="sh" id="h-over">Overview</h2>
+    <h1 class="sh" id="h-over">Consumption</h1>
+    <a class="signal" href="#sec-ctx" id="urgent" hidden></a>
     <div class="stats" id="sec-head" aria-busy="true"></div>
     <p class="leadline" id="lead-line"></p>
+    <a class="signal" href="#sec-look" id="signal" hidden></a>
   </section>
 
   <section class="block" aria-labelledby="h-where">
-    <h2 class="sh" id="h-where">Usage and where it comes from</h2>
+    <h2 class="sh" id="h-where">Consumption by day and source</h2>
     <div class="grid">
       <section class="panel c7" id="sec-trend" aria-labelledby="h-trend" aria-busy="true">
         <div class="ph"><h3 id="h-trend">Relative usage per day</h3><span class="meta">weighted units &middot; UTC days</span></div>
@@ -71,15 +63,41 @@
         <div class="ph"><h3 id="h-usage">Leading agents and models</h3><span class="meta" id="usage-meta"></span></div>
         <div class="body"></div>
       </section>
-      <section class="panel c12" id="sec-sessions" aria-labelledby="h-sessions" aria-busy="true">
-        <div class="ph"><h3 id="h-sessions">Heaviest sessions</h3><span class="meta" id="sessions-meta"></span></div>
+    </div>
+  </section>
+  <section class="block" id="sec-attention" aria-labelledby="h-att">
+    <h2 class="sh" id="h-att">Diagnosis</h2>
+    <div class="att">
+      <section class="panel ctxs" id="sec-ctx" aria-labelledby="h-ctx" aria-busy="true">
+        <div class="ph"><h3 id="h-ctx">Context status</h3></div>
+        <div class="body"></div>
+      </section>
+      <section class="panel look" id="sec-look" aria-labelledby="h-look" aria-busy="true">
+        <div class="ph"><h3 id="h-look">Findings</h3><span class="meta" id="look-meta"></span></div>
         <div class="body"></div>
       </section>
     </div>
   </section>
 
+  <section class="block" aria-labelledby="h-investigate">
+    <h2 class="sh" id="h-investigate">Session explorer</h2>
+    <div class="grid">
+      <section class="panel c12" id="sec-sessions" aria-labelledby="h-sessions" aria-busy="true">
+        <div class="ph"><h3 id="h-sessions">Compare sessions</h3><span class="meta" id="sessions-meta"></span></div>
+        <div class="body"></div>
+      </section>
+    </div>
+  </section>
+
+  <section class="block" id="sec-tools" aria-labelledby="h-tools">
+    <h2 class="sh" id="h-tools">Tool exposure</h2>
+    <details id="tools-report">
+      <summary>Inspect tool results and estimated re-reads</summary>
+      <div id="tools-body"></div>
+    </details>
+  </section>
   <section class="block" aria-labelledby="h-adv">
-    <h2 class="sh" id="h-adv">Advanced details</h2>
+    <h2 class="sh" id="h-adv">Anomalies and reuse</h2>
     <div class="grid">
       <section class="panel c6" id="sec-anoms" aria-labelledby="h-anoms" aria-busy="true">
         <div class="ph"><h3 id="h-anoms">Unusual activity</h3><span class="meta">against your own baseline</span></div>

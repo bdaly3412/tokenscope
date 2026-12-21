@@ -1,0 +1,188 @@
+{
+  "benchmark": "cce_pilot_reanalysis",
+  "model_calls": 0,
+  "runs": 12,
+  "models": [
+    "claude-sonnet-5-5"
+  ],
+  "other_session_rows_in_window": 0,
+  "comparisons": [
+    {
+      "base": "off",
+      "arm": "on",
+      "tasks": [
+        "tokenscope-224acc5d-B",
+        "tokenscope-31cf4a03-T",
+        "tokenscope-677b23e6-T",
+        "tokenscope-bcced9ea-B"
+      ],
+      "exposure": {
+        "cce_calls_per_arm_run": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "runs_with_cce": 0,
+        "of": 4,
+        "base_runs_with_cce": 0
+      },
+      "quality": {
+        "base_pass": [
+          false,
+          true,
+          true,
+          false
+        ],
+        "arm_pass": [
+          true,
+          true,
+          true,
+          false
+        ],
+        "arm_only": 1,
+        "base_only": 0
+      },
+      "log_ratios": [
+        -0.3932,
+        0.2885,
+        0.1797,
+        -0.2809
+      ],
+      "cost_ratio": {
+        "ratio": 0.9498,
+        "interval95": [
+          0.5566,
+          1.6208
+        ],
+        "sd_log_ratio": 0.3358,
+        "signflip_p": 0.875,
+        "verdict": "no detectable difference",
+        "detectable_saving": 0.4912
+      },
+      "price_corners": "no detectable difference",
+      "tasks_needed": {
+        "20%": 20,
+        "10%": 82
+      }
+    },
+    {
+      "base": "off",
+      "arm": "onf",
+      "tasks": [
+        "tokenscope-224acc5d-B",
+        "tokenscope-31cf4a03-T",
+        "tokenscope-677b23e6-T",
+        "tokenscope-bcced9ea-B"
+      ],
+      "exposure": {
+        "cce_calls_per_arm_run": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "runs_with_cce": 4,
+        "of": 4,
+        "base_runs_with_cce": 0
+      },
+      "quality": {
+        "base_pass": [
+          false,
+          true,
+          true,
+          false
+        ],
+        "arm_pass": [
+          false,
+          true,
+          true,
+          false
+        ],
+        "arm_only": 0,
+        "base_only": 0
+      },
+      "log_ratios": [
+        0.0159,
+        0.1471,
+        -0.1042,
+        -0.6111
+      ],
+      "cost_ratio": {
+        "ratio": 0.871,
+        "interval95": [
+          0.5139,
+          1.4764
+        ],
+        "sd_log_ratio": 0.3316,
+        "signflip_p": 0.75,
+        "verdict": "no detectable difference",
+        "detectable_saving": 0.4869
+      },
+      "price_corners": "no detectable difference",
+      "tasks_needed": {
+        "20%": 20,
+        "10%": 80
+      }
+    },
+    {
+      "base": "on",
+      "arm": "onf",
+      "tasks": [
+        "tokenscope-224acc5d-B",
+        "tokenscope-31cf4a03-T",
+        "tokenscope-677b23e6-T",
+        "tokenscope-bcced9ea-B"
+      ],
+      "exposure": {
+        "cce_calls_per_arm_run": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "runs_with_cce": 4,
+        "of": 4,
+        "base_runs_with_cce": 0
+      },
+      "quality": {
+        "base_pass": [
+          true,
+          true,
+          true,
+          false
+        ],
+        "arm_pass": [
+          false,
+          true,
+          true,
+          false
+        ],
+        "arm_only": 0,
+        "base_only": 1
+      },
+      "log_ratios": [
+        0.4091,
+        -0.1413,
+        -0.2839,
+        -0.3302
+      ],
+      "cost_ratio": {
+        "ratio": 0.9171,
+        "interval95": [
+          0.5338,
+          1.5755
+        ],
+        "sd_log_ratio": 0.3401,
+        "signflip_p": 0.625,
+        "verdict": "no detectable difference",
+        "detectable_saving": 0.4955
+      },
+      "price_corners": "no detectable difference",
+      "tasks_needed": {
+        "20%": 21,
+        "10%": 84
+      }
+    }
+  ]
+}

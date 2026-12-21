@@ -95,12 +95,30 @@ def _session(sid, rs, meta, mult, home_dir):
                 delegated=bool(m and m['parent']))
 
 
-def sessions_report(rows, meta, multipliers=None, top=10, tree=False, home_dir=None):
+def _profile_calls(rows):
+    """Bound chart payload per visible session. Keep observed endpoints and peak, never prompt content."""
+    ordered = sorted(rows, key=lambda r: r['started_at'])
+    last = len(ordered) - 1
+    indices = {round(i * last / 46) for i in range(47)} if last >= 48 else set(range(last + 1))
+    indices.add(max(range(last + 1), key=lambda i: ordered[i]['input_tokens'] if ordered[i]['input_tokens'] is not None else -1))
+    points = []
+    for i in sorted(indices):
+        r = ordered[i]
+        points.append(dict(call=i + 1, at=_iso(r['started_at']), model=r.get('model'),
+                           input=r['input_tokens'], output=r['output_tokens'], read=r['cached_input_tokens'],
+                           write=r['cache_write_tokens']))
+    sums, missing = _sums(rows)
+    return dict(points=points, tokens={k: v if not missing[k] else None for k, v in sums.items()},
+                cache_share=_cache_share(rows))
+
+
+def sessions_report(rows, meta, multipliers=None, top=10, tree=False, home_dir=None, *, profile_calls=False):
     home_dir = home_dir or Path.home()
     by = defaultdict(list)
     for r in rows:
         if r['session_id']:
-            by[r['session_id']].append(r)
+            key = (r['profile'], r['session_id']) if profile_calls and not tree else r['session_id']
+            by[key].append(r)
     if tree:
         groups = defaultdict(list)
         for sid in by:
@@ -113,6 +131,11 @@ def sessions_report(rows, meta, multipliers=None, top=10, tree=False, home_dir=N
             e.update(session=sid8(root), delegated=False, sessions=len(sids), children=len(sids) - (root in by),
                      profile=by[lead][0]['profile'])
             out.append(e)
+    elif profile_calls:
+        ranked = [(_session(sid, rs, meta, multipliers, home_dir), rs) for (_, sid), rs in by.items()]
+        ranked.sort(key=lambda pair: -(pair[0]['weighted'] or 0))
+        out = [dict(summary, **_profile_calls(rs)) for summary, rs in ranked[:top]]
+        return {'label': LABEL, 'tree': False, 'total_sessions': len(ranked), 'sessions': out}
     else:
         out = [_session(sid, rs, meta, multipliers, home_dir) for sid, rs in by.items()]
     out.sort(key=lambda s: -(s['weighted'] or 0))

@@ -220,6 +220,13 @@ def test_window_cost_known_unknown_empty_and_declared_zero(tmp_path):
     assert zero['status'] == 'known' and zero['weighted'] == 0.0
 
 
+def test_token_sums_keep_unreported_cache_fields_unknown():
+    full = dict(input_tokens=10, output_tokens=1, cached_input_tokens=4, cache_write_tokens=2)
+    assert ev._tokens([full, full]) == dict(input_tokens=20, output_tokens=2, cache_read_tokens=8, cache_write_tokens=4)
+    t = ev._tokens([full, dict(full, cache_write_tokens=None)])
+    assert t['cache_write_tokens'] is None and t['cache_read_tokens'] == 8
+
+
 def test_unpriced_row_makes_cost_unknown_not_an_error(tmp_path, monkeypatch):
     home = tmp_path / 'h'
     ledger_row(home, 1, 100.0)
@@ -375,3 +382,81 @@ def test_list_runs(tmp_path, capsys):
     code, out, _ = cli(capsys, 'list', '--home', home)
     assert 'r1' in out and '1/2' in out
     assert 'no eval runs' in cli(capsys, 'list', '--home', tmp_path / 'empty')[1]
+
+
+# ---- attribution scoping ------------------------------------------------------------------------------------------------
+
+def sess_row(home, n, start, sid, out=1000):
+    u = {'input_tokens': 0, 'cache_read_tokens': 0, 'cache_write_tokens': 0, 'output_tokens': out, 'prompt_tokens': 0}
+    p = {'api_request_id': f'r{n}', 'session_id': sid, 'started_at': start, 'ended_at': start + 1, 'provider': 'p'}
+    assert record(home / 'tokenscope' / 'ledger.sqlite3', 'post_api_request', dict(p, usage=u))
+
+
+def test_preexisting_follows_parent_chain_and_subagent_ids():
+    meta = {'driver': dict(started=50.0, parent=None), 'child': dict(started=None, parent='driver'),
+            'fresh': dict(started=120.0, parent=None), 'kid': dict(started=125.0, parent='fresh'),
+            'nostart': dict(started=None, parent=None)}
+    assert ev.preexisting('driver', 100, meta) is True
+    assert ev.preexisting('child', 100, meta) is True  # delegated from a session that predates the attempt
+    assert ev.preexisting('driver:agent-1', 100, meta) is True
+    assert ev.preexisting('fresh', 100, meta) is False and ev.preexisting('kid', 100, meta) is False
+    assert ev.preexisting('nostart', 100, meta) is None and ev.preexisting('unknown', 100, meta) is None
+    loop = {'a': dict(started=None, parent='b'), 'b': dict(started=None, parent='a')}
+    assert ev.preexisting('a', 100, loop) is None
+
+
+def test_window_cost_excludes_sessions_started_before_the_attempt(tmp_path):
+    home = tmp_path / 'h'
+    sess_row(home, 1, 101.0, 'driver')  # the agent driving the experiment, running since t=50
+    sess_row(home, 2, 102.0, 'arm')
+    sess_row(home, 3, 103.0, 'mystery')  # no state.db entry: kept on the time window, counted as unscoped
+    rows = sources.load_requests(home)
+    meta = {'driver': dict(started=50.0, parent=None), 'arm': dict(started=100.5, parent=None)}
+    c = ev.window_cost(attempt(100, 110), rows, [], meta, {})
+    assert c['calls'] == 2 and c['excluded_calls'] == 1 and c['unscoped_calls'] == 1
+    assert c['weighted'] == 2 * 1000 * DEFAULT_WEIGHTS['output']
+    assert ev.window_cost(attempt(100, 110), rows, [], {}, {})['calls'] == 3  # no metadata: old time-window behaviour
+    only_driver = ev.window_cost(attempt(100, 101.5), rows, [], meta, {})
+    assert only_driver['status'] == 'unknown' and 'started before the attempt' in only_driver['reason']
+
+
+def test_load_sessions_reads_start_time_and_tolerates_old_schema(tmp_path):
+    import sqlite3
+    home = tmp_path / 'h'
+    home.mkdir()
+    db = sqlite3.connect(home / 'state.db')
+    db.execute('CREATE TABLE sessions (id TEXT, model TEXT, cwd TEXT, git_repo_root TEXT, parent_session_id TEXT, started_at REAL)')
+    db.execute("INSERT INTO sessions VALUES ('s1', 'm', NULL, NULL, NULL, 123.5), ('s2', 'm', NULL, NULL, 's1', 'bad')")
+    db.commit()
+    db.close()
+    meta = sources.load_sessions(home)
+    assert meta['s1']['started'] == 123.5 and meta['s2']['started'] is None and meta['s2']['parent'] == 's1'
+    old = tmp_path / 'o'
+    old.mkdir()
+    db = sqlite3.connect(old / 'state.db')
+    db.execute('CREATE TABLE sessions (id TEXT, model TEXT, cwd TEXT, git_repo_root TEXT, parent_session_id TEXT)')
+    db.execute("INSERT INTO sessions VALUES ('s1', 'm', NULL, NULL, NULL)")
+    db.commit()
+    db.close()
+    assert sources.load_sessions(old) == {'s1': dict(model='m', cwd=None, root=None, parent=None, started=None)}
+
+
+@pytest.mark.parametrize('profiles', [[], 'arm', ['bad name'], [1]])
+def test_bad_profiles_rejected(profiles):
+    with pytest.raises(ev.SuiteError):
+        ev.validate({'suite': 's1', 'config': {'label': 'a', 'profiles': profiles}, 'tasks': [task()]})
+
+
+def test_profiles_restrict_cost_to_named_ledgers(tmp_path, capsys):
+    home = tmp_path / 'h'
+    sess_row(home / 'profiles' / 'arm', 1, 101.0, 'a1')
+    sess_row(home / 'profiles' / 'other', 2, 102.0, 'o1')  # another profile spending during the attempt
+    both = [attempt(100, 110)]
+    ev.attach_costs(home, both, {'t': True}, 0)
+    assert both[0]['cost']['calls'] == 2
+    mine = [attempt(100, 110)]
+    ev.attach_costs(home, mine, {'t': True}, 0, profiles=['arm'])
+    assert mine[0]['cost']['calls'] == 1 and mine[0]['cost']['weighted'] == 1000 * DEFAULT_WEIGHTS['output']
+    m = ev.run_suite(home, write(tmp_path, suite([task()], profiles=['arm'])), run_id='r1')
+    assert m['profiles'] == ['arm']
+    assert 'profiles' not in ev.run_suite(home, write(tmp_path, suite([task()]), name='s2.json'), run_id='r2')

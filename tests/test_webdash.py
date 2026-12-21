@@ -412,3 +412,21 @@ def test_days_bounded_in_the_cli(capsys):
     for bad in ('91', '0', '-3'):
         with pytest.raises(SystemExit):
             build_parser().parse_args(['dashboard', '--days', bad])
+
+
+def test_session_profile_bounds_and_isolation(live):
+    from tokenscope.breakdown import _profile_calls
+
+    status, report = live.api('sessions?source=agent:claude-code')
+    assert status == 200 and report['sessions']
+    session = report['sessions'][0]
+    assert session['calls'] == len(session['points']) == 5
+    assert session['tokens']['output_tokens'] == 1500
+    assert 'sess-' not in json.dumps(report)
+    rows = [dict(started_at=i, input_tokens=900 if i == 33 else i, cached_input_tokens=None,
+                 output_tokens=0, cache_write_tokens=None, reasoning_tokens=None) for i in reversed(range(200))]
+    profile = _profile_calls(rows)
+    calls = [p['call'] for p in profile['points']]
+    assert len(calls) <= 48 and calls == sorted(calls) and {1, 34, 200} <= set(calls)
+    assert profile['tokens']['cache_write_tokens'] is None and profile['tokens']['output_tokens'] == 0
+    assert profile['cache_share'] is None

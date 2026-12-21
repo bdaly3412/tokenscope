@@ -151,7 +151,7 @@ def test_ok_state(dashboard, browser, width):
     text = page.inner_text(".ts-page")
     # answer first: recommendation #1 title, its evidence, badges
     assert "Profile default only." in page.locator(".ts-head").inner_text() and page.locator("[aria-label='Profiles to include']").count() == 0  # the scope the server reported
-    assert "Where your Hermes usage goes (proxy)" in page.locator(".ts-h1").inner_text() and "allowance" not in text
+    assert "TokenScope · Usage profiler" in page.locator(".ts-h1").inner_text() and "allowance" not in text
     # a hand-off is the top-line signal: the context card leads, the duplicate recommendation is not repeated
     order = page.evaluate("[...document.querySelectorAll('.ts-top > section')].map(e => e.className)")
     assert "ts-ctx-sec" in order[0] and "ts-first-sec" in order[1], order

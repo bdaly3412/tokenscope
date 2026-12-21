@@ -84,8 +84,9 @@ def validate(s):
     if not identifier(s['suite']):
         raise SuiteError('suite: name must be an identifier')
     c = s['config']
-    if not isinstance(c, dict) or set(c) - {'label', 'env'} or not identifier(c.get('label')):
-        raise SuiteError('config: expected {"label": identifier, "env": {...}?}')
+    if not isinstance(c, dict) or set(c) - {'label', 'env', 'profiles'} or not identifier(c.get('label')):
+        raise SuiteError('config: expected {"label": identifier, "env": {...}?, "profiles": [...]?}')
+    check_profiles(c.get('profiles'), 'config.profiles')
     env = c.get('env', {})
     if not isinstance(env, dict) or any(not identifier(k) or not isinstance(v, str) for k, v in env.items()):
         raise SuiteError('config.env: expected {NAME: string}')
@@ -99,6 +100,12 @@ def validate(s):
     for t in s['tasks']:
         _task(t, seen)
     return s
+
+
+def check_profiles(p, where):
+    """None, or a non-empty list of profile names: only those profiles' ledgers count towards an attempt's cost."""
+    if p is not None and (not isinstance(p, list) or not p or any(not (isinstance(n, str) and identifier(n)) for n in p)):
+        raise SuiteError(f'{where}: expected a non-empty list of profile names')
 
 
 def suite_hash(s):
@@ -167,24 +174,71 @@ def attempt(task, base, env, show):
 
 
 def _tokens(rows):
-    return dict(input_tokens=sum(r['input_tokens'] for r in rows), output_tokens=sum(r['output_tokens'] for r in rows),
-                cache_read_tokens=sum(r.get('cached_input_tokens') or 0 for r in rows),
-                cache_write_tokens=sum(r.get('cache_write_tokens') or 0 for r in rows))
+    """Token sums of one attempt. A field any row did not report is None, never a partial sum."""
+    def total(key):
+        vals = [r.get(key) for r in rows]
+        return None if None in vals else sum(vals)
+    return dict(input_tokens=total('input_tokens'), output_tokens=total('output_tokens'),
+                cache_read_tokens=total('cached_input_tokens'), cache_write_tokens=total('cache_write_tokens'))
+
+
+# How attempt cost was attributed; recorded in every manifest so experiments never mix methods. Manifests without the
+# key were priced by time window alone (before 2026-12-21).
+ATTRIBUTION = 'scoped-v1'
+
+
+def preexisting(sid, lo, meta):
+    """True when session `sid` (or any ancestor in its delegation chain) started before `lo`: it cannot belong to an
+    attempt that started at `lo`. None when no start time is known for it (rows then count by time window only).
+    A Claude Code subagent id '<session>:<agent>' is looked up by its session part."""
+    seen, cur, known = set(), sid, False
+    while isinstance(cur, str) and cur not in seen:
+        seen.add(cur)
+        m = meta.get(cur) or meta.get(cur.split(':', 1)[0])
+        if not m:
+            break
+        if isinstance(m.get('started'), (int, float)):
+            known = True
+            if m['started'] < lo:
+                return True
+        cur = m.get('parent')
+    return False if known else None
+
+
+def scoped(rows, lo, hi, meta, key='session_id', ts='started_at'):
+    """Rows inside [lo, hi] split into (kept, excluded, unscoped): excluded rows come from sessions that started before
+    the attempt (another agent running at the same time, for example the one driving the experiment); unscoped rows
+    have no known session start and are kept on the time window alone."""
+    kept, excluded, unscoped = [], [], 0
+    for r in rows:
+        if not (isinstance(r.get(ts), (int, float)) and lo <= r[ts] <= hi):
+            continue
+        p = preexisting(r.get(key), lo, meta)
+        if p:
+            excluded.append(r)
+            continue
+        unscoped += p is None
+        kept.append(r)
+    return kept, excluded, unscoped
 
 
 def window_cost(a, rows, failed, meta, mult, llm=True):
-    """Cost block of one attempt from ledger `rows` (successful) with a.started_at <= started_at <= a.ended_at.
-    status 'known' with weighted units, or 'unknown' with a reason and weighted None. llm=False declares zero."""
+    """Cost block of one attempt from ledger `rows` (successful) with a.started_at <= started_at <= a.ended_at, minus
+    rows of sessions that started before the attempt (`excluded_calls`; see `scoped`). status 'known' with weighted
+    units, or 'unknown' with a reason and weighted None. llm=False declares zero."""
     lo, hi = a['started_at'], a['ended_at']
-    inw = [r for r in rows if lo <= r['started_at'] <= hi]
-    block = dict(calls=len(inw), failed_calls=sum(lo <= r['started_at'] <= hi for r in failed), ttfc_s=[])
+    inw, out, unscoped = scoped(rows, lo, hi, meta)
+    block = dict(calls=len(inw), failed_calls=len(scoped(failed, lo, hi, meta)[0]), ttfc_s=[], excluded_calls=len(out),
+                 unscoped_calls=unscoped)
     if not llm:
         return dict(block, status='known', reason='declared no llm', weighted=0.0, unknown_calls=0, input_tokens=0,
                     output_tokens=0, cache_read_tokens=0, cache_write_tokens=0)
     unknown = [r for r in inw if not usage_known(r)]
     blank = dict(weighted=None, input_tokens=None, output_tokens=None, cache_read_tokens=None, cache_write_tokens=None)
     if not inw:
-        return dict(block, status='unknown', reason='no ledger rows in the window', unknown_calls=0, **blank)
+        why = ('every ledger row in the window belongs to a session that started before the attempt' if out
+               else 'no ledger rows in the window')
+        return dict(block, status='unknown', reason=why, unknown_calls=0, **blank)
     if unknown:
         return dict(block, status='unknown', reason='usage not reported', unknown_calls=len(unknown), **blank)
     ws = [attrib.weighted_or_none(r, DEFAULT_WEIGHTS, mult, meta) for r in inw]
@@ -194,25 +248,26 @@ def window_cost(a, rows, failed, meta, mult, llm=True):
     return dict(block, status='known', reason='ledger rows', weighted=round(w, 3), unknown_calls=0, **_tokens(inw))
 
 
-def _first_chunks(lat, lo, hi):
+def _first_chunks(lat, lo, hi, meta=None):
     out = []
-    for r in lat:
-        if r.get('outcome') == 'success' and lo <= r['started_at'] <= hi:
+    for r in scoped(lat, lo, hi, meta or {})[0]:
+        if r.get('outcome') == 'success':
             status, ttfc, _ = latency.classify(r)
             if status in ('ok', 'retried') and ttfc is not None:
                 out.append(round(ttfc, 4))
     return out
 
 
-def attach_costs(home, attempts, llm_of, since):
-    """Fill attempts[i]['cost'] from the ledgers of every profile (loaded once, read-only)."""
-    rows = sources.load_requests(home, since=since)
-    lat = sources.load_latency_rows(home, since=since)
+def attach_costs(home, attempts, llm_of, since, profiles=None):
+    """Fill attempts[i]['cost'] from the ledgers (loaded once, read-only): every profile, or only `profiles`. Running
+    the arm in its own profile and naming it here is the strongest guard against counting someone else's calls."""
+    rows = sources.load_requests(home, only=profiles, since=since)
+    lat = sources.load_latency_rows(home, only=profiles, since=since)
     failed = [r for r in lat if r.get('outcome') != 'success']
     meta, mult = sources.load_sessions(home), sources.load_config(home).get('multipliers') or {}
     for a in attempts:
         a['cost'] = window_cost(a, rows, failed, meta, mult, llm_of[a['task']])
-        a['cost']['ttfc_s'] = _first_chunks(lat, a['started_at'], a['ended_at'])
+        a['cost']['ttfc_s'] = _first_chunks(lat, a['started_at'], a['ended_at'], meta)
 
 
 def _utc(ts):
@@ -234,11 +289,14 @@ def _manifest_path(home, run_id):
     return path
 
 
-def run_suite(home, suite_path, label=None, run_id=None, show=False, extra_env=None):
+def run_suite(home, suite_path, label=None, run_id=None, show=False, extra_env=None, profiles=None):
     """Run every attempt sequentially, record outcomes, write and return the manifest. SuiteError/ValueError/
     FileExistsError for bad input (before anything runs); OSError when the store cannot be written.
-    `extra_env` ({NAME: str}, e.g. a compression arm) is merged over config.env and hashed into the manifest the same way."""
+    `extra_env` ({NAME: str}, e.g. a compression arm) is merged over config.env and hashed into the manifest the same way.
+    `profiles` overrides config.profiles."""
     suite = load_suite(suite_path)
+    profiles = profiles if profiles is not None else suite['config'].get('profiles')
+    check_profiles(profiles, 'profiles')
     label = label or suite['config']['label']
     run_id = run_id or f"{datetime.datetime.now(datetime.timezone.utc):%Y%m%dT%H%M%SZ}-{secrets.token_hex(3)}"
     if not identifier(label):
@@ -270,8 +328,9 @@ def run_suite(home, suite_path, label=None, run_id=None, show=False, extra_env=N
                                     end=a['ended_at'], labels=dict(suite=suite['suite'], run=run_id, task=a['task'],
                                                                   attempt=str(a['attempt']), config=label))
     ended = time.time()
-    attach_costs(home, attempts, {t['id']: t.get('llm', True) for t in suite['tasks']}, started)
+    attach_costs(home, attempts, {t['id']: t.get('llm', True) for t in suite['tasks']}, started, profiles)
     m = dict(version=1, run_id=run_id, suite=suite['suite'], suite_sha256=suite_hash(suite), label=label,
+             attribution=ATTRIBUTION, **({'profiles': profiles} if profiles else {}),
              env={k: hashlib.sha256(v.encode()).hexdigest() for k, v in sorted(cfg_env.items())},
              started_at=started, ended_at=ended, started=_utc(started), ended=_utc(ended), attempts=attempts)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)

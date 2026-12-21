@@ -193,6 +193,25 @@ const CSS = `
   .ts-first .ts-do, .ts-ctx-hot .ts-do { font-size: 1.0625rem; }
   .ts-toggle { flex: 1 1 100%; } .ts-seg { flex: 1; padding-inline: 0.5rem; }
 }
+/* Profiler navigation stays inside the host route. */
+.ts-page { --ts-r: 4px; gap: 1.35rem; color: var(--ts-fg); }
+.ts-page .ts-h1 { font-size: 1.25rem; }
+.ts-page .ts-sub, .ts-page .ts-fine { font-size: .85rem; max-width: 85ch; }
+.ts-nav { display: flex; gap: .25rem 1.25rem; flex-wrap: wrap; border-block: 1px solid var(--ts-hair); }
+.ts-nav button { color: var(--ts-fg); font: inherit; font-weight: 550; border: none; background: transparent; padding: .65rem 0; cursor: pointer; }
+.ts-nav button:hover { text-decoration: underline; }
+.ts-page :focus-visible { outline: 2px solid var(--ts-fg); outline-offset: 2px; }
+.ts-page .ts-stats { padding: 1rem; background: var(--ts-raise); border-inline-start: 3px solid var(--ts-fg); }
+.ts-stats div { flex-direction: column; }
+.ts-page .ts-stats dd { font-size: 1.6rem; font-variant-numeric: tabular-nums; }
+.ts-page .ts-first-sec, .ts-page .ts-ctx-sec { border-radius: var(--ts-r); padding: 1rem; }
+.ts-page .ts-first-title { font-size: 1.25rem; max-width: 50ch; }
+.ts-page .ts-first .ts-do { font-size: 1rem; }
+.ts-page .ts-first-top .ts-rank { width: 1.6rem; height: 1.6rem; font-size: .95rem; }
+.ts-page .ts-tag, .ts-page .ts-rank { border-radius: 3px; }
+.ts-page .ts-sec { gap: .75rem; }
+.ts-h2 { scroll-margin-top: 1rem; }
+.ts-page .ts-table tbody tr:hover { background: var(--ts-raise); }
 `
 
 const nf = new Intl.NumberFormat();
@@ -283,7 +302,7 @@ function Async({ res, children, label }) {
 
 function Section({ id, title, aside, children, className }) {
   return h("section", { className: cls("ts-sec", className), "aria-labelledby": "ts-" + id },
-    h("header", { className: "ts-sec-head" }, h("h2", { id: "ts-" + id, className: "ts-h2" }, title), aside ? h("span", { className: "ts-aside" }, aside) : null),
+    h("header", { className: "ts-sec-head" }, h("h2", { id: "ts-" + id, className: "ts-h2", tabIndex: -1 }, title), aside ? h("span", { className: "ts-aside" }, aside) : null),
     children);
 }
 
@@ -618,13 +637,20 @@ function TokenScopePage() {
 
   return h("div", { className: "ts-root" }, h("div", { className: "ts-page", "aria-busy": busy },
     h("header", { className: "ts-head" },
-      h("div", null, h("h1", { className: "ts-h1" }, "Where your Hermes usage goes (proxy)"),
+      h("div", null, h("h1", { className: "ts-h1" }, "TokenScope · Usage profiler"),
         h("p", { className: "ts-sub" }, scopeText(rec, ov) + "Figures are weighted units or estimates, never a bill.")),
       h("div", { className: "ts-actions" }, combinedOk ? h(ScopeToggle, { value: scope, onChange: setScope }) : null, h(Button, { onClick: refresh, disabled: busy, "aria-label": "Refresh all sections" }, busy ? "Refreshing\u2026" : "Refresh"))),
     unavailable ? h(Note, { kind: "unavailable" }, "TokenScope could not be loaded by the Hermes backend, so nothing below can be read. See docs/dashboard.md (install).") : null,
+    h("nav", { className: "ts-nav", "aria-label": "Profiler" },
+      [["usage", "Usage"], ["first", "Findings"], ["ctx", "Context"], ["opt", "Optimise"], ["tools", "Tools"], ["win", "Windows"]].map(([id, title]) =>
+        h("button", { type: "button", key: id, onClick: (event) => {
+          const heading = event.currentTarget.closest(".ts-page").querySelector("#ts-" + id);
+          heading.focus({ preventScroll: true });
+          heading.scrollIntoView({ block: "start" });
+        } }, title))),
+    h(Section, { id: "usage", title: "Usage", aside: h("span", { className: "ts-aside-group" }, h("span", { className: "ts-aside-note" }, "Switches this section only. Tools, waste and windows below always cover the last " + DAYS + " days."), h(Toggle, { value: period, onChange: setPeriod })) }, h(Usage, { res: ov, period })),
     h("div", { className: cls("ts-top", hot && "ts-top-hot") }, hot ? [ctxSec, firstSec] : [firstSec, ctxSec]),
     h(Section, { id: "opt", title: "What to change, and how to verify it", aside: "tokenscope optimise \u00b7 last " + DAYS + " days" }, h(Optimise, { res: opt })),
-    h(Section, { id: "usage", title: "Usage", aside: h("span", { className: "ts-aside-group" }, h("span", { className: "ts-aside-note" }, "Switches this section only. Tools, waste and windows below always cover the last " + DAYS + " days."), h(Toggle, { value: period, onChange: setPeriod })) }, h(Usage, { res: ov, period })),
     h(Section, { id: "tools", title: "Tools that get re-read", aside: "Last " + DAYS + " days" }, h(Tools, { res: tools })),
     wasteListed(waste, skip) ? h("p", { className: "ts-oneline" }, h("strong", null, "Other waste found: "), "none beyond what is listed under What to do first (last " + DAYS + " days).") : null,
     h("div", { className: cls("ts-bottom", wasteListed(waste, skip) && "ts-bottom-one") },
