@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/bdaly3412/tokenscope/schemas/models.json",
+  "title": "tokenscope models --json",
+  "description": "The per-model usage and latency report printed by `tokenscope models --json`.",
+  "type": "object",
+  "required": ["label", "calls", "weighted", "weighted_unknown_rows", "models"],
+  "properties": {
+    "label": { "type": "string" },
+    "calls": { "type": "integer", "minimum": 0 },
+    "weighted": { "type": ["number", "null"], "minimum": 0 },
+    "weighted_unknown_rows": { "type": "integer", "minimum": 0 },
+    "models": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/model" }
+    }
+  },
+  "$defs": {
+    "unknown_rows": {
+      "type": "object",
+      "required": [
+        "input_tokens",
+        "output_tokens",
+        "cached_input_tokens",
+        "cache_write_tokens",
+        "reasoning_tokens"
+      ],
+      "properties": {
+        "input_tokens": { "type": "integer", "minimum": 0 },
+        "output_tokens": { "type": "integer", "minimum": 0 },
+        "cached_input_tokens": { "type": "integer", "minimum": 0 },
+        "cache_write_tokens": { "type": "integer", "minimum": 0 },
+        "reasoning_tokens": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "kinds": {
+      "type": "object",
+      "required": ["main", "auxiliary"],
+      "properties": {
+        "main": { "type": "integer", "minimum": 0 },
+        "auxiliary": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "model": {
+      "type": "object",
+      "required": [
+        "model",
+        "calls",
+        "input_tokens",
+        "output_tokens",
+        "cached_input_tokens",
+        "cache_write_tokens",
+        "reasoning_tokens",
+        "unknown_rows",
+        "cache_read_share",
+        "weighted",
+        "weighted_unknown_rows",
+        "share_pct",
+        "avg_prompt_tokens",
+        "latency_p50_s",
+        "latency_p95_s",
+        "kinds"
+      ],
+      "properties": {
+        "model": { "type": "string" },
+        "calls": { "type": "integer", "minimum": 0 },
+        "input_tokens": { "type": ["integer", "null"], "minimum": 0 },
+        "output_tokens": { "type": ["integer", "null"], "minimum": 0 },
+        "cached_input_tokens": { "type": ["integer", "null"], "minimum": 0 },
+        "cache_write_tokens": { "type": ["integer", "null"], "minimum": 0 },
+        "reasoning_tokens": { "type": ["integer", "null"], "minimum": 0 },
+        "unknown_rows": { "$ref": "#/$defs/unknown_rows" },
+        "cache_read_share": { "type": ["number", "null"], "minimum": 0 },
+        "weighted": { "type": ["number", "null"], "minimum": 0 },
+        "weighted_unknown_rows": { "type": "integer", "minimum": 0 },
+        "share_pct": { "type": ["number", "null"], "minimum": 0 },
+        "avg_prompt_tokens": { "type": ["number", "null"], "minimum": 0 },
+        "latency_p50_s": { "type": ["number", "null"], "minimum": 0 },
+        "latency_p95_s": { "type": ["number", "null"], "minimum": 0 },
+        "kinds": { "$ref": "#/$defs/kinds" }
+      }
+    }
+  }
+}

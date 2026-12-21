@@ -241,3 +241,45 @@ def test_week_unknown_usage_is_not_zero(tmp_path):
     assert report["weighted"] is None and report["change_pct"] is None
     problems = check(SCHEMAS / "week.json", report)
     assert not problems, "\n".join(problems)
+
+
+def test_tools_report_empty_ledger_matches_its_schema(tmp_path):
+    report = run_json(tmp_path, "tools")
+    assert report["tool_results"] == 0 and report["tools"] == []
+    problems = check(SCHEMAS / "tools.json", report)
+    assert not problems, "\n".join(problems)
+
+
+def test_tools_report_on_demo_data_matches_its_schema(tmp_path):
+    home = tmp_path / "home"
+    write_demo(home)
+    report = run_json(home, "tools")
+    assert report["tool_results"] > 0 and report["tools"] and report["terminal_families"]
+    problems = check(SCHEMAS / "tools.json", report)
+    assert not problems, "\n".join(problems)
+
+
+def test_models_report_empty_ledger_matches_its_schema(tmp_path):
+    report = run_json(tmp_path, "models")
+    assert report["calls"] == 0 and report["weighted"] is None and report["models"] == []
+    problems = check(SCHEMAS / "models.json", report)
+    assert not problems, "\n".join(problems)
+
+
+def test_models_report_on_demo_data_matches_its_schema(tmp_path):
+    home = tmp_path / "home"
+    write_demo(home)
+    report = run_json(home, "models")
+    assert report["calls"] > 0 and report["models"]
+    problems = check(SCHEMAS / "models.json", report)
+    assert not problems, "\n".join(problems)
+
+
+def test_models_allows_unknown_usage(tmp_path):
+    home = tmp_path / "home"
+    write_unknown_usage_call(home, time.time() - 60)
+    report = run_json(home, "models")
+    assert report["calls"] == 1 and report["weighted"] is None
+    assert report["models"][0]["input_tokens"] is None
+    problems = check(SCHEMAS / "models.json", report)
+    assert not problems, "\n".join(problems)
