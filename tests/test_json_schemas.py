@@ -97,6 +97,39 @@ def check(schema_path, report):
     return errors(report, schema, schema)
 
 
+def test_profile_report_matches_its_schema_on_empty_ledger(tmp_path):
+    import sqlite3
+
+    from tokenscope import core
+
+    home = tmp_path / "empty"
+    db = home / "tokenscope" / "ledger.sqlite3"
+    db.parent.mkdir(parents=True)
+    with sqlite3.connect(db) as conn:
+        conn.executescript(core.SCHEMA)
+
+    report = run_json(home, "profile")
+    assert report["mode"] == "aggregate" and report["calls"] == 0
+    problems = check(SCHEMAS / "profile.json", report)
+    assert not problems, "\\n".join(problems)
+
+
+def test_profile_report_matches_its_schema_on_demo_data(tmp_path):
+    home = tmp_path / "demo"
+    subprocess.run(
+        [sys.executable, "-m", "tokenscope", "demo", "--out", str(home), "--seed", "7"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=True,
+    )
+    report = run_json(home, "profile")
+    assert report["mode"] == "aggregate" and report["calls"] > 0
+    problems = check(SCHEMAS / "profile.json", report)
+    assert not problems, "\\n".join(problems)
+
+
 def test_today_report_matches_its_schema(tmp_path):
     report = run_json(tmp_path, "today")
     assert not check(SCHEMAS / "today.json", report), "\n".join(check(SCHEMAS / "today.json", report))
