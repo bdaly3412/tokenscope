@@ -217,7 +217,8 @@ def _v2(args):
                 f"context {data['context_tokens']:,} / {data['cap']:,} ({data['pct']}%) {data['status']} "
                 f"(profile {data['profile']}, session {data['session']})")
     elif args.command == 'tools':
-        data = attrib.tools_report(_tool_results(args, home, only, since))
+        results = _tool_results(args, home, only, since)
+        data = attrib.tools_report(results)
         text = '\n'.join([f"tool results: {data['tool_results']:,}; upper bound for "
                           f"{data['tool_results'] - data['bounded_results']:,}/{data['tool_results']:,} results; {data['note']}"] +
                          [f"cce calls: {data['cce_calls']:,} (terminal {data['cce_calls_terminal']:,}, mcp {data['cce_calls_mcp']:,})"] +
@@ -226,6 +227,12 @@ def _v2(args):
                          ([data['terminal_note']] + [f"terminal:{t['family']:<19} calls {t['calls']:>6,}  result~{t['result_tokens']:>10,}  "
                                                       f"reread~{t['reread_tokens']:>13,}" for t in data['terminal_families']]
                           if args.terminal else []))
+        if args.round_trips:
+            from . import roundtrip
+
+            data['round_trips'] = roundtrip.public(roundtrip.analyse(
+                sources.load_requests(home, only, since, columns=roundtrip.COLUMNS), results, multipliers=mult))
+            text += '\n\n' + roundtrip.render(data['round_trips'])
     elif args.command == 'whatif':
         from . import whatif
 
@@ -652,6 +659,8 @@ def build_parser():
             sub.add_argument('--claude-dir', type=Path, help='Claude Code transcripts (default: $CLAUDE_CONFIG_DIR/projects, else ~/.claude/projects)')
         if name == 'tools':
             sub.add_argument('--terminal', action='store_true', help='also list terminal calls by command family')
+            sub.add_argument('--round-trips', action='store_true',
+                             help='also show the model calls that followed tool results, cumulative exposure and batching candidates')
         if name in ('tools', 'projects', 'waste', 'compress-audit'):
             sub.add_argument('--days', type=_positive, help='only the last N days (default: all time)')
         if name == 'latency':

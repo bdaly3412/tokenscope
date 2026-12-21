@@ -259,6 +259,18 @@ def test_tools_report_on_demo_data_matches_its_schema(tmp_path):
     assert not problems, "\n".join(problems)
 
 
+def test_round_trips_are_opt_in_and_match_the_schema(tmp_path):
+    home = tmp_path / "home"
+    write_demo(home)
+    assert "round_trips" not in run_json(home, "tools")
+    report = run_json(home, "tools", "--round-trips")
+    trips = report["round_trips"]
+    assert trips["exposure"]["tokens"] <= trips["exposure"]["input_tokens"]
+    assert not [k for k in trips if k.startswith("_")]
+    problems = check(SCHEMAS / "tools.json", report)
+    assert not problems, "\n".join(problems)
+
+
 def test_models_report_empty_ledger_matches_its_schema(tmp_path):
     report = run_json(tmp_path, "models")
     assert report["calls"] == 0 and report["weighted"] is None and report["models"] == []
