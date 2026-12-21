@@ -84,4 +84,4 @@ Desktop harness with real router and stub SDK, default profile only, three cold 
 - `dashboard/dist/` and `desktop/plugin.js` contain the embedded layouts and jump controls.
 - Tests cover heading and section order, session identity, sample limits and missing values. Documentation covers both dashboard entry points, standards, captures and reproduction.
 
-Rollback base is `9745b80`. Changes remain local and uncommitted. Switching branches alone can carry uncommitted edits along.
+Rollback base is `9745b80`.
