@@ -166,6 +166,8 @@ def test_cache_key_holds_the_profile_set(world):
 
 
 def test_optimise_omits_unowned_evidence_across_profile_switches_and_cache_hits(world, monkeypatch):
+    # a slow runner can take longer than the freshness window, and a stale hit adds `data_age_s`: not what is tested here
+    monkeypatch.setattr(world, "CACHE_TTL", 3600)
     root = world.state.homes["default"]
     name = "beta-private-compression"
     manifest = compressexp.exp_dir(root) / f"{name}.json"
