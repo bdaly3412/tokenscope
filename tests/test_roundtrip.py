@@ -179,3 +179,12 @@ def test_batching_fixture_end_to_end(tmp_path):
     bad = r['arms']['batch-all']['types']['dependent']  # cheaper per attempt, but no attempt is accepted
     assert by['batch', 'independent']['batched'] is True and by['batch', 'dependent']['batched'] is False
     assert bad['pass_rate'] == 0 and bad['cost_per_success'] is None and not by['batch-all', 'dependent']['recommended']
+
+
+def test_only_the_standalone_page_pays_for_round_trips(tmp_path):
+    from tokenscope import dashboard_data, demo, webdash
+    home = tmp_path / 'home'
+    demo.generate(home, end=1_800_000_000)
+    assert 'round_trips' not in dashboard_data.tools(home, now=1_800_000_000)
+    page = webdash.ROUTES['tools'][1](home, None, 7, 1_800_000_000)
+    assert page['round_trips']['main_calls'] > 0

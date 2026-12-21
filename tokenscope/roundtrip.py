@@ -26,7 +26,7 @@ COLUMNS = ('session_id', 'kind', 'model', 'started_at', 'ended_at', 'input_token
 LABEL = 'weighted proxy units, not money'
 NOTE = ('follow-up calls and their tokens are observed; that a tool caused the call is not claimed. Exposure is '
         'estimated (chars/4) and capped at each call\'s reported input. Batching figures cover '
-        'the detected runs only and are ceilings on their re-sent prompt: polling, retries and steps that needed the '
+        'the detected runs only, as a ceiling on their re-sent prompt (the known part when cache use went unreported): polling, retries and steps that needed the '
         'previous answer cannot be told apart from independent ones')
 
 
@@ -277,9 +277,9 @@ def public(report):
 
 def _ceiling(b):
     if b['known_units'] is None:
-        return 'an unknown amount'
-    s = f"{b['known_units']:,} units ({100 * (b['known_share'] or 0):.1f}% of the window)"
-    return s + (f", not counting {b['calls_unknown']:,} calls with unreported cache fields," if b['calls_unknown'] else '')
+        return 'an unknown amount re-sent in those runs'
+    s = f"{b['known_units']:,} units re-sent in those runs, {'an unknown share' if b['known_share'] is None else format(100 * b['known_share'], '.1f') + '%'} of the window"
+    return s + (f" (not counting {b['calls_unknown']:,} calls with unreported cache fields)" if b['calls_unknown'] else '')
 
 
 def render(d, top=12):
@@ -295,7 +295,7 @@ def render(d, top=12):
              f"  tool results filled about {pct(x['share_of_input'])} of the input of every call sent while one was retained [estimated, capped at "
              f"reported input on {x['calls_capped']:,} calls]",
              f"  batching candidates: {b['runs']:,} runs of {b['min_run']}+ small single results; at most {b['avoidable_calls']:,} calls and "
-             f"{_ceiling(b)} re-sent in those runs [inferred, not a saving]",
+             f"{_ceiling(b)} [inferred, not a saving]",
              '', f"  {'tool':<28} {'follow-ups':>10} {'mean result':>11} {'mean input':>10} {'exposure~':>13} {'runs':>5} {'ceiling':>10}"]
     for t in d['tools'][:top]:
         lines.append(f"  {t['tool'][:28]:<28} {t['follow_up_calls']:>10,.0f} {t['mean_result_tokens']:>11,} {n(t['mean_follow_up_input']):>10} "

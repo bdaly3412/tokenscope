@@ -58,7 +58,7 @@ ROUTES = {
     'sessions': (7, lambda h, o, d, n: dd.sessions(h, o, d, n, profile_calls=True), True),
     'trend': (14, lambda h, o, d, n: dd.trend(h, o, d, n), True),
     'anomalies': (28, lambda h, o, d, n: dd.anomalies_report(h, o, d, n), True),
-    'tools': (7, lambda h, o, d, n: dd.tools(h, o, d, n), True),
+    'tools': (7, lambda h, o, d, n: dd.tools(h, o, d, n, trips=True), True),
     'waste': (7, lambda h, o, d, n: dd.waste(h, o, d, n), True),
     'optimise': (7, lambda h, o, d, n: dd.optimise(h, o, d, n), True),
     'recommendations': (7, lambda h, o, d, n: dd.recommendations(h, o, d, n, context=False), True),

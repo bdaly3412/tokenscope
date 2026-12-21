@@ -5,7 +5,7 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 ## [Unreleased]
 
 ### Added
-- `tokenscope tools --round-trips` (and the dashboard's Tools section): the model calls that ran after tool results (observed), cumulative context exposure capped at each call's reported input (estimated), and batching candidates with a ceiling on re-sent prompt (inferred, not a saving), per tool and per profile. See [docs/round-trips.md](docs/round-trips.md).
+- `tokenscope tools --round-trips` (and the standalone dashboard's Tool exposure section): the model calls that ran after tool results (observed), cumulative context exposure capped at each call's reported input (estimated), and batching candidates with a ceiling on re-sent prompt (inferred, not a saving), per tool and per profile. See [docs/round-trips.md](docs/round-trips.md).
 - `optimise` R15 proposes a batching experiment when runs of small single results are at least 1% of weighted units, and drops to an observation when your own completed batching experiment did not support it.
 - `compress-experiment`: arm kind `batch`, and per-attempt calls, failed calls, fresh input, cache reads and writes, output and wall time in the report (`per_attempt`), failed attempts included.
 - `benchmarks/batching.py`: the batching experiment end to end with a scripted agent, warm and cold cache, 0 model calls.

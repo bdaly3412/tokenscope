@@ -7,7 +7,7 @@ returned. A 50-token result still needs a model call to read it, and that call r
 tokenscope tools --days 7 --round-trips          # add --json for the `round_trips` object
 ```
 
-The same figures are in the standalone dashboard under **Tools**. Nothing here calls a model or reads message text into
+The same figures are in the standalone dashboard under **Tool exposure**. Nothing here calls a model or reads message text into
 the ledger; it joins recorded tool-result sizes and times to recorded calls.
 
 ## What each figure is

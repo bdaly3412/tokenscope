@@ -580,13 +580,12 @@ function renderAnoms(d) {
   settle(sec, ...nodes);
 }
 
-// Tool scans run only on demand. A new scope aborts the old fetch and clears its result.
 function roundTrips(d) {
   if (!d || !d.follow_up_calls) return [];
   const b = d.batching;
   const line = (label, value, how) => el('li', '', label + ': ', value, ' (' + how + ')');
   const rows = d.tools.map(t => el('tr', '', el('td', 'l', t.tool), el('td', '', num(t.follow_up_calls)), el('td', '', num(t.mean_result_tokens)),
-    el('td', '', num(t.mean_follow_up_input)), el('td', '', num(t.batching.runs)), el('td', '', num(t.batching.known_units))));
+    el('td', '', num(t.mean_follow_up_input)), el('td', '', num(t.batching.runs)), el('td', '', num(t.batching.known_units), t.batching.calls_unknown && t.batching.known_units != null ? ' (incomplete)' : '')));
   return [el('h3', '', 'Round trips'),
     el('p', 'hint', 'The call after a result sends the whole context again, mostly from cache. Its size often matters more than the result.'),
     el('ul', 'hint', line('Main calls that were the next call after a tool result', num(d.follow_up_share, { pct: true }), 'observed, in sessions with recorded results'),
@@ -597,6 +596,7 @@ function roundTrips(d) {
       ...['Tool', 'Calls after a result', 'Mean result (est.)', 'Mean input of that call', 'Candidate runs', 'Re-sent in runs (weighted)'].map(t => el('th', '', t)))), el('tbody', '', ...rows)))];
 }
 
+// Tool scans run only on demand. A new scope aborts the old fetch and clears its result.
 function prepareTools(get, days, ctl) {
   const report = document.getElementById('tools-report');
   const body = document.getElementById('tools-body');
