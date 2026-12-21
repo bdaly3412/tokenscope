@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/bdaly3412/tokenscope/schemas/sessions.json",
+  "title": "tokenscope sessions --json",
+  "description": "The session summary report printed by `tokenscope sessions --json`.",
+  "type": "object",
+  "required": ["label", "tree", "total_sessions", "sessions"],
+  "properties": {
+    "label": { "type": "string" },
+    "tree": { "type": "boolean" },
+    "total_sessions": { "type": "integer", "minimum": 0 },
+    "sessions": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/session" }
+    }
+  },
+  "$defs": {
+    "session": {
+      "type": "object",
+      "required": [
+        "session",
+        "profile",
+        "model",
+        "project",
+        "calls",
+        "weighted",
+        "weighted_unknown_rows",
+        "peak_prompt_tokens",
+        "first_call",
+        "last_call",
+        "duration_s",
+        "cache_rebuilds",
+        "delegated"
+      ],
+      "properties": {
+        "session": { "type": "string" },
+        "profile": { "type": ["string", "null"] },
+        "model": { "type": ["string", "null"] },
+        "project": { "type": ["string", "null"] },
+        "calls": { "type": "integer", "minimum": 0 },
+        "weighted": { "type": ["number", "null"], "minimum": 0 },
+        "weighted_unknown_rows": { "type": "integer", "minimum": 0 },
+        "peak_prompt_tokens": { "type": ["integer", "null"], "minimum": 0 },
+        "first_call": { "type": ["string", "null"] },
+        "last_call": { "type": ["string", "null"] },
+        "duration_s": { "type": ["number", "null"], "minimum": 0 },
+        "cache_rebuilds": { "type": "integer", "minimum": 0 },
+        "delegated": { "type": "boolean" }
+      }
+    }
+  }
+}

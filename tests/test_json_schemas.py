@@ -283,3 +283,40 @@ def test_models_allows_unknown_usage(tmp_path):
     assert report["models"][0]["input_tokens"] is None
     problems = check(SCHEMAS / "models.json", report)
     assert not problems, "\n".join(problems)
+
+
+def test_sessions_report_empty_ledger_matches_its_schema(tmp_path):
+    report = run_json(tmp_path, "sessions")
+    assert report["total_sessions"] == 0 and report["sessions"] == []
+    problems = check(SCHEMAS / "sessions.json", report)
+    assert not problems, "\n".join(problems)
+
+
+def test_sessions_report_on_demo_data_matches_its_schema(tmp_path):
+    home = tmp_path / "home"
+    write_demo(home)
+    report = run_json(home, "sessions")
+    assert report["total_sessions"] > 0 and report["sessions"]
+    problems = check(SCHEMAS / "sessions.json", report)
+    assert not problems, "\n".join(problems)
+
+
+def test_outcomes_report_on_demo_data_matches_its_schema(tmp_path):
+    home = tmp_path / "home"
+    write_demo(home)
+    report = run_json(home, "outcomes")
+    assert report["tasks"] > 0 and report["joined"] > 0
+    problems = check(SCHEMAS / "outcomes.json", report)
+    assert not problems, "\n".join(problems)
+
+
+def test_check_report_pass_and_breach_match_its_schema(tmp_path):
+    home = tmp_path / "home"
+    write_demo(home)
+    ok_report = run_json(home, "check", "--max-day", "999999999")
+    assert ok_report["exit_code"] == 0 and ok_report["counts"]["ok"] == 1
+    assert not check(SCHEMAS / "check.json", ok_report)
+
+    fail_report = run_json(home, "check", "--max-day", "1")
+    assert fail_report["exit_code"] == 1 and fail_report["counts"]["breach"] == 1
+    assert not check(SCHEMAS / "check.json", fail_report)
