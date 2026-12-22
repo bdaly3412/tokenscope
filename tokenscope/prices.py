@@ -45,10 +45,10 @@ COUNTERS = ('uncached', 'cache_read', 'cache_write_5m', 'cache_write_1h', 'outpu
 
 def lookup(model):
     """The sheet entry for a model id (case, dots/dashes, a provider prefix, a trailing -YYYYMMDD
-    and a context-variant suffix such as [1m] ignored), or None."""
+    and the 1M-context suffix [1m] ignored), or None. Any other suffix is an unverified variant and has no price."""
     if type(model) is not str:
         return None
-    key = re.sub(r'-\d{8}$', '', re.sub(r'\[[a-z0-9]{1,16}\]$', '', model.lower()).rsplit('/', 1)[-1].replace('.', '-'))
+    key = re.sub(r'-\d{8}$', '', re.sub(r'\[1m\]\Z', '', model.lower()).rsplit('/', 1)[-1].replace('.', '-'))
     return SHEET.get(key)
 
 

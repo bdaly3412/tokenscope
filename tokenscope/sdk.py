@@ -62,8 +62,8 @@ def validate(event):
         raise ValueError('kind must be main or auxiliary')
     out = {'schema': SCHEMA, 'agent': agent, 'outcome': event['outcome'], 'kind': kind}
     for name in IDENTIFIERS:
-        out[name] = _get(event, name, model_id if name == 'model' else identifier,
-                         'an identifier (letters, digits, _.:/@+-, max 256, no spaces)')
+        check, extra = (model_id, '; a model may end in one suffix such as [1m]') if name == 'model' else (identifier, '')
+        out[name] = _get(event, name, check, f'an identifier (letters, digits, _.:/@+-, max 256, no spaces{extra})')
     for name in ('started_at', 'ended_at', 'first_chunk_at'):
         out[name] = _get(event, name, _timestamp, 'epoch seconds')
     for name in ('retry_count', 'status_code', *TOKEN_FIELDS, *SPLIT_COLUMNS):
