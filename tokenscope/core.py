@@ -112,6 +112,16 @@ def identifier(value):
     return None
 
 
+MODEL_VARIANT = re.compile(r'\[[A-Za-z0-9]{1,16}\]\Z', re.ASCII)
+
+
+def model_id(value):
+    """``identifier``, plus one trailing context-variant suffix: hosts name the 1M-context variant ``claude-opus-5-6[1m]``."""
+    if type(value) is not str or len(value) > 256:
+        return None
+    return value if identifier(MODEL_VARIANT.sub('', value)) else None
+
+
 def _integer(value):
     return value if type(value) is int and 0 <= value <= 2**31 - 1 else None
 
@@ -144,12 +154,13 @@ def project(hook, payload):
     request_id = identifier(payload.get('api_request_id'))
     if request_id is None:
         raise ValueError('missing request identity')
-    session, turn, task, provider, model, mode, aux_task = (
+    session, turn, task, provider, mode, aux_task = (
         identifier(payload.get(k)) for k in
-        ('session_id', 'turn_id', 'task_id', 'provider', 'model', 'api_mode', 'aux_task')
+        ('session_id', 'turn_id', 'task_id', 'provider', 'api_mode', 'aux_task')
     )
+    model = model_id(payload.get('model'))
     if model is None:  # Hermes also reports the model the response names; better than leaving the row to a state.db join
-        model = identifier(payload.get('response_model'))
+        model = model_id(payload.get('response_model'))
     error = payload.get('error')
     aux = hook == 'post_auxiliary_call'
     failed = hook == 'api_request_error' or (aux and error is not None)

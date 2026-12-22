@@ -124,7 +124,7 @@ def _event(row, skipped):
     output, think = _num(out), _num(reasoning)
     digest = hashlib.sha256(f'{session}\n{mid}'.encode()).hexdigest()[:32]
     return {'agent': AGENT, 'outcome': 'failure' if errtype else 'success', 'kind': 'main',
-            'event_id': f'oc-{digest}', 'provider': _text(provider), 'model': _text(model),
+            'event_id': f'oc-{digest}', 'provider': _text(provider), 'model': sdk.model_id(model),
             'session_id': _text(session), 'started_at': started, 'ended_at': ended, 'first_chunk_at': _ms(first),
             'finish_reason': _text(finish), 'error_type': _text(errtype) if errtype else None,
             'status_code': _int(status) if errtype else None,

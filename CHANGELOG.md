@@ -5,6 +5,7 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 ## [Unreleased]
 
 ### Added
+- Price sheet: Claude Sonnet 5.6 and Opus 5.6 (read 2026-12-22).
 - `tokenscope tools --round-trips` (and the standalone dashboard's Tool exposure section): the model calls that ran after tool results (observed), cumulative context exposure capped at each call's reported input (estimated), and batching candidates with a ceiling on re-sent prompt (inferred, not a saving), per tool and per profile. See [docs/round-trips.md](docs/round-trips.md).
 - `optimise` R15 proposes a batching experiment when runs of small single results are at least 1% of weighted units, and drops to an observation when your own completed batching experiment did not support it.
 - `compress-experiment`: arm kind `batch`, and per-attempt calls, failed calls, fresh input, cache reads and writes, output and wall time in the report (`per_attempt`), failed attempts included.
@@ -36,6 +37,7 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 - `optimise` capabilities name `codex` and `opencode` separately instead of folding them into `sdk`.
 
 ### Fixed
+- Calls on a 1M-context model variant (`claude-opus-5-6[1m]`) were stored with no model, because the `[1m]` suffix failed the identifier check. The suffix is now kept, for model fields only, and the price sheet ignores it when matching. SDK events naming such a model were rejected whole and are now accepted. Rows already stored without a model are not changed, so per-model figures that do not fall back to `state.db` step up from this version. A call whose response named the model without the suffix is now stored under the requested, suffixed name. In a session that spans the upgrade, the change from no name to a name can be reported as a model switch.
 - R01, R02 and R15 divided tool-result tokens by the input of every agent, including agents whose tool results are never read (Codex, OpenCode, SDK). A large Codex window could push a real Claude Code or Hermes tool-output problem below the 10% threshold, or shrink its reported share. They now divide by the input of the sources whose tool results were read. R04 and R14 (usage-only) are unchanged.
 - `tokenscope ingest opencode`: read-only ingestion of OpenCode v2's local SQLite session database (`opencode.db` and channel databases under its XDG data directory) as agent `opencode`; one row per assistant message, deduplicated on re-runs. See [docs/opencode.md](docs/opencode.md).
 

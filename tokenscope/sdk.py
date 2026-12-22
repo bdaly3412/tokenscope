@@ -14,7 +14,7 @@ from contextlib import closing, contextmanager, suppress
 
 from . import sources
 from .core import (HEALTH_RESERVE, SPLIT_COLUMNS, TOKEN_FIELDS, LedgerTooNew, Request, _integer, _timestamp, admit, connect_writer,
-                   identifier, insert, maintain, max_ledger_bytes, retention_window, writer_transaction)
+                   identifier, insert, maintain, max_ledger_bytes, model_id, retention_window, writer_transaction)
 
 SCHEMA = 'tokenscope.usage.v1'
 IDENTIFIERS = ('event_id', 'request_id', 'provider', 'model', 'api_mode', 'session_id', 'turn_id', 'error_type',
@@ -62,7 +62,8 @@ def validate(event):
         raise ValueError('kind must be main or auxiliary')
     out = {'schema': SCHEMA, 'agent': agent, 'outcome': event['outcome'], 'kind': kind}
     for name in IDENTIFIERS:
-        out[name] = _get(event, name, identifier, 'an identifier (letters, digits, _.:/@+-, max 256, no spaces)')
+        check, extra = (model_id, '; a model may end in one suffix such as [1m]') if name == 'model' else (identifier, '')
+        out[name] = _get(event, name, check, f'an identifier (letters, digits, _.:/@+-, max 256, no spaces{extra})')
     for name in ('started_at', 'ended_at', 'first_chunk_at'):
         out[name] = _get(event, name, _timestamp, 'epoch seconds')
     for name in ('retry_count', 'status_code', *TOKEN_FIELDS, *SPLIT_COLUMNS):

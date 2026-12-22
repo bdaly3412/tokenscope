@@ -33,6 +33,8 @@ _MYTHOS = Price('2026-12-18', ANTHROPIC, 8.0, 10.0, 16.0, 0.20, 40.0, 'Mythos 5.
 SHEET = {
     'claude-sonnet-5-5': Price('2026-12-18', ANTHROPIC, 2.0, 2.5, 4.0, 0.10, 10.0),
     'claude-opus-5-5': Price('2026-12-18', ANTHROPIC, 4.0, 5.0, 8.0, 0.20, 20.0),
+    'claude-sonnet-5-6': Price('2026-12-22', ANTHROPIC, 2.0, 2.5, 4.0, 0.10, 10.0),
+    'claude-opus-5-6': Price('2026-12-22', ANTHROPIC, 4.0, 5.0, 8.0, 0.20, 20.0),
     'claude-haiku-5-5': Price('2026-12-18', ANTHROPIC, 0.10, 0.125, 0.20, 0.01, 0.50, 'prompts up to 100,000 tokens',
                               (100_000, _HAIKU_LONG)),
     'claude-mythos-5-2': _MYTHOS,
@@ -42,10 +44,11 @@ COUNTERS = ('uncached', 'cache_read', 'cache_write_5m', 'cache_write_1h', 'outpu
 
 
 def lookup(model):
-    """The sheet entry for a model id (case, dots/dashes, a provider prefix and a trailing -YYYYMMDD ignored), or None."""
+    """The sheet entry for a model id (case, dots/dashes, a provider prefix, a trailing -YYYYMMDD
+    and the 1M-context suffix [1m] ignored), or None. Any other suffix is an unverified variant and has no price."""
     if type(model) is not str:
         return None
-    key = re.sub(r'-\d{8}$', '', model.lower().rsplit('/', 1)[-1].replace('.', '-'))
+    key = re.sub(r'-\d{8}$', '', re.sub(r'\[1m\]\Z', '', model.lower()).rsplit('/', 1)[-1].replace('.', '-'))
     return SHEET.get(key)
 
 
