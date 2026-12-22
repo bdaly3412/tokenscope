@@ -152,6 +152,7 @@ def _matches(when, row, model, index):
 
 
 def _same(a, b):
+    a, b = (re.sub(r'\[1m\]\Z', '', m or '') for m in (a, b))  # the 1M-context variant is the same model
     return bool(a and b and (a in b or b in a))
 
 

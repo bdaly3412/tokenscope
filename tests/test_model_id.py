@@ -4,7 +4,7 @@ import sqlite3
 import pytest
 
 import test_opencode as oc
-from tokenscope import core, opencode, prices, sdk
+from tokenscope import core, opencode, prices, routing, sdk
 
 USAGE = {'input_tokens': 10, 'output_tokens': 5, 'cache_read_tokens': 0, 'cache_write_tokens': 0}
 
@@ -51,6 +51,10 @@ def test_only_model_fields_accept_the_suffix(tmp_path):
     assert row['model'] == 'm[1m]' and 'x[1m]' not in row.values()
     aux = core.project('post_auxiliary_call', {'api_request_id': 'r2', 'aux_task': 'x[1m]', 'model': 'm[1m]'})
     assert 'x[1m]' not in aux and 'm[1m]' in aux
+    (tmp_path / 'control').mkdir()  # the same keys do carry a valid value
+    row = stored(tmp_path / 'control', **{f: f'ok-{f}' for f in fields})
+    assert all(row[f] == f'ok-{f}' for f in fields if f in row) and {'session_id', 'turn_id', 'provider', 'api_mode'} <= row.keys()
+    assert 'ok-aux' in core.project('post_auxiliary_call', {'api_request_id': 'r3', 'aux_task': 'ok-aux'})
 
 
 def test_opencode_import_keeps_the_suffix_and_drops_an_invalid_model(tmp_path):
@@ -67,6 +71,7 @@ def test_5_6_prices_with_and_without_the_suffix():
     for m in ('claude-opus-5-6', 'anthropic/claude-opus-5.6[1m]'):  # 4 / 0.20 / 5 / 8 / 20
         assert prices.quote(m, **kw) == (pytest.approx(10.5), '2026-12-22')
     assert prices.price('claude-opus-5-6-20261222[1m]', **kw) == pytest.approx(10.5)
+    assert prices.price('claude-haiku-5-5[1m]', **kw) == pytest.approx(1.3625)  # prompt over 100,000 tokens: 0.5 / 0.05 / 0.625 / 1 / 2.5
     for m in ('nope[1m]', 'claude-opus-5-6[fast]', 'claude-opus-5-6[1m]\n'):
         assert prices.price(m, **kw) is None
 
@@ -77,5 +82,14 @@ def test_sdk_events_keep_the_suffix_on_model_only():
     for field in ('session_id', 'provider', 'request_id'):
         with pytest.raises(ValueError, match=field):
             sdk.validate({**event, field: 'x[1m]'})
-    with pytest.raises(ValueError, match='model'):
+    with pytest.raises(ValueError, match=r'model.*suffix such as \[1m\]'):
         sdk.validate({**event, 'model': 'm[1m] free text'})
+    with pytest.raises(ValueError) as e:
+        sdk.validate({**event, 'provider': 'x[1m]'})
+    assert 'suffix such as' not in str(e.value)
+
+
+def test_routing_treats_the_1m_variant_as_the_same_model():
+    assert routing._same('anthropic/claude-opus-5-6', 'claude-opus-5-6[1m]')
+    assert not routing._same('claude-sonnet-5-6[1m]', 'claude-opus-5-6[1m]')
+    assert not routing._same('[1m]', 'claude-opus-5-6[1m]') and not routing._same(None, 'm[1m]')
