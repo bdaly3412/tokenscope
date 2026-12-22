@@ -13,6 +13,12 @@ Fixed before the first run (do not edit after it):
              change behaviour at all, in which direction, and how much do runs vary (sd_log_ratio, for sizing a real test)
   Stop       any attempt with unknown cost or a different model is reported, not dropped; no reruns to improve a result
 
+Amended once, after an aborted first run (8 attempts, arms not compared): Hermes's approval guard blocked commands because
+the fixture used .env files and sat under the Hermes folder, and it blocks execute_code in unattended runs. Those blocks
+add calls that have nothing to do with batching. Fix: override.ini instead of .env, ROOT outside the Hermes folder, and
+both arms get only the file and terminal toolsets. Approval settings are unchanged. The restart uses a new experiment
+name and none of the first run's attempts. Blocks that still occur are counted and reported.
+
   python benchmarks/batching_pilot.py selftest                      0 model calls: checks reject unsolved, accept solved
   python benchmarks/batching_pilot.py build ROOT --profile P        write suite.json and experiment.json into ROOT
   tokenscope compress-experiment run ROOT/experiment.json --confirm-spend --home HERMES_HOME
@@ -45,8 +51,8 @@ def ports():
     f = {}
     for name, (port, override) in PORTS.items():
         f[f'services/{name}/config.ini'] = f'[server]\nhost = 0.0.0.0\nport = {port}\nworkers = 4\n'
-        f[f'services/{name}/.env'] = 'LOG_LEVEL=info\n' + (f'PORT={override}\n' if override else '')
-    return f, ('Each folder in services/ has a config.ini and a .env file. A PORT in .env overrides the port in config.ini. '
+        f[f'services/{name}/override.ini'] = 'LOG_LEVEL=info\n' + (f'PORT={override}\n' if override else '')
+    return f, ('Each folder in services/ has a config.ini and an override.ini file. A PORT in override.ini overrides the port in config.ini. '
                'Write answer.json in the current directory: an object mapping each service name to its effective port number.')
 
 
@@ -203,7 +209,7 @@ def agent(root, task, profile, hermes):
     env['PATH'] = str(Path(sys.executable).parent) + os.pathsep + env['PATH']
     with open(run / 'stream.jsonl', 'wb') as out, open(run / 'stderr.txt', 'wb') as err:
         code = subprocess.run([hermes, '-p', profile, 'chat', '--query-file', str(run / 'prompt.txt'), '--format', 'stream-json',
-                               '--max-turns', '40'], cwd=work, env=env, stdout=out, stderr=err, stdin=subprocess.DEVNULL).returncode
+                               '--max-turns', '40', '-t', 'terminal,file'], cwd=work, env=env, stdout=out, stderr=err, stdin=subprocess.DEVNULL).returncode
     time.sleep(3)  # let the ledger write its last row inside this attempt's window
     return code
 
@@ -211,10 +217,10 @@ def agent(root, task, profile, hermes):
 def build(root, profile, hermes):
     root.mkdir(parents=True, exist_ok=True)
     me = [sys.executable, str(HERE)]
-    suite = dict(suite='batching-pilot', config=dict(label='baseline', env={}, profiles=[profile]), tasks=[
+    suite = dict(suite='batching-pilot-2', config=dict(label='baseline', env={}, profiles=[profile]), tasks=[
         dict(id=t, cmd=[*me, 'agent', str(root), '--task', t, '--profile', profile, '--hermes', hermes],
              check=[*me, 'check', str(root), '--task', t], timeout_s=900, llm=True) for t in BUILD])
-    exp = dict(experiment='batching-pilot', suite='suite.json', baseline='baseline', blocks=3, task_types=KINDS,
+    exp = dict(experiment='batching-pilot-2', suite='suite.json', baseline='baseline', blocks=3, task_types=KINDS,
                arms=[dict(label='baseline', env={'PILOT_BATCH': '0'}, kind='other'),
                      dict(label='batch', env={'PILOT_BATCH': '1'}, kind='batch')])
     (root / 'suite.json').write_text(json.dumps(suite, indent=1), encoding='utf-8')
