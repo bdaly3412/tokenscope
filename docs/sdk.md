@@ -15,7 +15,7 @@ One JSON object per LLM call. Unknown keys are rejected. A missing field is stor
 | `schema` | no | If present, must be `tokenscope.usage.v1` |
 | `ended_at`, `first_chunk_at` | no | Epoch seconds; `started_at <= first_chunk_at <= ended_at` |
 | `kind` | no | `main` (default) or `auxiliary` |
-| `provider`, `model`, `api_mode`, `session_id`, `turn_id` | no | Identifiers (letters, digits, `_.:/@+-`, max 256, no spaces, no URLs) |
+| `provider`, `model`, `api_mode`, `session_id`, `turn_id` | no | Identifiers (letters, digits, `_.:/@+-`, max 256, no spaces, no URLs). `model` may also end in one variant suffix such as `[1m]` |
 | `request_id` | no | Defaults to `event_id` |
 | `retry_count`, `status_code` | no | Integer; `status_code` 100-599 and only with `failure` |
 | `error_type` | no | Identifier, only with `failure` |
