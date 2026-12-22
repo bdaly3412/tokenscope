@@ -31,7 +31,7 @@ environment: `TOKENSCOPE_ARM=<label>` plus the arm's own `env`.
 
 Strict: unknown keys, duplicate keys, `NaN`, files over 1 MiB and bad values are refused (exit 3) before anything runs.
 `experiment` and arm labels are letters, digits, `_` and `-`. 2-6 arms; `baseline` must be one of them; `kind` is
-`prune`, `summarise`, `compress` or `other`. `suite` is relative to the experiment file, no `..`, no absolute path. Arm
+`prune`, `summarise`, `compress`, `batch` or `other`. `suite` is relative to the experiment file, no `..`, no absolute path. Arm
 `env` is merged over the suite's `config.env` with the same checks as eval (NUL, names differing only by case);
 `TOKENSCOPE_ARM` is always set, cannot be overridden, and takes part in the case-clash check (a suite `config.env`
 naming it in any case is refused). Every suite task needs an entry in `task_types`; a task

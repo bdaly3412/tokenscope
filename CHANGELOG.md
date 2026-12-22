@@ -5,6 +5,10 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 ## [Unreleased]
 
 ### Added
+- `tokenscope tools --round-trips` (and the standalone dashboard's Tool exposure section): the model calls that ran after tool results (observed), cumulative context exposure capped at each call's reported input (estimated), and batching candidates with a ceiling on re-sent prompt (inferred, not a saving), per tool and per profile. See [docs/round-trips.md](docs/round-trips.md).
+- `optimise` R15 proposes a batching experiment when runs of small single results are at least 1% of weighted units, and drops to an observation when your own completed batching experiment did not support it.
+- `compress-experiment`: arm kind `batch`, and per-attempt calls, failed calls, fresh input, cache reads and writes, output and wall time in the report (`per_attempt`), failed attempts included.
+- `benchmarks/batching.py`: the batching experiment end to end with a scripted agent, warm and cold cache, 0 model calls.
 - `schemas/waste.json`: a JSON Schema for `tokenscope waste --json`, checked against empty and demo output by `tests/test_json_schemas.py` (#92).
 - Publish `schemas/week.json` for `tokenscope week --json`, including calendar weeks and unknown usage.
 - `tokenscope init` now finds and ingests OpenCode (`--opencode-dir`), and ends with the finding `tokenscope optimise` ranks first (top `investigate` / `experiment` / `verified` finding, same wording and evidence level), so a first run ends on something to act on. `--json` gains `first_finding` (`null` on a dry run). A failure in that step is reported by class name and never fails `init`. See [docs/quickstart.md](docs/quickstart.md).

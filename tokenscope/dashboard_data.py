@@ -3,7 +3,7 @@ replies, arguments or raw session IDs). Weighted units are proxy, not billing; n
 
 import time
 
-from . import attrib, breakdown, sources, summary
+from . import attrib, breakdown, roundtrip, sources, summary
 from .diagnose import DEFAULT_WEIGHTS, LABEL
 
 MAX_RECS = 5
@@ -89,14 +89,22 @@ def assessment(s):
                 sessions='nothing_to_assess' if not s['sessions_considered'] else 'assessed' if scored_sessions else 'insufficient_history')
 
 
-def tools(home, only=None, days=7, now=None):
+def tools(home, only=None, days=7, now=None, trips=False):
+    """`trips` adds the round-trip report: one more ledger read, so only the page that shows it asks for it."""
     now = now or time.time()
-    d = attrib.tools_report(sources.load_tool_results(home, _only(only), now - days * 86400), top=15)
+    since = now - days * 86400
+    results = sources.load_tool_results(home, _only(only), since)
+    d = attrib.tools_report(results, top=15)
     for t in d['tools'] + d['terminal_families']:
         t['upper_bound'] = t['upper_bound_calls'] > 0
     keys = ('note', 'terminal_note', 'tool_results', 'bounded_results', 'cce_calls', 'cce_calls_terminal',
             'cce_calls_mcp', 'tools', 'terminal_families')
-    return dict({k: d[k] for k in keys}, days=days)
+    out = dict({k: d[k] for k in keys}, days=days)
+    if trips:
+        out['round_trips'] = roundtrip.public(roundtrip.analyse(
+            sources.load_requests(home, _only(only), since, columns=roundtrip.COLUMNS), results,
+            multipliers=sources.load_config(home).get('multipliers') or {}, top=8))
+    return out
 
 
 def waste(home, only=None, days=7, now=None):

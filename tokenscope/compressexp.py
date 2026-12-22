@@ -36,7 +36,7 @@ EXPOSURE = {'tools', 'families', 'expect'}
 SIGMA_PRIOR = 0.32  # σ of the per-task ln(cost ratio) at one block, from the 2026-12 CCE pilot (4 tasks: very uncertain)
 TARGET_SAVING = 0.2
 MIN_EXPOSED = 0.8  # share of an arm's attempts that must show the treatment before its cost result counts
-KINDS = ('prune', 'summarise', 'compress', 'other')
+KINDS = ('prune', 'summarise', 'compress', 'batch', 'other')
 NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}', re.ASCII)  # no dots: run ids are <experiment>.<arm>.b<n>
 LABEL = 'EXPERIMENT on this machine; paired association, not proof; weighted proxy units, not money'
 CAVEATS = [
@@ -391,6 +391,22 @@ def _rate(vals):
     return round(vals, 4) if vals is not None else None
 
 
+def _workflow(attempts):
+    """Per-attempt means of what the whole attempt used, failed attempts included. A mean is None as soon as one
+    attempt did not report the field: unknown is never averaged in as zero."""
+    def mean(vals):
+        return None if not vals or None in vals else round(sum(vals) / len(vals), 4)
+    cost = [a.get('cost') or {} for a in attempts]
+    fresh = [None if None in (t := [c.get(k) for k in ('input_tokens', 'cache_read_tokens', 'cache_write_tokens')])
+             else t[0] - t[1] - t[2] for c in cost]
+    fresh = [None if f is None or f < 0 else f for f in fresh]  # parts above the total: the split is unusable, not negative
+    return dict(calls=mean([c.get('calls') for c in cost]), failed_calls=mean([c.get('failed_calls') for c in cost]),
+                fresh_input_tokens=mean(fresh), cache_read_tokens=mean([c.get('cache_read_tokens') for c in cost]),
+                cache_write_tokens=mean([c.get('cache_write_tokens') for c in cost]),
+                output_tokens=mean([c.get('output_tokens') for c in cost]),
+                wall_s=mean([a['ended_at'] - a['started_at'] for a in attempts]))
+
+
 def _cell(attempts):
     n, k = len(attempts), sum(a['passed'] for a in attempts)
     known = [a for a in attempts if a['cost']['status'] == 'known']
@@ -400,7 +416,7 @@ def _cell(attempts):
     return dict(attempts=n, passes=k, pass_rate=round(k / n, 4), wilson95=[round(x, 4) for x in w],
                 cost_known_attempts=len(known), cost_unknown_attempts=n - len(known),
                 cost_per_attempt=round(spent / len(known), 4) if known else None,
-                cost_per_success=round(spent / kpass, 4) if kpass else None)
+                cost_per_success=round(spent / kpass, 4) if kpass else None, per_attempt=_workflow(attempts))
 
 
 def _pairs(base, arm):
@@ -616,6 +632,12 @@ def report(home, name, resamples=2000, seed=0, tool_rows=None, meta=None):
             cc = c['cost_change']
             bad = [x for x in (m['baseline'], lab) if x in expo and not expo[x]['ok']]
             c['exposure_failed'] = bad
+            # a batch arm has to make fewer calls than its baseline, or the batching never happened and a cost
+            # difference is something else. None: not a batch arm, or calls unknown.
+            c['batched'] = None
+            if arms[lab]['kind'] == 'batch' and base and arm:
+                n0, n1 = (arms[x]['types'][t]['per_attempt']['calls'] for x in (m['baseline'], lab))
+                c['batched'] = None if n0 is None or n1 is None else n1 < n0
             cr = c['cost_ratio']
             # cost must be down on two estimands: the total (additive cost_change, dominated by large tasks) and the
             # typical task (paired log-ratio t interval). Requiring both (an intersection-union rule) cannot raise the
@@ -626,6 +648,7 @@ def report(home, name, resamples=2000, seed=0, tool_rows=None, meta=None):
             pc = None if cr is None else cr['price_corners']
             c['recommended'] = (c['verdict'] == 'non-inferior within margin' and cc is not None and cc['eligible']
                                 and cc['interval95'][1] < 0 and cr is not None and cr['verdict'] == 'saves' and not bad
+                                and (arms[lab]['kind'] != 'batch' or c['batched'] is True)
                                 and (pc is None or pc['robust'] == 'saves'))
             comps.append(c)
             if c['recommended']:
@@ -635,6 +658,10 @@ def report(home, name, resamples=2000, seed=0, tool_rows=None, meta=None):
                 resamples=resamples, seed=seed, status=m.get('status', 'incomplete'), missing_runs=missing, invalid_runs=invalid, arms=arms,
                 exposure=expo,
                 comparisons=comps, recommendations=recs, caveats=CAVEATS + _scoping_warnings(m, by))
+
+
+def _n(x):
+    return 'unknown' if x is None else f'{x:,.0f}'
 
 
 def _f(x, spec='.2f'):
@@ -654,6 +681,11 @@ def render(r):
             lines.append(f"  {lab:<14}{t:<14}n={c['attempts']:<4} pass {c['pass_rate']:.2f} (95% {c['wilson95']})  "
                          f"cost/attempt {_f(c['cost_per_attempt'])} ({c['cost_unknown_attempts']} unknown)  "
                          f"cost/success {_f(c['cost_per_success'])}")
+            w = c['per_attempt']
+            if w['calls']:
+                lines.append(f"  {'':<28}per attempt: calls {_f(w['calls'])}, failed {_f(w['failed_calls'])}, fresh {_n(w['fresh_input_tokens'])}, "
+                             f"cache read {_n(w['cache_read_tokens'])}, cache write {_n(w['cache_write_tokens'])}, "
+                             f"output {_n(w['output_tokens'])}, wall {_f(w['wall_s'], '.1f')} s")
     lines.append('paired against baseline:')
     for c in r['comparisons']:
         q = 'n/a' if c['quality_difference'] is None else f"{c['quality_difference']:+.3f} (95% {c['interval95']})"
@@ -669,6 +701,8 @@ def render(r):
                          f"{cr['verdict']}; σ {cr['sd_log_ratio']}, smallest detectable saving {_pct(cr['detectable_saving'])}, "
                          f"{_pct(cr['target_saving'])} needs ~{cr['tasks_needed'] or ('?' if cr['verdict'] == 'no variation' else '>10000')} tasks"
                          + (f"; across price corners: {pc['robust']}" if pc else ''))
+        if c.get('batched') is False:
+            lines.append('    batching check: this arm did not make fewer calls than the baseline; not recommended')
         if c.get('exposure_failed'):
             lines.append(f"    exposure check failed for {', '.join(c['exposure_failed'])}: the arm did not run as declared; not recommended")
     for lab, x in r.get('exposure', {}).items():

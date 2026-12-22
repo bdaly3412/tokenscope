@@ -580,6 +580,22 @@ function renderAnoms(d) {
   settle(sec, ...nodes);
 }
 
+function roundTrips(d) {
+  if (!d || !d.follow_up_calls) return [];
+  const b = d.batching;
+  const line = (label, value, how) => el('li', '', label + ': ', value, ' (' + how + ')');
+  const rows = d.tools.map(t => el('tr', '', el('td', 'l', t.tool), el('td', '', num(t.follow_up_calls)), el('td', '', num(t.mean_result_tokens)),
+    el('td', '', num(t.mean_follow_up_input)), el('td', '', num(t.batching.runs)), el('td', '', num(t.batching.known_units), t.batching.calls_unknown && t.batching.known_units != null ? ' (incomplete)' : '')));
+  return [el('h3', '', 'Round trips'),
+    el('p', 'hint', 'The call after a result sends the whole context again, mostly from cache. Its size often matters more than the result.'),
+    el('ul', 'hint', line('Main calls that were the next call after a tool result', num(d.follow_up_share, { pct: true }), 'observed, in sessions with recorded results'),
+      line('Share of input that retained tool results can have filled', num(d.exposure.share_of_input, { pct: true }), 'estimated'),
+      line('Re-sent in runs that might have been batched', b.known_share == null ? num(null) : (100 * b.known_share).toFixed(1) + '% of weighted units',
+        b.calls_unknown ? 'incomplete: ' + b.calls_unknown + ' calls did not report cache use' : 'at most, for the runs found; not a saving')),
+    el('div', 'tablewrap', el('table', 'tbl', el('thead', '', el('tr', '',
+      ...['Tool', 'Calls after a result', 'Mean result (est.)', 'Mean input of that call', 'Candidate runs', 'Re-sent in runs (weighted)'].map(t => el('th', '', t)))), el('tbody', '', ...rows)))];
+}
+
 // Tool scans run only on demand. A new scope aborts the old fetch and clears its result.
 function prepareTools(get, days, ctl) {
   const report = document.getElementById('tools-report');
@@ -603,7 +619,7 @@ function prepareTools(get, days, ctl) {
       el('td', '', num(t.result_tokens)), el('td', '', t.upper_bound ? 'Up to ' : '', num(t.reread_tokens))));
     body.replaceChildren(el('p', 'hint', 'Estimated re-reads multiply result size by later turns. Upper bounds can exceed total usage. Do not add them to measured tokens.'),
       el('div', 'tablewrap', el('table', 'tbl', el('thead', '', el('tr', '',
-        ...['Tool', 'Calls', 'Result tokens (est.)', 'Re-reads (est.)'].map(t => el('th', '', t)))), el('tbody', '', ...rows))));
+        ...['Tool', 'Calls', 'Result tokens (est.)', 'Re-reads (est.)'].map(t => el('th', '', t)))), el('tbody', '', ...rows))), ...roundTrips(data.round_trips));
   }
   report.addEventListener('toggle', load, { signal: ctl.signal });
   load();

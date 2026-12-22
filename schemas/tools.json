@@ -30,9 +30,25 @@
     "tools": {
       "type": "array",
       "items": { "$ref": "#/$defs/tool" }
+    },
+    "round_trips": {
+      "description": "Only with --round-trips. Follow-up calls and their tokens are observed; exposure is estimated (chars/4, capped at reported input); batching covers the detected runs only and is not a saving; ceiling_* is null when any candidate call did not report cache fields, known_* sums the ones that did. null = not reported.",
+      "type": "object",
+      "required": ["label", "note", "main_calls", "follow_up_calls", "follow_up_share", "join_coverage", "exposure", "batching", "tools", "profiles"],
+      "properties": {
+        "main_calls": { "type": "integer", "minimum": 0 },
+        "follow_up_calls": { "type": "integer", "minimum": 0 },
+        "follow_up_share": { "type": ["number", "null"] },
+        "join_coverage": { "type": ["number", "null"] },
+        "exposure": { "type": "object", "required": ["tokens", "input_tokens", "share_of_input", "calls_capped", "calls_without_input"] },
+        "batching": { "$ref": "#/$defs/batching" },
+        "tools": { "type": "array", "items": { "type": "object", "required": ["tool", "follow_up_calls", "exposure", "batching"] } },
+        "profiles": { "type": "array", "items": { "type": "object", "required": ["profile", "main_calls", "units", "batching"] } }
+      }
     }
   },
   "$defs": {
+    "batching": { "type": "object", "required": ["runs", "steps", "avoidable_calls", "calls_unknown", "ceiling_units", "ceiling_share", "known_units", "known_share"], "properties": { "known_units": { "type": ["number", "null"] }, "known_share": { "type": ["number", "null"] }, "runs": { "type": "integer", "minimum": 0 }, "avoidable_calls": { "type": "integer", "minimum": 0 }, "ceiling_units": { "type": ["number", "null"] }, "ceiling_share": { "type": ["number", "null"] } } },
     "terminal_family": {
       "type": "object",
       "required": ["family", "calls", "result_tokens", "reread_tokens", "upper_bound_calls"],

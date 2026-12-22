@@ -21,7 +21,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import anomalies, attrib, breakdown, hermesconfig, latency, modelcaps, outcomes, profile, sources, summary
+from . import anomalies, attrib, breakdown, hermesconfig, latency, modelcaps, outcomes, profile, roundtrip, sources, summary
 from .diagnose import DEFAULT_WEIGHTS, LABEL, usage_known
 
 SCHEMA = 'tokenscope.recommendations.v1'
@@ -66,6 +66,7 @@ DISCOVERY_MIN_TOKENS = 1_000  # a 'broad' discovery result: >= 1K est. tokens
 WEB_TOOLS = frozenset({'web_extract', 'web_search', 'WebFetch', 'WebSearch'})
 R15_MIN = 3               # candidate needs >= 3 occurrences (web: 5)
 R15_WEB_MIN, R15_WEB_BIG = 5, 8_000
+R15_RUNS, R15_RUN_SESSIONS, R15_RUN_SHARE = 10, 3, 0.01  # batching: runs, sessions, ceiling share of weighted units
 LAT_MIN_N = 30            # R13: calls per comparable group (source, model, prompt size, cache state)
 LAT_PRE_SHARE = 0.5       # R13: p50 time to first chunk / p50 total duration at or above this = the call mostly waits
 R14_MIN_CALLS = 30        # R14: calls per project (target and each comparable)
@@ -1254,6 +1255,11 @@ def r10_quality(s):
         inspect=['tokenscope outcomes --group-by profile'])]
 
 
+def _arm_word(rep, recs):
+    kinds = {(rep.get('arms') or {}).get(r['arm'], {}).get('kind') for r in recs.values()}
+    return 'a batching' if kinds == {'batch'} else 'a compression'
+
+
 def r12_compression(s):
     out = []
     for name, rep in s.experiments:
@@ -1263,7 +1269,7 @@ def r12_compression(s):
         if not recs or rep.get('status') != 'complete':
             continue
         out.append(finding(
-            'R12', name, category='context_compression', title=f'Experiment {clean(name)}: a compression arm passed its margin',
+            'R12', name, category='context_compression', title=f'Experiment {clean(name)}: {_arm_word(rep, recs)} arm passed its margin',
             status='verified', level='experimentally_verified', scope=dict(source=s.source, experiment=clean(name)),
             observation=dict(experiment=clean(name), baseline=clean(rep['baseline']), margin=rep['margin'],
                              recommended_by_task_type={clean(t): clean(r['arm']) for t, r in sorted(recs.items())}),
@@ -1419,7 +1425,58 @@ def r15_tool_candidates(s):
                      mean_result_est_tokens=round(sum(r['chars'] // 4 for r in rs) / len(rs))),
                 'Prefer extraction limits or targeted queries for this retrieval tool where its settings allow.',
                 ['A large page can be what the task needed; size alone does not show waste']))
-    return out
+    return out + _batching_candidate(s)
+
+
+def _batch_verdicts(s):
+    """(outcome, name) of the newest completed experiment with a batching arm, or None. 'inconclusive' is kept apart from
+    a failure: too little data is not evidence against batching."""
+    for name, rep in s.experiments:
+        if not rep or rep.get('status') != 'complete':
+            continue
+        arms = {a for a, v in (rep.get('arms') or {}).items() if v.get('kind') == 'batch'}
+        cs = [c for c in rep.get('comparisons') or [] if c.get('arm') in arms]
+        if cs:  # experiments are listed newest first
+            cost = {(c.get('cost_ratio') or {}).get('verdict') for c in cs}
+            return ('recommended' if any(c.get('recommended') for c in cs)
+                    else 'quality cost' if any(c.get('verdict') == 'quality cost detected' for c in cs)
+                    else 'costs more' if 'costs more' in cost else 'inconclusive'), clean(name)
+    return None
+
+
+def _batching_candidate(s):
+    """Runs of small single results from one tool in back-to-back calls (tokenscope/roundtrip.py). The figure is a ceiling
+    on re-sent prompt. Whether the steps were independent is not recorded, so this only ever proposes an experiment."""
+    d = roundtrip.analyse(s.rows, s.rs, multipliers=s.mult)
+    b = d['batching']
+    if b['runs'] < R15_RUNS or b['sessions'] < R15_RUN_SESSIONS or (b['known_share'] or 0) < R15_RUN_SHARE:
+        return []
+    tested = _batch_verdicts(s)
+    failed = tested is not None and tested[0] in ('quality cost', 'costs more')
+    top = [clean(t['tool']) for t in d['tools'] if t['batching']['runs']][:3]
+    lims = ['Whether a step depended on the previous answer is not recorded; dependent steps cannot be batched',
+            'Polling, retries and read-then-act steps can look like candidates; only identical result sizes in a row are excluded',
+            'The figure covers the detected runs only, assumes each becomes one call and leaves out output tokens']
+    if b['calls_unknown']:
+        lims.append(f"{b['calls_unknown']} candidate calls did not report cache fields, so the figure is incomplete and not an upper bound")
+    if failed:
+        lims.insert(0, f'Your newest completed batching experiment ({tested[1]}) found: {tested[0]}. Shown as an observation only')
+    return [finding(
+        'R15', 'batching', category='tool_candidates', title='Candidate: small tool results arrive one per model call',
+        status='observation' if failed else 'experiment', level='inferred', scope=dict(source=s.source, candidate=True),
+        observation=dict(runs=b['runs'], sessions=b['sessions'], calls_in_runs=b['steps'], avoidable_calls_at_most=b['avoidable_calls'],
+                         tools=top, small_result_est_tokens=b['small_result_tokens'], own_experiment=None if tested is None else dict(outcome=tested[0], name=tested[1]), window_days=s.days),
+        impact=dict(metric='weighted_units_resent', value=b['known_units'], qualifier='estimate' if b['calls_unknown'] else 'upper_bound',
+                    share_of_window_weighted=b['known_share'],
+                    basis='prompt re-sent by all but the last call of each detected run; not savings, and not a bound on batching in general'),
+        action='Do not change anything on this alone: your own batching experiment did not support it.' if failed else
+        'Test asking for independent commands in one call on your own tasks before adopting it.',
+        reason='Each extra call re-sends the whole context, however small the result it carries',
+        tradeoffs=['One batched command can hide which step failed', 'Batching dependent steps makes the model guess and can fail the task'],
+        verification=experiment('paired_configuration_comparison', 'one command per call', 'independent commands batched',
+                                commands=['tokenscope tools --round-trips', 'tokenscope compress-experiment plan <experiment-file>',
+                                          'tokenscope compress-experiment run <experiment-file> --confirm-spend']),
+        limitations=lims, inspect=['tokenscope tools --round-trips'], sessions=[sid for _, sid, _ in d['_runs']])]
 
 
 def _candidate(s, key, title, rs, exposure, obs, action, lims):
