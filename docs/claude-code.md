@@ -44,8 +44,8 @@ once per run. The same response in two files is merged first (first timestamp, l
 from later lines). A file modified in the last 120 s may still be streaming: its newest response is left out
 (`skipped.in_progress`) and picked up by the next run. A single content block that takes longer than 120 s to
 generate (a long thinking block, a large Write) can still be stored with a partial `output_tokens`; since v0.8.2 a later
-run completes that row in place (`upgraded` in the JSON output): `output_tokens` is raised to the larger value and input
-parts that were unknown are filled. Nothing is ever lowered and no second row is added, so ingest stays idempotent and
+run completes that row in place (`upgraded` in the JSON output): `output_tokens` is raised to the larger value, and a
+row with no input total takes the input counts of a copy that has all of them. A known total is never changed and no second row is added, so ingest stays idempotent and
 an older copy of a transcript cannot undo a later run. `--since` is judged
 on a response's first line.
 
