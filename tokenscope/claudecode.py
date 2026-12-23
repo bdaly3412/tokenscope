@@ -241,22 +241,25 @@ def ingest(claude_dir, home=None, since_days=None, dry_run=False, now=None):
 
 
 # A stored response is only ever completed, never rewritten: output_tokens grows while a response streams, so a larger
-# value is the more complete one. The input group (total, cache read, cache write) is filled only as a whole and only
-# when the stored total is unknown, so a known total never gains parts that do not add up to it. Nothing is lowered
-# and no row is added: a stored row whose cache-write split is unknown gains it when the transcript's two parts add up to
-# the stored total (a NULL part makes the sum NULL, so nothing matches). Re-running ingest stays idempotent and an older copy of a transcript cannot undo a later run.
-_UPGRADE = """UPDATE requests SET
-    output_tokens = CASE WHEN :out IS NOT NULL AND (output_tokens IS NULL OR output_tokens < :out) THEN :out ELSE output_tokens END,
-    input_tokens = CASE WHEN input_tokens IS NULL THEN :inp ELSE input_tokens END,
-    cached_input_tokens = CASE WHEN input_tokens IS NULL THEN :cached ELSE cached_input_tokens END,
-    cache_write_tokens = CASE WHEN input_tokens IS NULL THEN :write ELSE cache_write_tokens END,
-    cache_write_5m_tokens = CASE WHEN cache_write_5m_tokens IS NULL AND cache_write_1h_tokens IS NULL
-                                 AND (CASE WHEN input_tokens IS NULL THEN :write ELSE cache_write_tokens END) = :w5 + :w1 THEN :w5 ELSE cache_write_5m_tokens END,
-    cache_write_1h_tokens = CASE WHEN cache_write_5m_tokens IS NULL AND cache_write_1h_tokens IS NULL
-                                 AND (CASE WHEN input_tokens IS NULL THEN :write ELSE cache_write_tokens END) = :w5 + :w1 THEN :w1 ELSE cache_write_1h_tokens END
-WHERE event_id = :id AND ((:out IS NOT NULL AND (output_tokens IS NULL OR output_tokens < :out))
-    OR (input_tokens IS NULL AND :inp IS NOT NULL)
-    OR (cache_write_5m_tokens IS NULL AND cache_write_1h_tokens IS NULL AND (CASE WHEN input_tokens IS NULL THEN :write ELSE cache_write_tokens END) = :w5 + :w1))"""
+# value is the more complete one. The input group (total, cache read, cache write) is filled only as a whole: when the
+# stored total is unknown and the event's is known, so a known total never gains parts that do not add up to it and an
+# event without a total changes nothing in the group. The cache-write split is whichever adds up to the resulting write
+# total, the stored one first, else unknown (a NULL half or total matches nothing). Only that fill may replace a known
+# part (a stored split that never added up is also dropped when the output grows), and no row is added. Re-running ingest stays idempotent and an older copy of a transcript cannot undo a later run.
+_GROW = '(:out IS NOT NULL AND (output_tokens IS NULL OR output_tokens < :out))'
+_FILL = '(input_tokens IS NULL AND :inp IS NOT NULL)'
+_WRITE = f'(CASE WHEN {_FILL} THEN :write ELSE cache_write_tokens END)'  # the write total after this update
+_UPGRADE = f"""UPDATE requests SET
+    output_tokens = CASE WHEN {_GROW} THEN :out ELSE output_tokens END,
+    input_tokens = CASE WHEN {_FILL} THEN :inp ELSE input_tokens END,
+    cached_input_tokens = CASE WHEN {_FILL} THEN :cached ELSE cached_input_tokens END,
+    cache_write_tokens = {_WRITE},
+    cache_write_5m_tokens = CASE {_WRITE} WHEN cache_write_5m_tokens + cache_write_1h_tokens THEN cache_write_5m_tokens
+                                          WHEN :w5 + :w1 THEN :w5 END,
+    cache_write_1h_tokens = CASE {_WRITE} WHEN cache_write_5m_tokens + cache_write_1h_tokens THEN cache_write_1h_tokens
+                                          WHEN :w5 + :w1 THEN :w1 END
+WHERE event_id = :id AND ({_GROW} OR {_FILL}
+    OR (cache_write_5m_tokens IS NULL AND cache_write_1h_tokens IS NULL AND {_WRITE} = :w5 + :w1))"""
 _UPGRADE_BATCH = 500  # statements per transaction: a re-ingest of a long history never holds the writer lock long
 
 
