@@ -4,6 +4,9 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 
 ## [Unreleased]
 
+### Changed
+- Tests run in parallel in CI (`pytest -n auto`, using the hash-pinned `pytest-xdist` test dependency). Plain `pytest` still runs them serially.
+
 ### Added
 - Price sheet: Claude Sonnet 5.6 and Opus 5.6 (read 2026-12-22).
 - `tokenscope tools --round-trips` (and the standalone dashboard's Tool exposure section): the model calls that ran after tool results (observed), cumulative context exposure capped at each call's reported input (estimated), and batching candidates with a ceiling on re-sent prompt (inferred, not a saving), per tool and per profile. See [docs/round-trips.md](docs/round-trips.md).
