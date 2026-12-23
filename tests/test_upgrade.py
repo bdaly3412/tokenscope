@@ -51,13 +51,16 @@ def _payload(i):
 def _old_row(i):
     """A row exactly as every shipped writer stored `_payload(i)`, built without today's code.
 
-    The event identity (sha256 of hook, session, request id, start time) is frozen here on purpose: if a
+    The event identity (sha256 of hook, session, request id, start time; a failure adds end time and retry) is frozen here on purpose: if a
     change alters it, replays of pre-upgrade events would stop deduplicating, and the test catches that.
+    Every fourth row is a failed call without usage instead: an upgrade must keep it, and keep its counts unknown.
     """
-    event_id = hashlib.sha256(json.dumps([HOOK, f'session-{i % 5}', f'old-{i}', 1000.0 + i]).encode()).hexdigest()
-    return (event_id, f'old-{i}', 'main', 'success', f'session-{i % 5}', f'turn-{i}',
+    failed = i % 4 == 3
+    key = ['api_request_error' if failed else HOOK, f'session-{i % 5}', f'old-{i}', 1000.0 + i, *((1001.0 + i, None) if failed else ())]
+    event_id = hashlib.sha256(json.dumps(key).encode()).hexdigest()
+    return (event_id, f'old-{i}', 'main', 'failed' if failed else 'success', f'session-{i % 5}', f'turn-{i}',
             'hermes-task' if i % 2 else None, None, 'claude-sonnet-5-5', None, None, 1000.0 + i, 1001.0 + i,
-            None, None, None, 100, 5, 90, 0, None)
+            None, 'TimeoutError' if failed else None, None, *((None,) * 5 if failed else (100, 5, 90, 0, None)))
 
 
 def _old_ledger(path, schema, now):
@@ -100,13 +103,14 @@ def test_upgrade_keeps_rows_counters_and_bindings(tmp_path, monkeypatch, capsys,
     observer = Observer(path)
     callback = observer.callback(HOOK)
     callback(**_payload(0))  # a replay of an old event stays a duplicate
+    observer.callback('api_request_error')(**{**_payload(3), 'usage': None, 'error': {'type': 'TimeoutError'}})  # so does an old failure
     callback(api_request_id='new-0', started_at=now)
     assert observer.close(timeout=15)
 
     new_rows, new_health, new_bindings = _snapshot(path)
     assert set(rows) <= set(new_rows) and len(new_rows) == OLD_ROWS + 1  # old rows kept bit for bit
     assert new_bindings == bindings
-    added = {'worker_starts': 1, 'duplicates': 1}  # this run's start and its replay
+    added = {'worker_starts': 1, 'duplicates': 2}  # this run's start and its two replays
     for name, count in health.items():
         assert new_health[name] == count + added.get(name, 0)  # counters carried over, not reset
     with core.reader(path) as db:
