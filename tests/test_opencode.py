@@ -2,6 +2,8 @@ import json
 import sqlite3
 import time
 
+import pytest
+
 from tokenscope import opencode, sdk
 from tokenscope.cli import main
 
@@ -71,7 +73,7 @@ def test_mapping_and_dedupe(tmp_path):
     assert (out['files'], out['calls'], out['written'], out['duplicates']) == (1, 2, 2, 0)
     r = rows(tmp_path / 'h')[0]
     assert (r['input_tokens'], r['cached_input_tokens'], r['cache_write_tokens'],
-            r['output_tokens'], r['reasoning_tokens']) == (112, 100, 10, 5, 1)
+            r['output_tokens'], r['reasoning_tokens']) == (112, 100, 10, 6, 1)
     assert (r['provider'], r['model'], r['session_id'], r['outcome'], r['kind']) == (
         'anthropic', 'claude-sonnet-4-6', SID, 'success', 'main')
     assert abs(r['started_at'] - (T0 + 1)) < 1 and abs(r['ended_at'] - (T0 + 3)) < 1
@@ -82,13 +84,33 @@ def test_mapping_and_dedupe(tmp_path):
     assert (out['written'], out['duplicates']) == (0, 2)
 
 
+def test_reasoning_is_counted_on_top_of_visible_output(tmp_path):
+    # OpenCode's `output` excludes reasoning, so a thinking-heavy call has reasoning > output.
+    data = write_default(tmp_path, [assistant('msg_1', 1, use(out=5, reasoning=300))])
+    out = opencode.ingest(data, tmp_path / 'h')
+    assert (out['written'], out['skipped']) == (1, {})
+    r = rows(tmp_path / 'h')[0]
+    assert (r['output_tokens'], r['reasoning_tokens']) == (305, 300)
+
+
+@pytest.mark.parametrize('missing', ['output', 'reasoning'])
+def test_missing_output_part_keeps_output_total_unknown(tmp_path, missing):
+    usage = use()
+    del usage[missing]
+    data = write_default(tmp_path, [assistant('msg_1', 1, usage)])
+    opencode.ingest(data, tmp_path / 'h')
+    r = rows(tmp_path / 'h')[0]
+    assert r['output_tokens'] is None
+    assert r['reasoning_tokens'] == (None if missing == 'reasoning' else 1)
+
+
 def test_missing_token_parts_stay_null(tmp_path):
     data = write_default(tmp_path, [assistant('msg_1', 1, {'input': 2, 'output': 5, 'reasoning': 1,
                                                            'cache': {'read': 100}})])
     opencode.ingest(data, tmp_path / 'h')
     r = rows(tmp_path / 'h')[0]
     assert (r['input_tokens'], r['cached_input_tokens'], r['cache_write_tokens']) == (None, 100, None)
-    assert r['output_tokens'] == 5
+    assert r['output_tokens'] == 6
 
 
 def test_input_is_total_of_parts(tmp_path):
