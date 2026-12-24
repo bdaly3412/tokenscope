@@ -1,3 +1,4 @@
+import itertools
 import json
 import os
 import sqlite3
@@ -413,6 +414,51 @@ def test_merge_across_files_uses_max_and_fills_parts(tmp_path):  # review 4, 7
     assert (out['calls'], out['written']) == (1, 1)
     with sqlite3.connect(sdk.ledger_path(tmp_path / 'h', 'claude-code')) as db:
         assert db.execute('SELECT input_tokens, output_tokens, started_at FROM requests').fetchone()[:2] == (112, 50)
+
+
+def counts(new, read, wrote, out=None, split=None):
+    """A usage object holding only the counts that are known."""
+    usage = {'input_tokens': new, 'cache_read_input_tokens': read, 'cache_creation_input_tokens': wrote, 'output_tokens': out}
+    if split:
+        usage['cache_creation'] = dict(zip(claudecode.SPLIT, split))
+    return {k: v for k, v in usage.items() if v is not None}
+
+
+@pytest.mark.parametrize('copies, row', [
+    ([counts(None, 2, 3), counts(1, 0, 4, 0)], (5, 0, 0, 4, None, None)),  # was total 6, read 2, write 3, output unknown
+    ([counts(1, 0, 4, 0), counts(None, 2, 3)], (5, 0, 0, 4, None, None)),
+    ([counts(1, 2, 3, 5), counts(1, 0, 4, 9)], (6, 9, 2, 3, None, None)),  # both complete: the first one's
+    ([counts(None, 2, 3, 5), counts(None, 0, 4)], (None, 5, 2, 3, None, None)),  # neither complete: the first one's
+    ([counts(None, 2, 100, 1, (60, 40)), counts(5, 2, 200, 9)], (207, 9, 2, 200, None, None)),  # a split stays with its total
+    ([counts(None, 2, 100, 1, (70, 30)), counts(5, 0, 100, 9, (60, 40))], (105, 9, 0, 100, 60, 40)),
+    ([counts(5, 2, 100, 1, (60, 60)), counts(5, 2, 100, 1, (60, 40))], (107, 1, 2, 100, 60, 40)),  # the split that adds up
+    ([counts(5, 2, 100, 1, (60, None)), counts(5, None, 100, 1, (None, 40))], (107, 1, 2, 100, 60, 40)),  # copies that agree
+    ([counts(5, 2, None, 1, (60, 40)), counts(5, 2, None, 1, (70, 30)), counts(5, 2, 100, 1)], (107, 1, 2, 100, 60, 40)),  # first split
+])
+def test_copies_that_disagree_are_never_mixed(tmp_path, copies, row):
+    for n, usage in enumerate(copies):
+        proj = write(tmp_path, [asst(n, 'm1', 'r1', usage=usage)], name=f'copy{n}')
+    assert claudecode.ingest(proj, tmp_path / 'h')['written'] == 1
+    with sqlite3.connect(sdk.ledger_path(tmp_path / 'h', 'claude-code')) as db:
+        assert db.execute('SELECT input_tokens, output_tokens, cached_input_tokens, cache_write_tokens, cache_write_5m_tokens, '
+                          'cache_write_1h_tokens FROM requests').fetchall() == [row]
+
+
+def test_merging_any_two_small_copies_keeps_one_or_fills_gaps():
+    """Every pair of copies with input counts and output from {unknown, 0, 1}: copies that agree complete each other,
+    copies that do not are stored as one of them, a complete one if there is one."""
+    small = list(itertools.product((None, 0, 1), repeat=3))
+    outs = (None, 0, 1)
+    event = lambda parts, out: {'started_at': 1.0, 'model': None, 'session_id': None, 'output_tokens': out, '_p': list(parts), '_w': [None, None]}
+    for a, b, x, y in itertools.product(small, small, outs, outs):
+        merged = event(a, x)
+        claudecode._merge(merged, event(b, y))
+        if all(None in pair or pair[0] == pair[1] for pair in zip(a, b)):
+            want = [q if p is None else p for p, q in zip(a, b)]
+        else:
+            want = list(b if None in a and None not in b else a)
+        assert merged['_p'] == want, (a, b)
+        assert merged['output_tokens'] == max((o for o in (x, y) if o is not None), default=None), (x, y)
 
 
 def test_duplicates_exclude_rejected(tmp_path, monkeypatch):  # review 5

@@ -143,14 +143,27 @@ def _event(obj, ts):
             '_w': _split(usage)}
 
 
+def _fill(a, b):
+    """``a`` with its unknown counts taken from ``b``, or None if a count known in both differs."""
+    if any(None not in pair and pair[0] != pair[1] for pair in zip(a, b)):
+        return None
+    return [y if x is None else x for x, y in zip(a, b)]
+
+
 def _merge(old, e):
-    """Fold another line/file of the same response into ``old``: first timestamp, largest output_tokens, and any
-    part or identifier the earlier lines lacked."""
+    """Fold another line/file of the same response into ``old``: first timestamp, largest known output_tokens, any
+    identifier the earlier lines lacked. Input parts are filled in only from a copy that agrees on every part both know.
+    Copies that disagree are never mixed: one is kept with its own cache-write split, the first unless only the other
+    has all parts."""
     old['started_at'] = min(old['started_at'], e['started_at'])
-    if (e['output_tokens'] or 0) > (old['output_tokens'] or 0):
-        old['output_tokens'] = e['output_tokens']
-    old['_p'] = [a if a is not None else b for a, b in zip(old['_p'], e['_p'])]
-    old['_w'] = [a if a is not None else b for a, b in zip(old['_w'], e['_w'])]
+    old['output_tokens'] = max((n for n in (old['output_tokens'], e['output_tokens']) if n is not None), default=None)
+    parts = _fill(old['_p'], e['_p'])
+    if parts is not None:
+        split = _fill(old['_w'], e['_w']) or old['_w']
+        adds_up = (s for s in (old['_w'], e['_w'], split) if None not in s and sum(s) == parts[2])
+        old['_p'], old['_w'] = parts, next(adds_up, split)
+    elif None in old['_p'] and None not in e['_p']:
+        old['_p'], old['_w'] = e['_p'], e['_w']
     for k in ('model', 'session_id'):
         old[k] = old[k] if old[k] is not None else e[k]
 
