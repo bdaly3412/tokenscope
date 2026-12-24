@@ -6,7 +6,7 @@ Thanks for helping. Issues and pull requests are welcome.
 
 These keep TokenScope safe to install. Pull requests that break them will be asked to change:
 
-1. **Standard library only** at runtime. Test-only dependencies (`pytest`, `fastapi`, `httpx`) are fine.
+1. **Standard library only** at runtime. Test-only dependencies (`pytest`, `fastapi`, `httpx`, `pytest-xdist`) are fine.
 2. **Observe only.** Never modify a Hermes request, response, route or config, and make no model or network calls.
 3. **Unknown is not zero.** A missing usage field stays `NULL` and is shown as unknown.
 4. **No money claims.** Numbers are a proxy, not billing; do not add dollar or savings figures.
@@ -26,7 +26,7 @@ These keep TokenScope safe to install. Pull requests that break them will be ask
 ```bash
 git clone https://github.com/bdaly3412/tokenscope && cd tokenscope
 python -m pip install --require-hashes -r tests/requirements.txt
-python -m pytest -q
+python -m pytest -q -n auto   # parallel; drop -n auto to debug one test at a time
 python -m pip install --require-hashes -r .github/requirements/lint.txt && ruff check .
 ```
 
