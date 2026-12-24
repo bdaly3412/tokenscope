@@ -1,0 +1,1180 @@
+{
+ "note": "Real-model pilot, 2026-12-22. 36 attempts, claude-sonnet-5-5 through Hermes Agent, synthetic tasks. weighted = proxy units, not money. guard_blocks = tool calls Hermes refused in unattended mode. An earlier run was aborted after 8 attempts because the fixture tripped that guard; it is not included.",
+ "attempts": [
+  {
+   "arm": "baseline",
+   "task": "ports",
+   "repeat": 1,
+   "passed": true,
+   "calls": 3,
+   "failed_calls": 0,
+   "weighted": 10170.9,
+   "input_tokens": 21683,
+   "cache_read_tokens": 17171,
+   "cache_write_tokens": 4127,
+   "output_tokens": 582,
+   "wall_s": 16.7,
+   "tool_calls": 2,
+   "guard_blocks": 0
+  },
+  {
+   "arm": "baseline",
+   "task": "bugs",
+   "repeat": 1,
+   "passed": true,
+   "calls": 4,
+   "failed_calls": 0,
+   "weighted": 13619.8,
+   "input_tokens": 30763,
+   "cache_read_tokens": 25528,
+   "cache_write_tokens": 4848,
+   "output_tokens": 924,
+   "wall_s": 17.7,
+   "tool_calls": 3,
+   "guard_blocks": 0
+  },
+  {
+   "arm": "baseline",
+   "task": "rename",
+   "repeat": 1,
+   "passed": true,
+   "calls": 3,
+   "failed_calls": 0,
+   "weighted": 9809.8,
+   "input_tokens": 21828,
+   "cache_read_tokens": 17073,
+   "cache_write_tokens": 4370,
+   "output_tokens": 451,
+   "wall_s": 18.2,
+   "tool_calls": 2,
+   "guard_blocks": 0
+  },
+  {
+   "arm": "baseline",
+   "task": "timeouts",
+   "repeat": 1,
+   "passed": true,
+   "calls": 4,
+   "failed_calls": 0,
+   "weighted": 16393.5,
+   "input_tokens": 31439,
+   "cache_read_tokens": 25477,
+   "cache_write_tokens": 5575,
+   "output_tokens": 1298,
+   "wall_s": 30.3,
+   "tool_calls": 4,
+   "guard_blocks": 1
+  },
+  {
+   "arm": "baseline",
+   "task": "chain",
+   "repeat": 1,
+   "passed": true,
+   "calls": 8,
+   "failed_calls": 0,
+   "weighted": 13729.5,
+   "input_tokens": 55749,
+   "cache_read_tokens": 51407,
+   "cache_write_tokens": 3947,
+   "output_tokens": 652,
+   "wall_s": 28.6,
+   "tool_calls": 7,
+   "guard_blocks": 0
+  },
+  {
+   "arm": "baseline",
+   "task": "incident",
+   "repeat": 1,
+   "passed": true,
+   "calls": 5,
+   "failed_calls": 0,
+   "weighted": 14921.0,
+   "input_tokens": 40776,
+   "cache_read_tokens": 35158,
+   "cache_write_tokens": 5229,
+   "output_tokens": 896,
+   "wall_s": 20.5,
+   "tool_calls": 5,
+   "guard_blocks": 0
+  },
+  {
+   "arm": "baseline",
+   "task": "ports",
+   "repeat": 2,
+   "passed": true,
+   "calls": 3,
+   "failed_calls": 0,
+   "weighted": 9543.0,
+   "input_tokens": 21227,
+   "cache_read_tokens": 16943,
+   "cache_write_tokens": 3899,
+   "output_tokens": 518,
+   "wall_s": 18.0,
+   "tool_calls": 2,
+   "guard_blocks": 0
+  },
+  {
+   "arm": "baseline",
+   "task": "bugs",
+   "repeat": 2,
+   "passed": true,
+   "calls": 4,
+   "failed_calls": 0,
+   "weighted": 13353.8,
+   "input_tokens": 30523,
+   "cache_read_tokens": 25368,
+   "cache_write_tokens": 4768,
+   "output_tokens": 894,
+   "wall_s": 19.3,
+   "tool_calls": 3,
+   "guard_blocks": 0
+  },
+  {
+   "arm": "baseline",
+   "task": "rename",
+   "repeat": 2,
+   "passed": true,
+   "calls": 3,
+   "failed_calls": 0,
+   "weighted": 10029.8,
+   "input_tokens": 21776,
+   "cache_read_tokens": 17073,
+   "cache_write_tokens": 4318,
+   "output_tokens": 508,
+   "wall_s": 20.7,
+   "tool_calls": 2,
+   "guard_blocks": 0
+  },
+  {
+   "arm": "baseline",
+   "task": "timeouts",
+   "repeat": 2,
+   "passed": true,
+   "calls": 5,
+   "failed_calls": 0,
+   "weighted": 18816.7,
+   "input_tokens": 40803,
+   "cache_read_tokens": 34539,
+   "cache_write_tokens": 5875,
+   "output_tokens": 1526,
+   "wall_s": 34.6,
+   "tool_calls": 5,
+   "guard_blocks": 1
+  },
+  {
+   "arm": "baseline",
+   "task": "chain",
+   "repeat": 2,
+   "passed": true,
+   "calls": 8,
+   "failed_calls": 0,
+   "weighted": 13768.2,
+   "input_tokens": 55744,
+   "cache_read_tokens": 51407,
+   "cache_write_tokens": 3942,
+   "output_tokens": 661,
+   "wall_s": 31.8,
+   "tool_calls": 7,
+   "guard_blocks": 0
+  },
+  {
+   "arm": "baseline",
+   "task": "incident",
+   "repeat": 2,
+   "passed": true,
+   "calls": 4,
+   "failed_calls": 0,
+   "weighted": 12603.0,
+   "input_tokens": 30286,
+   "cache_read_tokens": 24898,
+   "cache_write_tokens": 5001,
+   "output_tokens": 695,
+   "wall_s": 17.9,
+   "tool_calls": 3,
+   "guard_blocks": 0
+  },
+  {
+   "arm": "baseline",
+   "task": "ports",
+   "repeat": 3,
+   "passed": true,
+   "calls": 3,
+   "failed_calls": 0,
+   "weighted": 9132.4,
+   "input_tokens": 21144,
+   "cache_read_tokens": 16936,
+   "cache_write_tokens": 3823,
+   "output_tokens": 455,
+   "wall_s": 15.4,
+   "tool_calls": 2,
+   "guard_blocks": 0
+  },
+  {
+   "arm": "baseline",
+   "task": "bugs",
+   "repeat": 3,
+   "passed": true,
+   "calls": 4,
+   "failed_calls": 0,
+   "weighted": 13972.6,
+   "input_tokens": 31149,
+   "cache_read_tokens": 25719,
+   "cache_write_tokens": 5043,
+   "output_tokens": 942,
+   "wall_s": 20.0,
+   "tool_calls": 3,
+   "guard_blocks": 0
+  },
+  {
+   "arm": "baseline",
+   "task": "rename",
+   "repeat": 3,
+   "passed": true,
+   "calls": 3,
+   "failed_calls": 0,
+   "weighted": 10137.3,
+   "input_tokens": 21786,
+   "cache_read_tokens": 17073,
+   "cache_write_tokens": 4328,
+   "output_tokens": 527,
+   "wall_s": 20.2,
+   "tool_calls": 2,
+   "guard_blocks": 0
+  },
+  {
+   "arm": "baseline",
+   "task": "timeouts",
+   "repeat": 3,
+   "passed": true,
+   "calls": 4,
+   "failed_calls": 0,
+   "weighted": 16139.7,
+   "input_tokens": 31328,
+   "cache_read_tokens": 25477,
+   "cache_write_tokens": 5464,
+   "output_tokens": 1275,
+   "wall_s": 34.9,
+   "tool_calls": 4,
+   "guard_blocks": 1
+  },
+  {
+   "arm": "baseline",
+   "task": "chain",
+   "repeat": 3,
+   "passed": true,
+   "calls": 8,
+   "failed_calls": 0,
+   "weighted": 13799.5,
+   "input_tokens": 55749,
+   "cache_read_tokens": 51407,
+   "cache_write_tokens": 3947,
+   "output_tokens": 666,
+   "wall_s": 42.1,
+   "tool_calls": 7,
+   "guard_blocks": 0
+  },
+  {
+   "arm": "baseline",
+   "task": "incident",
+   "repeat": 3,
+   "passed": true,
+   "calls": 4,
+   "failed_calls": 0,
+   "weighted": 13593.5,
+   "input_tokens": 31486,
+   "cache_read_tokens": 25715,
+   "cache_write_tokens": 5384,
+   "output_tokens": 781,
+   "wall_s": 24.3,
+   "tool_calls": 4,
+   "guard_blocks": 0
+  },
+  {
+   "arm": "batch",
+   "task": "ports",
+   "repeat": 1,
+   "passed": true,
+   "calls": 4,
+   "failed_calls": 0,
+   "weighted": 12420.0,
+   "input_tokens": 29537,
+   "cache_read_tokens": 24630,
+   "cache_write_tokens": 4520,
+   "output_tokens": 784,
+   "wall_s": 20.1,
+   "tool_calls": 4,
+   "guard_blocks": 1
+  },
+  {
+   "arm": "batch",
+   "task": "bugs",
+   "repeat": 1,
+   "passed": true,
+   "calls": 4,
+   "failed_calls": 0,
+   "weighted": 13742.1,
+   "input_tokens": 31478,
+   "cache_read_tokens": 26051,
+   "cache_write_tokens": 5040,
+   "output_tokens": 890,
+   "wall_s": 18.0,
+   "tool_calls": 3,
+   "guard_blocks": 0
+  },
+  {
+   "arm": "batch",
+   "task": "rename",
+   "repeat": 1,
+   "passed": true,
+   "calls": 4,
+   "failed_calls": 0,
+   "weighted": 12656.8,
+   "input_tokens": 29269,
+   "cache_read_tokens": 24385,
+   "cache_write_tokens": 4497,
+   "output_tokens": 842,
+   "wall_s": 17.7,
+   "tool_calls": 3,
+   "guard_blocks": 1
+  },
+  {
+   "arm": "batch",
+   "task": "timeouts",
+   "repeat": 1,
+   "passed": true,
+   "calls": 3,
+   "failed_calls": 0,
+   "weighted": 9606.5,
+   "input_tokens": 21887,
+   "cache_read_tokens": 17327,
+   "cache_write_tokens": 4175,
+   "output_tokens": 454,
+   "wall_s": 14.7,
+   "tool_calls": 2,
+   "guard_blocks": 0
+  },
+  {
+   "arm": "batch",
+   "task": "chain",
+   "repeat": 1,
+   "passed": true,
+   "calls": 4,
+   "failed_calls": 0,
+   "weighted": 12769.6,
+   "input_tokens": 28784,
+   "cache_read_tokens": 24264,
+   "cache_write_tokens": 4133,
+   "output_tokens": 958,
+   "wall_s": 21.8,
+   "tool_calls": 3,
+   "guard_blocks": 1
+  },
+  {
+   "arm": "batch",
+   "task": "incident",
+   "repeat": 1,
+   "passed": true,
+   "calls": 6,
+   "failed_calls": 0,
+   "weighted": 16210.1,
+   "input_tokens": 47224,
+   "cache_read_tokens": 41854,
+   "cache_write_tokens": 4979,
+   "output_tokens": 1082,
+   "wall_s": 22.7,
+   "tool_calls": 5,
+   "guard_blocks": 1
+  },
+  {
+   "arm": "batch",
+   "task": "ports",
+   "repeat": 2,
+   "passed": true,
+   "calls": 4,
+   "failed_calls": 0,
+   "weighted": 11301.2,
+   "input_tokens": 28961,
+   "cache_read_tokens": 24442,
+   "cache_write_tokens": 4132,
+   "output_tokens": 661,
+   "wall_s": 17.5,
+   "tool_calls": 3,
+   "guard_blocks": 1
+  },
+  {
+   "arm": "batch",
+   "task": "bugs",
+   "repeat": 2,
+   "passed": true,
+   "calls": 4,
+   "failed_calls": 0,
+   "weighted": 13580.7,
+   "input_tokens": 31420,
+   "cache_read_tokens": 26037,
+   "cache_write_tokens": 4996,
+   "output_tokens": 869,
+   "wall_s": 18.2,
+   "tool_calls": 3,
+   "guard_blocks": 0
+  },
+  {
+   "arm": "batch",
+   "task": "rename",
+   "repeat": 2,
+   "passed": true,
+   "calls": 4,
+   "failed_calls": 0,
+   "weighted": 13121.9,
+   "input_tokens": 29390,
+   "cache_read_tokens": 24399,
+   "cache_write_tokens": 4604,
+   "output_tokens": 908,
+   "wall_s": 18.9,
+   "tool_calls": 3,
+   "guard_blocks": 1
+  },
+  {
+   "arm": "batch",
+   "task": "timeouts",
+   "repeat": 2,
+   "passed": true,
+   "calls": 4,
+   "failed_calls": 0,
+   "weighted": 16400.8,
+   "input_tokens": 30992,
+   "cache_read_tokens": 25476,
+   "cache_write_tokens": 5129,
+   "output_tokens": 1411,
+   "wall_s": 33.4,
+   "tool_calls": 3,
+   "guard_blocks": 0
+  },
+  {
+   "arm": "batch",
+   "task": "chain",
+   "repeat": 2,
+   "passed": true,
+   "calls": 4,
+   "failed_calls": 0,
+   "weighted": 11977.3,
+   "input_tokens": 28153,
+   "cache_read_tokens": 23828,
+   "cache_write_tokens": 3938,
+   "output_tokens": 857,
+   "wall_s": 21.5,
+   "tool_calls": 3,
+   "guard_blocks": 1
+  },
+  {
+   "arm": "batch",
+   "task": "incident",
+   "repeat": 2,
+   "passed": true,
+   "calls": 6,
+   "failed_calls": 0,
+   "weighted": 16842.3,
+   "input_tokens": 48888,
+   "cache_read_tokens": 43126,
+   "cache_write_tokens": 5371,
+   "output_tokens": 1085,
+   "wall_s": 25.2,
+   "tool_calls": 5,
+   "guard_blocks": 1
+  },
+  {
+   "arm": "batch",
+   "task": "ports",
+   "repeat": 3,
+   "passed": true,
+   "calls": 5,
+   "failed_calls": 0,
+   "weighted": 13935.4,
+   "input_tokens": 37690,
+   "cache_read_tokens": 32726,
+   "cache_write_tokens": 4575,
+   "output_tokens": 911,
+   "wall_s": 23.2,
+   "tool_calls": 4,
+   "guard_blocks": 1
+  },
+  {
+   "arm": "batch",
+   "task": "bugs",
+   "repeat": 3,
+   "passed": true,
+   "calls": 4,
+   "failed_calls": 0,
+   "weighted": 13764.4,
+   "input_tokens": 31438,
+   "cache_read_tokens": 26036,
+   "cache_write_tokens": 5015,
+   "output_tokens": 901,
+   "wall_s": 20.3,
+   "tool_calls": 3,
+   "guard_blocks": 0
+  },
+  {
+   "arm": "batch",
+   "task": "rename",
+   "repeat": 3,
+   "passed": true,
+   "calls": 4,
+   "failed_calls": 0,
+   "weighted": 12630.2,
+   "input_tokens": 30074,
+   "cache_read_tokens": 24957,
+   "cache_write_tokens": 4730,
+   "output_tokens": 767,
+   "wall_s": 22.8,
+   "tool_calls": 3,
+   "guard_blocks": 1
+  },
+  {
+   "arm": "batch",
+   "task": "timeouts",
+   "repeat": 3,
+   "passed": true,
+   "calls": 3,
+   "failed_calls": 0,
+   "weighted": 9542.5,
+   "input_tokens": 22095,
+   "cache_read_tokens": 17400,
+   "cache_write_tokens": 4310,
+   "output_tokens": 406,
+   "wall_s": 14.1,
+   "tool_calls": 2,
+   "guard_blocks": 0
+  },
+  {
+   "arm": "batch",
+   "task": "chain",
+   "repeat": 3,
+   "passed": true,
+   "calls": 4,
+   "failed_calls": 0,
+   "weighted": 12562.2,
+   "input_tokens": 28877,
+   "cache_read_tokens": 24215,
+   "cache_write_tokens": 4275,
+   "output_tokens": 882,
+   "wall_s": 22.9,
+   "tool_calls": 3,
+   "guard_blocks": 1
+  },
+  {
+   "arm": "batch",
+   "task": "incident",
+   "repeat": 3,
+   "passed": true,
+   "calls": 7,
+   "failed_calls": 0,
+   "weighted": 17928.2,
+   "input_tokens": 56097,
+   "cache_read_tokens": 50439,
+   "cache_write_tokens": 5265,
+   "output_tokens": 1182,
+   "wall_s": 26.6,
+   "tool_calls": 6,
+   "guard_blocks": 1
+  }
+ ],
+ "report": {
+  "schema": "tokenscope.compress.v1",
+  "label": "EXPERIMENT on this machine; paired association, not proof; weighted proxy units, not money",
+  "experiment": "batching-pilot-2",
+  "baseline": "baseline",
+  "margin": 0.05,
+  "resamples": 2000,
+  "seed": 0,
+  "status": "complete",
+  "missing_runs": [],
+  "invalid_runs": [],
+  "arms": {
+   "baseline": {
+    "kind": "other",
+    "types": {
+     "dependent": {
+      "attempts": 6,
+      "passes": 6,
+      "pass_rate": 1.0,
+      "wilson95": [
+       0.6097,
+       1.0
+      ],
+      "cost_known_attempts": 6,
+      "cost_unknown_attempts": 0,
+      "cost_per_attempt": 13735.7833,
+      "cost_per_success": 13735.7833,
+      "per_attempt": {
+       "calls": 6.1667,
+       "failed_calls": 0.0,
+       "fresh_input_tokens": 391.3333,
+       "cache_read_tokens": 39998.6667,
+       "cache_write_tokens": 4575.0,
+       "output_tokens": 725.1667,
+       "wall_s": 27.5248
+      }
+     },
+     "independent": {
+      "attempts": 12,
+      "passes": 12,
+      "pass_rate": 1.0,
+      "wilson95": [
+       0.7575,
+       1.0
+      ],
+      "cost_known_attempts": 12,
+      "cost_unknown_attempts": 0,
+      "cost_per_attempt": 12593.2667,
+      "cost_per_success": 12593.2667,
+      "per_attempt": {
+       "calls": 3.5833,
+       "failed_calls": 0.0,
+       "fresh_input_tokens": 386.1667,
+       "cache_read_tokens": 22031.4167,
+       "cache_write_tokens": 4703.1667,
+       "output_tokens": 825.0,
+       "wall_s": 22.162
+      }
+     }
+    }
+   },
+   "batch": {
+    "kind": "batch",
+    "types": {
+     "dependent": {
+      "attempts": 6,
+      "passes": 6,
+      "pass_rate": 1.0,
+      "wilson95": [
+       0.6097,
+       1.0
+      ],
+      "cost_known_attempts": 6,
+      "cost_unknown_attempts": 0,
+      "cost_per_attempt": 14714.975,
+      "cost_per_success": 14714.975,
+      "per_attempt": {
+       "calls": 5.1667,
+       "failed_calls": 0.0,
+       "fresh_input_tokens": 389.3333,
+       "cache_read_tokens": 34621.0,
+       "cache_write_tokens": 4660.1667,
+       "output_tokens": 1007.6667,
+       "wall_s": 23.4356
+      }
+     },
+     "independent": {
+      "attempts": 12,
+      "passes": 12,
+      "pass_rate": 1.0,
+      "wilson95": [
+       0.7575,
+       1.0
+      ],
+      "cost_known_attempts": 12,
+      "cost_unknown_attempts": 0,
+      "cost_per_attempt": 12725.1958,
+      "cost_per_success": 12725.1958,
+      "per_attempt": {
+       "calls": 3.9167,
+       "failed_calls": 0.0,
+       "fresh_input_tokens": 386.8333,
+       "cache_read_tokens": 24488.8333,
+       "cache_write_tokens": 4643.5833,
+       "output_tokens": 817.0,
+       "wall_s": 19.922
+      }
+     }
+    }
+   }
+  },
+  "exposure": {},
+  "comparisons": [
+   {
+    "arm": "batch",
+    "task_type": "dependent",
+    "paired_tasks": 2,
+    "paired_attempts": 6,
+    "both_pass": 6,
+    "both_fail": 0,
+    "arm_only_pass": 0,
+    "base_only_pass": 0,
+    "quality_difference": 0.0,
+    "interval95": [
+     -0.3903,
+     0.3903
+    ],
+    "cost_change": {
+     "known_pairs": 6,
+     "total_pairs": 6,
+     "known_tasks": 2,
+     "total_tasks": 2,
+     "eligible": false,
+     "mean_difference": 979.1917,
+     "interval95": [
+      -1329.3,
+      3287.6833
+     ],
+     "relative_change": 0.0713,
+     "relative_interval95": [
+      -0.0968,
+      0.2394
+     ]
+    },
+    "cost_ratio": {
+     "unit": "task",
+     "tasks": 2,
+     "method": "paired log ratio, Student-t 95%",
+     "ratio": 1.0584,
+     "interval95": [
+      0.1416,
+      7.908
+     ],
+     "sd_log_ratio": 0.2238,
+     "signflip_p": 1.0,
+     "detectable_saving": 0.8829,
+     "tasks_needed": 10,
+     "target_saving": 0.2,
+     "verdict": "no detectable difference",
+     "price_corners": {
+      "corners": [
+       {
+        "weights": {
+         "uncached": 1.0,
+         "cache_read": 0.025,
+         "cache_write": 1.25,
+         "output": 4.0
+        },
+        "n": 2,
+        "ratio": 1.1045,
+        "interval": [
+         0.5937,
+         2.0547
+        ],
+        "verdict": "no detectable difference"
+       },
+       {
+        "weights": {
+         "uncached": 1.0,
+         "cache_read": 0.025,
+         "cache_write": 1.25,
+         "output": 5.0
+        },
+        "n": 2,
+        "ratio": 1.1235,
+        "interval": [
+         0.6224,
+         2.0283
+        ],
+        "verdict": "no detectable difference"
+       },
+       {
+        "weights": {
+         "uncached": 1.0,
+         "cache_read": 0.025,
+         "cache_write": 2.0,
+         "output": 4.0
+        },
+        "n": 2,
+        "ratio": 1.083,
+        "interval": [
+         0.7285,
+         1.6099
+        ],
+        "verdict": "no detectable difference"
+       },
+       {
+        "weights": {
+         "uncached": 1.0,
+         "cache_read": 0.025,
+         "cache_write": 2.0,
+         "output": 5.0
+        },
+        "n": 2,
+        "ratio": 1.0985,
+        "interval": [
+         0.7474,
+         1.6146
+        ],
+        "verdict": "no detectable difference"
+       },
+       {
+        "weights": {
+         "uncached": 1.0,
+         "cache_read": 0.05,
+         "cache_write": 1.25,
+         "output": 4.0
+        },
+        "n": 2,
+        "ratio": 1.0784,
+        "interval": [
+         0.3226,
+         3.6047
+        ],
+        "verdict": "no detectable difference"
+       },
+       {
+        "weights": {
+         "uncached": 1.0,
+         "cache_read": 0.05,
+         "cache_write": 1.25,
+         "output": 5.0
+        },
+        "n": 2,
+        "ratio": 1.0974,
+        "interval": [
+         0.3509,
+         3.4316
+        ],
+        "verdict": "no detectable difference"
+       },
+       {
+        "weights": {
+         "uncached": 1.0,
+         "cache_read": 0.05,
+         "cache_write": 2.0,
+         "output": 4.0
+        },
+        "n": 2,
+        "ratio": 1.0641,
+        "interval": [
+         0.4498,
+         2.5175
+        ],
+        "verdict": "no detectable difference"
+       },
+       {
+        "weights": {
+         "uncached": 1.0,
+         "cache_read": 0.05,
+         "cache_write": 2.0,
+         "output": 5.0
+        },
+        "n": 2,
+        "ratio": 1.0795,
+        "interval": [
+         0.4724,
+         2.4668
+        ],
+        "verdict": "no detectable difference"
+       },
+       {
+        "weights": {
+         "uncached": 1.0,
+         "cache_read": 0.1,
+         "cache_write": 1.25,
+         "output": 4.0
+        },
+        "n": 2,
+        "ratio": 1.0403,
+        "interval": [
+         0.1247,
+         8.6813
+        ],
+        "verdict": "no detectable difference"
+       },
+       {
+        "weights": {
+         "uncached": 1.0,
+         "cache_read": 0.1,
+         "cache_write": 1.25,
+         "output": 5.0
+        },
+        "n": 2,
+        "ratio": 1.0584,
+        "interval": [
+         0.1416,
+         7.908
+        ],
+        "verdict": "no detectable difference"
+       },
+       {
+        "weights": {
+         "uncached": 1.0,
+         "cache_read": 0.1,
+         "cache_write": 2.0,
+         "output": 4.0
+        },
+        "n": 2,
+        "ratio": 1.0347,
+        "interval": [
+         0.2032,
+         5.2693
+        ],
+        "verdict": "no detectable difference"
+       },
+       {
+        "weights": {
+         "uncached": 1.0,
+         "cache_read": 0.1,
+         "cache_write": 2.0,
+         "output": 5.0
+        },
+        "n": 2,
+        "ratio": 1.0495,
+        "interval": [
+         0.2202,
+         5.001
+        ],
+        "verdict": "no detectable difference"
+       }
+      ],
+      "robust": "no detectable difference"
+     }
+    },
+    "verdict": "too little data",
+    "exposure_failed": [],
+    "batched": true,
+    "recommended": false
+   },
+   {
+    "arm": "batch",
+    "task_type": "independent",
+    "paired_tasks": 4,
+    "paired_attempts": 12,
+    "both_pass": 12,
+    "both_fail": 0,
+    "arm_only_pass": 0,
+    "base_only_pass": 0,
+    "quality_difference": 0.0,
+    "interval95": [
+     -0.2425,
+     0.2425
+    ],
+    "cost_change": {
+     "known_pairs": 12,
+     "total_pairs": 12,
+     "known_tasks": 4,
+     "total_tasks": 4,
+     "eligible": false,
+     "mean_difference": 131.9292,
+     "interval95": [
+      -3247.3375,
+      2873.7083
+     ],
+     "relative_change": 0.0105,
+     "relative_interval95": [
+      -0.2579,
+      0.2282
+     ]
+    },
+    "cost_ratio": {
+     "unit": "task",
+     "tasks": 4,
+     "method": "paired log ratio, Student-t 95%",
+     "ratio": 1.0382,
+     "interval95": [
+      0.6487,
+      1.6617
+     ],
+     "sd_log_ratio": 0.2956,
+     "signflip_p": 0.875,
+     "detectable_saving": 0.4483,
+     "tasks_needed": 16,
+     "target_saving": 0.2,
+     "verdict": "no detectable difference",
+     "price_corners": {
+      "corners": [
+       {
+        "weights": {
+         "uncached": 1.0,
+         "cache_read": 0.025,
+         "cache_write": 1.25,
+         "output": 4.0
+        },
+        "n": 4,
+        "ratio": 1.0201,
+        "interval": [
+         0.6682,
+         1.5573
+        ],
+        "verdict": "no detectable difference"
+       },
+       {
+        "weights": {
+         "uncached": 1.0,
+         "cache_read": 0.025,
+         "cache_write": 1.25,
+         "output": 5.0
+        },
+        "n": 4,
+        "ratio": 1.0231,
+        "interval": [
+         0.6517,
+         1.6062
+        ],
+        "verdict": "no detectable difference"
+       },
+       {
+        "weights": {
+         "uncached": 1.0,
+         "cache_read": 0.025,
+         "cache_write": 2.0,
+         "output": 4.0
+        },
+        "n": 4,
+        "ratio": 1.0126,
+        "interval": [
+         0.6978,
+         1.4696
+        ],
+        "verdict": "no detectable difference"
+       },
+       {
+        "weights": {
+         "uncached": 1.0,
+         "cache_read": 0.025,
+         "cache_write": 2.0,
+         "output": 5.0
+        },
+        "n": 4,
+        "ratio": 1.015,
+        "interval": [
+         0.683,
+         1.5085
+        ],
+        "verdict": "no detectable difference"
+       },
+       {
+        "weights": {
+         "uncached": 1.0,
+         "cache_read": 0.05,
+         "cache_write": 1.25,
+         "output": 4.0
+        },
+        "n": 4,
+        "ratio": 1.0262,
+        "interval": [
+         0.6662,
+         1.5808
+        ],
+        "verdict": "no detectable difference"
+       },
+       {
+        "weights": {
+         "uncached": 1.0,
+         "cache_read": 0.05,
+         "cache_write": 1.25,
+         "output": 5.0
+        },
+        "n": 4,
+        "ratio": 1.0286,
+        "interval": [
+         0.6506,
+         1.6263
+        ],
+        "verdict": "no detectable difference"
+       },
+       {
+        "weights": {
+         "uncached": 1.0,
+         "cache_read": 0.05,
+         "cache_write": 2.0,
+         "output": 4.0
+        },
+        "n": 4,
+        "ratio": 1.0175,
+        "interval": [
+         0.6951,
+         1.4895
+        ],
+        "verdict": "no detectable difference"
+       },
+       {
+        "weights": {
+         "uncached": 1.0,
+         "cache_read": 0.05,
+         "cache_write": 2.0,
+         "output": 5.0
+        },
+        "n": 4,
+        "ratio": 1.0196,
+        "interval": [
+         0.681,
+         1.5264
+        ],
+        "verdict": "no detectable difference"
+       },
+       {
+        "weights": {
+         "uncached": 1.0,
+         "cache_read": 0.1,
+         "cache_write": 1.25,
+         "output": 4.0
+        },
+        "n": 4,
+        "ratio": 1.0367,
+        "interval": [
+         0.6626,
+         1.6218
+        ],
+        "verdict": "no detectable difference"
+       },
+       {
+        "weights": {
+         "uncached": 1.0,
+         "cache_read": 0.1,
+         "cache_write": 1.25,
+         "output": 5.0
+        },
+        "n": 4,
+        "ratio": 1.0382,
+        "interval": [
+         0.6487,
+         1.6617
+        ],
+        "verdict": "no detectable difference"
+       },
+       {
+        "weights": {
+         "uncached": 1.0,
+         "cache_read": 0.1,
+         "cache_write": 2.0,
+         "output": 4.0
+        },
+        "n": 4,
+        "ratio": 1.0262,
+        "interval": [
+         0.6903,
+         1.5255
+        ],
+        "verdict": "no detectable difference"
+       },
+       {
+        "weights": {
+         "uncached": 1.0,
+         "cache_read": 0.1,
+         "cache_write": 2.0,
+         "output": 5.0
+        },
+        "n": 4,
+        "ratio": 1.0277,
+        "interval": [
+         0.6774,
+         1.559
+        ],
+        "verdict": "no detectable difference"
+       }
+      ],
+      "robust": "no detectable difference"
+     }
+    },
+    "verdict": "too little data",
+    "exposure_failed": [],
+    "batched": false,
+    "recommended": false
+   }
+  ],
+  "recommendations": {
+   "dependent": null,
+   "independent": null
+  },
+  "caveats": [
+   "the arm is applied by your task command; declare \"exposure\" so the report checks a marker, and have the wrapper log it",
+   "cache state differs across arms (cold vs warm); use cooldown_s and order-balanced blocks, and read cost with that in mind",
+   "cost is attributed by time window minus sessions older than the attempt; give each arm its own profile (\"profiles\") or run on an otherwise idle Hermes home",
+   "pin the model version for the whole experiment"
+  ]
+ }
+}
