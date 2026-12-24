@@ -40,3 +40,19 @@ Try a change on synthetic data: `python -m tokenscope demo --out <dir>`, then `p
 - CI covers Linux, macOS and Windows on Python 3.11, 3.13 and 3.14, so a local pass is not the whole answer.
 - A behaviour change needs a test and a line under `Unreleased` in `CHANGELOG.md`.
 - Versions live in several files that must agree; see "Releasing" in `CONTRIBUTING.md`.
+
+## Parallel agents
+
+Git worktrees give each agent its own folder and branch. When more than one agent works here, every agent that writes uses its own worktree; the main checkout is not shared.
+
+```bash
+git fetch origin
+git worktree add .claude/worktrees/<task> -b <type>/<task> origin/main
+git worktree list
+git worktree remove .claude/worktrees/<task>
+```
+
+- `.claude/` is ignored by Git, so worktrees there never show up as changes.
+- One task per worktree and branch. Do not edit another agent's worktree or switch its branch.
+- Give two agents tasks that touch different files. Worktrees isolate edits, not merge conflicts; `CHANGELOG.md` is the usual one.
+- Remove a worktree after its branch is merged, and only if `git status` in it is clean.
