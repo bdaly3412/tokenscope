@@ -336,6 +336,63 @@ def test_upgrade_fills_input_parts_only_as_a_consistent_group(tmp_path):
         assert db.execute('SELECT input_tokens, cached_input_tokens, cache_write_tokens, output_tokens FROM requests').fetchone() == (10, None, None, 2)
 
 
+def test_upgrade_does_what_its_comment_says_for_every_small_row_and_event():
+    """Every stored row and event with counts from {unknown, 0, 1}, then every row that produces, against the rule in
+    plain Python: larger output; input group only as a whole; a split only if it adds up to the write total."""
+    cols = ('input_tokens', 'output_tokens', 'cached_input_tokens', 'cache_write_tokens', *sdk.SPLIT_COLUMNS)
+    known = (None, 0, 1)
+    events = sorted({(None if None in (new, read, wrote) else new + read + wrote, out, read, wrote, *split)
+                     for new in known for read in known for wrote in known for out in known
+                     for split in [(None, None), *((five, wrote - five) for five in range((-1 if wrote is None else wrote) + 1))]}, key=repr)
+
+    def expected(row, event):
+        group = event if row[0] is None and event[0] is not None else row
+        outs = [r[1] for r in (row, event) if r[1] is not None]
+        split = next((r[4:] for r in (row, event) if None not in (group[3], *r[4:]) and sum(r[4:]) == group[3]), (None, None))
+        return (group[0], max(outs, default=None), *group[2:4], *split)
+
+    seen, todo = set(events), events
+    while todo:
+        pairs = [(row, event) for row in todo for event in events]
+        with sqlite3.connect(':memory:') as db:
+            db.execute(f"CREATE TABLE requests (event_id INTEGER PRIMARY KEY, {', '.join(f'{c} INTEGER' for c in cols)})")
+            db.executemany('INSERT INTO requests VALUES (?,?,?,?,?,?,?)', [(i, *row) for i, (row, _) in enumerate(pairs)])
+            db.executemany(claudecode._UPGRADE, [{'id': i, **dict(zip(('inp', 'out', 'cached', 'write', 'w5', 'w1'), event))}
+                                                 for i, (_, event) in enumerate(pairs)])
+            after = db.execute(f"SELECT {', '.join(cols)} FROM requests ORDER BY event_id").fetchall()
+        wrong = [(row, event, got) for (row, event), got in zip(pairs, after) if got != expected(row, event)]
+        assert not wrong, f'{len(wrong)} of {len(pairs)}; first (stored, event, result): {wrong[0]}'
+        todo = sorted(set(after) - seen, key=repr)
+        seen |= set(after)
+
+
+def test_upgrade_keeps_the_cache_write_split_consistent_with_its_total(tmp_path):
+    """A stored split used to survive a changed write total, and an event without input counts erased stored ones."""
+    part = {'cache_read_input_tokens': 50, 'cache_creation_input_tokens': 100, 'output_tokens': 1,
+            'cache_creation': {'ephemeral_5m_input_tokens': 60, 'ephemeral_1h_input_tokens': 40}}  # input_tokens missing
+    full = {'input_tokens': 5, 'cache_read_input_tokens': 50, 'cache_creation_input_tokens': 1000, 'output_tokens': 10}
+    q = ('SELECT input_tokens, output_tokens, cached_input_tokens, cache_write_tokens, cache_write_5m_tokens, '
+         'cache_write_1h_tokens FROM requests')
+    for home, later, row in (('a', {'output_tokens': 10}, (None, 10, 50, 100, 60, 40)), ('b', full, (1055, 10, 50, 1000, None, None))):
+        claudecode.ingest(write(tmp_path, [asst(0, 'm1', 'r1', usage=part)]), tmp_path / home)
+        assert claudecode.ingest(write(tmp_path, [asst(0, 'm1', 'r1', usage=later)]), tmp_path / home)['upgraded'] == 1
+        with sqlite3.connect(sdk.ledger_path(tmp_path / home, 'claude-code')) as db:
+            assert db.execute(q).fetchall() == [row]
+
+
+@pytest.mark.parametrize('out, split, after', [(11, (None, None), (11, None, None)), (11, (700, 300), (11, 700, 300)),
+                                               (10, (700, 300), (10, 60, 40))])
+def test_upgrade_corrects_an_earlier_bad_split_only_when_the_output_grows(tmp_path, out, split, after):
+    event = {'agent': 'claude-code', 'event_id': 'cc-z', 'kind': 'main', 'outcome': 'success', 'started_at': 1000.0, 'input_tokens': 1055,
+             'cached_input_tokens': 50, 'cache_write_tokens': 1000, 'output_tokens': 10}
+    assert sdk.record_many([event], tmp_path) == (1, [])
+    with sqlite3.connect(sdk.ledger_path(tmp_path, 'claude-code')) as db:
+        db.execute('UPDATE requests SET cache_write_5m_tokens = 60, cache_write_1h_tokens = 40')  # what earlier releases could leave
+    claudecode._upgrade([{**event, 'output_tokens': out, **dict(zip(sdk.SPLIT_COLUMNS, split))}], tmp_path)
+    with sqlite3.connect(sdk.ledger_path(tmp_path, 'claude-code')) as db:
+        assert db.execute('SELECT output_tokens, cache_write_5m_tokens, cache_write_1h_tokens FROM requests').fetchone() == after
+
+
 def test_upgrade_failure_does_not_fail_an_ingest_that_committed(tmp_path, monkeypatch):
     proj = write(tmp_path, [asst(0, 'm1', 'r1', usage={'output_tokens': 5})])
     claudecode.ingest(proj, tmp_path / 'h')
