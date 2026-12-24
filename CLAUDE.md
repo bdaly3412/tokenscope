@@ -1,0 +1,42 @@
+@AGENTS.md
+
+# TokenScope
+
+Local, read-only profiler for AI agent token usage, context waste and cache behaviour. Python 3.11+, standard library only at runtime. PyPI name `tokenscope-ai`; command and import `tokenscope`.
+
+Read `CONTRIBUTING.md` before changing code. Its ground rules (observe only, unknown is not zero, no money claims, hooks never block) decide whether a change is accepted.
+
+## Map
+
+| Path | Holds |
+|---|---|
+| `tokenscope/` | ledger, source readers, reports, CLI (`cli.py`), standalone dashboard (`tokenscope/web/`), offline lab (`tokenscope/lab/`) |
+| `__init__.py`, `plugin.yaml` | Hermes plugin entry |
+| `dashboard/`, `desktop/` | Hermes dashboard and desktop tabs; plain JavaScript, no build step |
+| `plugins/` | Claude Code and Codex plugins; edit skills in `plugins/shared-skills/`, then run the sync script |
+| `schemas/` | JSON Schemas for `--json` output, checked by `tests/test_json_schemas.py` |
+| `tests/` | pytest suite; `requirements.txt` is hash-pinned |
+| `scripts/` | release check, skill sync, package check, benchmarks of the CLI and dashboard |
+| `benchmarks/` | experiment scripts and their JSON reports |
+| `docs/` | design and evidence notes; start at `docs/README.md` |
+
+## Checks
+
+```bash
+python -m pip install --require-hashes -r tests/requirements.txt
+python -m pytest -q
+python -m pip install --require-hashes -r .github/requirements/lint.txt
+ruff check .
+actionlint
+zizmor --offline .github/workflows
+python scripts/sync_plugin_skills.py --check
+```
+
+Try a change on synthetic data: `python -m tokenscope demo --out <dir>`, then `python -m tokenscope today --home <dir>`.
+
+## Traps
+
+- `main` needs a pull request and a passing `ci-ok`. Changes under `.github/` go in their own pull request.
+- CI covers Linux, macOS and Windows on Python 3.11, 3.13 and 3.14, so a local pass is not the whole answer.
+- A behaviour change needs a test and a line under `Unreleased` in `CHANGELOG.md`.
+- Versions live in several files that must agree; see "Releasing" in `CONTRIBUTING.md`.
