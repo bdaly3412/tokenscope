@@ -122,6 +122,11 @@ def model_id(value):
     return value if identifier(MODEL_VARIANT.sub('', value)) else None
 
 
+def base_model(name):
+    """``name`` without the ``[1m]`` suffix: the 1M-context variant is the same model at the same price."""
+    return name.removesuffix('[1m]')
+
+
 def _integer(value):
     return value if type(value) is int and 0 <= value <= 2**31 - 1 else None
 

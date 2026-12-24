@@ -4,7 +4,8 @@ import sqlite3
 import pytest
 
 import test_opencode as oc
-from tokenscope import core, opencode, prices, routing, sdk
+from tokenscope import core, counterfactual, opencode, outcomes, prices, routing, sdk
+from tokenscope.cli import main
 
 USAGE = {'input_tokens': 10, 'output_tokens': 5, 'cache_read_tokens': 0, 'cache_write_tokens': 0}
 
@@ -93,3 +94,75 @@ def test_routing_treats_the_1m_variant_as_the_same_model():
     assert routing._same('anthropic/claude-opus-5-6', 'claude-opus-5-6[1m]')
     assert not routing._same('claude-sonnet-5-6[1m]', 'claude-opus-5-6[1m]')
     assert not routing._same('[1m]', 'claude-opus-5-6[1m]') and not routing._same(None, 'm[1m]')
+
+
+PLAIN, WIDE, MULT = 'claude-opus-5-5', 'claude-opus-5-5[1m]', {'opus': 2.0, 'haiku': 0.5}
+
+
+def ledger_row(i, model, session=None, tokens=1000):
+    return dict(profile='p', event_id=f'e{i}', kind='main', session_id=session or f's{i}', started_at=1_000_000.0 + i, model=model,
+                input_tokens=tokens, cached_input_tokens=0, cache_write_tokens=0, output_tokens=100)
+
+
+def world(*models):
+    """One passed task with one call per model name."""
+    return [outcomes._task(f's{i}', True, f's{i}') for i in range(len(models))], [ledger_row(i, m) for i, m in enumerate(models)]
+
+
+@pytest.mark.parametrize('recorded, target', [(PLAIN, WIDE), (WIDE, PLAIN), (WIDE, WIDE)])
+def test_a_policy_may_route_to_the_1m_variant_and_moves_nothing_already_there(recorded, target):
+    rule = dict(when=dict(kind='main'), route_to='haiku')
+    for policy in (dict(rules=[{**rule, 'route_to': target}]), dict(rules=[{**rule, 'when': dict(kind='auxiliary')}], default=target)):
+        assert routing.simulate([ledger_row(0, recorded)], {}, MULT, routing.parse_policy(policy))['calls_moved'] == 0
+        assert routing.simulate([ledger_row(0, 'haiku')], {}, MULT, routing.parse_policy(policy))['calls_moved'] == 1
+
+
+@pytest.mark.parametrize('bad', ['[1m]', 'm[1m] and text', 'm[1m][1m]', 5])
+def test_a_policy_still_refuses_a_name_that_is_not_a_model_id(bad):
+    rule = dict(when=dict(kind='main'), route_to='m')
+    for policy in (dict(rules=[{**rule, 'route_to': bad}]), dict(rules=[rule], default=bad)):
+        with pytest.raises(routing.PolicyError, match='must be a model name'):
+            routing.parse_policy(policy)
+    for policy in (dict(rules=[{**rule, 'id': 'x[1m]'}]), dict(rules=[rule], name='x[1m]')):  # the suffix is for models only
+        with pytest.raises(routing.PolicyError, match='plain identifier'):
+            routing.parse_policy(policy)
+
+
+@pytest.mark.parametrize('target', [PLAIN, WIDE])
+def test_quality_evidence_counts_tasks_on_either_variant(target):
+    tasks, rows = world(PLAIN, WIDE, 'claude-haiku-5-5')
+    assert routing.quality_evidence(tasks, rows, {}, MULT, [target])['by_model'][target]['tasks'] == 2
+
+
+@pytest.mark.parametrize('target', [PLAIN, WIDE])
+def test_counterfactual_does_not_move_a_task_to_the_model_it_ran_on(target):
+    tasks, rows = world(PLAIN, WIDE, 'claude-haiku-5-5')
+    block, = counterfactual.compare(tasks, rows, {}, MULT, [target])['targets']
+    assert (block['target'], block['base_tasks'], block['target_tasks']) == (target, 1, 2)
+    with pytest.raises(counterfactual.InputError, match='same recorded model'):
+        counterfactual.compare(tasks, rows, {}, MULT, [target], PLAIN if target == WIDE else WIDE)
+
+
+def test_a_task_that_used_both_variants_ran_on_one_model():
+    tasks, rows = world(PLAIN)
+    rows.append(ledger_row(1, WIDE, session='s0'))
+    for target in (PLAIN, WIDE):
+        d = counterfactual.compare(tasks, rows, {}, MULT, [target])
+        assert (d['mixed_tasks'], d['targets'][0]['base_tasks'], d['targets'][0]['target_tasks']) == (0, 0, 1)
+        assert routing.quality_evidence(tasks, rows, {}, MULT, [target])['by_model'][target]['tasks'] == 1
+
+
+def test_default_targets_name_each_model_once():
+    tasks, rows = world(PLAIN, WIDE, 'claude-haiku-5-5')
+    names = lambda mult, base=None: [b['target'] for b in counterfactual.compare(tasks, rows, {}, mult, base=base)['targets']]
+    assert names(MULT) == ['claude-haiku-5-5', PLAIN]
+    assert names({WIDE: 2.0, 'haiku': 0.5}) == ['claude-haiku-5-5', WIDE]  # the variant that has a price
+    d = counterfactual.compare(tasks, rows, {}, MULT, base=PLAIN)
+    assert names(MULT, PLAIN) == ['claude-haiku-5-5'] and d['skipped_name_overlaps_base'] == []  # the base itself, not an overlap
+
+
+def test_counterfactual_command_accepts_the_1m_variant(tmp_path, capsys):
+    assert main(['counterfactual', '--home', str(tmp_path), '--from', WIDE, '--to', WIDE]) == 3
+    assert 'identifier' not in capsys.readouterr().err  # refused for having no outcomes, not for the name
+    assert main(['counterfactual', '--home', str(tmp_path), '--strata', 'x[1m]']) == 3
+    assert '--strata must be a plain identifier' in capsys.readouterr().err

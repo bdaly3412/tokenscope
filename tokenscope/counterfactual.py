@@ -15,7 +15,7 @@ from collections import defaultdict
 
 from . import outcomes, sources
 from .anomalies import QUALITY_MIN_TASKS, newcombe
-from .core import identifier
+from .core import base_model, identifier, model_id
 from .diagnose import DEFAULT_WEIGHTS, usage_known, weighted
 
 SCHEMA = 'tokenscope.counterfactual.v1'
@@ -63,11 +63,12 @@ def parse_band(text):
 
 
 def _same_name(a, b):
+    a, b = base_model(a), base_model(b)
     return a in b or b in a
 
 
 def _in(model, key):
-    return model not in MIXED and key in model
+    return model not in MIXED and base_model(key) in base_model(model)
 
 
 def _rate(k, n):
@@ -227,11 +228,16 @@ def compare(tasks, rows, meta, multipliers, targets=None, base=None, band=DEFAUL
     cur = outcomes.join(tasks, rows, meta, multipliers, window_profiles)
     joined = [t for t in cur if t['cost'] is not None]
     for t in joined:
-        t['_model'] = outcomes._dominant(t, 0)
+        t['_model'] = outcomes._dominant(t, 0, base_model)
     by_key = {(r['profile'], r['event_id']): r for r in rows}
     seen = sorted({t['_model'] for t in joined} - set(MIXED))
-    chosen = list(targets) if targets else [m for m in seen if not base or not _same_name(m, base)]
-    skipped = [] if targets else [m for m in seen if base and m != base and _same_name(m, base)]
+    chosen, skipped = list(targets or ()), []
+    if not targets:
+        once = {}  # one target per model: its [1m] variant is not another one; the name that has a price is used
+        for m in sorted(seen, key=lambda m: price_factor(m, multipliers) is None):
+            once.setdefault(base_model(m), m)
+        chosen = sorted(m for m in once.values() if not base or not _same_name(m, base))
+        skipped = [m for m in seen if base and base_model(m) != base_model(base) and _same_name(m, base)]
     blocks = [_target_block(k, joined, by_key, meta, multipliers, base, band, strata, min_stratum, quality_target, seed, resamples)
               for k in chosen]
     meeting = [b for b in blocks if (b.get('quality') or {}).get('meets_target') == 'meets' and b.get('cost')]
@@ -318,10 +324,12 @@ def render(d):
 
 
 def _names(args):
-    for what, vals in (('--to', args.to or []), ('--from', [args.from_] if args.from_ else []), ('--strata', [args.strata] if args.strata else [])):
+    for what, vals, valid, extra in (('--to', args.to or [], model_id, ', optionally ending in one suffix such as [1m]'),
+                                     ('--from', [args.from_] if args.from_ else [], model_id, ', optionally ending in one suffix such as [1m]'),
+                                     ('--strata', [args.strata] if args.strata else [], identifier, '')):
         for v in vals:
-            if not identifier(v):
-                raise InputError(f'{what} must be a plain identifier (letters, digits, _.:/@+-)')
+            if not valid(v):
+                raise InputError(f'{what} must be a plain identifier (letters, digits, _.:/@+-){extra}')
 
 
 def run(args):

@@ -25,7 +25,8 @@ Exit 3 on a bad policy (invalid JSON, duplicate keys, `NaN`), a routed model wit
 
 Rules are tried in order; the first whose `when` matches wins, else `default`, else the call stays as recorded.
 `route_to` is a model name; it must have a multiplier (`limits.json` or `--multipliers`), otherwise the simulation refuses
-to run rather than price it at 1.0.
+to run rather than price it at 1.0. A `[1m]` suffix (the 1M-context variant) is accepted in `route_to` and `default` and names the
+same model: a call already on either name does not move.
 
 Conditions (all must hold): `kind` (`main`/`auxiliary`), `aux_task`, `profile`, `model` (substring of the recorded model),
 `input_tokens_lt` / `input_tokens_gte` (prompt size), `call_index_lt` / `call_index_gte` (main calls only: position in the
