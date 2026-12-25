@@ -1,6 +1,9 @@
 # Tests that run on no required CI cell. Each needs something CI does not install, so `ci-ok` says nothing about them.
 # Run them locally: CONTRIBUTING.md, "Setup". `ci_proof.py coverage` fails if a line here goes stale.
 # tests.test_dashboard_render needs Playwright and a Hermes checkout; all the others need Hermes.
+tests.test_attempt_bound::test_attempt_bound_cases
+tests.test_attempt_bound::test_length_continuation_and_overflow_restart
+tests.test_attempt_bound::test_pins_reach_the_agent_and_formula_constants
 tests.test_core_hermes_integration::test_installed_hermes_agent_uses_loopback_fixture_only
 tests.test_core_hermes_integration::test_installed_hermes_dispatches_synthetic_payloads
 tests.test_core_hermes_integration::test_installed_hermes_matches_replayed_user_slot_on_wire
