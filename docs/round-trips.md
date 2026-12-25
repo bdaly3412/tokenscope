@@ -69,6 +69,39 @@ recovers a known answer and rejects a cheaper arm that fails. **They say nothing
 They do show why the cache condition must be stated: with these assumed sizes, the same cut in calls is worth three times
 as much when nothing is cached, and a real agent sits near the warm end.
 
+## A pilot with a real model
+
+2026-12-22: does *asking* an agent to batch reduce its calls? `benchmarks/batching_pilot.py`, 6 small synthetic tasks x 2 arms x
+3 repeats = 36 attempts on `claude-sonnet-5-5` through Hermes Agent, file and terminal tools only. The baseline is the plain
+prompt; the batch arm adds a short instruction to combine independent steps. Pass/fail was scripted before any run.
+Per-attempt data: [`batching_pilot.json`](../benchmarks/reports/batching_pilot.json).
+
+**Result: no detectable saving, and no recommendation.** 80 model calls became 78, and all 36 attempts passed.
+
+| Task | Type | Calls per attempt | Cost ratio (batch / baseline) | Attempts with a blocked command |
+|---|---|---|---|---|
+| ports | independent | 3.0 -> 4.3 | 1.31 | 0/3 -> 3/3 |
+| bugs | independent | 4.0 -> 4.0 | 1.00 | 0/3 -> 0/3 |
+| rename | independent | 3.0 -> 4.0 | 1.28 | 0/3 -> 3/3 |
+| timeouts | independent | 4.3 -> 3.3 | 0.69 | 3/3 -> 0/3 |
+| chain | dependent | 8.0 -> 4.0 | 0.90 | 0/3 -> 3/3 |
+| incident | dependent | 4.3 -> 6.3 | 1.24 | 0/3 -> 3/3 |
+
+- The baseline finished the independent tasks in 3-4 calls, mostly by combining steps into one command, which left little to
+  combine.
+- Asked to combine steps, the agent often wrote an inline script. Hermes's approval guard refuses those in unattended runs,
+  so 12 of 18 batch attempts had a blocked command, against 3 of 18 baseline attempts. In every task where only one arm was
+  blocked, except `chain`, the blocked arm made more calls. This pilot cannot separate the instruction from the guard.
+- In `chain`, half the calls cost only 10% less in weighted units: cache reads fell by about 27,000 tokens per attempt, but
+  output rose by about 240, which cancelled roughly 44% of that. All three batch attempts there also had a blocked command.
+- `timeouts` looks cheaper with batching, but there it was the baseline that was blocked.
+
+It is a pilot: the smallest saving it could detect is 45% for the independent tasks (4) and 88% for the dependent ones (2).
+"No detectable saving" does not mean there is none, and 36 passes do not show that quality is unharmed. The tasks are small
+and synthetic, and one model and one agent were tested. Arm order was not fully balanced (3 blocks, 2 arms) and cache state can
+differ between arms. The `bugs` and `rename` checks would not catch a hard-coded answer or a hidden alias. A first run was stopped after 8 attempts because the fixture itself
+tripped the guard; the fixture was changed, the run restarted under a new name, and none of those attempts are counted.
+
 ## Limits
 
 - Tool results exist for Hermes and Claude Code only. Codex, OpenCode and OTLP calls appear in no tool figure.

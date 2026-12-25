@@ -23,7 +23,7 @@ Prompts, replies, tool calls and their output, error messages, titles, directori
 | `tokens.input` + `tokens.cache.read` + `tokens.cache.write` | `input_tokens` (total prompt; OpenCode's `input` is the non-cached part, so the parts are added; any missing part keeps the total unknown) |
 | `tokens.cache.read` | `cached_input_tokens` |
 | `tokens.cache.write` | `cache_write_tokens` (absent stays unknown, never 0) |
-| `tokens.output` | `output_tokens` |
+| `tokens.output` + `tokens.reasoning` | `output_tokens` (OpenCode's `output` is the visible part only, so reasoning is added; either part missing keeps the total unknown) |
 | `tokens.reasoning` | `reasoning_tokens` (subset of output) |
 | `model.providerID`, `model.id` | `provider`, `model` |
 | `session_id` | `session_id` |

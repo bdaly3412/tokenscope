@@ -105,7 +105,8 @@ def _rows(db, skipped):
 def _event(row, skipped):
     """One usage event of an assistant row, or None when the row cannot or must not be recorded. ``input_tokens``
     is the total prompt: OpenCode's ``input`` is the non-cached part, so read and write are added; any missing part
-    keeps the total unknown."""
+    keeps the total unknown. ``output_tokens`` likewise: OpenCode's ``output`` is the visible part only, so
+    ``reasoning`` is added."""
     session, mid, created, first, streamed, completed, provider, model, inp, out, reasoning, cread, cwrite, \
         errtype, status, finish = row
     tokens_known = any(_num(v) is not None for v in (inp, out, reasoning, cread, cwrite))
@@ -121,7 +122,7 @@ def _event(row, skipped):
         skipped['in_progress'] += 1  # no completion time yet: the response is still streaming or was cut off
         return None
     parts = [_num(inp), _num(cread), _num(cwrite)]
-    output, think = _num(out), _num(reasoning)
+    visible, think = _num(out), _num(reasoning)
     digest = hashlib.sha256(f'{session}\n{mid}'.encode()).hexdigest()[:32]
     return {'agent': AGENT, 'outcome': 'failure' if errtype else 'success', 'kind': 'main',
             'event_id': f'oc-{digest}', 'provider': _text(provider), 'model': sdk.model_id(model),
@@ -129,7 +130,8 @@ def _event(row, skipped):
             'finish_reason': _text(finish), 'error_type': _text(errtype) if errtype else None,
             'status_code': _int(status) if errtype else None,
             'input_tokens': None if None in parts else sum(parts), 'cached_input_tokens': parts[1],
-            'cache_write_tokens': parts[2], 'output_tokens': output, 'reasoning_tokens': think}
+            'cache_write_tokens': parts[2], 'output_tokens': None if None in (visible, think) else visible + think,
+            'reasoning_tokens': think}
 
 
 def ingest(data_dir, home=None, since_days=None, dry_run=False, now=None):
