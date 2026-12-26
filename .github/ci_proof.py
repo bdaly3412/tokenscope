@@ -34,7 +34,7 @@ def gate(results):
 
 
 def read_reports(directory):
-    """(collected, ran) over all junit reports. An expected failure (xfail) counts as ran."""
+    """(collected, ran) over all junit reports. An expected failure (xfail) counts as ran, unless marked run=False."""
     collected, ran = set(), set()
     reports = sorted(Path(directory).rglob('*.xml'))
     for report in reports:
@@ -42,7 +42,7 @@ def read_reports(directory):
             name = f"{case.get('classname')}::{case.get('name')}".removeprefix('::')
             collected.add(name)
             skip = case.find('skipped')
-            if skip is None or skip.get('type') == 'pytest.xfail':
+            if skip is None or (skip.get('type') == 'pytest.xfail' and '[NOTRUN]' not in skip.get('message', '')):
                 ran.add(name)
     return reports, collected, ran
 
@@ -88,6 +88,11 @@ def workflow_errors(text):
                 errors.append(f'a multi-line run must be `run: |` right after `shell: bash`: {line!r}')
         elif found := re.search(r'[;&|]|\bset \+|\bexit\b|\btrap\b|continue-on-error', line):
             errors.append(f'{found[0]!r} could hide a failure: {line!r}')
+        # `set -e` ignores a negated command, and a command substituted into another command's arguments.
+        if re.match(r'\s*!', line) or ('$(' in line and not re.fullmatch(r'\s*\w+=\$\([^()]*\)', line)):
+            errors.append(f'its failure would be ignored: {line!r}')
+        if re.search(r'\buses["\']?\s*:\s*["\']?\.', line):
+            errors.append(f'steps in a local action are not checked here: {line!r}')
         if re.search(r'\bshell["\']?\s*:', line) and line != '        shell: bash':
             errors.append(f'only `shell: bash` is allowed: {line!r}')
         if re.search(r'\bif["\']?\s*:', line) and line != '    if: always()':
@@ -95,7 +100,7 @@ def workflow_errors(text):
         if 'macos' in line:
             errors.append(f'a required job must not wait for a macOS runner: {line!r}')
     for name, command in REQUIRED:
-        if not any(command in line for line in blocks.get(name, [])):
+        if not any(line.strip().removeprefix('- ').removeprefix('run: ') == command for line in blocks.get(name, [])):
             errors.append(f'{name} must run `{command}`')
     return errors
 
@@ -110,8 +115,9 @@ GATE_STEP = [
 ]
 REQUIRED = (
     ('lint', 'python .github/ci_proof.py versions'),
-    ('pytest', 'run: python -m pytest -q -p no:cacheprovider -rs --junitxml='),
-    ('coverage', 'run: python .github/ci_proof.py coverage reports '),
+    # Whole commands: a `-k` or `-m` here would leave tests out without a trace in the reports.
+    ('pytest', 'python -m pytest -q -p no:cacheprovider -rs --junitxml=report-${{ matrix.os }}-${{ matrix.python }}.xml'),
+    ('coverage', 'python .github/ci_proof.py coverage reports 7'),
     ('package', 'python scripts/check_dist.py dist/*.whl'),
     ('package', 'python scripts/check_dist.py dist/*.tar.gz'),
 )
@@ -143,6 +149,10 @@ MUTANTS = (
     (WHEEL, 'echo "wheel #1"; ' + WHEEL + ' || true'),
     (WHEEL, 'exit 0\n          ' + WHEEL),
     (WHEEL, WHEEL + ' &'),
+    (WHEEL, '! ' + WHEEL),
+    (WHEEL, WHEEL + '\n          echo "checked $(python scripts/summary.py)"'),
+    (RUFF, 'uses: ./.github/actions/lint'),
+    ('${{ matrix.python }}.xml\n        timeout', '${{ matrix.python }}.xml -m "not slow"\n        timeout'),
     (COVERAGE, ''),
     ('  package:\n', '  extra:\n    steps:\n    - run: make | tee log\n  package:\n'),
 )
@@ -168,10 +178,14 @@ def selftest():
         Path(tmp, 'r.xml').write_text(
             '<testsuites><testsuite><testcase classname="m" name="ok"/><testcase classname="m" name="bad">'
             '<failure/></testcase><testcase classname="m" name="x"><skipped type="pytest.xfail"/></testcase>'
+            '<testcase classname="m" name="n"><skipped type="pytest.xfail" message="[NOTRUN] hangs"/></testcase>'
             '<testcase classname="" name="mod"><skipped type="pytest.skip"/></testcase></testsuite></testsuites>',
             encoding='utf-8')
         _, collected, ran = read_reports(tmp)
-    assert collected == {'m::ok', 'm::bad', 'm::x', 'mod'} and ran == {'m::ok', 'm::bad', 'm::x'}
+    assert collected == {'m::ok', 'm::bad', 'm::x', 'm::n', 'mod'} and ran == {'m::ok', 'm::bad', 'm::x'}
+
+    # Tests left out by pytest's own configuration would be missing from the reports too.
+    assert 'addopts' not in (HERE.parent / 'pyproject.toml').read_text(encoding='utf-8'), 'addopts can deselect tests'
 
     # The workflow itself, and every broken version of it.
     workflow = (HERE / 'workflows' / 'tests.yml').read_text(encoding='utf-8')
