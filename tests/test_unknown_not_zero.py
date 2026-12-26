@@ -126,7 +126,7 @@ def test_unreported_cache_read_after_a_compression_blocks_improved():
 def test_compression_with_no_later_call_does_not_block_improved():
     b, a = shrunk()
     tail = compacted('c', 0)[:2]
-    assert ex.compare(side(b), side(a + tail))['verdict'] == 'improved'
+    assert ex.compare(side(b), side(a + tail))['verdict'] == 'improved (rebuild not assessed)'
 
 
 def test_unreported_calls_block_the_claim_they_could_overturn():
@@ -142,9 +142,9 @@ def test_unreported_calls_block_the_claim_they_could_overturn():
     assert ex.compare(side(a + lost), side(b))['verdict'] == 'inconclusive (some usage unknown)'
 
 
-def test_active_days_counts_only_days_with_a_reported_call():
-    m = side([row('a', T, 1000, 0, 0), row('a', T + 3 * 86400, None, None, None, out=None)])
-    assert m['active_days'] == 1
+def test_active_days_counts_days_with_an_answer_whether_or_not_it_was_reported():
+    m = side([row('a', T, 1000, 0, 0), row('a', T + 3 * 86400, None, None, None, out=None), failed('a', T + 6 * 86400)])
+    assert m['active_days'] == 2
 
 
 def test_unknown_verdict_gets_no_revert_advice():
@@ -165,8 +165,13 @@ def failed(sid, t):
 
 
 def test_a_failed_call_alone_does_not_block_improved_but_is_reported():
+    """It is assumed to have used at most 1,570,000 units. In 40 sessions that is up to 39,250 per answer (117,750 in a resample
+    with that session three times): enough to undo 100,000 -> 10,000, but not 1,000,000 -> 100,000."""
     b, a = shrunk()
     v = ex.compare(side(b), side(a + [failed('a0', T + 10 * 86400 + 50)]))
+    assert v['verdict'] == 'inconclusive (some usage unknown)' and '1 failed call' in v['note']
+    big, less = sessions(1_000_000), sessions(100_000, day=10, tag='a')
+    v = ex.compare(side(big), side(less + [failed('a0', T + 10 * 86400 + 50)]))
     assert v['verdict'] == 'improved' and '1 failed call' in v['note']
     assert side(a + [failed('a0', T + 10 * 86400 + 50)])['unknown_usage_calls'] == 1  # still counted as unknown
 

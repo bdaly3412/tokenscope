@@ -89,7 +89,8 @@ new generation of run ids (skipping any id that already owns recorded outcomes) 
 
 `compress-experiment report ID [--resamples 2000] [--seed 0] [--json]`. Per arm and task type: attempts, pass rate
 (Wilson 95%), cost per attempt (known attempts only, unknown counted), cost per verified success (**undefined** when
-there are zero passes). For each non-baseline arm and task type:
+there are zero passes). `cost_per_attempt_bounds` and `cost_per_success_bounds` cover every attempt; the text shows the
+range when a cost is not complete. For each non-baseline arm and task type:
 
 - Attempts are **paired** by (block, task, attempt). Discordant counts (arm-only pass, baseline-only pass) are shown.
 - Quality difference = arm pass rate - baseline pass rate over the pairs. Its 95% interval is the **hull** (the wider
@@ -127,9 +128,9 @@ margin` when the lower bound is at least `-margin`; otherwise `inconclusive`. Fe
 data`. **Recommendation, per task type only:** an arm is recommended for a type when it is non-inferior, the upper
 bound of its cost change is below 0, its cost ratio verdict is `saves` (the typical task is cheaper too, not only the
 total), the ratio also says `saves` at every price corner when the token split is known (`depends on price` and `unreliable` do
-not qualify), *and* the cost evidence is sufficient: known-cost paired tasks are at least 10 and at
-least 80% of the paired tasks, **and** known-cost pairs are at least 80% of all paired attempts, **and** no declared
-exposure check failed. Otherwise `no recommendation for <type>`. There is never a global recommendation
+not qualify), *and* the cost of every paired attempt is known, over at least 10 tasks, **and** both arms were recorded by the
+same kind of source, **and** no declared exposure check failed. A pair of unknown cost may have been the dear one, so one of
+them makes the cost ratio verdict `inconclusive` (`unknown_pairs`). Otherwise `no recommendation for <type>`. There is never a global recommendation
 across types. With several eligible arms the one with the lowest cost ratio is named and all are listed.
 
 `--resamples` must be 100-100000 (exit 3 otherwise). A malformed manifest exits 3. `--json` has `schema: tokenscope.compress.v1`. Report always exits 0 for a readable experiment, 3 for bad input.

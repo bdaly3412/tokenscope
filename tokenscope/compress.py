@@ -1,49 +1,52 @@
 """Measured compression events from ledger rows (read-only, no model calls). Proxy, not billing; session ids are sid8 only.
 
-For each auxiliary row with aux_task == 'compression': the last main call before it and the next two main calls after
-it, in the same session of the same profile. A compression with no later call there (the session ended, or continued
-in a child session) is counted as not observed: it is not evidence that the cache survived.
+For each auxiliary row with aux_task == 'compression': the last answered main call before it and the next two after it, in
+the same session of the same profile. A compression with no later answer there (the session ended, or continued in a child
+session) is counted as not observed: it is not evidence that the cache survived. Child sessions are not searched: the
+recorded parent is the same for a continuation, a delegated subagent and a branch, so it does not say which one came next.
 """
 
 from collections import defaultdict
 from statistics import median
 
-from .measure import session_key
+from .measure import answered, session_key
 
 REBUILD_READ_SHARE = 0.10  # next call reads < 10% of its prompt from cache => prefix lost, a full rebuild
 
 
 def events(rows):
-    """[{profile, session, ts, before, after, cw_after, rebuild}]; before/after = prompt tokens of the last main call
-    before / first main call after (None if absent or unreported); cw_after = cache_write tokens summed over the next two
-    main calls (None if either is unreported); rebuild = True/False/None (None = no call after, its usage is unreported, or
-    a failed attempt came first: the retry may be reading a cache that attempt had to rebuild)."""
+    """[{profile, session, ts, before, after, cw_after, rebuild, unreported}]; before/after = prompt tokens of the last
+    answered main call before / the first after (None if absent or unreported); cw_after = cache_write tokens summed over the
+    next two (None if either is unreported). rebuild is inferred: True if that first call, or an attempt before it that got no
+    answer (the retry then reads the cache it rebuilt), read almost nothing from cache; None if one of them does not say.
+    unreported = there was a later answer, or a call that may have been one (no recorded outcome), but rebuild is None; or the
+    row does not name its session. Which compressions can be assessed never depends on what usage was reported."""
     mains, failures = defaultdict(list), defaultdict(list)
     for r in rows:
-        # a failed call with no usage got no response: it is neither the size before nor the call that reads the new cache
         if r['kind'] == 'main' and r['session_id']:
-            lost = r.get('outcome') == 'failed' and r.get('input_tokens') is None
-            (failures if lost else mains)[session_key(r)].append(r)
+            (mains if answered(r) else failures)[session_key(r)].append(r)
     for calls in mains.values():  # prev/next below assume time order; rows may arrive in any order
         calls.sort(key=lambda c: c['started_at'] or 0)
     out = []
     for r in rows:
-        if r['kind'] != 'auxiliary' or r.get('aux_task') != 'compression' or not r['session_id'] or r.get('outcome') == 'failed':
+        if r['kind'] != 'auxiliary' or r.get('aux_task') != 'compression' or r.get('outcome') == 'failed':
             continue
-        calls, t = mains.get(session_key(r), ()), r['started_at']
+        calls, t = mains.get(session_key(r), ()) if r['session_id'] else (), r['started_at']
         prev = [c for c in calls if c['started_at'] < t]
         nxt = [c for c in calls if c['started_at'] >= t][:2]
         a = nxt[0] if nxt else None
         written = [c.get('cache_write_tokens') for c in nxt]
-        read, size = (a.get('cached_input_tokens'), a.get('input_tokens')) if a else (None, None)
-        rebuild = None if read is None or size is None else read < REBUILD_READ_SHARE * size
-        if rebuild is False and any(t <= f['started_at'] <= a['started_at'] for f in failures.get(session_key(r), ())):
-            rebuild = None
+        lost = [f for f in failures.get(session_key(r), ()) if t <= f['started_at'] and (a is None or f['started_at'] <= a['started_at'])] \
+            if r['session_id'] else []
+        unsure = any(f.get('outcome') not in ('failed', 'stream_handoff') for f in lost)  # it may have been the answer
+        low = [None if c.get('cached_input_tokens') is None or c.get('input_tokens') is None
+               else c['cached_input_tokens'] < REBUILD_READ_SHARE * c['input_tokens'] for c in (*lost, *nxt[:1])]
+        rebuild = None if a is None or unsure else True if True in low else None if None in low else False
         out.append(dict(profile=r['profile'], session=r['session_id'], ts=t,
                         before=prev[-1].get('input_tokens') if prev else None,
-                        after=size,
+                        after=a.get('input_tokens') if a else None,
                         cw_after=sum(written) if written and None not in written else None,  # unknown is not zero
-                        rebuild=rebuild, unreported=a is not None and rebuild is None))  # a later call, but no evidence
+                        rebuild=rebuild, unreported=rebuild is None and (a is not None or unsure or not r['session_id'])))
     return out
 
 

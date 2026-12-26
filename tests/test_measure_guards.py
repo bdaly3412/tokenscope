@@ -102,12 +102,14 @@ def arm(weighted, **extra):
 
 
 def test_eval_verdict_falls_when_failed_calls_could_overturn_it():
-    metric = lambda b, h: evalharness._cost_metric(b, h, (0, 0))['verdict']
+    metric = lambda b, h: evalharness._cost_metric(b, h)['verdict']
     assert metric(arm(1000), arm(500)) == 'improvement'
-    assert metric(arm(1000), arm(500, failed_calls=1, failed_unknown_calls=1, weighted_max=520)) == 'improvement'
-    assert metric(arm(1000), arm(500, failed_calls=9, failed_unknown_calls=9, weighted_max=5000)) == 'inconclusive'
+    assert metric(arm(1000), arm(500, failed_calls=1, failed_unknown_calls=1, weighted_bounds=[500, 520])) == 'improvement'
+    assert metric(arm(1000), arm(500, failed_calls=9, failed_unknown_calls=9, weighted_bounds=[500, 5000])) == 'inconclusive'
     assert metric(arm(1000), arm(500, failed_calls=1)) == 'inconclusive'  # manifest from before weighted_max
-    assert metric(arm(500, failed_calls=9, weighted_max=5000), arm(1000)) == 'inconclusive'  # the same for a regression
+    assert metric(arm(500, failed_calls=9, weighted_bounds=[500, 5000]), arm(1000)) == 'inconclusive'  # the same for a regression
+    # a manifest whose limit was the largest call of the attempt itself: not a limit
+    assert metric(arm(1000), arm(500, failed_calls=1, failed_unknown_calls=1, weighted_max=520)) == 'inconclusive'
 
 
 def test_eval_counts_a_failed_auxiliary_call(tmp_path):
@@ -120,7 +122,8 @@ def test_eval_counts_a_failed_auxiliary_call(tmp_path):
     attempts = [dict(task='t', started_at=t - 1, ended_at=t + 10)]
     evalharness.attach_costs(home, attempts, {'t': True}, t - 10)
     c = attempts[0]['cost']
-    assert (c['weighted'], c['failed_calls'], c['failed_unknown_calls'], c['weighted_max']) == (1000, 1, 1, 2000)
+    # the failed call is assumed to have used at most 1,000,000 x 1.25 + 64,000 x 5 = 1,570,000
+    assert (c['weighted'], c['failed_calls'], c['failed_unknown_calls'], c['weighted_max']) == (1000, 1, 1, 1_571_000)
 
 
 # --- gate, budgets, profile, digest, diagnose --------------------------------------------------------------------
@@ -434,13 +437,14 @@ def test_dashboard_overview_says_when_usage_is_missing(tmp_path):
 
 
 def test_task_cost_with_missing_evidence_is_unclear():
-    side = lambda cost, **kw: [dict(cost=cost + i % 3, passed=True, unknown_rows=0, **kw) for i in range(30)]
+    side = lambda cost: [dict(passed=True, link='session', rowbounds={(cost, i): (cost + i % 3,) * 3}) for i in range(30)]
     before, after = side(1000), side(500)
     cost = lambda b, a: experiment._task_cost(b, a)['result']
+    silent = lambda ts: [dict(ts[0], rowbounds={**ts[0]['rowbounds'], 'silent': (0, float('inf'), float('inf'))}), *ts[1:]]
     assert cost(before, after) == 'fell' and cost(after, before) == 'rose'
-    assert cost(before, [dict(after[0], unknown_rows=1), *after[1:]]) == 'unclear'  # the after side could be dearer
-    assert cost([dict(before[0], unknown_rows=1), *before[1:]], after) == 'fell'  # a dearer before side only helps
-    assert cost(before, [dict(after[0], cost=None), *after[1:]]) == 'unclear'
+    assert cost(before, silent(after)) == 'unclear'  # the after side could be dearer
+    assert cost(silent(before), after) == 'fell'  # a dearer before side only helps
+    assert cost(before, [dict(after[0], link=None, rowbounds={}), *after[1:]]) == 'unclear'
     assert cost(before, [dict(t, passed=False) for t in after]) == 'unclear'  # no accepted task: undefined, not 0
 
 
