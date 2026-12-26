@@ -46,7 +46,9 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 
 ### Fixed
 - Sessions of two profiles that share an id are no longer mixed in compression events, rebuilds, delegation trees, round trips, cache simulation, `optimise`, `profile` and outcome costs.
-- Percentage changes in `today`, `week`, `trend` and digests are not given when either period has unknown usage; `trend` gives the possible range (`change_pct_bounds`).
+- Percentage changes in `today`, `week`, `trend` and digests are not given when either period has unknown usage; `today`, `week` and `trend` give the possible range (`change_pct_bounds`).
+- The `sessions` schema allows a null `cache_rebuilds`, which the report already returned when no call reported cache writes.
+- `projects` says how many projects it left out of the list (`total_projects`).
 - An unreported cache write is no longer read as "no rebuild" by budgets, `profile`, `experiment` and compression reports.
 - A ledger that cannot be read no longer disappears silently: totals become lower bounds, `check` answers `unknown`, and comparisons refuse to run.
 - `optimise` gives no change against your baseline when either period has unknown usage; model shares say when they are shares of known usage (`share_basis`).

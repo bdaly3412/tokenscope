@@ -6,6 +6,9 @@
   "type": "object",
   "required": ["label", "tree", "total_sessions", "sessions"],
   "properties": {
+    "unattributed": { "type": "object", "description": "Calls that carry no session id." },
+    "unreadable_ledgers": { "type": "array", "items": { "type": "string" },
+      "description": "Present only when a ledger could not be read. Every total is then a lower bound." },
     "label": { "type": "string" },
     "tree": { "type": "boolean" },
     "total_sessions": { "type": "integer", "minimum": 0 },
@@ -33,6 +36,10 @@
         "delegated"
       ],
       "properties": {
+        "failed_calls": { "type": "integer", "minimum": 0 },
+        "weighted_bounds": { "type": ["array", "null"], "items": { "type": ["integer", "null"] }, "minItems": 2, "maxItems": 2,
+          "description": "[low, high]. A null high end means there is no upper limit, because some usage was not reported." },
+        "cache_write_unknown_calls": { "type": "integer", "minimum": 0 },
         "session": { "type": "string" },
         "profile": { "type": ["string", "null"] },
         "model": { "type": ["string", "null"] },
@@ -44,7 +51,8 @@
         "first_call": { "type": ["string", "null"] },
         "last_call": { "type": ["string", "null"] },
         "duration_s": { "type": ["number", "null"], "minimum": 0 },
-        "cache_rebuilds": { "type": "integer", "minimum": 0 },
+        "cache_rebuilds": { "type": ["integer", "null"], "minimum": 0,
+          "description": "Null when no call reported cache writes." },
         "delegated": { "type": "boolean" }
       }
     }

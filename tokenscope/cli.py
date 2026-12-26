@@ -303,6 +303,9 @@ def _v2(args):
                          [f"{p['project']:<34} sessions {p['sessions']:>4}  raw {_num(p['raw_tokens']):>12}  "
                           f"weighted {figure(p['weighted'], p['unknown_usage_rows']):>12}" + _left_out(p['unknown_usage_rows'])
                           for p in data['projects']] +
+                         ([f"{data['total_projects'] - len(data['projects'])} smaller projects not listed; all projects: "
+                           f"{figure(data['total']['weighted'], data['total']['unknown_usage_rows'])}"]
+                          if data['total_projects'] > len(data['projects']) else []) +
                          ([f"unmatched sessions: {data['unmatched_sessions']} (ledger rows whose session is not in any "
                            'state.db, so no project)'] if data['unmatched_sessions'] else []) + ['delegation trees (hub + children):'] +
                          [f"  tree {t['tree']}  sessions {t['sessions']}  weighted {figure(t['weighted'], t['unknown_usage_rows'])}"

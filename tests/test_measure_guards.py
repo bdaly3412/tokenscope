@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 from test_experiment import EXP
+from test_json_schemas import SCHEMAS, errors
 from test_measurement_integrity import DAY, Ledger, cli, usage
 
 from tokenscope import (
@@ -441,3 +442,50 @@ def test_task_cost_with_missing_evidence_is_unclear():
     assert cost([dict(before[0], unknown_rows=1), *before[1:]], after) == 'fell'  # a dearer before side only helps
     assert cost(before, [dict(after[0], cost=None), *after[1:]]) == 'unclear'
     assert cost(before, [dict(t, passed=False) for t in after]) == 'unclear'  # no accepted task: undefined, not 0
+
+
+# --- found on real ledgers ---------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize('now_size, want, text', [(1500, [50, None], 'change is at least +50%'), (100, [-90, None], 'at least -90%')])
+def test_week_gives_the_change_that_missing_usage_cannot_alter(tmp_path, capsys, now_size, want, text):
+    home, t = tmp_path / 'h', time.time()
+    led = Ledger(home)
+    led.ok('s', t - 10 * DAY, usage(1000)), led.ok('s', t - 60, usage(now_size)), led.fail('s', t - 30)
+    led.write()
+    d = cli(capsys, 'week', '--home', home, '--json')
+    assert d['change_pct'] is None and d['change_pct_bounds'] == want
+    assert main(['week', '--home', str(home)]) == 0 and text in capsys.readouterr().out
+
+
+def test_projects_says_when_the_list_is_cut():
+    rows = [row(f's{i}', 0, i, 100) for i in range(12)]
+    meta = {f's{i}': dict(profile='a', model='m', cwd=None, root=f'/w/p{i}', parent=None, started=None) for i in range(12)}
+    d = attrib.projects_report(rows, meta)
+    assert (len(d['projects']), d['total_projects'], d['total']['weighted']) == (8, 12, 1200)
+
+
+# --- published schemas -------------------------------------------------------------------------------------------
+
+def unnamed(value, schema, root, path='$'):
+    """Fields of a report that its published schema does not describe."""
+    if '$ref' in schema:
+        return unnamed(value, root['$defs'][schema['$ref'].rsplit('/', 1)[1]], root, path)
+    if isinstance(value, list):
+        return [e for x in value for e in unnamed(x, schema.get('items', {}), root, f'{path}[]')]
+    if not isinstance(value, dict) or 'properties' not in schema:
+        return []
+    out = []
+    for k, x in value.items():
+        out += unnamed(x, schema['properties'][k], root, f'{path}.{k}') if k in schema['properties'] else [f'{path}.{k}']
+    return out
+
+
+@pytest.mark.parametrize('name, extra', [('today', ()), ('week', ()), ('models', ()), ('sessions', ()), ('waste', ()),
+                                         ('check', ('--max-week', 5000))])
+def test_partial_reports_match_their_schemas(one_corrupt_ledger, capsys, name, extra):
+    led, t = Ledger(one_corrupt_ledger, 'third'), time.time() - 300
+    led.ok('u', t, None), led.fail('u', t + 1), led.ok('v', t + 2, usage(10))
+    led.write()
+    report = cli(capsys, name, *extra, '--home', one_corrupt_ledger, '--json')
+    schema = json.loads((SCHEMAS / f'{name}.json').read_text(encoding='utf-8'))
+    assert errors(report, schema, schema) == [] and unnamed(report, schema, schema) == []

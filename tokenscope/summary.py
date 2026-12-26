@@ -7,7 +7,7 @@ from collections import defaultdict
 from .attrib import _weighted_total, pct_text, projects_report, tools_report, used_text, waste_report, weighted_bounds, windows_report
 from .diagnose import DEFAULT_WEIGHTS, LABEL, usage_known
 from .diagnose import weighted as _weighted
-from .measure import add, answered, figure, model_of, public
+from .measure import add, answered, figure, model_of, pct_range, pct_range_text, public
 from .sources import (latest_main, latest_main_by_profile, ledger_start, load_attempts, load_config, load_sessions,
                       load_tool_results, sid8)
 
@@ -63,16 +63,18 @@ def build(home, only=None, days=1, now=None, home_dir=None, calendar=False, mult
     ptotal = sum(_weighted_total(r, DEFAULT_WEIGHTS, mult, meta) for r in prev if usage_known(r))
     unknown, punknown = sum(not usage_known(r) for r in cur), sum(not usage_known(r) for r in prev)
     sizes = [prompt_size(r) for r in cur if r['kind'] == 'main' and answered(r)]
+    span, pspan = (add(weighted_bounds(r, DEFAULT_WEIGHTS, mult, meta) for r in rs) for rs in (cur, prev))
     unweighed = {r['profile'] for r in cur} - set(by['profile'])
     return dict(label=LABEL, days=days, calendar=calendar, calls=len(cur),
                 failed_calls=sum(r['outcome'] == 'failed' for r in cur),
-                weighted_bounds=public(add(weighted_bounds(r, DEFAULT_WEIGHTS, mult, meta) for r in cur)),
+                weighted_bounds=public(span),
                 profiles_of_unknown_usage=sorted(unweighed),  # made calls, but none that can be weighed: not in by_profile
                 weighted=None if cur and unknown == len(cur) else round(total),  # all calls unknown: unknown, not 0
                 unknown_usage_calls=unknown, prev_unknown_usage_calls=punknown,
                 prev_weighted=round(ptotal) if prev and punknown < len(prev) else None,
                 # a change computed over partly unknown periods could be an artefact of what went unreported
                 change_pct=round(100 * (total - ptotal) / ptotal) if ptotal and not unknown and not punknown else None,
+                change_pct_bounds=pct_range(pspan, span),  # what every possible value of the missing usage agrees on
                 share_basis='known usage' if unknown else 'total',  # of by_model, by_profile and by_project
                 by_model=_shares(by['model'], 3), by_profile=_shares(by['profile'], 3),
                 by_project=[(p['project'], p['weighted']) for p in proj['projects'][:3] if p['weighted'] is not None],
@@ -101,6 +103,7 @@ def render(d, name):
     span = ('this local day so far' if d['days'] == 1 else 'this local week so far (Mon start)') if d.get('calendar') else f"last {d['days']}d"
     chg = (f"{d['change_pct']:+d}% vs same span of previous period" if d.get('calendar') else
            f"{d['change_pct']:+d}% vs previous {d['days']}d") if d['change_pct'] is not None else (
+        f"some usage unknown: change is {pct_range_text(d['change_pct_bounds'])}" if (d.get('change_pct_bounds') or [-100])[0] > -100 else
         'no change figure: some calls have unknown usage' if d.get('unknown_usage_calls') or d.get('prev_unknown_usage_calls')
         else 'no previous period')
     wt = figure(d['weighted'], d.get('unknown_usage_calls'))

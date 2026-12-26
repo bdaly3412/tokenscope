@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .attrib import project_key, tree_ids, weighted_bounds, weighted_or_none
 from .diagnose import DEFAULT_WEIGHTS, LABEL
-from .measure import add, answered, change, figure, model_of, public, session_key, session_meta, shared_ids, span_text, usage_known
+from .measure import add, answered, figure, model_of, pct_range, pct_range_text, public, session_key, session_meta, shared_ids, span_text, usage_known
 from .sources import sid8
 
 REBUILD_MIN = 30_000  # cache-write tokens that count as a rebuild (diagnose's rebuild_min)
@@ -212,8 +212,7 @@ def trend_report(rows, meta, days=14, now=0, multipliers=None, local=False, *, c
         pct = round(100 * (last - prev) / prev) if prev else None
     if days >= 14 and all(b['covered'] for b in out[-14:]):  # with usage missing, only what every possible value agrees on
         last, prev = (add(priced[d][2] for d in dates[a:b]) for a, b in ((-7, days), (-14, -7)))
-        both = change(prev, last)
-        pct_bounds = both and [math.floor(100 * both[0] + 1e-9), None if both[1] == math.inf else math.ceil(100 * both[1] - 1e-9)]
+        pct_bounds = pct_range(prev, last)
     return {'label': LABEL, 'days': days, 'timezone': 'local' if local else 'UTC', 'change_pct': pct, 'change_pct_bounds': pct_bounds,
             'sparkline': sparkline([d['weighted'] for d in out]), 'buckets': out}
 
@@ -267,8 +266,7 @@ def _printable(text):
 def render_trend(d):
     chg = '' if d['change_pct'] is None else f"; last 7d vs previous 7d {d['change_pct']:+d}%"
     if not chg and d.get('change_pct_bounds'):
-        lo, hi = d['change_pct_bounds']
-        chg = f"; last 7d vs previous 7d: some usage unknown, change is {f'at least {lo:+d}%' if hi is None else f'between {lo:+d}% and {hi:+d}%'}"
+        chg = f"; last 7d vs previous 7d: some usage unknown, change is {pct_range_text(d['change_pct_bounds'])}"
     return '\n'.join([f"trend ({d['label']}), {d['days']} days ({d['timezone']}){chg}", _printable(d['sparkline'])] + [
         f"{b['day']}  not covered by the ledger (unknown)" if not b['covered'] else
         f"{b['day']}  calls {b['calls']:>5,}  weighted {_wt(b):>10}  in {_n(b['input_tokens'])}  "

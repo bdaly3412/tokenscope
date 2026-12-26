@@ -139,6 +139,7 @@ def projects_report(rows, meta, weights=None, home_dir=None, top=8, multipliers=
             'unknown_usage_rows': everything[3],
             # total = all projects (also those below `top`) + unattributed
             'total': part(everything), 'unattributed': part(loose),
+            'total_projects': len(proj),  # `projects` lists the `top` largest
             'projects': [dict(project=k, **fmt(v)) for k, v in sorted(proj.items(), key=key)[:top]],
             'delegation_trees': [dict(tree=sid8(k if isinstance(k, str) else k[1]), **fmt(v)) for k, v in
                                  sorted(trees.items(), key=key)[:top] if v['sessions'] > 1]}

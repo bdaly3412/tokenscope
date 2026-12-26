@@ -69,6 +69,17 @@ def change(before, after):
     return lo, (UNBOUNDED if bl <= 0 or ah == UNBOUNDED else ah / bl - 1)
 
 
+def pct_range(before, after):
+    """`change` as whole percentages [lo, hi] rounded outwards, hi None when it has no ceiling; None when undefined."""
+    both = change(before, after)
+    return both and [math.floor(100 * both[0] + 1e-9), None if both[1] == UNBOUNDED else math.ceil(100 * both[1] - 1e-9)]
+
+
+def pct_range_text(pair):
+    lo, hi = pair
+    return f'at least {lo:+d}%' if hi is None else f'between {lo:+d}% and {hi:+d}%'
+
+
 def public(pair):
     """[lo, hi] for JSON: rounded outwards, None for an end that is not known (JSON has no infinity)."""
     lo, hi = pair
