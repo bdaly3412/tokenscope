@@ -9,6 +9,7 @@ import math
 
 UNBOUNDED = math.inf
 COUNTERS = ('input_tokens', 'output_tokens', 'cached_input_tokens', 'cache_write_tokens')
+CONTEXT_LIMIT, OUTPUT_LIMIT = 1_000_000, 64_000  # largest prompt and answer assumed for a failed call that reported nothing
 
 
 def usage_known(row):
@@ -49,6 +50,39 @@ def bounds(row, weights, mult=1.0):
     prices = [weights['uncached']] + [weights[k] for k, v in (('cache_read', r), ('cache_write', w)) if v is None]
     hi = UNBOUNDED if o is None else (lo + rest * max(prices)) * mult
     return (lo + rest * min(prices)) * mult, hi
+
+
+def failed_ceiling(weights, mult=1.0, context=None):
+    """Most a failed call of unknown size is ASSUMED to have used: a full context, all written to cache, and a full answer.
+
+    Only comparisons use it (docs/measurement.md, "Claims"); totals never do. It must not come from the calls being compared:
+    hiding the usage of a large failed call would then lower the ceiling and could create a saving."""
+    dearest = max(weights['uncached'], weights['cache_read'], weights['cache_write'])
+    return ((context or CONTEXT_LIMIT) * dearest + OUTPUT_LIMIT * weights['output']) * mult
+
+
+def claim_bounds(row, weights, mult=1.0, context=None):
+    """`bounds` for use in a comparison: a FAILED call without an upper end gets the assumed ceiling. An answered call does
+    not: an answer without usage is a gap in the source, and nothing limits how many of those there are."""
+    lo, hi = bounds(row, weights, mult)
+    if hi == UNBOUNDED and row.get('outcome') == 'failed':
+        hi = max(lo, failed_ceiling(weights, mult, context))
+    return lo, hi
+
+
+def total(values):
+    """Sum of the values that were reported: None when there are values and none was reported, 0 when there are none."""
+    values = list(values)
+    known = [v for v in values if v is not None]
+    return sum(known) if known or not values else None
+
+
+def tally(flags):
+    """(count, unknown) for a yes/no property of each item, where None means the item does not say. The true count lies in
+    [count, count + unknown]. count is None when there are items and none of them says, so 0 is never a guess."""
+    flags = list(flags)
+    unknown = sum(f is None for f in flags)
+    return (None if flags and unknown == len(flags) else sum(f is True for f in flags)), unknown
 
 
 def add(pairs):

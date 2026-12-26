@@ -45,6 +45,33 @@ A session is `(profile, session id)`. Ids are not assumed unique across profiles
 
 A ledger that exists but cannot be read is named in `unreadable_ledgers`. Totals are then lower bounds, `check` cannot answer `ok`, and `outcomes`, `experiment report`, `counterfactual` and `route` refuse to conclude.
 
+## Who is counted
+
+Decide who belongs to a figure from identity, time, kind and outcome only, **never from whether usage was reported**. An item without usage stays in the figure: as a wide interval in the cost, and as one in the count. Leaving it out makes missing evidence look like a saving.
+
+- **Totals.** `null` when there were calls and none reported usage; 0 only when there were none, or every one was observed zero. A total covers failed attempts, or says how many it leaves out.
+- **Counts that depend on a counter** (prompts over a cap, cache rebuilds). Each item says yes, no or nothing. The count is the number of yes, with the number that said nothing beside it (`..._unknown`); it is `null` when none of them said (`measure.tally`).
+- **Answered** means `measure.answered`. A stream handed off before it finished is an attempt, not an answer.
+- **Coverage is per profile.** A profile's record starts at its own first row; before that its use is unknown, not 0. A change figure needs every profile with calls in the later period to be covered from the start of the earlier one; otherwise it is `null` and the profile is named. A profile that has calls in the earlier period and none in the later one is named beside the figure: it may have stopped working or stopped recording.
+
+## Tasks
+
+- **Tied to a task.** By the recorded session id, or by a recorded parent session: established. By running at the same time: **inferred**, because another agent's calls fit the window too. Reports count tasks by kind of link. An inferred link can be reported, but it cannot support a claim.
+- **Cost of a task** is the sum of the intervals of its calls. A task whose calls reported nothing costs "at least 0", and stays in the group. A task that starts before its profile's first row is a lower bound.
+- **Cost per accepted task** is everything the group's tasks used, accepted or not, each call once, divided by the accepted tasks. Tasks with no calls in the ledger (unjoined) are left out of both parts, and the figure says how many.
+- **Nothing disappears.** Use in a period = use tied to a task (each call once) + use tied to none. Both parts are shown.
+- **Order of a report about efficiency:** total; per accepted task; per attempted task; acceptance rate; per answered response; per attempt. Per-call figures are diagnostic. Whether a rejected task was *completed*, and human correction time, are not recorded, and are never derived.
+
+## Claims
+
+A claim is a direction: improved, worse, cheaper, regression. `tokenscope/claims.py` is the only test for one, and experiments, `eval` and paired outcomes all use it.
+
+1. **Every missing number is set against the claim**: the least possible on the side said to be dear, the most possible on the side said to be cheap. No upper end on the cheap side means no claim.
+2. **One assumption:** a *failed* call of unknown size used at most a full context written to cache plus a full answer (1,000,000 and 64,000 tokens, or the model's recorded context). It is a fixed limit, not the largest call seen: a limit read from the data falls when a large call loses its usage, and that alone could create a saving. `break_even_per_failed_call` says how small these calls would have to be for the saving to hold. Totals and `check` do not use the assumption.
+3. **Both sides must be recorded the same way.** Transcript sources never show failed calls. A comparison between a source that shows them and one that does not is `inconclusive`.
+
+**Removing evidence cannot create a claim.** Keep the rows, and each row's profile, session, kind, outcome, model and time. Blank any counter or usage block, or remove a task's link to its calls. Then every reported interval still contains the old one, and no claim appears or changes direction. It holds because the resampled units stay the same, and in every resample the difference at the ends is at least the difference at any possible value.
+
 ## Experiments
 
 `improved` needs all of these:
@@ -73,6 +100,8 @@ Total use of every joined task, passed or not, divided by the number that passed
 | Ingesting an event again changes nothing | unique `event_id` in the ledger | repeated and reordered ingestion | tested |
 | Profiles do not mix | `measure.session_key`, `measure.separate_sessions` | colliding ids, through the CLI | tested |
 | Failed attempts reach totals | `sources.load_attempts` | failed hook events, through the CLI | tested |
+| A claim holds for every value the missing numbers could have | `claims.worst_case` | 400 random populations against a separate reference, 8 fills each | derived above, tested |
+| Widening an interval never creates a claim | `claims.cheaper` | 400 random populations | derived above, tested |
 | Missing evidence does not create an improvement | `experiment._worst` | seeded comparisons with after-side usage hidden | tested, see limits |
 
 The interval formula follows from linearity, as described above; there is no machine-checked proof.
