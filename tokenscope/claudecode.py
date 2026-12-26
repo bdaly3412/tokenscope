@@ -143,6 +143,22 @@ def _event(obj, ts):
             '_w': _split(usage)}
 
 
+def _claim(claims, obj):
+    """Note which session says it made this line's response: {session: said by its own line}. A branched session copies its
+    parent's lines under its own id and names the parent in ``forkedFrom``."""
+    fork = obj.get('forkedFrom')
+    origin = _s(fork.get('sessionId')) if type(fork) is dict else None
+    sid = origin or _s(obj.get('sessionId'))
+    if sid:
+        claims[sid] = claims.get(sid) or not origin
+
+
+def _owner(claims):
+    """The session that made the response, or None when lines name several without saying which copied it."""
+    own = [sid for sid, itself in claims.items() if itself] or list(claims)
+    return own[0] if len(own) == 1 else None
+
+
 def _fill(a, b):
     """``a`` with its unknown counts taken from ``b``, or None if a count known in both differs."""
     if any(None not in pair and pair[0] != pair[1] for pair in zip(a, b)):
@@ -177,8 +193,8 @@ def _final(e):
             'cache_write_tokens': parts[2], 'cache_write_5m_tokens': split[0], 'cache_write_1h_tokens': split[1]}
 
 
-def _file_events(path, skipped, found):
-    """Fold one file's assistant lines into ``found`` {event_id: event}. Repeated lines of one response (same
+def _file_events(path, skipped, found, claims):
+    """Fold one file's assistant lines into ``found`` {event_id: event}, and who made them into ``claims`` {event_id: _claim}. Repeated lines of one response (same
     message.id + requestId; one per content block, output_tokens grows while streaming) merge into one event. Returns
     the event_id of the file's last response (the one that may still be streaming)."""
     last = None
@@ -198,6 +214,7 @@ def _file_events(path, skipped, found):
         else:
             e = _event(obj, ts)
             last = e['event_id']
+            _claim(claims.setdefault(last, {}), obj)
             if e['event_id'] in found:
                 skipped['merged_repeat_lines'] += 1  # informational: not a lost call
                 _merge(found[e['event_id']], e)
@@ -211,10 +228,10 @@ def ingest(claude_dir, home=None, since_days=None, dry_run=False, now=None):
     newest response of a file modified within IN_PROGRESS seconds may still be streaming and is left for a later run."""
     now = now or time.time()
     since = now - since_days * 86400 if since_days else None
-    skipped, found, deferred = Counter(), {}, set()
+    skipped, found, claims, deferred = Counter(), {}, {}, set()
     files = transcripts(claude_dir, skipped)
     for path in files:
-        last = _file_events(path, skipped, found)
+        last = _file_events(path, skipped, found, claims)
         try:
             if last and now - path.stat().st_mtime < IN_PROGRESS:
                 deferred.add(last)
@@ -228,7 +245,7 @@ def ingest(claude_dir, home=None, since_days=None, dry_run=False, now=None):
         if since is not None and e['started_at'] < since:  # judged on the response's first line, never mid-response
             skipped['before_since'] += 1
             continue
-        e = _final(e)
+        e = _final(dict(e, session_id=_owner(claims[eid])))
         try:
             sdk.validate(e)
             events.append(e)

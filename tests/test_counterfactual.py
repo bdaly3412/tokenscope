@@ -191,11 +191,11 @@ def test_unpriced_recorded_model_is_counted_and_warned():
 
 def test_unknown_usage_rows_are_left_out_and_cost_marked_lower_bound():
     tasks, rows = world(n_big=40, pass_big=30, n_small=40, pass_small=28)
-    rows[0] = dict(rows[0], output_tokens=None)  # the first big task's only call: usage unknown, task unjoined
+    rows[0] = dict(rows[0], output_tokens=None)  # the first big task's only call: usage unknown, but the task did run on big
     rows.append(dict(row(999, 'big1', 'big'), output_tokens=None))  # a second, unknown call inside a joined task
     d = cf.compare(tasks, rows, {}, MULT, ['small'], 'big', BAND)
     b = block(d, 'small')
-    assert b['base_tasks'] == 39 and b['cost']['lower_bound'] is True and b['cost']['rows_repriced'] == 39
+    assert b['base_tasks'] == 40 and b['cost']['lower_bound'] is True and b['cost']['rows_repriced'] == 39
     assert 'lower bound' in cf.render(d)
 
 

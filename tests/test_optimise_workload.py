@@ -11,8 +11,8 @@ F2 one stratum, 40 tasks at ~10K then 40 at ~30K, all pass: exactly one R16 find
 F3 same shape with 20 + 20 tasks: no drift finding (the difference may be real, n is below the minimum); one
    evidence_collection finding, insufficient_evidence, saying '20 of 30 joined outcomes in the earlier period, 20 of 30 in the later'.
 F4 only 10 tasks: evidence_collection naming '5 of 30 joined outcomes in the earlier period'; no performance claim.
-F5 F2 plus 15 tasks whose calls have unknown usage and 3 tasks with one unknown call of two: still one finding;
-   excluded.unknown_usage == 15 and partially_unknown_usage == 3; they never count as zero cost (the interval is unchanged).
+F5 F2 plus 15 tasks whose calls have unknown usage and 3 tasks with one unknown call of two: they ran in this stratum and
+   may have cost anything, so no direction is claimed; excluded.unknown_usage == 15 and partially_unknown_usage == 3.
 F6 mixed profiles: a coder stratum (F2 shape), a research stratum (40 tasks, 50x the cost, flat) and 12 tasks whose calls
    are split 50/50 between the two profiles: the finding is for coder only; research is never compared with coder
    (no finding names it, research is a separate stratum below the minimum or flat); excluded.mixed_profile_or_model == 12.
@@ -109,7 +109,7 @@ def test_no_outcomes_is_left_to_r10():
     assert r16(snap(rows=stratum('a', 3, lambda i: 1000)[0])) == []
 
 
-def test_f5_unknown_usage_is_excluded_and_counted_never_zero():
+def test_f5_unknown_usage_is_counted_and_stops_the_comparison():
     base = drift()
     unknown = stratum('u', 15, lambda i: 0, known=False)
     partial_rows, partial_meta, partial_tasks = [], {}, []
@@ -118,11 +118,12 @@ def test_f5_unknown_usage_is_excluded_and_counted_never_zero():
         partial_rows += [row(sid, 0, T0 + i, 10_000), row(sid, 1, T0 + i + 1, 0, known=False)]
         partial_meta[sid] = dict(model='m', cwd=None, root='/repos/alpha', parent=None)
         partial_tasks.append(outcomes._task(f't-{sid}', True, sid=sid))
-    with_unknown = r16(combine(*base, unknown, (partial_rows, partial_meta, partial_tasks)))
-    (f,) = with_unknown
+    (f,) = r16(combine(*base, unknown, (partial_rows, partial_meta, partial_tasks)))
     (g,) = r16(combine(*base))
     assert f['observation']['excluded']['unknown_usage'] == 15 and f['observation']['excluded']['partially_unknown_usage'] == 3
-    assert f['observation']['earlier'] == g['observation']['earlier'] and f['observation']['later'] == g['observation']['later']
+    # the 18 belong to the stratum and may have cost anything: without them it rose, with them nothing is known
+    assert g['observation']['direction'] == 'higher' and f['status'] == 'collect_evidence' and 'direction' not in f['observation']
+    assert 'the cost of 18 tasks is not fully known' in f['recommendation']['reason']
 
 
 def test_f6_mixed_profiles_never_pooled_or_compared():

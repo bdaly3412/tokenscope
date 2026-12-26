@@ -21,6 +21,7 @@ One response spans several transcript lines, may appear in several files and may
 
 - Directory: `--claude-dir`, `CLAUDE_CONFIG_DIR`, `~/.claude`: `tokenscope/claudecode.py:default_dir`. Links and escapes are not followed (`tokenscope/claudecode.py:transcripts`).
 - Key is `requestId` plus `message.id`, giving `cc-…` ids (`tokenscope/claudecode.py:_event`); repeats merge across files (`tokenscope/claudecode.py:_merge`).
+- A response copied into another session's file belongs to the session `forkedFrom` names, or to none when copies disagree: `tokenscope/claudecode.py:_owner`.
 - Input total is the sum of three parts, unknown if any is missing; a 5m/1h split that does not add up is dropped (`tokenscope/claudecode.py:_final`).
 - The newest response of a file modified within `tokenscope/claudecode.py:IN_PROGRESS` (120 s) is deferred (`tokenscope/claudecode.py:ingest`).
 - `ON CONFLICT DO NOTHING` cannot complete a row stored mid-stream, so `tokenscope/claudecode.py:_UPGRADE` fills unknowns and raises `output_tokens` directly in SQL (`tokenscope/claudecode.py:_upgrade`).

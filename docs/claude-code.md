@@ -43,7 +43,10 @@ group where it differed, the last line held the maximum). TokenScope keeps the f
 `output_tokens`. Lines with neither id are skipped (`no_response_id`). The same response appearing in two files counts
 once per run. The same response in two files is merged first (first timestamp, largest `output_tokens`, missing input parts filled
 from a copy that agrees on the parts both have). Input counts of copies that disagree are never mixed: the first copy is
-kept, unless only the other one has all of them. A file modified in the last 120 s may still be streaming: its newest response is left out
+kept, unless only the other one has all of them. A branched session (`/branch`, the SDK's `fork_session`) copies its
+parent's lines and names it in `forkedFrom`: such a response belongs to the parent. When copies name different sessions
+without saying where they came from (`--fork-session`), whose response it is was not recorded: it is stored without a
+session, so it counts in totals and belongs to none of them. (A response already stored keeps its session.) A file modified in the last 120 s may still be streaming: its newest response is left out
 (`skipped.in_progress`) and picked up by the next run. A single content block that takes longer than 120 s to
 generate (a long thinking block, a large Write) can still be stored with a partial `output_tokens`; since v0.8.2 a later
 run completes that row in place (`upgraded` in the JSON output): `output_tokens` is raised to the larger value, and a

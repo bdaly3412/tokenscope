@@ -112,7 +112,9 @@
         },
         "verified": {
           "type": "object",
-          "properties": { "joined_tasks": { "type": "integer" }, "min_tasks": { "type": "integer" }, "weighted_per_verified_success": { "type": ["number", "null"] } }
+          "properties": { "joined_tasks": { "type": "integer" }, "min_tasks": { "type": "integer" }, "weighted_per_verified_success": { "type": ["number", "null"] },
+                          "lower_bound": { "type": "boolean", "description": "Additive. True: some calls did not report their usage, or part of a task is not in the ledger; the figure is a minimum." },
+                          "tasks_without_calls": { "type": "integer", "description": "Additive. Tasks with a result but no calls in the ledger; the figure does not cover them." } }
         },
         "subscription_quota": { "const": "not_observable" },
         "note": { "type": "string" }
