@@ -5,7 +5,7 @@ from pathlib import Path
 
 from .diagnose import DEFAULT_WEIGHTS, LABEL, _bucket, _multiplier, usage_known
 from .diagnose import weighted as _weighted
-from .measure import add, bounds, public, session_key
+from .measure import add, bounds, model_of, public, session_key, session_meta, shared_ids
 from .sources import READ_TOOLS, sid8
 
 TOOL_NOTE = ('result tokens = chars/4 (estimate); re-read = result tokens x later assistant turns, counted only up to '
@@ -48,8 +48,7 @@ def tools_report(results, top=10):
 
 def _weighted_total(row, weights, multipliers=None, meta=None):
     """Weighted units of one ledger row; model (ledger, else state.db session) picks the multiplier."""
-    model = row.get('model') or ((meta or {}).get(row.get('session_id')) or {}).get('model')
-    return sum(_weighted(row, weights, _multiplier(model, multipliers)).values())
+    return sum(_weighted(row, weights, _multiplier(model_of(row, meta), multipliers)).values())
 
 
 def weighted_or_none(row, weights, multipliers=None, meta=None):
@@ -60,8 +59,7 @@ def weighted_or_none(row, weights, multipliers=None, meta=None):
 
 def weighted_bounds(row, weights, multipliers=None, meta=None):
     """(lo, hi) weighted units the row's counters allow (measure.bounds) with the row's model multiplier."""
-    model = row.get('model') or ((meta or {}).get(row.get('session_id')) or {}).get('model')
-    return bounds(row, weights, _multiplier(model, multipliers))
+    return bounds(row, weights, _multiplier(model_of(row, meta), multipliers))
 
 
 def project_key(meta, home_dir):
@@ -86,10 +84,8 @@ def _root(sid, meta):
 def tree_ids(keys, meta):
     """{session key: delegation-tree id} for (profile, session id) keys. Parents are recorded by bare session id, so an id
     used by more than one profile cannot be placed in a tree: each such session stays a tree of its own."""
-    owners = defaultdict(set)
-    for p, sid in keys:
-        owners[sid].add(p)
-    return {k: _root(k[1], meta) if len(owners[k[1]]) == 1 else k for k in keys}
+    shared = shared_ids(keys)
+    return {k: k if k[1] in shared else _root(k[1], meta) for k in keys}
 
 
 def projects_report(rows, meta, weights=None, home_dir=None, top=8, multipliers=None):
@@ -113,9 +109,9 @@ def projects_report(rows, meta, weights=None, home_dir=None, top=8, multipliers=
     new = lambda **kw: dict(sessions=0, raw_tokens=0, weighted=0.0, known_rows=0, unknown_usage_rows=0,
                             weighted_bounds=(0.0, 0.0), **kw)
     proj, trees = defaultdict(new), {}
-    tree_of = tree_ids(per_session, meta)
+    tree_of, shared = tree_ids(per_session, meta), shared_ids(per_session)
     for key, (raw, w, known, unknown, span) in per_session.items():
-        for d in (proj[project_key(meta.get(key[1]), home_dir)], trees.setdefault(tree_of[key], new(children=0))):
+        for d in (proj[project_key(session_meta(meta, key, shared), home_dir)], trees.setdefault(tree_of[key], new(children=0))):
             d['sessions'] += 1
             d['raw_tokens'] += raw
             d['weighted'] += w

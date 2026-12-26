@@ -345,6 +345,7 @@ def run(args):
             raise InputError('--since filters the outcome store; it cannot be combined with --results')
         tasks, _ = (outcomes.load_tasks(args.results, args.format), {}) if args.results else outcomes.load_store(home, args.since)
         mult = {**(sources.load_config(home).get('multipliers') or {}), **(args.multipliers or {})}
+        sources.require_readable(home)
         rows, meta = sources.load_attempts(home), sources.load_sessions(home)
     except (InputError, outcomes.InputError) as e:
         print(f'tokenscope counterfactual: {e}', file=sys.stderr)

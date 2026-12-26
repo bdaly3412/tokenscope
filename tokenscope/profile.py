@@ -12,7 +12,7 @@ from collections import defaultdict
 
 from . import anomalies, attrib, breakdown, sources, summary
 from .diagnose import DEFAULT_WEIGHTS, LABEL, tokens_known, usage_known
-from .measure import separate_sessions
+from .measure import model_of, separate_sessions
 
 SCHEMA = 'tokenscope.profile.v1'
 REBUILD_MIN = breakdown.REBUILD_MIN  # cache-write tokens that count as a rebuild
@@ -144,7 +144,7 @@ def build(rows, meta, results, outcomes=None, *, days=7, session=None, multiplie
     by_model = defaultdict(float)
     for r in rows:
         if usage_known(r):
-            by_model[r['model'] or (meta.get(r['session_id']) or {}).get('model') or 'unknown'] += attrib.weighted_or_none(
+            by_model[model_of(r, meta) or 'unknown'] += attrib.weighted_or_none(
                 r, DEFAULT_WEIGHTS, mult, meta)
     ws = [w for w in (attrib.weighted_or_none(r, DEFAULT_WEIGHTS, mult, meta) for r in rows) if w is not None]
     clean = lambda s: {k: v for k, v in s.items() if not k.startswith('_')}

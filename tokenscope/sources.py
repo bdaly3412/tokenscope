@@ -122,6 +122,28 @@ def load_latency_rows(home, only=None, since=None):
     return rows
 
 
+def unreadable(home, only=None, since=None):
+    """Profiles whose ledger exists but cannot be read (corrupt, locked, no table). The loaders skip such a ledger, so a
+    total over the rest is a lower bound: whoever reports one must say so."""
+    out = []
+    for name, d in profile_dirs(Path(home), only):
+        try:
+            with reader(d / 'tokenscope' / 'ledger.sqlite3') as db:
+                if db is not None:  # touches every row the loaders would, so damage further in is found too
+                    db.execute('SELECT total(input_tokens) FROM requests' + (' WHERE started_at >= ?' if since is not None else ''),
+                               (since,) if since is not None else ()).fetchone()
+        except (OSError, sqlite3.Error):
+            out.append(name)
+    return out
+
+
+def require_readable(home, only=None):
+    """Raise sqlite3.DatabaseError naming the ledgers that cannot be read: for conclusions that need every call."""
+    lost = unreadable(home, only)
+    if lost:
+        raise sqlite3.DatabaseError(f"the ledger of {', '.join(lost)} could not be read, so its calls would be missing")
+
+
 def ledger_start(home, only=None):
     """Epoch of the earliest ledger row (any outcome) across the profiles, or None when there is no readable ledger.
     Days before it are not covered by the ledger: report them as unknown, never as zero."""
@@ -174,20 +196,22 @@ def _each_state(home, only=None):
 
 
 def load_sessions(home, only=None):
-    """session_id -> dict(model, cwd, root, parent, started) merged over state.db files. Default: all profiles,
+    """session_id -> dict(profile, model, cwd, root, parent, started) merged over state.db files. Default: all profiles,
     unfiltered (delegation trees cross profiles). With `only` (profile names), just those profiles' state.db files are
     opened: the dashboard uses it so one profile's page never shows another's model or project metadata. `started` is
     the session's start time (epoch seconds) or None when the state.db has no such column or value."""
     meta = {}
-    for _, db in _each_state(home, only):
+    for name, db in _each_state(home, only):
         for q in ('SELECT id, model, cwd, git_repo_root, parent_session_id, started_at FROM sessions',
                   'SELECT id, model, cwd, git_repo_root, parent_session_id, NULL FROM sessions'):
             try:
                 for sid, model, cwd, root, parent, started in db.execute(q):
-                    new = dict(model=model, cwd=cwd, root=root, parent=parent,
+                    new = dict(profile=name, model=model, cwd=cwd, root=root, parent=parent,
                                started=started if isinstance(started, (int, float)) else None)
                     old = meta.setdefault(sid, new)
                     if old != new:  # one id, two profiles: a field they disagree on is unknown, not the first one read
+                        meta.setdefault((old['profile'], sid), old)  # each owner's own entry: measure.session_meta
+                        meta[name, sid] = new
                         meta[sid] = {k: v if v == new[k] else None for k, v in old.items()}
                 break
             except sqlite3.Error:

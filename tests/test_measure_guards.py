@@ -7,8 +7,10 @@ import os
 import sqlite3
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
+from test_experiment import EXP
 from test_measurement_integrity import DAY, Ledger, cli, usage
 
 from tokenscope import (
@@ -18,6 +20,7 @@ from tokenscope import (
     cachesim,
     claudecode,
     evalharness,
+    experiment,
     optimise,
     otel,
     outcomes,
@@ -27,13 +30,15 @@ from tokenscope import (
     summary,
 )
 from tokenscope import counterfactual as cf
+from tokenscope.cli import main
 
 
 def row(sid, i, start, prompt=1000, read=0, write=0, out=0, prof='a', known=True, **kw):
     return {**dict(event_id=f'{prof}-{sid}-{i}', kind='main', session_id=sid, profile=prof, model='m', started_at=float(start),
                    ended_at=float(start) + 1, input_tokens=prompt if known else None, output_tokens=out if known else None,
                    cached_input_tokens=read if known else None, cache_write_tokens=write if known else None,
-                   retry_count=0, outcome='success', error_type=None, aux_task=None), **kw}
+                   retry_count=0, outcome='success', error_type=None, aux_task=None,
+                   reasoning_tokens=None), **kw}
 
 
 # --- outcomes and counterfactuals --------------------------------------------------------------------------------
@@ -246,3 +251,98 @@ def test_a_request_seen_by_transcript_and_otlp_is_counted_once(tmp_path, transcr
     assert [r[:2] for r in rows] == [('failed', None), ('success', 100)]
     if transcript_first:
         assert rows[1][2] == sdk.request_hash('req_1')  # the transcript row keeps a hash, not the id
+
+
+# --- a ledger that cannot be read --------------------------------------------------------------------------------
+
+@pytest.fixture
+def one_corrupt_ledger(tmp_path):
+    home, t = tmp_path / 'h', time.time() - 600
+    for prof, prompt in (('default', 1000), ('coder', 900_000)):
+        led = Ledger(home, prof)
+        led.ok('s', t, usage(prompt))
+        led.write()
+    for suffix in ('-wal', '-shm'):
+        Path(f'{led.path}{suffix}').unlink(missing_ok=True)
+    led.path.write_bytes(b'garbage' * 4000)
+    return home
+
+
+def test_a_corrupt_ledger_cannot_turn_a_breach_into_ok(one_corrupt_ledger, capsys):
+    rule = cli(capsys, 'check', '--home', one_corrupt_ledger, '--max-day', 5000, '--strict', '--json', code=4)['rules'][0]
+    assert rule['status'] == 'unknown' and 'coder could not be read' in rule['reason'] and rule['observed_max'] is None
+    assert cli(capsys, 'check', '--home', one_corrupt_ledger, '--max-day', 500, '--json', code=1)['rules'][0]['status'] == 'breach'
+
+
+@pytest.mark.parametrize('command', ['today', 'week', 'models', 'projects'])
+def test_totals_without_a_corrupt_ledger_are_lower_bounds(one_corrupt_ledger, capsys, command):
+    d = cli(capsys, command, '--home', one_corrupt_ledger, '--json')
+    assert d['unreadable_ledgers'] == ['coder']
+    assert (d['total'] if command == 'projects' else d)['weighted_bounds'][1] is None
+
+
+def test_eval_cost_is_unknown_without_every_ledger(one_corrupt_ledger):
+    t = time.time()
+    attempts = [dict(task='t', started_at=t - 700, ended_at=t)]
+    evalharness.attach_costs(one_corrupt_ledger, attempts, {'t': True}, t - 800)
+    assert attempts[0]['cost']['status'] == 'unknown' and attempts[0]['cost']['weighted'] is None
+
+
+def test_conclusions_are_refused_without_every_ledger(one_corrupt_ledger, tmp_path, capsys):
+    results = tmp_path / 'r.jsonl'
+    results.write_text(json.dumps(dict(id='t', passed=True, session_id='s')) + '\n', encoding='utf-8')
+    assert main(['outcomes', '--home', str(one_corrupt_ledger), '--results', str(results), '--json']) == 3
+    assert 'coder could not be read' in capsys.readouterr().err
+
+
+# --- counterexamples from the independent review -----------------------------------------------------------------
+
+def experiment_report(calls_after, passed_after=30):
+    """30 one-session tasks a side. Before: 1 call of 1000 each. After: `calls_after` calls of 400 each."""
+    s = 1_000_000.0 + 10 * DAY
+    exp = dict(EXP, started_at=s, profiles=['a'])
+    rows, tasks = [], []
+    for i in range(30):
+        rows.append(row(f'b{i}', 0, s - 5 * DAY + 3600 * 4 * i, 1000))
+        rows += [row(f'c{i}', k, s + 60 + 3600 * 4 * i + 10 * k, 400) for k in range(calls_after)]
+        tasks += [dict(outcomes._task(f'b{i}', True, f'b{i}'), id=f'b{i}'),
+                  dict(outcomes._task(f'c{i}', i < passed_after, f'c{i}'), id=f'c{i}')]
+    return experiment.report(exp, rows, {}, {}, '.', now=s + 5 * DAY, tasks=tasks)
+
+
+def test_cheaper_calls_but_more_of_them_is_not_an_improvement():
+    one, three = experiment_report(1), experiment_report(3)
+    assert one['verdict'].startswith('improved') and 'per call' not in one['verdict']
+    assert one['quality']['cost_per_accepted']['diff'] == -600
+    assert three['vs_same_length']['rel'] == -0.6  # per call, as before
+    assert three['quality']['cost_per_accepted']['diff'] == 200 and three['verdict'] == 'rejected (cost per accepted task rose)'
+
+
+def test_metadata_of_one_profile_is_not_applied_to_another_with_the_same_id():
+    meta = {'same': dict(profile='a', model='big', cwd=None, root='/work/alpha', parent=None, started=None)}
+    rows = [row('same', 0, 1, 100), row('same', 0, 2, 200, prof='b')]
+    got = {p['project']: p['weighted'] for p in attrib.projects_report(rows, meta)['projects']}
+    assert got == {'alpha': 100, 'unmatched (session not in state.db)': 200}
+    assert {(s['profile'], s['project']) for s in breakdown.sessions_report(rows, meta)['sessions']} == {('a', 'alpha'), ('b', 'unmatched')}
+    alone = attrib.projects_report(rows[1:], meta)['projects']  # not shared: metadata in another profile's state.db still counts
+    assert [p['project'] for p in alone] == ['alpha']
+
+
+def test_model_shares_say_what_they_are_shares_of():
+    d = breakdown.models_report([row('s', 0, 1), row('s', 1, 2, known=False, model='other')], {})
+    assert d['share_basis'] == 'known usage' and 'shares are of known usage (1 calls unknown)' in breakdown.render_models(d)
+    assert breakdown.models_report([row('s', 0, 1)], {})['share_basis'] == 'total'
+
+
+@pytest.mark.parametrize('hidden', [False, True])
+def test_optimise_gives_no_baseline_change_with_unknown_usage(tmp_path, hidden):
+    home, now = tmp_path / 'h', time.time()
+    led = Ledger(home)
+    for k in range(20):
+        led.ok('s', now - k * DAY - 3600, usage(1000 if k > 6 else 100))
+    if hidden:
+        led.ok('s', now - 1800, None)
+    led.write()
+    sqlite3.connect(home / 'state.db').close()
+    ratio = optimise.usage_context(optimise.Snapshot(home, None, 7, now))['baseline']['change_ratio']
+    assert ratio is None if hidden else ratio == pytest.approx(-0.9, abs=0.05)

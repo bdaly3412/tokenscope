@@ -7,7 +7,7 @@ from collections import defaultdict
 from .attrib import _weighted_total, pct_text, projects_report, tools_report, used_text, waste_report, weighted_bounds, windows_report
 from .diagnose import DEFAULT_WEIGHTS, LABEL, usage_known
 from .diagnose import weighted as _weighted
-from .measure import add, answered, public
+from .measure import add, answered, model_of, public
 from .sources import (latest_main, latest_main_by_profile, ledger_start, load_attempts, load_config, load_sessions,
                       load_tool_results, sid8)
 
@@ -27,7 +27,7 @@ def _weigh(rows, meta, multipliers=None):
         if not usage_known(r):  # unknown is not zero: left out here, counted by the caller
             continue
         w = _weighted_total(r, DEFAULT_WEIGHTS, multipliers, meta)
-        by['model'][r['model'] or (meta.get(r['session_id']) or {}).get('model') or 'unknown'] += w
+        by['model'][model_of(r, meta) or 'unknown'] += w
         by['profile'][r['profile']] += w
     return by
 

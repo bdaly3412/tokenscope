@@ -52,7 +52,7 @@ def test_regression_is_surfaced_without_a_cost_change():
 
 def test_small_samples_are_unclear_not_held():
     r = rep(rows_with_ids(build(*CHEAPER)), tasks('b', 10, 10) + tasks('a', 10, 9))
-    assert r['quality']['status'] == 'unclear' and r['verdict'] == 'improved (quality unclear)'
+    assert r['quality']['status'] == 'unclear' and r['verdict'] == 'improved per call (quality unclear)'
     assert any(s.startswith('record more outcomes') for s in r['next'])
 
 
@@ -60,7 +60,7 @@ def test_too_few_outcomes_not_checked_with_counts():
     r = rep(rows_with_ids(build(*CHEAPER)), tasks('b', 5, 5) + tasks('a', 30, 30))
     q = r['quality']
     assert q['status'] == 'not checked' and '5 before / 30 after' in q['reason'] and q['diff'] is None
-    assert r['verdict'] == 'improved (quality not checked)'
+    assert r['verdict'] == 'improved per call (quality not checked)'
     assert any('tokenscope outcome run' in s for s in r['next'])
 
 
@@ -90,8 +90,8 @@ def test_newcombe_matches_published_example(monkeypatch):
 
 
 @pytest.mark.parametrize('verdict,status,want', [
-    ('improved', 'held', 'improved'),
-    ('improved (control not checked)', 'unclear', 'improved (control not checked; quality unclear)'),
+    ('improved', 'held', 'improved per call (cost per accepted task unclear)'),
+    ('improved (control not checked)', 'unclear', 'improved per call (control not checked; quality unclear)'),
     ('inconclusive (model mix shifted)', 'not checked', 'inconclusive (model mix shifted)'),
     ('worse', 'regressed', 'worse (quality regressed)'),
     ('improved (control not checked)', 'regressed', 'rejected (quality regressed)'),
@@ -149,7 +149,7 @@ def test_unknown_usage_affected_call_still_makes_the_task_eligible():
 def test_all_fail_is_not_held_and_never_says_keep():
     r = rep(rows_with_ids(build(*CHEAPER)), tasks('b', 30, 0) + tasks('a', 30, 0))
     assert r['quality']['status'] == 'not checked' and r['quality']['reason'] == 'no verified successes on either side'
-    assert r['verdict'] == 'improved (quality not checked)' and not any(s.startswith('keep the change') for s in r['next'])
+    assert r['verdict'] == 'improved per call (quality not checked)' and not any(s.startswith('keep the change') for s in r['next'])
 
 
 def test_unreadable_outcomes_reason_has_no_path_or_ids(tmp_path):

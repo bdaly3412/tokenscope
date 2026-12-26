@@ -272,8 +272,11 @@ def attach_costs(home, attempts, llm_of, since, profiles=None):
     rows, failed = [r for r in every if answered(r)], [r for r in every if not answered(r)]
     lat = sources.load_latency_rows(home, only=profiles, since=since)
     meta, mult = sources.load_sessions(home), sources.load_config(home).get('multipliers') or {}
+    lost = sources.unreadable(home, profiles, since)
     for a in attempts:
         a['cost'] = window_cost(a, rows, failed, meta, mult, llm_of[a['task']])
+        if lost and llm_of[a['task']]:  # its calls may be in the ledger that was skipped
+            a['cost'].update(status='unknown', weighted=None, reason=f"the ledger of {', '.join(lost)} could not be read")
         a['cost']['ttfc_s'] = _first_chunks(lat, a['started_at'], a['ended_at'], meta)
 
 

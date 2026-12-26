@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .attrib import project_key, tree_ids, weighted_bounds, weighted_or_none
 from .diagnose import DEFAULT_WEIGHTS, LABEL
-from .measure import add, answered, change, public, session_key, span_text
+from .measure import add, answered, change, model_of, public, session_key, session_meta, shared_ids, span_text
 from .sources import sid8
 
 REBUILD_MIN = 30_000  # cache-write tokens that count as a rebuild (diagnose's rebuild_min)
@@ -21,7 +21,7 @@ UTC = datetime.timezone.utc
 
 
 def _model(row, meta):
-    return row.get('model') or (meta.get(row.get('session_id')) or {}).get('model') or 'unknown'
+    return model_of(row, meta) or 'unknown'
 
 
 def _w(row, meta, mult):
@@ -82,15 +82,15 @@ def models_report(rows, meta, multipliers=None):
     out.sort(key=lambda m: -(m['weighted'] or 0))
     return {'label': LABEL, 'calls': len(rows), 'failed_calls': _failed(rows),
             'weighted_bounds': public(_span(rows, meta, multipliers)), 'weighted': None if total is None else round(total),
-            'weighted_unknown_rows': total_unknown, 'models': out}
+            'weighted_unknown_rows': total_unknown, 'share_basis': 'known usage' if total_unknown else 'total', 'models': out}
 
 
 def _iso(t):
     return datetime.datetime.fromtimestamp(t, UTC).strftime('%Y-%m-%dT%H:%M:%SZ')
 
 
-def _session(sid, rs, meta, mult, home_dir):
-    m = meta.get(sid)
+def _session(key, rs, meta, mult, home_dir, shared):
+    sid, m = key[1], session_meta(meta, key, shared)
     last = max(r['ended_at'] or r['started_at'] for r in rs)
     first = min(r['started_at'] for r in rs)
     w, w_unknown = _wsum(rs, meta, mult)
@@ -131,6 +131,7 @@ def sessions_report(rows, meta, multipliers=None, top=10, tree=False, home_dir=N
     for r in rows:
         if r['session_id']:
             by[session_key(r)].append(r)
+    shared = shared_ids(by)
     if tree:
         groups = defaultdict(list)
         for key, root in tree_ids(by, meta).items():
@@ -141,17 +142,17 @@ def sessions_report(rows, meta, multipliers=None, top=10, tree=False, home_dir=N
             own = [s for s in sids if root in (s, s[1])]  # the root session itself, when the ledger has rows for it
             lead = own[0] if own else max(sids, key=lambda s: _wsum(by[s], meta, multipliers)[0] or 0)
             root = lead[1] if own else root
-            e = _session(lead[1], rs, meta, multipliers, home_dir)  # root's attributes, summed over the whole tree
+            e = _session(lead, rs, meta, multipliers, home_dir, shared)  # root's attributes, summed over the whole tree
             e.update(session=sid8(root), delegated=False, sessions=len(sids), children=len(sids) - bool(own),
                      profile=by[lead][0]['profile'])
             out.append(e)
     elif profile_calls:
-        ranked = [(_session(sid, rs, meta, multipliers, home_dir), rs) for (_, sid), rs in by.items()]
+        ranked = [(_session(key, rs, meta, multipliers, home_dir, shared), rs) for key, rs in by.items()]
         ranked.sort(key=lambda pair: -(pair[0]['weighted'] or 0))
         out = [dict(summary, **_profile_calls(rs)) for summary, rs in ranked[:top]]
         return {'label': LABEL, 'tree': False, 'total_sessions': len(ranked), 'sessions': out}
     else:
-        out = [_session(sid, rs, meta, multipliers, home_dir) for (_, sid), rs in by.items()]
+        out = [_session(key, rs, meta, multipliers, home_dir, shared) for key, rs in by.items()]
     out.sort(key=lambda s: -(s['weighted'] or 0))
     loose = [r for r in rows if not r['session_id']]
     w, w_unknown = _wsum(loose, meta, multipliers) if loose else (0, 0)
@@ -227,7 +228,8 @@ def _wt(m):
 
 
 def render_models(d):
-    return '\n'.join([f"models ({d['label']}): {d['calls']:,} calls, {_wt(d)} weighted units"] + [
+    return '\n'.join([f"models ({d['label']}): {d['calls']:,} calls, {_wt(d)} weighted units"
+                      + (f"; shares are of known usage ({d['weighted_unknown_rows']:,} calls unknown)" if d['weighted_unknown_rows'] else '')] + [
         f"{m['model']:<28} calls {m['calls']:>6,} (main {m['kinds']['main']}, aux {m['kinds']['auxiliary']})  "
         f"in {_n(m['input_tokens'])}  out {_n(m['output_tokens'])}  cached {_n(m['cached_input_tokens'])}  "
         f"cache-write {_n(m['cache_write_tokens'])}  reasoning {_n(m['reasoning_tokens'])} "

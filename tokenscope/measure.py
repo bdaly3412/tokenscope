@@ -75,6 +75,21 @@ def public(pair):
     return [math.floor(lo + 1e-6), None if hi == UNBOUNDED else math.ceil(hi - 1e-6)]
 
 
+def incomplete(data, ledgers):
+    """A usage report from which the `ledgers` are missing: named, with no upper end and no percentage change."""
+    if not ledgers:
+        return data
+    out = dict(data, unreadable_ledgers=list(ledgers))
+    for k, v in data.items():
+        if k == 'weighted_bounds':
+            out[k] = [v[0], None]
+        elif k in ('change_pct', 'change_pct_bounds'):
+            out[k] = None
+        elif k == 'total' and isinstance(v, dict):
+            out[k] = {kk: vv for kk, vv in incomplete(v, ledgers).items() if kk != 'unreadable_ledgers'}
+    return out
+
+
 def span_text(pair):
     """A public() interval for text output: 'N', 'between N and M', 'at least N' or 'unknown'."""
     lo, hi = pair
@@ -110,6 +125,29 @@ def separate_sessions(rows, results=()):
     return ([dict(r, session_id=f"{r['session_id']}@{r.get('profile')}") if r.get('session_id') in shared and r.get('profile') is not None
              else r for r in rows],
             [dict(r, session=f"{r['session']}@{r['profile']}") if _named(r) and r['session'] in shared else r for r in results])
+
+
+def shared_ids(keys):
+    """Session ids used by more than one profile, from (profile, session id) keys."""
+    owners = {}
+    for profile, sid in keys:
+        owners.setdefault(sid, set()).add(profile)
+    return {sid for sid, p in owners.items() if len(p) > 1}
+
+
+def session_meta(meta, key, shared):
+    """state.db metadata of one (profile, session id), or None. A session's metadata may sit in another profile's state.db
+    (delegation does that), so the bare id is enough unless several profiles use it: then only the owner's counts."""
+    m = meta.get(key) or meta.get(key[1])
+    return m if m and (key[1] not in shared or m.get('profile') == key[0]) else None
+
+
+def model_of(row, meta):
+    """The row's model, else the one state.db recorded for its session (its own profile's entry when several exist)."""
+    if row.get('model'):
+        return row['model']
+    meta, sid = meta or {}, row.get('session_id')
+    return (meta.get((row.get('profile'), sid)) or meta.get(sid) or {}).get('model')
 
 
 def session_key(row):

@@ -438,7 +438,7 @@ def test_load_sessions_reads_start_time_and_tolerates_old_schema(tmp_path):
     db.execute("INSERT INTO sessions VALUES ('s1', 'm', NULL, NULL, NULL)")
     db.commit()
     db.close()
-    assert sources.load_sessions(old) == {'s1': dict(model='m', cwd=None, root=None, parent=None, started=None)}
+    assert sources.load_sessions(old) == {'s1': dict(profile='default', model='m', cwd=None, root=None, parent=None, started=None)}
 
 
 @pytest.mark.parametrize('profiles', [[], 'arm', ['bad name'], [1]])

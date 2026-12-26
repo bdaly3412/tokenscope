@@ -207,6 +207,9 @@ def _v2(args):
     mult = {**cfg_mult, **(getattr(args, 'multipliers', None) or {})}
     cfg['multipliers'] = mult
     since = now - args.days * 86400 if getattr(args, 'days', None) else None
+    lost = sources.unreadable(home, only)
+    if lost:
+        print(f"tokenscope: the ledger of {', '.join(lost)} could not be read; its calls are missing from this report", file=sys.stderr)
     if args.command in ('today', 'week'):
         data = summary.build(home, only, 1 if args.command == 'today' else 7, now, calendar=args.calendar,
                              multipliers=getattr(args, 'multipliers', None) or None)
@@ -314,6 +317,11 @@ def _v2(args):
                           'account not in ledgers, route = provider is the finest grain; limits from flags or limits.json, else unknown'] +
                          [f"{route}: {n} used {attrib.used_text(w)}{_left_out(w['unknown_usage_calls'])} limit {w['limit']} pct {attrib.pct_text(w, 'pct_of_limit')} peak {_num(w['peak_in_data'])}"
                           for route, ws in data['routes'].items() for n, w in ws.items()])
+    if lost:
+        from .measure import incomplete
+
+        data = incomplete(data, lost)
+        text = f"INCOMPLETE: the ledger of {', '.join(lost)} could not be read; every total below is a lower bound\n{text}"
     print(json.dumps(data, indent=2) if args.json else text)
     return 0
 
@@ -356,6 +364,7 @@ def _export(args):
 
 
 def _experiment(args, parser):
+    import sqlite3
     import time
 
     from . import experiment as ex, sources
@@ -376,10 +385,11 @@ def _experiment(args, parser):
             lo = ex.lower_bound(e, now)
             cfg = sources.load_config(home)
             tasks, why = ex.load_outcomes(home, args.results)
+            sources.require_readable(home)
             r = ex.report(e, sources.load_attempts(home, None, lo), sources.load_sessions(home),
                           cfg.get('multipliers') or {}, home, control=args.control, now=now, tasks=tasks, outcomes_reason=why)
             print(json.dumps(r, indent=2) if args.json else ex.render(r))
-    except ValueError as error:
+    except (ValueError, sqlite3.DatabaseError) as error:
         parser.error(str(error))
     return 0
 

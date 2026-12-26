@@ -10,6 +10,7 @@ import random
 import re
 import secrets
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
@@ -20,6 +21,7 @@ from collections import defaultdict
 from . import attrib, export, sources
 from .core import identifier
 from .diagnose import DEFAULT_WEIGHTS, LABEL
+from .measure import model_of
 
 Z95 = 1.959963984540054
 UNDEFINED = 'undefined: 0 joined successes'
@@ -361,7 +363,7 @@ def join(tasks, rows, meta, multipliers=None, window_profiles=None):
     """Copy of tasks with 'cost' (weighted units) or None plus 'unjoined' reason. Never assigns a cost it cannot tie.
     Session joins follow delegation across every profile; `window_profiles` only limits time-window joins."""
     tree, shared = subtree_rows(rows, meta, multipliers), shared_ids(rows)
-    info = {_key(r): (r.get('model') or (meta.get(r['session_id']) or {}).get('model') or 'unknown', r['profile']) for r in rows}
+    info = {_key(r): (model_of(r, meta) or 'unknown', r['profile']) for r in rows}
     wrows = [(r['started_at'], _key(r), attrib.weighted_or_none(r, DEFAULT_WEIGHTS, multipliers, meta)) for r in rows
              if not window_profiles or r['profile'] in window_profiles]
     out = []
@@ -822,7 +824,8 @@ def run(args):
             raise InputError('--since filters the outcome store; it cannot be combined with --results')
         tasks, stats = (load_tasks(args.results, args.format), {}) if args.results else load_store(home, args.since)
         base_tasks = load_tasks(args.baseline, args.format) if args.baseline else None
-    except InputError as e:
+        sources.require_readable(home)
+    except (InputError, sqlite3.DatabaseError) as e:
         print(f'tokenscope outcomes: {e}', file=sys.stderr)
         return 3
     mult = sources.load_config(home).get('multipliers') or {}

@@ -475,8 +475,10 @@ def usage_context(s):
     day = lambda r: int(r['started_at'] // 86400)
     cur = [(r, s.w[id(r)]) for r in s.rows if s.w[id(r)] is not None]
     cur_days = {day(r) for r, _ in cur}
+    missing = len(s.rows) - len(cur)  # answered calls of either period without usage: no change can be stated
     lo = s.since - anomalies.BASELINE_DAYS * 86400
     base = [(r, attrib.weighted_or_none(r, DEFAULT_WEIGHTS, s.mult, s.meta)) for r in s.all_rows if lo <= r['started_at'] < s.since]
+    missing += sum(w is None for _, w in base)
     base = [(r, w) for r, w in base if w is not None]
     base_days = {day(r) for r, _ in base}
     per_day = sum(w for _, w in cur) / len(cur_days) if cur_days else None
@@ -493,8 +495,9 @@ def usage_context(s):
         weighted_units=round(s.weighted_total), active_days=len(cur_days),
         weighted_per_active_day=None if per_day is None else round(per_day),
         baseline=dict(active_days=len(base_days), weighted_per_active_day=None if base_per_day is None else round(base_per_day),
-                      change_ratio=None if not base_per_day or per_day is None else round(per_day / base_per_day - 1, 3),
-                      basis=f'your own active days in the {anomalies.BASELINE_DAYS} days before this window (same profiles); needs {BASELINE_MIN_DAYS}+ active days'),
+                      change_ratio=None if missing or not base_per_day or per_day is None else round(per_day / base_per_day - 1, 3),
+                      basis=f'your own active days in the {anomalies.BASELINE_DAYS} days before this window (same profiles), answered calls only; needs {BASELINE_MIN_DAYS}+ active days'
+                            + (f'; no change is given because {missing} calls reported no usage' if missing else '')),
         concentration=dict(sessions=len(sw), top_session_share_of_weighted=_share(max(sw.values(), default=0), s.weighted_total) if len(sw) > 1 else None,
                            top_project=clean(top[0]) if top else None, top_project_share_of_weighted=_share(top[1], s.weighted_total) if top else None,
                            attributed_share_of_weighted=_share(sum(proj.values()), s.weighted_total)),
@@ -2124,6 +2127,7 @@ def render(doc, top=DEFAULT_TOP, show_all=False):
         lines += ['', 'Workload (your own observed usage)',
                   f"  {_n(u['weighted_units'])} weighted units (proxy, not billing), {_n(u['weighted_per_active_day'])} per active day over {u['active_days']} day(s)"
                   + (f"; {b['change_ratio']:+.0%} vs your own {b['active_days']} earlier active days ({_n(b['weighted_per_active_day'])}/day)" if b['change_ratio'] is not None
+                     else f"; {b['basis'].rsplit('; ', 1)[1]}" if 'no change is given' in b['basis']
                      else '; no baseline yet (needs earlier active days of your own)')]
         k = u['concentration']
         if k['top_session_share_of_weighted'] is not None:

@@ -53,8 +53,9 @@ last part (`compression.threshold_tokens` -> `threshold_tokens`); `=VALUE` is wh
   on either side, or when two outcomes share a call (they are not independent: record one outcome per session). The
   ledger is read from 2 days before the earliest window so a session that began earlier shows as spanning; a session
   with a longer gap across that edge can still be anchored late. The top-level `VERDICT` is the cost verdict gated by
-  quality: `improved` stays only when quality `held`; otherwise it reads `improved (quality unclear)` /
-  `improved (quality not checked)`, a regression turns it into `rejected (quality regressed)`, and any other verdict
+  quality: `improved` stays only when quality `held` **and** everything spent per accepted task fell (90% interval below 0,
+  unsuccessful tasks included). Otherwise it reads `improved per call (quality unclear)`, `(quality not checked)` or
+  `(cost per accepted task unclear)`; if the cost per accepted task rose it is `rejected (cost per accepted task rose)`, a regression turns it into `rejected (quality regressed)`, and any other verdict
   gains `(quality regressed)`. `vs_same_length` keeps the ungated cost verdict. Skipped outcomes are counted by reason.
 - **Next steps.** The report ends with `NEXT:` lines: keep it running, record outcomes, revert, or keep the change.
 - **Config check.** The lever keys (`threshold_tokens`, `proactive_prune_tokens`, `idle_compact_after_seconds`,

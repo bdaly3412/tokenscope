@@ -5,6 +5,7 @@ import time
 
 from . import attrib, breakdown, roundtrip, sources, summary
 from .diagnose import DEFAULT_WEIGHTS, LABEL
+from .measure import incomplete
 
 MAX_RECS = 5
 TOP_SESSIONS = 10
@@ -46,7 +47,8 @@ def overview(home, only=None, days=7, now=None):
     # The 24-hour filter requests identical windows. Build once so both comparisons share the same snapshot.
     today = pick(summary.build(home, _only(only), 1, now, light=True, scope_sessions=True))
     week = today if days == 1 else pick(summary.build(home, _only(only), days, now, light=True, scope_sessions=True))
-    return dict(label=LABEL, week_days=days, today=today, week=week)
+    lost = sources.unreadable(home, _only(only))
+    return dict(label=LABEL, week_days=days, today=incomplete(today, lost), week=incomplete(week, lost))
 
 
 def _breakdown(home, only, days, now, pad=0, load=sources.load_attempts):
@@ -60,7 +62,8 @@ def _breakdown(home, only, days, now, pad=0, load=sources.load_attempts):
 def models(home, only=None, days=7, now=None):
     rows, meta, mult, now = _breakdown(home, only, days, now)
     # `weights`: how weighted units are formed, so the page can explain the metric without hard-coding it
-    return dict(breakdown.models_report(rows, meta, mult), days=days, weights=dict(DEFAULT_WEIGHTS), model_multipliers=bool(mult))
+    d = dict(breakdown.models_report(rows, meta, mult), days=days, weights=dict(DEFAULT_WEIGHTS), model_multipliers=bool(mult))
+    return incomplete(d, sources.unreadable(home, _only(only)))
 
 
 def sessions(home, only=None, days=7, now=None, *, profile_calls=False):

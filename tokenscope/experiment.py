@@ -433,6 +433,27 @@ def _side(tasks):
                 cost_unknown=r['unjoined'])
 
 
+def _task_cost(before, after):
+    """Did everything spent per accepted task fall? 'fell' | 'rose' | 'unclear', with the 90% interval of the difference.
+    Unsuccessful tasks are paid for by the accepted ones. A task whose cost is a lower bound still allows a conclusion that
+    a higher cost would only strengthen; a task with no cost at all allows none."""
+    sides = [[(t['cost'], bool(t['passed'])) for t in ts if t['cost'] is not None] for ts in (before, after)]
+    out = dict(result='unclear', diff=None, interval=None)
+    if any(t['cost'] is None for t in before + after) or not all(sum(p for _, p in s) for s in sides):
+        return out
+    try:
+        diff, lo, hi = bootstrap(*sides)
+    except ZeroDivisionError:  # so few passes that a resample had none: no interval
+        return out
+    partly = [any(t.get('unknown_rows') for t in ts) for ts in (before, after)]
+    out.update(diff=round(diff, 2), interval=(round(lo, 2), round(hi, 2)))
+    if hi < 0 and not partly[1]:
+        out['result'] = 'fell'
+    elif lo > 0 and not partly[0]:
+        out['result'] = 'rose'
+    return out
+
+
 def _task_keys(t, tree, rows, profiles):
     """Every ledger row a joined task covers, known usage or not (join() keeps only the known ones in rowweights)."""
     if t['session_id']:
@@ -472,7 +493,7 @@ def quality(tasks, rows, meta, mult, profiles, windows, reason=None):
     uses = Counter(k for ks in keys.values() for k in set(ks))
     shared = sum(any(uses[k] > 1 for k in ks) for ks in keys.values())
     out = dict(before=before, after=after, skipped=dict(skipped), shared_calls=shared, diff=None, interval=None,
-               min_outcomes=QUALITY_MIN, margin=QUALITY_MARGIN)
+               min_outcomes=QUALITY_MIN, margin=QUALITY_MARGIN, cost_per_accepted=None)
     nb, na = before['outcomes'], after['outcomes']
     if min(nb, na) < QUALITY_MIN:
         why = reason or f'{nb} before / {na} after joined outcomes; need >={QUALITY_MIN} each side'
@@ -487,6 +508,7 @@ def quality(tasks, rows, meta, mult, profiles, windows, reason=None):
         return out
     d, lo, hi = pass_rate_diff(before['passed'], nb, after['passed'], na)
     status = 'regressed' if hi < 0 else 'held' if lo >= -QUALITY_MARGIN else 'unclear'
+    out['cost_per_accepted'] = _task_cost(sides['before'], sides['after'])
     out.update(status=status, diff=round(d, 4), interval=(round(lo, 4), round(hi, 4)), reason={
         'regressed': 'pass rate fell (90% interval entirely below 0)',
         'held': f'pass rate drop ruled out beyond {100 * QUALITY_MARGIN:.0f} points (90% interval)',
@@ -507,13 +529,20 @@ def load_outcomes(home, results=None):
 
 
 def gated(verdict, q):
-    """Cost verdict after the quality guard: improvements need quality 'held'; a regression is always surfaced."""
-    s = q['status']
+    """Cost verdict after the task guard. The cost verdict is per call; a lever that makes calls cheaper but needs more of
+    them is no improvement. So plain 'improved' needs quality 'held' AND less spent per accepted task; without that
+    evidence it reads 'improved per call (...)'. A quality regression is always surfaced."""
+    s, cost = q['status'], (q.get('cost_per_accepted') or {}).get('result')
     if s == 'regressed':
         return 'rejected (quality regressed)' if verdict.startswith('improved') else f'{verdict} (quality regressed)'
-    if s == 'held' or not verdict.startswith('improved'):
+    if not verdict.startswith('improved'):
         return verdict
-    tag = 'quality unclear' if s == 'unclear' else 'quality not checked'
+    if cost == 'rose':
+        return 'rejected (cost per accepted task rose)'
+    if s == 'held' and cost == 'fell':
+        return verdict
+    verdict = verdict.replace('improved', 'improved per call', 1)
+    tag = {'held': 'cost per accepted task unclear', 'unclear': 'quality unclear'}.get(s, 'quality not checked')
     return f'{verdict[:-1]}; {tag})' if verdict.endswith(')') else f'{verdict} ({tag})'
 
 
@@ -537,8 +566,10 @@ def next_steps(r):
         out.append('record more outcomes: the pass rate cannot yet rule out a drop')
     if v == 'rejected (quality regressed)' or v.endswith('(quality regressed)'):
         out.append(f'revert the change: the pass rate fell; then `tokenscope experiment stop {name}`')
+    elif v.startswith('rejected (cost per'):
+        out.append(f'revert the change: each call is cheaper, but an accepted task needs more in total; then `tokenscope experiment stop {name}`')
     elif v == 'improved':
-        out.append(f"keep the change: cheaper per call with quality held; `tokenscope experiment stop {name}` to freeze the result")
+        out.append(f"keep the change: cheaper per call and per accepted task, with quality held; `tokenscope experiment stop {name}` to freeze the result")
     elif v.startswith('inconclusive (some usage unknown)'):  # a control cannot recover what was never reported
         out.append('some usage is unknown: find the provider or route that reports none, then compare windows without it')
     elif v.startswith('inconclusive (total use disagrees)'):
@@ -576,7 +607,7 @@ def report(exp, rows, meta, mult, home, control=None, now=None, tasks=None, outc
              started_at=s, days_elapsed=round(length / 86400, 2), verdict=gated(cmp_['verdict'], q), vs_same_length=cmp_, vs_14d_baseline=cmp14,
              quality=q, before=strip(before), after=strip(after), baseline_14d=strip(base), neutral_control=ctl, model_mix_shift_points=round(shift, 1),
              model_mix_flag=shift > MIX_FLAG, confounders=conf, config_warnings=config_warnings(exp, home),
-             threshold=f'>=10% fewer weighted units per call, 90% interval excluding 0, no rise in compression-after-rebuilds, and pass '
+             threshold=f'>=10% fewer weighted units per call, 90% interval excluding 0, no rise in compression-after-rebuilds, less spent per accepted task, and pass '
                        f'rate held: >={QUALITY_MIN} outcomes each side, 90% interval rules out a drop over {100 * QUALITY_MARGIN:.0f} points')
     r['next'] = next_steps(r)
     return r
@@ -626,6 +657,10 @@ def render(r):
                      + ('undefined' if s_['weighted_per_success'] is None else f"{s_['weighted_per_success']:,.1f}")
                      + (f" ({s_['partially_unknown']} with some unknown usage: a lower bound)" if s_['partially_unknown'] else '')
                      + (f"; {s_['cost_unknown']} with no usage reported count for pass rate only" if s_['cost_unknown'] else ''))
+    if q['cost_per_accepted']:
+        t = q['cost_per_accepted']
+        L.append(f"cost per accepted task: {t['result']}" + ('' if t['diff'] is None else
+                 f" ({t['diff']:+,.1f} units, 90% {t['interval'][0]:+,.1f}..{t['interval'][1]:+,.1f})"))
     if q['skipped']:
         L.append('  outcomes not counted: ' + ', '.join(f'{n} {k}' for k, n in sorted(q['skipped'].items())))
     L.append(f"{'metric':<30}{'before':>12}{'after':>12}{'14d base':>12}")

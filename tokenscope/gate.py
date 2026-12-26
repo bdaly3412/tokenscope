@@ -180,6 +180,11 @@ def evaluate(home, only, budgets, now, multipliers=None, context_max_age_h=CONTE
         out.append(_rule('waste_tokens_per_day', limit, tokens if seen else None,
                          f'cache_write_tokens not recorded for {blind} of {len(waste_day)} calls in the last day' if blind
                          else 'no ledger rows or tool results to measure'))
+    lost = sources.unreadable(home, only)
+    for r in out:
+        if lost and r['status'] == 'ok':  # more usage can only push a rule towards breach: a breach stands, an ok does not
+            r.update(status='unknown', reason=f"{r['reason']}, but the ledger of {', '.join(lost)} could not be read")
+            r.update({k: None for k in ('observed_max',) if k in r})
     return out
 
 

@@ -41,7 +41,9 @@ One ledger row is one **attempt**. Main-call retries are separate rows, one for 
 
 ## Identity
 
-A session is `(profile, session id)`. Ids are not assumed unique across profiles. Delegation and task outcomes are recorded with the bare id, so when several profiles share one, TokenScope does not guess: those sessions stay out of delegation trees and those tasks are unjoined.
+A session is `(profile, session id)`. Ids are not assumed unique across profiles. Delegation and task outcomes are recorded with the bare id, so when several profiles share one, TokenScope does not guess: those sessions stay out of delegation trees and those tasks are unjoined. Project and model come from the session's own `state.db` when an id is shared.
+
+A ledger that exists but cannot be read is named in `unreadable_ledgers`. Totals are then lower bounds, `check` cannot answer `ok`, and `outcomes`, `experiment report`, `counterfactual` and `route` refuse to conclude.
 
 ## Experiments
 
@@ -49,7 +51,8 @@ A session is `(profile, session id)`. Ids are not assumed unique across profiles
 
 1. A drop of at least 10% per main call, with a 90% bootstrap interval that excludes 0.
 2. The same drop in **everything consumed per answered main call** (failed and auxiliary calls included), with every missing number set against the claim: the least possible before the change, the most possible after it.
-3. The rebuild, control and quality checks described in [experiments.md](experiments.md).
+3. Pass rate held, and less spent **per accepted task**, unsuccessful tasks included. Without task outcomes the result reads `improved per call (quality not checked)`: cheaper calls are not a cheaper task, because the change may need more of them.
+4. The rebuild and control checks described in [experiments.md](experiments.md).
 
 `worse` must pass the same worst-case test the other way round. If a claim holds only when missing numbers are ignored, the result is `inconclusive`, and `break_even_per_failed_call` says how much each failed call would have to have used to cancel the saving.
 
@@ -79,6 +82,7 @@ The interval formula follows from linearity, as described above; there is no mac
 - **Size of a failed call.** An experiment assumes that a failed call of unknown size used no more than the largest call seen in either period. This cannot be proven from the ledger. Without some ceiling, one failed call would make every comparison undecidable. Totals and `check` do **not** use this assumption.
 - **Bootstrap.** The worst case is taken at the ends of the intervals. Values in between give a smaller average difference but could give a wider bootstrap interval, so the 90% level is approximate when usage is missing.
 - **Thresholds.** The 10% minimum change, 30,000-token rebuild and 0.5 read share are working conventions, not established constants.
+- **Model of a shared id.** If a row has no model, its id is shared and only one profile's `state.db` knows the session, that model is used for both.
 - **Rebuilds are inferred.** A large cache write, or a small read after compression, looks like a rebuild. The provider does not confirm it.
 - **Calls TokenScope never saw** (a hook that did not run, a ledger that was full, rows past retention) are in no report. `tokenscope doctor` shows dropped events.
 - **Older ledger rows** keep what was recorded at the time. Nothing is rewritten.
