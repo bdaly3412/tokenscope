@@ -47,6 +47,11 @@ Paths, project and session identifiers, model, tool, server and file names, find
 appear, because they are never read into the output (`tests/test_share.py` plants each of them and checks). Read the
 file before you post it, then attach it to an issue.
 
+For scripts, validate the export against [the share v1 schema](../schemas/share.json).
+Check `optimise.error` first. A null value means the analysis completed. On failure,
+`optimise` contains only the error class and elapsed seconds. A null ledger row count
+means the ledger could not be read. An empty ledger has a count of zero.
+
 ## What this does not establish
 
 A finding is evidence about your past sessions, not proof that a change will help. Whether a change helped is a
