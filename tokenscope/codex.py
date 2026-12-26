@@ -124,12 +124,8 @@ def _file_events(path, skipped, stats):
         if use is None or not rid or not thread:
             skipped['no_usage'] += 1
             continue
-        event = _event(ts, _record_id(thread, rid), use, model or st['model'], thread, turn or st['turn'],
-                       st['provider'], skipped)
-        if event and not _accepted(event):  # never competes with the count that stands in for it
-            skipped['rejected_invalid'] += 1
-            continue
-        events.append(event)
+        events.append(_event(ts, _record_id(thread, rid), use, model or st['model'], thread, turn or st['turn'],
+                             st['provider'], skipped))
     for ts, use, total, st, eid in counts:
         if use is None or total is None or not st['session']:
             skipped['no_usage'] += 1
@@ -137,7 +133,15 @@ def _file_events(path, skipped, stats):
         digest = hashlib.sha256(f"{st['session']}\ntc\n{total}".encode()).hexdigest()[:32]
         events.append(_event(ts, eid or f'cx-{digest}', use, st['model'], st['session'], st['turn'], st['provider'],
                              skipped))
-    return [e for e in events if e]
+    out = []
+    for e in events:
+        if e is None:
+            continue
+        if _accepted(e):
+            out.append(e)
+        else:  # dropped here, so it cannot take the id of a usable copy of the same response
+            skipped['rejected_invalid'] += 1
+    return out
 
 
 def _record_id(thread, rid):
