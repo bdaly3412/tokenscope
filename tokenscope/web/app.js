@@ -127,7 +127,10 @@ function section(name, routes, render, what, get, ctl) {
     for (const r of res) if (r && r.data_age_s != null) noteAge(r.data_age_s);
     try {
       if (!main || main.status !== 'ok') settle(sec, problem(main || { status: 'error', issues: ['no response'] }, what, () => refreshAll(true)));
-      else render(main, ...rest.map((r) => (r && r.status === 'ok' ? r : null)));
+      else {
+        render(main, ...rest.map((r) => (r && r.status === 'ok' ? r : null)));
+        if (main.unreadable_ledgers) sec.append(el('p', 'hint', `Incomplete: the ledger of ${main.unreadable_ledgers.join(', ')} could not be read, so every total here is a lower bound.`));
+      }
     } catch { settle(sec, problem({ status: 'error', issues: ['unexpected data shape'] }, what, () => refreshAll(true))); }
     sec.removeAttribute('aria-busy');
   });
@@ -295,7 +298,7 @@ function renderHead(models, overview) {
   if (!state.source && by.length) parts.push(`Leading agent: ${label(by[0][0])} (${Math.round(by[0][1])}%)`);
   if (m0) parts.push(`leading model: ${m0.model}${m0.share_pct == null ? '' : ` (${Math.round(m0.share_pct)}%)`}`);
   const line = document.getElementById('lead-line');
-  line.textContent = parts.length ? parts.join(' \u00b7 ').replace(/^l/, 'L') + ' of relative usage.' : '';
+  line.textContent = parts.length ? parts.join(' \u00b7 ').replace(/^l/, 'L') + (models.share_basis === 'known usage' ? ' of known relative usage.' : ' of relative usage.') : '';
 }
 
 function bars(items, filter) {
@@ -314,7 +317,7 @@ function modelTable(models) {
   const head = el('tr', '', ...['Model', 'Calls', 'Input', 'Output', 'Cache read', 'Weighted units', 'Share'].map((h) => Object.assign(el('th', ''), { textContent: h, scope: 'col' })));
   const rows = models.models.map((m) => {
     const tr = el('tr', '', el('td', 't', m.model), el('td', '', num(m.calls, { full: true })), el('td', '', num(m.input_tokens)), el('td', '', num(m.output_tokens)),
-      el('td', '', num(m.cache_read_share, { pct: true })), el('td', '', num(m.weighted)), el('td', '', m.share_pct == null ? num(null) : share(m.share_pct)));
+      el('td', '', num(m.cache_read_share, { pct: true })), el('td', '', atLeast(m.weighted, m.weighted_unknown_rows)), el('td', '', m.share_pct == null ? num(null) : share(m.share_pct)));
     tr.firstChild.title = m.model;
     return tr;
   });
@@ -324,7 +327,7 @@ function modelTable(models) {
 const TOP = 5;
 function renderUsage(models, overview) {
   const sec = SECTIONS.usage;
-  document.getElementById('usage-meta').textContent = `share of weighted units \u00b7 last ${state.days} days`;
+  document.getElementById('usage-meta').textContent = `share of ${models.share_basis === 'known usage' ? 'known ' : ''}weighted units \u00b7 last ${state.days} days`;
   const nodes = [];
   const by = (overview && overview.week && overview.week.by_profile) || [];
   if (by.length > 1 || (by.length === 1 && !state.source)) {
@@ -400,7 +403,7 @@ function renderTrend(d) {
   settle(sec, el('div', 'probe', el('label', '', 'Inspect UTC day ', picker), values), wrap, el('div', 'key', el('span', '', 'weighted units (relative usage)'), el('span', 'k-part', 'usage unknown'), el('span', 'k-gap', 'before ledger starts (unknown, not 0)')));
   draw();
   const body = bodyOf(sec);
-  const rows = bs.map((b) => el('tr', '', el('td', '', b.day), el('td', '', b.covered ? num(b.calls) : 'no ledger'), el('td', '', b.covered ? num(b.weighted) : num(null)), el('td', '', b.covered ? num(b.cache_read_share, { pct: true }) : num(null))));
+  const rows = bs.map((b) => el('tr', '', el('td', '', b.day), el('td', '', b.covered ? num(b.calls) : 'no ledger'), el('td', '', b.covered ? atLeast(b.weighted, b.weighted_unknown_rows) : num(null)), el('td', '', b.covered ? num(b.cache_read_share, { pct: true }) : num(null))));
   const tbl = el('table', 'tbl', el('thead', '', el('tr', '', ...['UTC day', 'Calls', 'Weighted units', 'Cache read'].map((h, i) => Object.assign(el('th', ''), { textContent: h, scope: 'col' })))), el('tbody', '', ...rows));
   body.append(el('details', '', el('summary', '', 'Show exact values'), el('div', 'tablewrap', tbl)));
   observe('trend', wrap, draw);
@@ -442,7 +445,7 @@ function sessionTable(d) {
     const model = el('td', 't', s.model || 'unknown');
     model.title = model.textContent;
     return el('tr', '', el('td', 'mono', s.session), agent, model, el('td', '', num(s.calls, { full: true })),
-      el('td', '', num(s.peak_prompt_tokens)), el('td', '', num(s.cache_rebuilds)), el('td', '', num(s.weighted)), el('td', '', el('span', 'num', (s.last_call || '').replace('T', ' ').slice(0, 16))));
+      el('td', '', num(s.peak_prompt_tokens)), el('td', '', atLeast(s.cache_rebuilds, s.cache_write_unknown_calls)), el('td', '', atLeast(s.weighted, s.weighted_unknown_rows)), el('td', '', el('span', 'num', (s.last_call || '').replace('T', ' ').slice(0, 16))));
   });
   return el('div', 'tablewrap', el('table', 'tbl', el('caption', 'sr', 'Heaviest sessions, all fields'), el('thead', '', head), el('tbody', '', ...rows)));
 }

@@ -130,15 +130,24 @@ def _source(event_id):
 
 
 def _drop_twins(db, rows):
-    """``rows`` without the answered requests that the other Claude Code source already recorded: the first record stays."""
+    """``rows`` without the answered requests that the other Claude Code source already recorded, in the ledger or earlier in
+    the same batch: the first record stays."""
     def key(event_id, request_id):  # an OTLP row holds the id itself
         return request_id if event_id.startswith('cc-') else request_hash(request_id)
-    seen = {}
+    seen = {prefix: set() for prefix in TWINS}
     for prefix in {TWINS[_source(row[0])] for row in rows if _source(row[0]) in TWINS}:
         seen[prefix] = {key(*r) for r in db.execute(
             "SELECT event_id, request_id FROM requests WHERE event_id >= ? AND event_id < ? AND outcome = 'success'",
             (prefix, prefix[:-1] + '.'))}  # '.' follows '-': a range on the primary key
-    return [row for row in rows if row[3] != 'success' or key(*row[:2]) not in seen.get(TWINS.get(_source(row[0])), ())]
+    kept = []
+    for row in rows:
+        source = _source(row[0])
+        if source in TWINS and row[3] == 'success':
+            if key(*row[:2]) in seen[TWINS[source]]:
+                continue
+            seen[source].add(key(*row[:2]))
+        kept.append(row)
+    return kept
 
 
 def record_many(events, home=None):

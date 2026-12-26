@@ -73,7 +73,7 @@ def _usage(u):
 
 def _file_events(path, skipped, stats):
     """Events of one session file (before ``since`` and validation). token_usage_record lines count; token_count
-    (older builds) only covers the span before the file's first token_usage_record, so no response counts twice."""
+    (older builds) only covers the span before the file's first usable token_usage_record, so no response counts twice."""
     state = {'provider': 'openai', 'model': None, 'turn': None, 'session': None}
     records, counts, last_total = [], [], None
     try:
@@ -119,10 +119,10 @@ def _file_events(path, skipped, stats):
         digest = hashlib.sha256(f'{thread}\n{rid}'.encode()).hexdigest()[:32]
         events.append(_event(ts, f'cx-{digest}', use, model or st['model'], thread, turn or st['turn'],
                              st['provider'], skipped))
-    stamps = [r[0] for r in records if r[0] is not None]
+    stamps = [r[0] for r in records if r[0] is not None and r[1] is not None and r[3]]  # records that were counted above
     first = min(stamps) if stamps else None
     for ts, use, total, st in counts:
-        if records and (ts is None or first is None or ts >= first):
+        if stamps and (ts is None or ts >= first):
             continue
         if use is None or total is None or not st['session']:
             skipped['no_usage'] += 1

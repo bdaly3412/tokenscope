@@ -206,7 +206,8 @@ def test_recommendation_order_is_the_fixed_priority(api, monkeypatch):
     monkeypatch.setattr(attrib, "waste_report", lambda *a, **k: fake_waste)
     monkeypatch.setattr(attrib, "tools_report", lambda *a, **k: {"tools": [dict(tool="terminal", reread_tokens=500_000, upper_bound_calls=1)]})
     monkeypatch.setattr(dd.sources, "load_tool_results", lambda *a, **k: [dict(chars=4_000_000, later_calls=1)])
-    monkeypatch.setattr(attrib, "projects_report", lambda *a, **k: {"projects": [dict(project=attrib.NO_PROJECT, weighted=90), dict(project="p", weighted=10)]})
+    monkeypatch.setattr(attrib, "projects_report", lambda *a, **k: {"projects": [dict(project=attrib.NO_PROJECT, weighted=90), dict(project="p", weighted=10)],
+                                                                        "total": dict(unknown_usage_rows=0)})
     chat = lambda tokens, status: [dict(main=True, profile="default", context_tokens=tokens, cap=160_000, pct=76, status=status)]
     monkeypatch.setattr(summary, "context_chats", lambda *a, **k: chat(121_000, "handoff soon"))
     order = [x["kind"] for x in dd.recommendations(api.home, None, 7, NOW)["recommendations"]]
@@ -272,7 +273,7 @@ def test_breakdowns_total_100_with_other_row(api):
 
 def test_unattributed_weight_becomes_other_row(api, monkeypatch):
     from tokenscope import dashboard_data, summary
-    d = dict(calls=1, weighted=100, prev_weighted=None, change_pct=None, by_model=[['m', 100]], by_profile=[['p', 100]],
+    d = dict(calls=1, failed_calls=0, weighted=100, weighted_bounds=[100, 100], unknown_usage_calls=0, share_basis='total', prev_weighted=None, change_pct=None, by_model=[['m', 100]], by_profile=[['p', 100]],
              by_project=[['a', 50], ['b', 20]], truncated=dict(by_model=False, by_profile=False, by_project=False))
     monkeypatch.setattr(summary, 'build', lambda *a, **k: d)
     assert dashboard_data.overview('x')['week']['by_project'] == [['a', 50], ['b', 20], ['other', 30]]

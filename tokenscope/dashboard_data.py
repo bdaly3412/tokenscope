@@ -37,7 +37,7 @@ def to_100(rows, truncated=False):
 
 def overview(home, only=None, days=7, now=None):
     now = now or time.time()
-    keep = ('calls', 'weighted', 'prev_weighted', 'change_pct', 'by_model', 'by_profile', 'by_project')
+    keep = ('calls', 'failed_calls', 'weighted', 'weighted_bounds', 'unknown_usage_calls', 'share_basis', 'prev_weighted', 'change_pct', 'by_model', 'by_profile', 'by_project')
 
     def pick(d):  # by_project -> [[name, pct of weighted]], the same shape as by_model / by_profile
         total = d['weighted'] or 1
@@ -68,12 +68,14 @@ def models(home, only=None, days=7, now=None):
 
 def sessions(home, only=None, days=7, now=None, *, profile_calls=False):
     rows, meta, mult, now = _breakdown(home, only, days, now)
-    return dict(breakdown.sessions_report(rows, meta, mult, TOP_SESSIONS, profile_calls=profile_calls), days=days)
+    d = dict(breakdown.sessions_report(rows, meta, mult, TOP_SESSIONS, profile_calls=profile_calls), days=days)
+    return incomplete(d, sources.unreadable(home, _only(only)))
 
 
 def trend(home, only=None, days=14, now=None):
     rows, meta, mult, now = _breakdown(home, only, days, now, pad=1)
-    return breakdown.trend_report(rows, meta, days, now, mult, covered_from=sources.ledger_start(home, _only(only)))
+    d = breakdown.trend_report(rows, meta, days, now, mult, covered_from=sources.ledger_start(home, _only(only)))
+    return incomplete(d, sources.unreadable(home, _only(only)))
 
 
 def anomalies_report(home, only=None, days=28, now=None):
@@ -81,7 +83,7 @@ def anomalies_report(home, only=None, days=28, now=None):
     rows, meta, mult, now = _breakdown(home, only, days, now, pad=anomalies.BASELINE_DAYS + 2,
                                        load=sources.load_requests)  # compares answered calls with answered calls
     out = anomalies.report(rows, meta, now, days, mult, covered_from=sources.ledger_start(home, _only(only)))
-    return dict(out, assessment=assessment(out['summary']))
+    return incomplete(dict(out, assessment=assessment(out['summary'])), sources.unreadable(home, _only(only)))
 
 
 def assessment(s):
@@ -152,8 +154,9 @@ def windows(home, only=None, now=None):
     d = attrib.windows_report(sources.load_attempts(home, _only(only), now - 7 * 86400), now,
                               multipliers=cfg.get('multipliers'), meta=sources.load_sessions(home, _only(only)),
                               route_limits=cfg.get('routes'))
-    return dict(label=d['label'], interactive_reserve=d['interactive_reserve'], routes=d['routes'],
-                note='limit is "unknown" unless set in limits.json; account is not recorded, route = provider')
+    out = dict(label=d['label'], interactive_reserve=d['interactive_reserve'], routes=d['routes'],
+               note='limit is "unknown" unless set in limits.json; account is not recorded, route = provider')
+    return incomplete(out, sources.unreadable(home, _only(only)))
 
 
 # Fixed priority, highest first: a rule that fires takes its slot, so a hand-off-level context (>= summary.SOON) is
@@ -196,8 +199,10 @@ def recommendations(home, only=None, days=7, now=None, context=True):
     home_w = next((p['weighted'] or 0 for p in proj['projects'] if p['project'] == attrib.NO_PROJECT), 0)
     if total and home_w / total > 0.5:
         add('home_folder', 'home_folder', 'Most usage comes from chats opened in the home folder',
-            {'home_folder_share_pct': round(100 * home_w / total), 'weighted_units': home_w, 'label': LABEL},
-            'Open chats inside the project folder so context and tools stay scoped to it.', 'measured')
+            {'home_folder_share_pct': round(100 * home_w / total), 'weighted_units': home_w, 'label': LABEL,
+             'unknown_usage_calls': proj['total']['unknown_usage_rows']},
+            'Open chats inside the project folder so context and tools stay scoped to it.',
+            'estimate' if proj['total']['unknown_usage_rows'] else 'measured')
     by_kind = {f['kind']: f for f in attrib.waste_report(rows, results)['findings']}
     f = by_kind.get('idle_gap_cache_rebuilds')
     if f:

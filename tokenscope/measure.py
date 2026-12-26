@@ -75,19 +75,30 @@ def public(pair):
     return [math.floor(lo + 1e-6), None if hi == UNBOUNDED else math.ceil(hi - 1e-6)]
 
 
-def incomplete(data, ledgers):
-    """A usage report from which the `ledgers` are missing: named, with no upper end and no percentage change."""
-    if not ledgers:
-        return data
-    out = dict(data, unreadable_ledgers=list(ledgers))
-    for k, v in data.items():
-        if k == 'weighted_bounds':
-            out[k] = [v[0], None]
+def _open_ended(v):
+    if isinstance(v, list):
+        return [_open_ended(x) for x in v]
+    if not isinstance(v, dict):
+        return v
+    out = {}
+    for k, x in v.items():
+        if k in ('weighted_bounds', 'used_bounds'):
+            out[k] = x and [x[0], None]
         elif k in ('change_pct', 'change_pct_bounds'):
             out[k] = None
-        elif k == 'total' and isinstance(v, dict):
-            out[k] = {kk: vv for kk, vv in incomplete(v, ledgers).items() if kk != 'unreadable_ledgers'}
+        elif k == 'share_basis':
+            out[k] = 'known usage'
+        else:  # a session belongs to one profile, so one that was read is whole
+            out[k] = x if k == 'sessions' else _open_ended(x)
+    if 'used_bounds' in v:
+        out['lower_bound'] = True
     return out
+
+
+def incomplete(data, ledgers):
+    """A usage report from which the `ledgers` are missing: they are named, and no total in it, however deep, keeps an
+    upper end or a percentage change. The missing calls could belong to any day, model, project or route."""
+    return dict(_open_ended(data), unreadable_ledgers=list(ledgers)) if ledgers else data
 
 
 def figure(n, missing):

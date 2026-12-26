@@ -283,8 +283,13 @@ def _v2(args):
                                 min_baseline=args.min_baseline or cfg.get('min_baseline'), recent_days=args.recent_days,
                                 seasonal=args.seasonal, by_project=args.by_project, project_cfg=cfg, tasks=tasks,
                                 include_projects=args.include_projects)
-        print(json.dumps(data, indent=2) if args.json else anomalies.render(data))
-        return 1 if args.fail_on_anomaly and anomalies.has_high(data) else 0
+        text = anomalies.render(data)
+        if lost:
+            data, text = incomplete(data, lost), f"INCOMPLETE: the ledger of {', '.join(lost)} could not be read and was not assessed\n{text}"
+        print(json.dumps(data, indent=2) if args.json else text)
+        if not args.fail_on_anomaly:
+            return 0
+        return 1 if anomalies.has_high(data) else gate.UNKNOWN_STRICT if lost else 0  # "nothing unusual" was not established
     elif args.command == 'latency':
         from . import latency
 

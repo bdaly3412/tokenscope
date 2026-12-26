@@ -73,6 +73,7 @@ def build(home, only=None, days=1, now=None, home_dir=None, calendar=False, mult
                 prev_weighted=round(ptotal) if prev and punknown < len(prev) else None,
                 # a change computed over partly unknown periods could be an artefact of what went unreported
                 change_pct=round(100 * (total - ptotal) / ptotal) if ptotal and not unknown and not punknown else None,
+                share_basis='known usage' if unknown else 'total',  # of by_model, by_profile and by_project
                 by_model=_shares(by['model'], 3), by_profile=_shares(by['profile'], 3),
                 by_project=[(p['project'], p['weighted']) for p in proj['projects'][:3] if p['weighted'] is not None],
                 truncated=dict(by_model=len(by['model']) > 3, by_profile=len(by['profile']) > 3, by_project=len(proj['projects']) > 3),

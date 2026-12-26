@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 from . import breakdown, dashboard_data as dd, sources
-from .measure import answered, incomplete, public
+from .measure import answered, figure, incomplete, public
 from .optimise import clean
 
 SUPPORTED = ('2025-06-18', '2024-11-05')  # 2025-03-26 allowed JSON-RPC batches, which this server does not answer
@@ -109,6 +109,11 @@ def _num(v):
     return 'unknown' if v is None else f'{v:,}'
 
 
+def _units(d):
+    """Weighted units as text: 'at least' when calls without usage, or a whole unreadable ledger, are missing from them."""
+    return figure(d['weighted'], d.get('unknown_usage_calls') or d.get('weighted_unknown_rows') or d.get('unreadable_ledgers'))
+
+
 def _pct(v):
     return 'unknown' if v is None else f'{v * 100:.0f}%'
 
@@ -118,14 +123,14 @@ def usage_summary(home, a, now):
     total = _agg(home, only, a['days'], now)
     models = dd.models(home, only, a['days'], now)['models'][:10]
     trend = dd.trend(home, only, a['days'], now)
-    days = [{k: b[k] for k in ('day', 'covered', 'calls', 'weighted', 'input_tokens', 'output_tokens')} for b in trend['buckets']]
+    days = [{k: b[k] for k in ('day', 'covered', 'calls', 'weighted', 'weighted_unknown_rows', 'input_tokens', 'output_tokens')} for b in trend['buckets']]
     out = dict(days=a['days'], agent=a['agent'], note=NOTE, totals=total,
                by_agent=_by_agent(home, a['days'], now) if a['agent'] == 'all' else None,
-               by_model=[{k: m[k] for k in ('model', 'calls', 'weighted', 'share_pct', 'input_tokens', 'output_tokens')} for m in models],
+               by_model=[{k: m[k] for k in ('model', 'calls', 'weighted', 'weighted_unknown_rows', 'share_pct', 'input_tokens', 'output_tokens')} for m in models],
                by_day=days)
-    text = (f"Last {a['days']} days ({a['agent']}): {total['calls']:,} calls, {_num(total['weighted'])} weighted units "
+    text = (f"Last {a['days']} days ({a['agent']}): {total['calls']:,} calls, {_units(total)} weighted units "
             f"({total['unknown_usage_calls']} calls with unknown usage). " +
-            ('; '.join(f"{_scrub(m['model'])} {_num(m['weighted'])}" for m in models[:3]) or 'No model data.') + f' {NOTE}')
+            ('; '.join(f"{_scrub(m['model'])} {_units(m)}" for m in models[:3]) or 'No model data.') + f' {NOTE}')
     return text, out
 
 
@@ -139,7 +144,7 @@ def expensive_sessions(home, a, now):
     sessions = [dict({k: s[k] for k in keep}, agent=_label(s['profile'])) for s in d['sessions']]
     out = dict(days=a['days'], agent=a['agent'], note=NOTE, total_sessions=d['total_sessions'], sessions=sessions)
     text = (f"Top {len(sessions)} of {d['total_sessions']} sessions, last {a['days']} days: " +
-            '; '.join(f"{s['session']} ({s['agent']}) {_num(s['weighted'])} units, {s['calls']} calls" for s in sessions[:5]) + f'. {NOTE}')
+            '; '.join(f"{s['session']} ({s['agent']}) {_units(s)} units, {s['calls']} calls" for s in sessions[:5]) + f'. {NOTE}')
     return text, out
 
 
@@ -198,7 +203,7 @@ def compare_agents(home, a, now):
         agents[name] = dict(v, latency_available=v['latency_p50_s'] is not None, caveat=CAVEATS[name],
                             has_data=v['calls'] > 0)
     out = dict(days=a['days'], note=NOTE + ' Agents report different fields, so compare shares, not absolute totals.', agents=agents)
-    text = (f"Last {a['days']} days: " + '; '.join(f"{n} {v['calls']:,} calls, {_num(v['weighted'])} units, cache {_pct(v['cache_read_share'])}"
+    text = (f"Last {a['days']} days: " + '; '.join(f"{n} {v['calls']:,} calls, {_units(v)} units, cache {_pct(v['cache_read_share'])}"
                                                   for n, v in agents.items()) + '. Transcript sources (Claude Code, Codex) have no latency.')
     return text, out
 

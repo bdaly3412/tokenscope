@@ -19,6 +19,8 @@ from tokenscope import (
     budgets,
     cachesim,
     claudecode,
+    codex,
+    dashboard_data,
     evalharness,
     experiment,
     optimise,
@@ -27,6 +29,7 @@ from tokenscope import (
     profile,
     roundtrip,
     sdk,
+    sources,
     summary,
 )
 from tokenscope import counterfactual as cf
@@ -375,3 +378,66 @@ def test_waste_agrees_between_the_digest_and_its_own_report(tmp_path, capsys):
     find = lambda fs: [(f['kind'], f['count'], f['tokens']) for f in fs]
     alone = find(cli(capsys, 'waste', '--home', home, '--json')['findings'])
     assert alone == [('idle_gap_cache_rebuilds', 1, 80_000)] == find(cli(capsys, 'week', '--home', home, '--json')['waste'])
+
+
+# --- counterexamples from the second review ----------------------------------------------------------------------
+
+def test_both_claude_sources_in_one_batch_count_once(tmp_path):
+    t = time.time() - 600
+    one = dict(agent='claude-code', outcome='success', started_at=t, session_id='s', model='m', input_tokens=100, output_tokens=10,
+               cached_input_tokens=0, cache_write_tokens=0)
+    pair = [dict(one, event_id='cc-a', request_id=sdk.request_hash('req_1')), dict(one, event_id='otlp-a', request_id='req_1')]
+    assert sdk.record_many(pair, tmp_path / 'x') == (1, []) == sdk.record_many(pair[::-1], tmp_path / 'y')
+
+
+def test_codex_count_is_kept_when_the_newer_record_has_no_usage(tmp_path):
+    from test_codex import count, ctx, meta, write
+    from test_codex import use as record
+    empty = record(1, 'r1')
+    empty['payload']['usage'] = None
+    write(tmp_path / 'c', [meta(), ctx(), empty, count(1, 110)])
+    codex.ingest(tmp_path / 'c', tmp_path / 'h')
+    rows = sources.load_attempts(tmp_path / 'h')
+    assert [(r['input_tokens'], r['cached_input_tokens'], r['output_tokens']) for r in rows] == [(100, 60, 10)]
+
+
+def test_no_nested_total_stays_exact_without_every_ledger(one_corrupt_ledger, capsys):
+    def ends(v):
+        if isinstance(v, dict):
+            for k, x in v.items():
+                if k in ('weighted_bounds', 'used_bounds') and x:
+                    yield x[1]
+                elif k != 'sessions':
+                    yield from ends(x)
+        elif isinstance(v, list):
+            for x in v:
+                yield from ends(x)
+    reports = [cli(capsys, c, '--home', one_corrupt_ledger, '--json') for c in ('today', 'windows', 'trend', 'models', 'projects')]
+    reports += [f(one_corrupt_ledger) for f in (dashboard_data.windows, dashboard_data.trend, dashboard_data.models)]
+    for d in reports:
+        assert d['unreadable_ledgers'] == ['coder'] and list(ends(d)) and set(ends(d)) == {None}
+    for f in (dashboard_data.sessions, dashboard_data.anomalies_report):
+        assert f(one_corrupt_ledger)['unreadable_ledgers'] == ['coder']
+    d = cli(capsys, 'anomalies', '--home', one_corrupt_ledger, '--json', '--fail-on-anomaly', code=4)
+    assert d['unreadable_ledgers'] == ['coder']
+
+
+def test_dashboard_overview_says_when_usage_is_missing(tmp_path):
+    home, t = tmp_path / 'h', time.time() - 60
+    for prof, u in (('default', usage(100)), ('other', None)):
+        led = Ledger(home, prof)
+        led.ok('s', t, u)
+        led.write()
+    week = dashboard_data.overview(home)['week']
+    assert (week['weighted'], week['weighted_bounds'], week['unknown_usage_calls'], week['share_basis']) == (100, [100, None], 1, 'known usage')
+
+
+def test_task_cost_with_missing_evidence_is_unclear():
+    side = lambda cost, **kw: [dict(cost=cost + i % 3, passed=True, unknown_rows=0, **kw) for i in range(30)]
+    before, after = side(1000), side(500)
+    cost = lambda b, a: experiment._task_cost(b, a)['result']
+    assert cost(before, after) == 'fell' and cost(after, before) == 'rose'
+    assert cost(before, [dict(after[0], unknown_rows=1), *after[1:]]) == 'unclear'  # the after side could be dearer
+    assert cost([dict(before[0], unknown_rows=1), *before[1:]], after) == 'fell'  # a dearer before side only helps
+    assert cost(before, [dict(after[0], cost=None), *after[1:]]) == 'unclear'
+    assert cost(before, [dict(t, passed=False) for t in after]) == 'unclear'  # no accepted task: undefined, not 0
