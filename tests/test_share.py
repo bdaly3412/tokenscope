@@ -5,6 +5,7 @@ import os
 import time
 
 import pytest
+from test_json_schemas import SCHEMAS, check
 
 from tokenscope import optimise, share
 from tokenscope.cli import main
@@ -71,6 +72,7 @@ def test_planted_names_never_appear_and_findings_still_do(env, capsys):
     out = run_share(env, capsys, make_claude(env / 'claude'))
     assert 'SECRET' not in out and str(env) not in out and env.as_posix() not in out
     data = json.loads(out)
+    assert not check(SCHEMAS / 'share.json', data)
     assert data['schema'] == share.SCHEMA and data['optimise']['error'] is None
     rules = {f['rule'] for f in data['optimise']['findings']}
     assert {'R01', 'R02'} <= rules  # the test is not vacuous: the planted waste is found and summarised
@@ -115,7 +117,26 @@ def test_a_failed_analysis_is_reported_not_raised(env, capsys, monkeypatch):
     monkeypatch.setattr(optimise, 'build', boom)
     assert main(['share', '--home', str(env / 'h')]) == 0
     out = capsys.readouterr().out
-    assert 'SECRET' not in out and json.loads(out)['optimise']['error'] == 'RuntimeError'
+    data = json.loads(out)
+    assert 'SECRET' not in out and data['optimise']['error'] == 'RuntimeError'
+    assert not check(SCHEMAS / 'share.json', data)
+    data['optimise']['message'] = 'SECRET'
+    assert check(SCHEMAS / 'share.json', data)
+
+
+def test_share_schema_rejects_unlisted_fields_and_values(env, capsys):
+    data = json.loads(run_share(env, capsys, make_claude(env / 'claude')))
+    schema = SCHEMAS / 'share.json'
+    data['ledger_rows']['codex'] = None  # unknown is allowed
+    assert not check(schema, data)
+    findings = data['optimise']['findings']
+    original = findings[0]
+    for key, value in [('title', 'SECRET'), ('status', 'SECRET'), ('rule', 'R01 SECRET')]:
+        findings[0] = {**original, key: value}
+        assert check(schema, data)
+    findings[0] = original
+    data['schema'] = 'tokenscope.share.v2'
+    assert check(schema, data)
 
 
 def test_share_writes_nothing(env, capsys):

@@ -5,6 +5,7 @@ needs no third-party validator and runs in CI like every other test.
 """
 
 import json
+import re
 import sqlite3
 import subprocess
 import sys
@@ -55,6 +56,16 @@ def errors(value, schema, root, path="$"):
         return errors(value, node, root, path)
 
     out = []
+    if "oneOf" in schema:
+        matches = sum(not errors(value, option, root, path) for option in schema["oneOf"])
+        if matches != 1:
+            out.append(f"{path}: expected one matching schema, got {matches}")
+    if "const" in schema and value != schema["const"]:
+        out.append(f"{path}: unexpected constant")
+    if "enum" in schema and value not in schema["enum"]:
+        out.append(f"{path}: not an allowed value")
+    if "pattern" in schema and isinstance(value, str) and not re.search(schema["pattern"], value):
+        out.append(f"{path}: does not match pattern")
     kinds = schema.get("type")
     if kinds is not None:
         kinds = [kinds] if isinstance(kinds, str) else kinds

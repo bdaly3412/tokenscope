@@ -1,0 +1,132 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/bdaly3412/tokenscope/schemas/share.json",
+  "title": "tokenscope share",
+  "description": "A sanitised report. An unreadable ledger has a null row count. A failed analysis includes only error and seconds under optimise.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "note", "tokenscope", "python", "os", "generated_on", "ledger_rows", "optimise"],
+  "properties": {
+    "schema": { "const": "tokenscope.share.v1" },
+    "note": { "const": "Counts and rule outcomes only: no paths, project, session, model, tool or file names. Read it before you post it." },
+    "tokenscope": { "type": "string", "pattern": "^(unknown|[0-9]+(\\.[0-9]+){1,3}((a|b|rc|\\.dev)[0-9]+)?)$" },
+    "python": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+$" },
+    "os": { "enum": ["Windows", "Linux", "Darwin", "FreeBSD", "other"] },
+    "generated_on": { "type": "string", "format": "date", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+    "ledger_rows": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["hermes", "claude-code", "codex", "opencode"],
+      "properties": {
+        "hermes": { "$ref": "#/$defs/nullableCount" },
+        "claude-code": { "$ref": "#/$defs/nullableCount" },
+        "codex": { "$ref": "#/$defs/nullableCount" },
+        "opencode": { "$ref": "#/$defs/nullableCount" }
+      }
+    },
+    "optimise": {
+      "oneOf": [
+        { "$ref": "#/$defs/analysis" },
+        { "$ref": "#/$defs/failure" }
+      ]
+    }
+  },
+  "$defs": {
+    "nullableCount": { "type": ["integer", "null"], "minimum": 0 },
+    "failure": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["error", "seconds"],
+      "properties": {
+        "error": {
+          "enum": [
+            "OperationalError", "DatabaseError", "JSONDecodeError", "UnicodeDecodeError",
+            "PermissionError", "FileNotFoundError", "OSError", "MemoryError", "RecursionError",
+            "KeyError", "IndexError", "TypeError", "ValueError", "RuntimeError", "Exception"
+          ]
+        },
+        "seconds": { "type": "number", "minimum": 0 }
+      }
+    },
+    "analysis": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["error", "seconds", "window_days", "coverage", "outcomes", "capabilities", "findings", "rule_errors"],
+      "properties": {
+        "error": { "type": "null" },
+        "seconds": { "type": "number", "minimum": 0 },
+        "window_days": { "type": ["number", "null"] },
+        "coverage": { "$ref": "#/$defs/coverage" },
+        "outcomes": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tasks", "joined"],
+          "properties": {
+            "tasks": { "$ref": "#/$defs/nullableCount" },
+            "joined": { "$ref": "#/$defs/nullableCount" }
+          }
+        },
+        "capabilities": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "hermes": { "$ref": "#/$defs/capabilities" },
+            "sdk": { "$ref": "#/$defs/capabilities" },
+            "claude-code": { "$ref": "#/$defs/capabilities" },
+            "codex": { "$ref": "#/$defs/capabilities" },
+            "opencode": { "$ref": "#/$defs/capabilities" }
+          }
+        },
+        "findings": { "type": "array", "items": { "$ref": "#/$defs/finding" } },
+        "rule_errors": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requested_days", "covered_days", "retention_limited", "calls", "main_calls", "unknown_usage_calls",
+        "cache_unreported_calls", "failed_calls_recorded", "tool_results", "tool_result_input_tokens", "gaps_over_12h"
+      ],
+      "properties": {
+        "requested_days": { "type": ["number", "null"] },
+        "covered_days": { "type": ["number", "null"] },
+        "retention_limited": { "type": ["boolean", "null"] },
+        "calls": { "$ref": "#/$defs/nullableCount" },
+        "main_calls": { "$ref": "#/$defs/nullableCount" },
+        "unknown_usage_calls": { "$ref": "#/$defs/nullableCount" },
+        "cache_unreported_calls": { "$ref": "#/$defs/nullableCount" },
+        "failed_calls_recorded": { "$ref": "#/$defs/nullableCount" },
+        "tool_results": { "$ref": "#/$defs/nullableCount" },
+        "tool_result_input_tokens": { "$ref": "#/$defs/nullableCount" },
+        "gaps_over_12h": { "$ref": "#/$defs/nullableCount" }
+      }
+    },
+    "capability": { "enum": ["available", "partial", "unavailable", "not recorded", "not established", "recorded"] },
+    "capabilities": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "token_usage": { "$ref": "#/$defs/capability" },
+        "cache_accounting": { "$ref": "#/$defs/capability" },
+        "tool_attribution": { "$ref": "#/$defs/capability" },
+        "delegation": { "$ref": "#/$defs/capability" },
+        "failed_calls": { "$ref": "#/$defs/capability" },
+        "verified_outcomes": { "$ref": "#/$defs/capability" },
+        "provider_billing": { "$ref": "#/$defs/capability" }
+      }
+    },
+    "finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rule", "status", "evidence_level", "share_of_window_input", "impact_qualifier"],
+      "properties": {
+        "rule": { "type": ["string", "null"], "pattern": "^R[0-9]{2}$" },
+        "status": { "enum": ["verified", "investigate", "experiment", "observation", "collect_evidence", null] },
+        "evidence_level": { "enum": ["experimentally_verified", "observed", "inferred", "simulated", "insufficient_evidence", null] },
+        "share_of_window_input": { "type": ["number", "null"] },
+        "impact_qualifier": { "enum": ["upper_bound", "estimate", "simulated", "observed", "experimental", null] }
+      }
+    }
+  }
+}
