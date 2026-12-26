@@ -171,6 +171,7 @@ def window_metrics(rows, meta, mult, a, b, weights=None):
             mains[r['session_id']].append(r)
     parts, per, models = Counter(), {}, Counter()
     prompts, hours, hour_wu, idle_n, idle_tok, over, calls_n, unknown = [], 0.0, 0.0, 0, 0, 0, 0, 0
+    days = set()  # days with at least one reported call: the evidence behind the MIN_DAYS rule
     for sid, calls in mains.items():
         calls.sort(key=lambda c: c['started_at'])
         wu, known = 0.0, 0
@@ -182,6 +183,7 @@ def window_metrics(rows, meta, mult, a, b, weights=None):
                 wu += sum(w.values())
                 parts.update(w)
                 prompts.append(c['input_tokens'])
+                days.add(_day(c['started_at']))
                 known += 1
             if k and c['started_at'] - (calls[k - 1]['ended_at'] or calls[k - 1]['started_at']) > IDLE_GAP \
                     and _n(c, 'cache_write_tokens') >= REBUILD_MIN:
@@ -195,15 +197,17 @@ def window_metrics(rows, meta, mult, a, b, weights=None):
             hours += ((calls[-1]['ended_at'] or calls[-1]['started_at']) - calls[0]['started_at']) / 3600
         over += max(_n(c, 'input_tokens') for c in calls) > CAP
     n, total = len(prompts), sum(parts.values())
-    comp = compress.summarize([e for e in compress.events(rows) if a <= e['ts'] < b])
+    evs = [e for e in compress.events(rows) if a <= e['ts'] < b]
+    comp = compress.summarize(evs)
     share = lambda k: round(parts[k] / total, 4) if total else None
-    return dict(calls=calls_n, unknown_usage_calls=unknown, sessions=len(mains), active_days=len({_day(r['started_at']) for sid in mains for r in mains[sid]}),
+    return dict(calls=calls_n, unknown_usage_calls=unknown, sessions=len(mains), active_days=len(days),
                 weighted=None if calls_n and not n else round(total), wu_per_call=round(total / n, 2) if n else None,
                 wu_per_session_hour=round(hour_wu / hours, 1) if hours else None,
                 cache_write_share=share('cache_write'), cache_read_share=share('cache_read'), output_share=share('output'),
                 prompt_mean=round(mean(prompts)) if prompts else None, prompt_median=round(median(prompts)) if prompts else None,
                 compression_events=comp['n'], compression_cache_write_after_median=comp['median_cache_write_after'],
-                compression_rebuild_share=comp['rebuild_share'], idle_rebuilds=idle_n, idle_rebuild_tokens=idle_tok,
+                compression_rebuild_share=comp['rebuild_share'], compression_unreported=sum(e['unreported'] for e in evs),
+                idle_rebuilds=idle_n, idle_rebuild_tokens=idle_tok,
                 sessions_over_cap=over, calls_per_session=round(calls_n / len(mains), 1) if mains else None,
                 model_mix={m: round(100 * c / calls_n, 1) for m, c in sorted(models.items(), key=lambda kv: -kv[1])[:6]},
                 _per_session=list(per.values()))
@@ -229,8 +233,9 @@ def _overlap(a, b):
 
 def compare(before, after, control=None):
     """Verdict + interval for one before/after pair of window_metrics. 'improved' needs >=10% reduction with the 90%
-    interval excluding 0 and no rise in the share of compressions followed by a rebuild, and is downgraded to
-    'inconclusive' when the model mix shifted > MIX_FLAG points or the neutral control (a (before, after) pair of
+    interval excluding 0 and no rise in the share of compressions followed by a rebuild. It is downgraded to
+    'inconclusive' when a side has calls or post-compression calls with unreported usage (they could hide the cost),
+    when the model mix shifted > MIX_FLAG points or the neutral control (a (before, after) pair of
     window_metrics) moved the same way (its 90% interval below 0) or its interval overlaps this one."""
     sb, sa = before['_per_session'], after['_per_session']
     enough = (len(sb) >= MIN_SESSIONS and len(sa) >= MIN_SESSIONS) or (
@@ -252,7 +257,13 @@ def compare(before, after, control=None):
     if hi < 0 and verdict == 'no detectable change':
         note = 'below the pre-declared 10% threshold' if -diff / base < thr else 'compression-after-rebuild share rose'
     if verdict == 'improved':
-        if mix_shift(before, after) > MIX_FLAG:
+        lost = [label for key, label in (('unknown_usage_calls', 'calls with unknown usage'),
+                                         ('compression_unreported', 'compressions with unknown rebuild status'))
+                if before.get(key) or after.get(key)]
+        if lost:
+            verdict = 'inconclusive (some usage unknown)'
+            note = ' and '.join(lost) + ': the saving cannot be confirmed'
+        elif mix_shift(before, after) > MIX_FLAG:
             verdict = 'inconclusive (model mix shifted)'
         elif control:
             c = compare(*control)
@@ -431,6 +442,8 @@ def next_steps(r):
         out.append(f'revert the change: the pass rate fell; then `tokenscope experiment stop {name}`')
     elif v == 'improved':
         out.append(f"keep the change: cheaper per call with quality held; `tokenscope experiment stop {name}` to freeze the result")
+    elif v.startswith('inconclusive (some usage unknown)'):  # a control cannot recover what was never reported
+        out.append('some usage is unknown: find the provider or route that reports none, then compare windows without it')
     elif v.startswith('inconclusive'):
         out.append('run longer, or name an unaffected profile with --control')
     elif v in ('worse', 'no detectable change') and r['running']:

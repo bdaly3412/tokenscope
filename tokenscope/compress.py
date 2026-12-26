@@ -34,7 +34,8 @@ def events(rows):
                         before=prev[-1].get('input_tokens') if prev else None,
                         after=size,
                         cw_after=sum(written) if written and None not in written else None,  # unknown is not zero
-                        rebuild=None if read is None or size is None else read < REBUILD_READ_SHARE * size))
+                        rebuild=None if read is None or size is None else read < REBUILD_READ_SHARE * size,
+                        unreported=a is not None and (read is None or size is None)))  # a later call, but no usage
     return out
 
 

@@ -5,6 +5,7 @@ from pathlib import Path
 
 from tokenscope import compress
 from tokenscope import experiment as ex
+from tokenscope import gate
 from tokenscope.core import record
 from tokenscope.diagnose import diagnose
 from tokenscope.summary import build, context_chats, context_meter
@@ -40,13 +41,12 @@ def test_compress_event_keeps_unknown_fields_unknown():
     assert d['rebuild_share'] is None and d['median_cache_write_after'] is None and d['n_with_after'] == 0
 
 
-def test_context_meter_uses_the_last_measured_call(tmp_path):
+def test_an_unreported_newest_call_makes_the_meter_unknown(tmp_path):
     put(tmp_path, 1, T, 150_000)
-    put(tmp_path, 2, T + 60, None)
+    put(tmp_path, 2, T + 60, None)  # an older reading must not be shown as the current one
     m = context_meter(tmp_path)
-    assert m['context_tokens'] == 150_000 and m['status'] == 'handoff now'
-    (chat,) = context_chats(tmp_path, now=T + 120)
-    assert chat['context_tokens'] == 150_000 and chat['age_s'] == 120  # the age of the reading shown
+    assert m['status'] == 'unknown' and m['context_tokens'] is None and m['pct'] is None
+    assert context_chats(tmp_path, now=T + 120) == []
 
 
 def test_no_measured_call_is_unknown_not_empty(tmp_path):
@@ -89,3 +89,69 @@ def test_experiment_metrics_do_not_dilute_with_unknown_calls():
     assert none['weighted'] is None and none['wu_per_call'] is None and none['prompt_mean'] is None
     assert none['wu_per_session_hour'] is None
     assert ex.compare(none, clean)['verdict'] == 'too little data'
+
+def side(rows):
+    return ex.window_metrics(rows, {}, {}, T - 1, T + 10_000_000)
+
+
+def sessions(size, day=0, n=40, tag='s'):
+    """n one-call sessions spread over four days, each with `size` prompt tokens."""
+    return [row(f'{tag}{i}', T + (day + i % 4) * 86400 + i, size, 0, 0) for i in range(n)]
+
+
+def shrunk():
+    """A before/after pair that is a clear improvement when every call reported its usage."""
+    return sessions(100_000), sessions(10_000, day=10, tag='a')
+
+
+def compacted(sid, read, size=50_000):
+    return [row(sid, T + 40 * 86400, 100_000, 0, 0), row(sid, T + 40 * 86400 + 1, 1, 0, 0, kind='auxiliary', aux='compression'),
+            row(sid, T + 40 * 86400 + 2, size, read, 0)]
+
+
+def test_fully_reported_saving_is_still_improved():
+    b, a = shrunk()
+    assert ex.compare(side(b), side(a))['verdict'] == 'improved'
+
+
+def test_unreported_cache_read_after_a_compression_blocks_improved():
+    b, a = shrunk()
+    for half in (0, 1):
+        pair = [b, a]
+        pair[half] = pair[half] + compacted('c', None)
+        v = ex.compare(*map(side, pair))
+        assert v['verdict'] == 'inconclusive (some usage unknown)' and 'rebuild' in v['note'], half
+
+
+def test_compression_with_no_later_call_does_not_block_improved():
+    b, a = shrunk()
+    tail = compacted('c', 0)[:2]
+    assert ex.compare(side(b), side(a + tail))['verdict'] == 'improved'
+
+
+def test_unreported_calls_block_improved_on_either_side():
+    b, a = shrunk()
+    lost = [row('u', T + 12 * 86400, None, None, None, out=None)]
+    for pair in ((b, a + lost), (b + lost, a)):
+        v = ex.compare(*map(side, pair))
+        assert v['verdict'] == 'inconclusive (some usage unknown)' and 'unknown usage' in v['note']
+        assert v['rel'] is not None  # the measured change is still shown
+
+
+def test_active_days_counts_only_days_with_a_reported_call():
+    m = side([row('a', T, 1000, 0, 0), row('a', T + 3 * 86400, None, None, None, out=None)])
+    assert m['active_days'] == 1
+
+
+def test_unknown_verdict_gets_no_revert_advice():
+    r = dict(name='x', verdict='inconclusive (some usage unknown)', quality=dict(status='held'), config_warnings=[],
+             running=True, vs_same_length=dict(verdict='inconclusive (some usage unknown)'))
+    (step,) = ex.next_steps(r)
+    assert 'unknown' in step and 'revert' not in step and '--control' not in step
+
+
+def test_gate_names_the_unreported_call_not_the_age(tmp_path):
+    put(tmp_path, 1, T - 3 * 86400, 1000)
+    put(tmp_path, 2, T, None)
+    (r,) = gate.evaluate(tmp_path, None, dict(max_context_pct=80), T + 60)
+    assert r['status'] == 'unknown' and 'reported no prompt size' in r['reason'] and 'older' not in r['reason']

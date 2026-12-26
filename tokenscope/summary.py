@@ -160,7 +160,7 @@ def _chat(row, now=None, lim=None):
 def context_meter(home, only=None):
     """Latest main call across profiles (or only those named), newest by started_at."""
     last, lim = latest_main(home, only), limits(home)
-    if not last:
+    if not last or prompt_size(last) is None:
         return dict(status='unknown', context_tokens=None, cap=lim['cap'], pct=None, session=None)
     return _chat(last, lim=lim)
 
@@ -168,10 +168,11 @@ def context_meter(home, only=None):
 def context_chats(home, only=None, now=None, limit=3):
     """Most recent main chat of each profile, at most `limit`. Fresh chats come first (the `default` profile, the hub
     chat, pinned first and flagged main=True, then by recency); idle chats (last call > STALE_S ago, status 'idle')
-    follow, so an old chat never leads. Session ids are sid8 only."""
+    follow, so an old chat never leads. A profile whose newest call reported no prompt size is left out.
+    Session ids are sid8 only."""
     now = now or time.time()
     lim = limits(home)
-    chats = [dict(_chat(r, now, lim), main=r['profile'] == 'default') for r in latest_main_by_profile(home, only)]
+    chats = [dict(_chat(r, now, lim), main=r['profile'] == 'default') for r in latest_main_by_profile(home, only) if prompt_size(r) is not None]
     chats.sort(key=lambda c: (c['status'] == 'idle', not c['main'], -c['started_at']))
     return chats[:limit]
 
