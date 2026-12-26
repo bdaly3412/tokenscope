@@ -136,18 +136,21 @@ def _drop_twins(db, rows):
     event id names no request."""
     def key(event_id, request_id):  # a transcript row holds the hash, the others the id itself
         return request_id if event_id.startswith('cc-') else request_hash(request_id)
-    named = {_source(row[0]) for row in rows if row[3] == 'success' and row[1] != row[0]}
-    if not named:
+    requests = [row[:2] for row in rows if row[3] == 'success' and row[1] != row[0]]
+    if not requests:
         return rows
-    seen = {}
+    named, seen = {_source(event_id) for event_id, _ in requests}, {}
     for prefix in ('', *SOURCES):
         if named == {prefix}:
             continue  # nothing in this batch could be a twin of these
         inside = 'event_id >= ? AND event_id < ?'  # '.' follows '-': a range on the primary key
-        where, ends = (inside, (prefix, prefix[:-1] + '.')) if prefix else (
+        where, args = (inside, [prefix, prefix[:-1] + '.']) if prefix else (
             ' AND '.join(f'NOT ({inside})' for _ in SOURCES), [x for p in SOURCES for x in (p, p[:-1] + '.')])
+        if 'cc-' not in named and len(requests) <= 100:  # a live call: look for its own id only (a hash does not tell the id)
+            where += f" AND request_id IN ({','.join('?' for _ in requests)})"
+            args += [request_hash(rid) if prefix == 'cc-' else rid for _, rid in requests]
         seen[prefix] = {key(*r) for r in db.execute(
-            f"SELECT event_id, request_id FROM requests WHERE {where} AND outcome = 'success' AND request_id <> event_id", ends)}
+            f"SELECT event_id, request_id FROM requests WHERE {where} AND outcome = 'success' AND request_id <> event_id", args)}
     kept = []
     for row in rows:
         if row[3] == 'success' and row[1] != row[0]:
