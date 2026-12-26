@@ -58,7 +58,7 @@ class Observer:
         self._too_new = False
         self._thread = None
         self._wrote = False
-        self._flush_deadline = None  # set by close(); None means FINAL_FLUSH_S from the end of the drain
+        self._flush_deadline = None  # set by close(): the latest the final flush may run; None means no limit
         self._last_busy_s = 0.0  # duration of the last flush attempt if it found the ledger busy, else 0
         self._fingerprinter = None  # set by fingerprint_callback; the writer re-checks its key while idle
         self._purge_queued = False
@@ -148,7 +148,7 @@ class Observer:
         # The margin covers the one write attempt still in flight at the deadline and timer granularity.
         with self._lock:
             if not self._stop.is_set() and timeout is not None:
-                self._flush_deadline = time.monotonic() + max(0.0, min(FINAL_FLUSH_S, timeout - 0.5))
+                self._flush_deadline = time.monotonic() + max(0.0, timeout - 0.5)
             self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout)
@@ -337,7 +337,10 @@ class Observer:
             # While stopping, the loop above only drains rows (admit still enforces the disk budget on each).
             # Counters come first, then housekeeping if time is left, then whatever housekeeping counted.
             # This also opens/migrates the ledger if close raced startup and no callback was received.
-            until = self._flush_deadline if self._flush_deadline is not None else time.monotonic() + FINAL_FLUSH_S
+            # The flush gets FINAL_FLUSH_S from the end of the drain: a slow drain must not use up its time.
+            until = time.monotonic() + FINAL_FLUSH_S
+            if self._flush_deadline is not None:
+                until = min(until, self._flush_deadline)
             began = time.monotonic()
             if not self._flush_health(until=until):
                 return  # the deadline came first; do not spend more of close()'s time
