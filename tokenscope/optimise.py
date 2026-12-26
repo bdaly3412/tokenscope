@@ -21,9 +21,9 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import anomalies, attrib, breakdown, hermesconfig, latency, modelcaps, outcomes, profile, roundtrip, sources, summary
+from . import anomalies, attrib, breakdown, hermesconfig, latency, measure, modelcaps, outcomes, profile, roundtrip, sources, summary
 from .diagnose import DEFAULT_WEIGHTS, LABEL, tokens_known, usage_known
-from .measure import figure, separate_sessions
+from .measure import answered, figure, separate_sessions
 
 SCHEMA = 'tokenscope.recommendations.v1'
 # Evidence levels, strongest first. 'experimentally_verified' needs a completed paired experiment with a predeclared
@@ -136,7 +136,9 @@ class Snapshot:
         self.mult = {**(cfg.get('multipliers') or {}), **(multipliers or {})}
         self.route_limits = cfg.get('routes') or {}
         base_since = self.since - (anomalies.BASELINE_DAYS + 2) * 86400
-        self.all_rows = [_sane(r) for r in sources.load_requests(self.home, self.only, base_since)]  # anomalies need the baseline days
+        every = [_sane(r) for r in sources.load_attempts(self.home, self.only, base_since)]  # anomalies need the baseline days
+        self.all_rows = [r for r in every if answered(r)]
+        self.unanswered = [r for r in every if not answered(r)]
         self.rows = [r for r in self.all_rows if r['started_at'] >= self.since]
         self.meta = sources.load_sessions(self.home, self.only if scope_sessions and source != 'claude-code' else None)
         self.results = list(sources.load_tool_results(self.home, self.only, self.since)) if source in ('hermes', 'all') else []
@@ -145,8 +147,9 @@ class Snapshot:
             from . import claudecode
             self.results += claudecode.load_tool_results(claudecode.default_dir(claude_dir), self.since)
         self.latency_rows = [_sane(r) for r in sources.load_latency_rows(self.home, self.only, self.since)]  # one read: failed calls and R13 timing
-        self.failed = [r for r in self.latency_rows if r['outcome'] != 'success']
-        self.start = sources.ledger_start(self.home, self.only)
+        self.failed = [r for r in self.latency_rows if r['outcome'] == 'failed']
+        self.starts = sources.profile_starts(self.home, self.only)
+        self.start = min(self.starts.values(), default=None)
         self.unreadable = sources.unreadable(self.home, self.only)
         self.limits = summary.limits(self.home)
         self.caps = modelcaps.load(self.home)
@@ -176,6 +179,7 @@ class Snapshot:
         s.rows = [r for r in rows if r['started_at'] >= s.since]
         s.all_rows = list(base_rows) + list(rows)
         s.meta, s.results, s.failed = meta or {}, list(results), list(failed)
+        s.unanswered, s.starts = list(s.failed), None  # in-memory data: one start for every profile
         s.latency_rows = [_sane(r) if isinstance(r, dict) else r for r in latency_rows] if latency_rows is not None else [r for r in s.rows if r['kind'] == 'main'] + s.failed
         s.hermes_results = len(s.results)
         s.start = start if start is not None else min((r['started_at'] for r in s.all_rows), default=None)
@@ -189,9 +193,11 @@ class Snapshot:
 
     def _derive(self):
         # a task also paid for its failed attempts: with them it is a lower bound, and R10/R16 must know that
-        attempts = self.rows + [r for r in self.failed if r.get('event_id') and r['started_at'] >= self.since]
+        attempts = self.rows + [r for r in self.unanswered if r.get('event_id') and r['started_at'] >= self.since]
         self.joined_all = outcomes.join(self.tasks, attempts, self.meta, self.mult) if self.tasks else []  # R16 counts unjoined too
         self.joined = [t for t in self.joined_all if t['cost'] is not None]
+        # who has calls, whether or not they reported usage: counts of tasks use this, costs use `joined`
+        self.tied = [t for t in self.joined_all if t['rowbounds']]
         # the join above needs the ids as recorded; the rules below group by session and must not mix two profiles
         self.recorded = self.rows, self.results
         self.rows, self.results = separate_sessions(self.rows, self.results)
@@ -250,6 +256,7 @@ class Snapshot:
         v.all_rows = [r for r in self.all_rows if mine(r['session_id'])]
         v.results = [r for r in results if mine(r.get('session'))]
         v.failed = [r for r in self.failed if mine(r.get('session_id'))]
+        v.unanswered = [r for r in self.unanswered if mine(r.get('session_id'))]
         v.latency_rows = [r for r in self.latency_rows if mine(r.get('session_id'))]
         v._derive()
         return v
@@ -312,6 +319,9 @@ def coverage(s):
     ts = sorted(r['started_at'] for r in s.rows)
     gaps = [b - a for a, b in zip(ts, ts[1:]) if b - a > 12 * 3600]
     known = sum(tokens_known(r) for r in s.rows)
+    _, failed, other = sources.split_answered(r for r in s.unanswered if r['started_at'] >= s.since)
+    tool_rows = sum(_reads_tools(s.source, r.get('profile')) for r in s.rows)
+    tool_known = sum(tokens_known(r) and _reads_tools(s.source, r.get('profile')) for r in s.rows)
     return dict(
         requested_days=s.days, window_start=_iso(s.since), window_end=_iso(s.now), ledger_start=_iso(start),
         covered_days=covered, retention_limited=bool(start is not None and start > s.since + 3600),
@@ -320,11 +330,13 @@ def coverage(s):
         calls=len(s.rows), main_calls=sum(r['kind'] == 'main' for r in s.rows), unknown_usage_calls=len(s.rows) - known,
         cache_unreported_calls=sum(tokens_known(r) and (r['cached_input_tokens'] is None or r['cache_write_tokens'] is None)
                                    for r in s.rows),
-        failed_calls_recorded=len(s.failed), tool_results=len(s.results), tool_results_source=s.source,
-        tool_result_input_tokens=s.tool_input_total,  # denominator of R01/R02/R15 shares: input of profiles with tool data
+        failed_calls_recorded=len(s.failed), failed_calls_left_out=failed, other_attempts_left_out=other,
+        tool_results=len(s.results), tool_results_source=s.source,
+        # denominator of R01/R02/R15 shares: input of profiles with tool data
+        tool_result_input_tokens=None if tool_rows and not tool_known else s.tool_input_total,
         gaps_over_12h=len(gaps), longest_gap_hours=round(max(gaps) / 3600, 1) if gaps else None,
         gap_note='a gap means no call was recorded: idle use and an inactive observer look the same',
-        outcomes=dict(tasks=len(s.tasks), joined=len(s.joined), note=s.outcome_note),
+        outcomes=dict(tasks=len(s.tasks), joined=len(s.tied), note=s.outcome_note),
         compression_experiments=len(s.experiments),
         not_assessed=['semantic cache (R11): run `tokenscope cache-sim`; offline simulation, kept out of the fast report',
                       'tool time: no source records when a tool started or finished',
@@ -461,7 +473,7 @@ def pressure(s, sids):
     c = [r for r in rows if r['cached_input_tokens'] is not None]
     cin, read = sum(r['input_tokens'] for r in c), sum(r['cached_input_tokens'] for r in c)
     cw = [r for r in c if r['cache_write_tokens'] is not None]
-    sw = {sid: sum(s.w[id(r)] or 0 for r in s.by_session[sid]) for sid in set(sids) if sid in s.by_session}
+    sw = {sid: sum(s.w[id(r)] for r in s.by_session[sid] if s.w[id(r)] is not None) for sid in set(sids) if sid in s.by_session}
     return dict(basis='the sessions this finding describes; shares of their own tokens, not of any account limit',
                 sessions=len(sw), calls=len(rows), input_tokens=inp, output_tokens=out,
                 cache_read_share_of_input=_share(read, cin), uncached_input_share_of_input=_share(cin - read, cin),
@@ -470,40 +482,67 @@ def pressure(s, sids):
                 top_session_share_of_weighted=_share(max(sw.values(), default=0), sum(sw.values())) if len(sw) > 1 else None)
 
 
+def _used(tasks):
+    """Weighted units of the reported calls tied to the tasks, each call once; None when none reported."""
+    rows = {}
+    for t in tasks:
+        rows.update(t.get('rowweights') or {})
+    return sum(rows.values()) if rows else None
+
+
 def usage_context(s):
     """Subscription-friendly context for the whole window: weighted units per active day against the user's own earlier days,
     concentration and resource per verified success. Never a money, quota or account-limit figure."""
     day = lambda r: int(r['started_at'] // 86400)
     cur = [(r, s.w[id(r)]) for r in s.rows if s.w[id(r)] is not None]
-    cur_days = {day(r) for r, _ in cur}
+    cur_days = {day(r) for r in s.rows}  # a day with calls is active whether or not they reported usage
     missing = len(s.rows) - len(cur)  # answered calls of either period without usage: no change can be stated
     lo = s.since - anomalies.BASELINE_DAYS * 86400
-    base = [(r, attrib.weighted_or_none(r, DEFAULT_WEIGHTS, s.mult, s.meta)) for r in s.all_rows if lo <= r['started_at'] < s.since]
+    earlier = [r for r in s.all_rows if lo <= r['started_at'] < s.since]
+    # coverage is per profile: only days every profile of this window was already recorded for can be compared with
+    profiles = {r.get('profile') for r in s.rows}
+    begins = s.starts if s.starts is not None else dict.fromkeys(profiles, s.start)
+    need = max((begins[p] for p in profiles if begins.get(p) is not None), default=None)
+    # a profile that started later than the others has a partly recorded first day: it is not one of them
+    first_day = None if need is None else int(need // 86400) + (need > min(v for v in begins.values() if v is not None))
+    covered = [r for r in earlier if first_day is None or day(r) >= first_day]
+    uncovered = (sources.unrecorded(begins, profiles, min(r['started_at'] for r in earlier))
+                 if len(covered) < len(earlier) else [])
+    base = [(r, attrib.weighted_or_none(r, DEFAULT_WEIGHTS, s.mult, s.meta)) for r in covered]
     missing += sum(w is None for _, w in base)
     base = [(r, w) for r, w in base if w is not None]
-    base_days = {day(r) for r, _ in base}
-    per_day = sum(w for _, w in cur) / len(cur_days) if cur_days else None
-    base_per_day = sum(w for _, w in base) / len(base_days) if len(base_days) >= BASELINE_MIN_DAYS else None
-    sw = {sid: sum(s.w[id(r)] or 0 for r in rs) for sid, rs in s.by_session.items()}
+    base_days = {day(r) for r in covered}
+    per_day = sum(w for _, w in cur) / len(cur_days) if cur else None
+    base_per_day = sum(w for _, w in base) / len(base_days) if base and len(base_days) >= BASELINE_MIN_DAYS else None
+    silent = sorted({r.get('profile') for r in covered} - profiles, key=str)
+    weighted = measure.total(s.w[id(r)] for r in s.rows)
+    sw = {sid: sum(s.w[id(r)] for r in rs if s.w[id(r)] is not None) for sid, rs in s.by_session.items()}
     proj = defaultdict(float)
     for sid, w in sw.items():
         label, attr = s.project_of(sid)
-        if attr != 'unavailable':
+        if attr != 'unavailable' and any(s.w[id(r)] is not None for r in s.by_session[sid]):
             proj[label] += w
     top = max(sorted(proj.items()), key=lambda kv: kv[1], default=None)
-    passed = sum(t['passed'] for t in s.joined)
+    passed = sum(t['passed'] for t in s.tied)
+    cost = _used(s.tied)
+    partial = sum(t['cost'] is None or bool(t.get('unknown_rows')) for t in s.tied)
+    why = ([f"{', '.join(clean(p) for p in uncovered)} not recorded for part of the earlier days"] if uncovered else []) + (
+        [f'no change is given because {missing} calls reported no usage'] if missing else [])
     return dict(
-        weighted_units=round(s.weighted_total), active_days=len(cur_days),
+        weighted_units=None if weighted is None else round(weighted), active_days=len(cur_days),
         weighted_per_active_day=None if per_day is None else round(per_day),
         baseline=dict(active_days=len(base_days), weighted_per_active_day=None if base_per_day is None else round(base_per_day),
                       change_ratio=None if missing or not base_per_day or per_day is None else round(per_day / base_per_day - 1, 3),
+                      uncovered_profiles=[clean(p) for p in uncovered], silent_profiles=[clean(p) for p in silent],
                       basis=f'your own active days in the {anomalies.BASELINE_DAYS} days before this window (same profiles), answered calls only; needs {BASELINE_MIN_DAYS}+ active days'
-                            + (f'; no change is given because {missing} calls reported no usage' if missing else '')),
+                            + ''.join(f'; {w}' for w in why)),
         concentration=dict(sessions=len(sw), top_session_share_of_weighted=_share(max(sw.values(), default=0), s.weighted_total) if len(sw) > 1 else None,
                            top_project=clean(top[0]) if top else None, top_project_share_of_weighted=_share(top[1], s.weighted_total) if top else None,
                            attributed_share_of_weighted=_share(sum(proj.values()), s.weighted_total)),
-        verified=dict(joined_tasks=len(s.joined), min_tasks=MIN_TASKS,
-                      weighted_per_verified_success=round(sum(t['cost'] for t in s.joined) / passed, 1) if len(s.joined) >= MIN_TASKS and passed else None),
+        verified=dict(joined_tasks=len(s.tied), min_tasks=MIN_TASKS, partially_unknown_tasks=partial,
+                      unjoined_tasks=len(s.joined_all) - len(s.tied), inferred_tasks=sum(t['link'] == 'window' for t in s.tied),
+                      # one number only when every tied call reported; otherwise it would be a lower bound read as a point
+                      weighted_per_verified_success=round(cost / passed, 1) if len(s.tied) >= MIN_TASKS and passed and not partial else None),
         subscription_quota='not_observable', note=QUOTA_NOTE)
 
 
@@ -862,19 +901,21 @@ def _r03_session(calls, caps, soon):
     res = [modelcaps.resolve(caps, r['model']) for r in calls]
     pressure = [r['input_tokens'] / c if c else None for r, (c, _) in zip(calls, res)]
     cached = [r for r in calls if r['cached_input_tokens'] is not None]
-    rebuilds = drops = 0
+    drops, flags = 0, []
     for a, b in zip(calls, calls[1:]):
         drops += b['input_tokens'] < DROP * a['input_tokens']
         gap = b['started_at'] - (a['ended_at'] or a['started_at'])
-        if (a['model'] or '') == (b['model'] or '') and gap <= IDLE and b['cached_input_tokens'] is not None \
-                and b['cached_input_tokens'] < 0.5 * a['input_tokens']:
-            rebuilds += 1  # same model, no idle gap, prefix not read back: history was rewritten
+        # same model, no idle gap, prefix not read back: history was rewritten; no cache-read counter says nothing
+        flags.append(False if (a['model'] or '') != (b['model'] or '') or gap > IDLE else None
+                     if b['cached_input_tokens'] is None else b['cached_input_tokens'] < 0.5 * a['input_tokens'])
+    rebuilds, unknown = measure.tally(flags)
     n, first, last = len(calls), calls[0]['input_tokens'], calls[-1]['input_tokens']
     tot = sum(r['input_tokens'] for r in cached)
     m = dict(calls=n, first_input=first, peak_input=max(r['input_tokens'] for r in calls), last_input=last,
-             growth_per_call=round((last - first) / (n - 1)), drops=drops, rebuilds=rebuilds, rebuild_rate=round(rebuilds / (n - 1), 3),
+             growth_per_call=round((last - first) / (n - 1)), drops=drops, rebuilds=rebuilds, rebuilds_unknown=unknown,
+             rebuild_rate=None if rebuilds is None else round(rebuilds / (n - 1), 3),
              uncached_share=_share(sum(r['input_tokens'] - r['cached_input_tokens'] for r in cached), tot),
-             cache_write_tokens=sum(r['cache_write_tokens'] or 0 for r in cached),
+             cache_write_tokens=measure.total(r['cache_write_tokens'] for r in calls),
              peak_pressure=max((p for p in pressure if p is not None), default=None),
              capacity_sources=sorted({lab for _, lab in res}))
     hot = [r for r, p in zip(calls, pressure) if p is not None and p >= R03_PRESSURE]
@@ -884,7 +925,7 @@ def _r03_session(calls, caps, soon):
     trig = []
     if len(hot) >= R03_MIN_CALLS and (unc(hot) or 0) >= R03_UNCACHED:
         trig.append('pressure_uncached')  # >= 10 calls at >= 50% of their own model's capacity, mostly uncached
-    if (m['uncached_share'] or 0) >= R03_UNCACHED and m['rebuild_rate'] >= R03_REBUILD_RATE \
+    if (m['uncached_share'] or 0) >= R03_UNCACHED and (m['rebuild_rate'] or 0) >= R03_REBUILD_RATE \
             and last >= R03_GROWTH_RATIO * first and m['growth_per_call'] >= R03_MIN_GROWTH:
         trig.append('growth_rewrites')  # growing fast while the cached prefix keeps breaking; independent of capacity
     if not trig and len(over) >= R03_MIN_CALLS and any(lab == modelcaps.UNKNOWN for _, lab in res) \
@@ -896,7 +937,7 @@ def _r03_session(calls, caps, soon):
 
 def r03_context_growth(s):
     soon, cap = s.limits['soon'], s.limits['cap']
-    hits, carried_w, carried_tok, read_tok, nover = [], 0.0, 0, 0, 0
+    hits, weights, carried_tok, read_tok, read_of, nover = [], [], 0, 0, 0, 0
     for sid, rs in s.by_session.items():
         calls = _main_calls(rs)
         if len(calls) < R03_MIN_CALLS:
@@ -904,16 +945,18 @@ def r03_context_growth(s):
         m, trig, over = _r03_session(calls, s.caps, soon)
         if not trig:
             continue
-        carried_w += sum(s.w[id(r)] or 0 for r in calls)
+        weights += [s.w[id(r)] for r in calls]
         carried_tok += sum(r['input_tokens'] for r in over)
-        read_tok += sum(r['cached_input_tokens'] or 0 for r in over)
+        read_tok += sum(r['cached_input_tokens'] for r in over if r['cached_input_tokens'] is not None)
+        read_of += sum(r['input_tokens'] for r in over if r['cached_input_tokens'] is not None)
         nover += len(over)
         hits.append(dict(session=sources.sid8(sid), profile=clean(rs[0]['profile']), triggers=trig,
                          hours=round(((calls[-1]['ended_at'] or calls[-1]['started_at']) - calls[0]['started_at']) / 3600, 1),
                          calls_over_threshold=len(over), context_drops=m['drops'], _sid=sid, **m))
     if not hits:
         return []
-    hits.sort(key=lambda h: (h['triggers'] == ['configured_threshold_only'], -h['rebuilds'], h['session']))
+    hits.sort(key=lambda h: (h['triggers'] == ['configured_threshold_only'], -(h['rebuilds'] or 0), h['session']))
+    carried_w = measure.total(weights)
     share = _share(carried_w, s.weighted_total)
     profiles = sorted({h['profile'] for h in hits})
     done = [e for e in s.experiments if e[1] and any(c.get('recommended') for c in e[1]['comparisons'])]
@@ -927,10 +970,11 @@ def r03_context_growth(s):
                              lab: sum(lab in h['capacity_sources'] for h in hits) for lab in (modelcaps.EXPLICIT, modelcaps.RECORDED, modelcaps.UNKNOWN)},
                          trigger_basis='the metric that fired is in each top session\'s `triggers`; absolute token count alone never fires',
                          calls_over_threshold=nover, threshold_tokens=soon, configured_cap=cap, input_tokens_in_those_calls=carried_tok,
-                         cache_read_share_of_those_calls=_share(read_tok, carried_tok),
+                         cache_read_share_of_those_calls=_share(read_tok, read_of),
                          context_drops_observed=sum(h['context_drops'] for h in hits),
                          top_sessions=[{k: v for k, v in h.items() if k != '_sid'} for h in hits[:5]], window_days=s.days),
-        impact=dict(metric='weighted_units', value=round(carried_w), qualifier='observed', share_of_window_weighted=share,
+        impact=dict(metric='weighted_units', value=None if carried_w is None else round(carried_w), qualifier='observed',
+                    share_of_window_weighted=share,
                     basis='weighted units (proxy, not billing) of the flagged sessions\' calls; not an avoidable amount'),
         action='For these profiles, find what rewrites the history (pruning, injected context, history edits) and compare a steadier prefix or a hand-off with continuing, on the same tasks.',
         reason='Triggered by growth, cache rewrites or capacity pressure with mostly uncached input, not by token count; a large stable cached context is not flagged',
@@ -956,12 +1000,17 @@ def r03_context_growth(s):
 
 
 def r04_cache_rebuilds(s):
-    groups = dict(idle=[], model_switch=[], context_drop=[], context_rewrite=[], unexplained=[], gap_unknown=[], large_append=[])
+    groups = dict(idle=[], model_switch=[], context_drop=[], context_rewrite=[], unexplained=[], gap_unknown=[], large_append=[],
+                  read_unknown=[])
+    unknown_writes = 0
     for sid, rs in s.by_session.items():
         calls = _main_calls(rs)
+        unknown_writes += sum(c['cache_write_tokens'] is None for c in calls[1:])
         for i, gap, idle in profile._rebuilds(calls):
             a, b = calls[i - 1], calls[i]
-            if a['input_tokens'] and (b['cached_input_tokens'] or 0) >= APPEND * a['input_tokens']:
+            if b['cached_input_tokens'] is None and not idle:
+                kind = 'read_unknown'
+            elif a['input_tokens'] and b['cached_input_tokens'] is not None and b['cached_input_tokens'] >= APPEND * a['input_tokens']:
                 kind = 'large_append'  # the whole earlier prefix was read from cache: new content, not a rebuild
             else:
                 kind = ('idle' if idle else 'model_switch' if (a['model'] or '') != (b['model'] or '')
@@ -970,7 +1019,7 @@ def r04_cache_rebuilds(s):
                         else 'context_rewrite' if b['input_tokens'] < a['input_tokens']
                         # no end time on the earlier call: the gap is unknown, so "no idle gap" cannot be claimed
                         else 'unexplained' if gap is not None else 'gap_unknown')
-            groups[kind].append((sid, b['cache_write_tokens'] or 0))
+            groups[kind].append((sid, b['cache_write_tokens']))
     total = sum(len(v) for k, v in groups.items() if k != 'large_append')
     if total < R04_MIN_REBUILDS:
         return []
@@ -1006,7 +1055,8 @@ def r04_cache_rebuilds(s):
             'R04', kind, category='cache_rebuilds', title=title, status=_tier_by_share(share),
             level='observed' if kind == 'idle' else 'inferred', scope=dict(source=s.source, association=kind),
             observation=dict(rebuilds=len(g), cache_write_tokens=tok, sessions=len({sid for sid, _ in g}),
-                             all_rebuilds_by_association=counts, rebuild_min_tokens=profile.REBUILD_MIN, window_days=s.days),
+                             all_rebuilds_by_association=counts, unknown_write_calls=unknown_writes,
+                             rebuild_min_tokens=profile.REBUILD_MIN, window_days=s.days),
             impact=dict(metric='cache_write_tokens', value=tok, qualifier='observed', share_of_window_input=share,
                         basis='ledger cache-write tokens of the rebuilding calls; the write would partly recur under any alternative'),
             action=action, reason=reason, tradeoffs=trade,
@@ -1049,7 +1099,7 @@ def r05_model_allocation(s):
     if share < 0.5:
         return []
     obs = dict(dominant_model=clean(model), share_of_weighted=round(share, 4), models=len(by),
-               outcome_tasks_joined=len(s.joined), min_tasks=MIN_TASKS, window_days=s.days)
+               outcome_tasks_joined=len(s.tied), min_tasks=MIN_TASKS, window_days=s.days)
     common = dict(category='model_allocation', scope=dict(source=s.source, model=clean(model)),
                   inspect=['tokenscope counterfactual --help', 'tokenscope route simulate --help', 'tokenscope route recommend --help'])
     verify = experiment('paired_configuration_comparison', f'current model ({clean(model)})', 'a cheaper model on the same task types',
@@ -1062,7 +1112,7 @@ def r05_model_allocation(s):
                         impact=dict(metric='weighted_units', value=round(w), qualifier='observed', share_of_window_weighted=round(share, 4),
                                     basis='usage share only; says nothing about whether another model would do the work as well'),
                         action='Do not change routing on this evidence. Record task outcomes, then run counterfactual and route recommend.',
-                        reason=f'Only {len(s.joined)} verified tasks joined to usage (need {MIN_TASKS})',
+                        reason=f'Only {len(s.joined)} verified tasks joined to reported usage (need {MIN_TASKS})',
                         tradeoffs=['A cheaper model can need more retries or fail more often'], verification=verify,
                         limitations=['Usage share is not evidence of inefficiency', 'Weighted units are a proxy, not billing'], **common)]
     from . import counterfactual
@@ -1137,20 +1187,20 @@ def r07_failures(s):
     main = sum(r['kind'] == 'main' for r in s.rows) + len(s.failed)
     retried = [r for r in s.rows if (r.get('retry_count') or 0) > 0]
     share = _share(len(s.failed), main)
-    failed_tasks = [t for t in s.joined if not t['passed']]
+    failed_tasks = [t for t in s.tied if not t['passed']]
     if not ((len(s.failed) >= R07_MIN_FAILED and (share or 0) >= R07_MIN_SHARE) or len(failed_tasks) >= 5):
         return []
     types = defaultdict(int)
     for r in s.failed:
         types[clean(r.get('error_type') or 'unknown', 40)] += 1
     top = sorted(types.items(), key=lambda kv: (-kv[1], kv[0]))[:3]
-    fw = sum(t['cost'] for t in failed_tasks)
+    fw = _used(failed_tasks)
     return [finding(
         'R07', 'failures', category='failures', title='Failed model calls recur',
         status='investigate' if (share or 0) >= 0.05 else 'observation', level='observed', scope=dict(source=s.source),
         observation=dict(failed_calls=len(s.failed), share_of_main_calls=share, top_error_types=[dict(type=k, calls=v) for k, v in top],
                          successful_calls_after_retries=len(retried), failed_tasks=len(failed_tasks),
-                         weighted_on_failed_tasks=round(fw) if failed_tasks else None, window_days=s.days),
+                         weighted_on_failed_tasks=None if not failed_tasks or fw is None else round(fw), window_days=s.days),
         impact=dict(metric='failed_calls', value=len(s.failed), qualifier='observed', share_of_window_input=None,
                     basis='calls the observer saw fail; their token usage is usually unknown, not zero'),
         action='Look at the most common error type first (rate limits, timeouts, context overflow) before changing models.',
@@ -1165,7 +1215,8 @@ def r07_failures(s):
 
 def r08_anomalies(s):
     try:
-        a = anomalies.report(s.all_rows, s.meta, s.now, s.days, s.mult, covered_from=s.start)
+        a = anomalies.report(s.all_rows, s.meta, s.now, s.days, s.mult,
+                             covered_from=s.start if s.starts is None else s.starts)
     except Exception:  # noqa: BLE001 - anomalies with too little data must not break the report
         return []
     alerts = a.get('alerts') or []  # zero/near-zero baselines are already abstained or labelled new_activity centrally
@@ -1199,7 +1250,8 @@ def r08_anomalies(s):
 def r09_budgets(s):
     if not s.route_limits:
         return []
-    week = [r for r in s.all_rows if r['started_at'] >= s.now - 7 * 86400]  # the 7d window, whatever --days is
+    # the 7d window, whatever --days is; a total, so every attempt is in it
+    week = [r for r in s.all_rows + s.unanswered if r['started_at'] >= s.now - 7 * 86400]
     w = attrib.windows_report(week, s.now, multipliers=s.mult, meta=s.meta, route_limits=s.route_limits)
     hot = []
     for route, spans in sorted(w['routes'].items()):
@@ -1229,8 +1281,9 @@ def r10_quality(s):
         return [finding(
             'R10', 'quality', category='quality_adjusted', title='Quality-adjusted efficiency cannot be established yet',
             status='collect_evidence', level='insufficient_evidence', scope=dict(source=s.source),
-            observation=dict(outcome_tasks=len(s.tasks), joined_tasks=len(s.joined), min_tasks=MIN_TASKS, window_days=s.days),
-            impact=dict(metric='joined_tasks', value=len(s.joined), qualifier='observed', share_of_window_input=None,
+            observation=dict(outcome_tasks=len(s.tasks), joined_tasks=len(s.tied), tasks_without_usage=len(s.tied) - len(s.joined),
+                             min_tasks=MIN_TASKS, window_days=s.days),
+            impact=dict(metric='joined_tasks', value=len(s.tied), qualifier='observed', share_of_window_input=None,
                         basis='tasks with a recorded pass/fail joined to their calls'),
             action='Record outcomes for real tasks (tests, checks) so cost per verified success can be compared.',
             reason='Without outcomes, fewer tokens cannot be told apart from worse work',
@@ -1585,6 +1638,9 @@ def r16_workload(s):
         return []  # R10 already asks for outcomes
     strata, ex = _r16_tasks(s)
     base = dict(min_joined_per_period=R16_MIN_N, excluded=ex, strata=len(strata))
+    # A direction read from the tasks that are left would let missing evidence make (or flip) it (docs/measurement.md,
+    # "Claims"): any task left out for missing usage or calls, or tied only by time, means no direction.
+    blind = ex['unknown_usage'] + ex['partially_unknown_usage'] + ex['unjoined'] + sum(t['link'] == 'window' for t in s.joined_all)
     out, short, compared = [], [], 0
     for key, tasks in sorted(strata.items(), key=lambda kv: (-len(kv[1]), str(kv[0]))):
         tasks.sort(key=lambda t: (t['_ts'], t['id']))
@@ -1594,6 +1650,8 @@ def r16_workload(s):
         reason = None
         if min(len(a), len(b)) < R16_MIN_N:
             reason = f'{len(a)} of {R16_MIN_N} joined outcomes in the earlier period, {len(b)} of {R16_MIN_N} in the later'
+        elif blind:
+            reason = f'{blind} tasks have missing usage, no calls or only a time link, so no direction is given'
         else:
             pa, pb = _period(a), _period(b)
             if pa['weighted_per_success']['value'] is None or pb['weighted_per_success']['value'] is None:
@@ -1902,6 +1960,20 @@ def valid_project(name):
     return isinstance(name, str) and 0 < len(name) <= 64 and not re.search(r'[\\/]', name) and not _CTRL.search(name)
 
 
+def _observed(s):
+    """Totals of the window's answered calls: None when there are calls and none reported it, never 0."""
+    # with no answered call, attempts that got none are still calls: their use is unknown, not 0
+    gone = [] if s.rows else [None for r in s.unanswered if r['started_at'] >= s.since]
+    inp = measure.total([r['input_tokens'] if tokens_known(r) else None for r in s.rows] + gone)
+    out = measure.total([r['output_tokens'] if tokens_known(r) else None for r in s.rows] + gone)
+    cached = [r for r in s.rows if tokens_known(r) and r['cached_input_tokens'] is not None]  # one population for the share
+    weighted = measure.total([s.w[id(r)] for r in s.rows] + gone)
+    return dict(calls=len(s.rows), input_tokens=inp, output_tokens=out,
+                cache_read_share_of_input=_share(sum(r['cached_input_tokens'] for r in cached), sum(r['input_tokens'] for r in cached)),
+                weighted_units=None if weighted is None else round(weighted),
+                unknown_usage_calls=sum(not tokens_known(r) for r in s.rows), unweighed_calls=sum(s.w[id(r)] is None for r in s.rows))
+
+
 def build(home, only=None, days=7, now=None, source='hermes', claude_dir=None, multipliers=None, rules=None, snap=None,
           project=None, scope_sessions=False, *, include_shared_evidence=True):
     if snap is not None and not include_shared_evidence and getattr(snap, 'shared_evidence', True):
@@ -1948,9 +2020,7 @@ def build(home, only=None, days=7, now=None, source='hermes', claude_dir=None, m
     actionable = [f for f in fs if f['status'] in ('verified', 'investigate', 'experiment')]
     doc = dict(schema=SCHEMA, label=LABEL, generated_at=_iso(s.now), window_days=s.days, source=s.source,
                profiles=sorted({clean(r['profile']) for r in s.rows}),
-               observed=dict(calls=len(s.rows), input_tokens=s.input_total, output_tokens=sum(r['output_tokens'] for r in s.rows if tokens_known(r)),
-                             cache_read_share_of_input=_share(sum(r['cached_input_tokens'] or 0 for r in s.rows if usage_known(r)), s.input_total),
-                             weighted_units=round(s.weighted_total)),
+               observed=_observed(s),
                usage_context=usage_context(s) if s.rows else None,
                coverage=coverage(s), capabilities=capabilities(s), findings=fs, groups=groups,
                conclusion=('no_data' if not s.rows else 'recommendations' if actionable else
@@ -2117,7 +2187,8 @@ def render(doc, top=DEFAULT_TOP, show_all=False):
     if doc['conclusion'] == 'no_data':
         return '\n'.join(lines + ['No calls recorded in this window. Make a few agent calls with the plugin enabled, or pass --days / --home.'])
     lines += ['Observed usage', f"  {figure(o['input_tokens'], c['unknown_usage_calls'])} input tokens, {figure(o['output_tokens'], c['unknown_usage_calls'])} output tokens",
-              f"  {_pct(o['cache_read_share_of_input'])} of input was cache reads", f"  {o['calls']:,} recorded calls", '',
+              f"  {_pct(o['cache_read_share_of_input'])} of input was cache reads", f"  {o['calls']:,} recorded calls",
+              f"  {sources.left_out_text(c['failed_calls_left_out'], c['other_attempts_left_out'])}", '',
               'Coverage', f"  {c['covered_days']:g} of {c['requested_days']:g} requested days observed"
               + (' (retention-limited)' if c['retention_limited'] else ''),
               f"  {c['unknown_usage_calls']:,} calls with unknown usage",
@@ -2128,9 +2199,9 @@ def render(doc, top=DEFAULT_TOP, show_all=False):
     if u:
         b = u['baseline']
         lines += ['', 'Workload (your own observed usage)',
-                  f"  {_n(u['weighted_units'])} weighted units (proxy, not billing), {_n(u['weighted_per_active_day'])} per active day over {u['active_days']} day(s)"
+                  f"  {figure(u['weighted_units'], o['unweighed_calls'])} weighted units (proxy, not billing), {_n(u['weighted_per_active_day'])} per active day over {u['active_days']} day(s)"
                   + (f"; {b['change_ratio']:+.0%} vs your own {b['active_days']} earlier active days ({_n(b['weighted_per_active_day'])}/day)" if b['change_ratio'] is not None
-                     else f"; {b['basis'].rsplit('; ', 1)[1]}" if 'no change is given' in b['basis']
+                     else f"; {b['basis'].rsplit('; ', 1)[1]}" if 'no change is given' in b['basis'] or b['uncovered_profiles']
                      else '; no baseline yet (needs earlier active days of your own)')]
         k = u['concentration']
         if k['top_session_share_of_weighted'] is not None:

@@ -18,10 +18,12 @@
       "required": ["calls", "input_tokens", "output_tokens", "cache_read_share_of_input", "weighted_units"],
       "properties": {
         "calls": { "type": "integer", "minimum": 0 },
-        "input_tokens": { "type": "integer", "minimum": 0 },
-        "output_tokens": { "type": "integer", "minimum": 0 },
+        "input_tokens": { "type": ["integer", "null"], "minimum": 0 },
+        "output_tokens": { "type": ["integer", "null"], "minimum": 0 },
         "cache_read_share_of_input": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
-        "weighted_units": { "type": "number", "minimum": 0 }
+        "weighted_units": { "type": ["number", "null"], "minimum": 0 },
+        "unknown_usage_calls": { "type": "integer", "minimum": 0 },
+        "unweighed_calls": { "type": "integer", "minimum": 0 }
       }
     },
     "coverage": {
@@ -41,7 +43,9 @@
         "cache_unreported_calls": { "type": "integer", "minimum": 0 },
         "failed_calls_recorded": { "type": "integer", "minimum": 0 },
         "tool_results": { "type": "integer", "minimum": 0 },
-        "tool_result_input_tokens": { "type": "integer", "minimum": 0, "description": "Input tokens of the profiles whose tool results this run read (Hermes profiles and/or agent:claude-code, per source): the denominator of R01, R02 and R15 shares, so usage from agents without tool data cannot dilute them." },
+        "failed_calls_left_out": { "type": "integer", "minimum": 0 },
+        "other_attempts_left_out": { "type": "integer", "minimum": 0 },
+        "tool_result_input_tokens": { "type": ["integer", "null"], "minimum": 0, "description": "Input tokens of the profiles whose tool results this run read (Hermes profiles and/or agent:claude-code, per source): the denominator of R01, R02 and R15 shares, so usage from agents without tool data cannot dilute them." },
         "gaps_over_12h": { "type": "integer", "minimum": 0 },
         "longest_gap_hours": { "type": ["number", "null"] },
         "outcomes": {
@@ -96,7 +100,7 @@
       "type": ["object", "null"],
       "required": ["weighted_units", "active_days", "baseline", "concentration", "verified", "subscription_quota", "note"],
       "properties": {
-        "weighted_units": { "type": "number" },
+        "weighted_units": { "type": ["number", "null"] },
         "active_days": { "type": "integer" },
         "weighted_per_active_day": { "type": ["number", "null"] },
         "baseline": {
@@ -112,7 +116,7 @@
         },
         "verified": {
           "type": "object",
-          "properties": { "joined_tasks": { "type": "integer" }, "min_tasks": { "type": "integer" }, "weighted_per_verified_success": { "type": ["number", "null"] } }
+          "properties": { "joined_tasks": { "type": "integer" }, "min_tasks": { "type": "integer" }, "unjoined_tasks": { "type": "integer" }, "inferred_tasks": { "type": "integer" }, "weighted_per_verified_success": { "type": ["number", "null"] } }
         },
         "subscription_quota": { "const": "not_observable" },
         "note": { "type": "string" }

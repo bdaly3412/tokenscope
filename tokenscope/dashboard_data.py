@@ -329,6 +329,7 @@ def optimise(home, only=None, days=7, now=None):
         cause=f['possible_cause'], alternatives=f['alternative_explanations'][:3])
     return dict(days=days, label=LABEL, schema=doc['schema'], conclusion=doc['conclusion'], order=ORDER_NOTE,
                 coverage=dict(covered_days=c['covered_days'], requested_days=c['requested_days'],
-                              retention_limited=c['retention_limited'], outcomes_joined=c['outcomes']['joined']),
+                              retention_limited=c['retention_limited'], outcomes_joined=c['outcomes']['joined'],
+                              failed_calls_left_out=c['failed_calls_left_out']),
                 total=len(doc['findings']), findings=[keep(f) for f in doc['findings'][:MAX_RECS]],
                 note='impacts overlap and are not additive; nothing is changed automatically')
