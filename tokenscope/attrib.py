@@ -5,7 +5,7 @@ from pathlib import Path
 
 from .diagnose import DEFAULT_WEIGHTS, LABEL, _bucket, _multiplier, usage_known
 from .diagnose import weighted as _weighted
-from .measure import add, bounds, model_of, public, session_key, session_meta, shared_ids
+from .measure import add, bounds, claim_bounds, model_of, public, session_key, session_meta, shared_ids
 from .sources import READ_TOOLS, sid8
 
 TOOL_NOTE = ('result tokens = chars/4 (estimate); re-read = result tokens x later assistant turns, counted only up to '
@@ -60,6 +60,13 @@ def weighted_or_none(row, weights, multipliers=None, meta=None):
 def weighted_bounds(row, weights, multipliers=None, meta=None):
     """(lo, hi) weighted units the row's counters allow (measure.bounds) with the row's model multiplier."""
     return bounds(row, weights, _multiplier(model_of(row, meta), multipliers))
+
+
+def task_bounds(row, weights, multipliers=None, meta=None):
+    """(lo, hi, hi in a claim) of the row: measure.bounds, plus the upper end measure.claim_bounds assumes for a failed call."""
+    mult = _multiplier(model_of(row, meta), multipliers)
+    lo, hi = bounds(row, weights, mult)
+    return lo, hi, claim_bounds(row, weights, mult)[1]
 
 
 def project_key(meta, home_dir):

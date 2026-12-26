@@ -377,7 +377,7 @@ def resolve_session(rows, arg):
 
 
 # the only ledger columns profile (and the outcome join it feeds) read: loading just these keeps ~10 of 21 fields per call
-COLUMNS = ('event_id', 'kind', 'session_id', 'model', 'started_at', 'ended_at', 'input_tokens', 'output_tokens',
+COLUMNS = ('event_id', 'kind', 'outcome', 'session_id', 'model', 'started_at', 'ended_at', 'input_tokens', 'output_tokens',
            'cached_input_tokens', 'cache_write_tokens')
 
 

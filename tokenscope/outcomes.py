@@ -21,7 +21,7 @@ from collections import defaultdict
 from . import attrib, export, sources
 from .core import identifier
 from .diagnose import DEFAULT_WEIGHTS, LABEL
-from .measure import model_of
+from .measure import UNBOUNDED, model_of
 
 Z95 = 1.959963984540054
 UNDEFINED = 'undefined: 0 joined successes'
@@ -361,32 +361,68 @@ def _attach(t, items):
 
 def join(tasks, rows, meta, multipliers=None, window_profiles=None):
     """Copy of tasks with 'cost' (weighted units) or None plus 'unjoined' reason. Never assigns a cost it cannot tie.
-    Session joins follow delegation across every profile; `window_profiles` only limits time-window joins."""
+    Session joins follow delegation across every profile; `window_profiles` only limits time-window joins.
+
+    'link' says how the calls were tied: 'session' (recorded id, delegated children included), 'window' (ran at the same
+    time: inferred) or None. 'rowbounds' has every tied call, reported or not: {row key: attrib.task_bounds}."""
     tree, shared = subtree_rows(rows, meta, multipliers), shared_ids(rows)
-    info = {_key(r): (model_of(r, meta) or 'unknown', r['profile']) for r in rows}
+    by_key = {_key(r): r for r in rows}
     wrows = [(r['started_at'], _key(r), attrib.weighted_or_none(r, DEFAULT_WEIGHTS, multipliers, meta)) for r in rows
              if not window_profiles or r['profile'] in window_profiles]
     out = []
     for t in tasks:
-        t = dict(t, cost=None, unjoined=None, usage_unknown=False)
+        t, tied = dict(t, cost=None, unjoined=None, usage_unknown=False, link=None), ()
         if t['session_id']:
             if t['session_id'] in shared:
                 t['unjoined'] = 'session id used by more than one profile'
             elif t['session_id'] in tree:
-                _attach(t, tree[t['session_id']])
+                tied, t['link'] = tree[t['session_id']], 'session'
+                _attach(t, tied)
             else:
                 t['unjoined'] = 'session has no ledger rows'
         elif t['start'] is not None:
             hit = [(k, w) for s, k, w in wrows if t['start'] <= s <= t['end']]
             if hit:
+                tied, t['link'] = hit, 'window'
                 _attach(t, hit)
             else:
                 t['unjoined'] = 'no ledger calls in the time window'
         else:
             t['unjoined'] = 'no session id or time window'
-        t['rowmeta'] = {k: info[k] for k in t.get('rowweights') or ()}  # key -> (model, profile)
+        t['rowmeta'] = {k: (model_of(by_key[k], meta) or 'unknown', by_key[k]['profile']) for k in t.get('rowweights') or ()}
+        t['rowbounds'] = {k: (0.0, UNBOUNDED, UNBOUNDED) if by_key[k]['session_id'] in shared
+                          else attrib.task_bounds(by_key[k], DEFAULT_WEIGHTS, multipliers, meta) for k, _ in tied}
         out.append(t)
     return out
+
+
+def claim_units(tasks):
+    """The joined `tasks` as units for claims.worst_case: [(least cost, most cost, accepted tasks)].
+
+    Tasks that share calls are not independent, so they become one unit in which each call counts once. A task with no
+    calls in the ledger, or tied to them only by time, costs anything from 0 up: it stays in, because leaving it out would
+    let a lost link look like a saving."""
+    group = list(range(len(tasks)))
+
+    def find(i):
+        while group[i] != i:
+            group[i] = group[group[i]]
+            i = group[i]
+        return i
+    first = {}
+    for i, t in enumerate(tasks):
+        for k in t['rowbounds']:
+            group[find(i)] = find(first.setdefault(k, i))
+    units = {}
+    for i, t in enumerate(tasks):
+        u = units.setdefault(find(i), dict(rows={}, open=False, accepted=0))
+        u['accepted'] += bool(t['passed'])
+        if t['link'] == 'session':
+            u['rows'].update(t['rowbounds'])
+        else:
+            u['open'] = True
+    return [(sum(b[0] for b in u['rows'].values()), UNBOUNDED if u['open'] else sum(b[2] for b in u['rows'].values()), u['accepted'])
+            for u in units.values()]
 
 
 def wilson(k, n):

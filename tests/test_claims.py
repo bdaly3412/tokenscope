@@ -5,7 +5,7 @@ import random
 
 import pytest
 
-from tokenscope import claims, measure
+from tokenscope import claims, measure, outcomes
 
 W = dict(uncached=1.0, cache_read=0.1, cache_write=1.25, output=5.0)
 INF = math.inf
@@ -95,3 +95,68 @@ def test_tally_and_total_agree_with_every_way_of_filling_the_gaps():
         assert (count is None) == (bool(flags) and unknown == len(flags))
         assert (min(truths), max(truths)) == ((count or 0), (count or 0) + unknown)
     assert measure.total([]) == 0 and measure.total([0, None]) == 0 and measure.total([None]) is None and measure.total([2, None, 3]) == 5
+
+
+def call(sid, n, cost, start, outcome='success', profile='a'):
+    known = cost is not None
+    return dict(event_id=f'{sid}-{n}', profile=profile, session_id=sid, kind='main', model='m', started_at=start, ended_at=start + 1, outcome=outcome,
+                input_tokens=cost, output_tokens=0 if known else None, cached_input_tokens=0 if known else None, cache_write_tokens=0 if known else None)
+
+
+def task(i, passed, sid=None, start=None, end=None):
+    return dict(id=i, passed=passed, session_id=sid, start=start, end=end)
+
+
+def test_claim_units_keep_every_task():
+    rows = [call('s1', 0, 100, 1), call('child', 0, 10, 2), call('s2', 0, None, 3), call('s3', 0, None, 4, 'failed'), call('s4', 0, 7, 50)]
+    tasks = [task('known', True, 's1'), task('silent answer', False, 's2'), task('failed call', True, 's3'), task('lost link', False, 'gone'),
+             task('by time', True, start=49, end=51)]
+    joined = outcomes.join(tasks, rows, {'child': dict(parent='s1')})
+    assert [t['link'] for t in joined] == ['session', 'session', 'session', None, 'window']
+    assert outcomes.claim_units(joined) == [(110, 110, 1), (0, INF, 0), (0, 1_570_000, 1), (0, INF, 0), (0, INF, 1)]
+
+
+def test_tasks_that_share_calls_are_one_unit_and_each_call_counts_once():
+    rows = [call('p', 0, 100, 1), call('c1', 0, 10, 2), call('c2', 0, 1, 3), call('q', 0, 5, 4)]
+    meta = {'c1': dict(parent='p'), 'c2': dict(parent='p')}
+    joined = outcomes.join([task('p', True, 'p'), task('c1', True, 'c1'), task('c2', False, 'c2'), task('q', True, 'q')], rows, meta)
+    assert sorted(outcomes.claim_units(joined)) == [(5, 5, 1), (111, 111, 2)]
+
+
+def test_a_session_id_used_by_two_profiles_has_no_known_cost():
+    rows = [call('p', 0, 100, 1), call('s', 0, 10, 2), call('s', 1, 10, 3, profile='b')]
+    joined = outcomes.join([task('p', True, 'p'), task('s', True, 's')], rows, {'s': dict(parent='p')})
+    assert outcomes.claim_units(joined) == [(100, INF, 1), (0, INF, 1)]
+
+
+def test_erasing_task_evidence_never_creates_a_claim():
+    """Blank a usage block, or lose a task's link, in a random cohort: no direction is claimed that was not claimed before."""
+    rng, claimed, changed = random.Random(5), 0, 0
+    for seed in range(300):
+        rows, sides = [], []
+        for name, base in (('b', 100), ('a', rng.choice((50, 80, 100, 130)))):
+            tasks = []
+            for i in range(rng.randint(5, 9)):
+                sid = f'{name}{i}'
+                tasks.append(task(sid, rng.random() < .8, sid))
+                rows += [call(sid, k, rng.randint(base // 2, base), len(rows), rng.choice(('success', 'success', 'failed'))) for k in range(rng.randint(1, 3))]
+            sides.append(tasks)
+
+        def verdicts(rows, sides, seed=seed):
+            b, a = (outcomes.claim_units(outcomes.join(s, rows, {})) for s in sides)
+            return claims.cheaper(b, a, .1, seed, 60), claims.cheaper(a, b, 0, seed, 60)
+        full = verdicts(rows, sides)
+        for _ in range(4):
+            r2, s2 = list(rows), [list(s) for s in sides]
+            if rng.random() < .5:
+                k = rng.randrange(len(rows))
+                r2[k] = dict(r2[k], **dict.fromkeys(measure.COUNTERS))
+            else:
+                s = rng.choice(s2)
+                k = rng.randrange(len(s))
+                s[k] = dict(s[k], session_id=None)
+            less = verdicts(r2, s2)
+            assert all(f or not x for f, x in zip(full, less, strict=True))
+            changed += full != less
+        claimed += any(full)
+    assert claimed > 50 and changed > 20  # otherwise nothing was tested

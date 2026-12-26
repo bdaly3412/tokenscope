@@ -18,7 +18,7 @@ Weighted units are a proxy for relative use. They are not money, and not a provi
 | Lower bound only | input or output missing | at least what was reported; no upper end |
 | Contradictory | `read + write > input` | nothing can be said: from 0, no upper end |
 | Not applicable | no call was made | an exact 0 for that period |
-| Not covered | before the ledger's first row | `null`, not 0. A period that starts earlier is partly recorded: no change figure, `covered: false`, and `check` says how many hours it measured |
+| Not covered | before the profile's first row | `null`, not 0. A period that starts earlier is partly recorded: no change figure, `covered: false`, and `check` says how many hours it measured |
 
 Estimates (what-if, cache simulation, counterfactuals) are separate reports and are labelled as estimates. They are never added to observed totals.
 
@@ -58,7 +58,8 @@ Decide who belongs to a figure from identity, time, kind and outcome only, **nev
 
 - **Tied to a task.** By the recorded session id, or by a recorded parent session: established. By running at the same time: **inferred**, because another agent's calls fit the window too. Reports count tasks by kind of link. An inferred link can be reported, but it cannot support a claim.
 - **Cost of a task** is the sum of the intervals of its calls. A task whose calls reported nothing costs "at least 0", and stays in the group. A task that starts before its profile's first row is a lower bound.
-- **Cost per accepted task** is everything the group's tasks used, accepted or not, each call once, divided by the accepted tasks. Tasks with no calls in the ledger (unjoined) are left out of both parts, and the figure says how many.
+- **Cost per accepted task** is everything the group's tasks used, accepted or not, each call once, divided by the accepted tasks. The single number describes the tasks that have calls in the ledger, and says how many have none (unjoined). Its bounds describe the whole group: an unjoined task costs from 0, with no upper end.
+- **In a claim**, an unjoined task, or one with an inferred link, also costs from 0 with no upper end. It is not left out: otherwise losing the link of an expensive rejected task would look like a saving. Tasks that share calls count as one unit. `outcomes.claim_units` does all of this.
 - **Nothing disappears.** Use in a period = use tied to a task (each call once) + use tied to none. Both parts are shown.
 - **Order of a report about efficiency:** total; per accepted task; per attempted task; acceptance rate; per answered response; per attempt. Per-call figures are diagnostic. Whether a rejected task was *completed*, and human correction time, are not recorded, and are never derived.
 
@@ -108,12 +109,12 @@ The interval formula follows from linearity, as described above; there is no mac
 
 ## Assumptions and limits
 
-- **Size of a failed call.** An experiment assumes that a failed call of unknown size used no more than the largest call seen in either period. This cannot be proven from the ledger. Without some ceiling, one failed call would make every comparison undecidable. Totals and `check` do **not** use this assumption.
-- **Bootstrap.** The worst case is taken at the ends of the intervals. Values in between give a smaller average difference but could give a wider bootstrap interval, so the 90% level is approximate when usage is missing.
+- **Size of a failed call.** Claims assume a fixed limit (see Claims). The ledger cannot prove it. Without some limit, one failed call would make every comparison undecidable. Totals and `check` do **not** use it.
+- **Bootstrap.** Missing usage does not weaken the interval: the ends are conservative (see Claims). The percentile bootstrap itself is approximate, and with few or very uneven sessions its 90% interval covers less than 90%.
 - **Thresholds.** The 10% minimum change, 30,000-token rebuild and 0.5 read share are working conventions, not established constants.
 - **Model of a shared id.** If a row has no model, its id is shared and only one profile's `state.db` knows the session, that model is used for both.
 - **Rebuilds are inferred.** A large cache write, or a small read after compression, looks like a rebuild. The provider does not confirm it.
-- **Coverage is ledger-wide.** It starts at the first row of any selected profile, so a profile added later looks like growth.
+- **Coverage has a start, not gaps.** A profile that stopped recording and one that stopped working look the same; it is named, not decided.
 - **`check` on a new ledger** can be `ok` for a week it has only partly recorded. The reason text says so; the status does not change.
 - **Calls TokenScope never saw** (a hook that did not run, a ledger that was full, rows past retention) are in no report. `tokenscope doctor` shows dropped events.
 - **Older ledger rows** keep what was recorded at the time. Nothing is rewritten.
