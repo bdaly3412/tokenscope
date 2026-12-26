@@ -38,6 +38,7 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 - `optimise` capabilities name `codex` and `opencode` separately instead of folding them into `sdk`.
 
 ### Fixed
+- Hermes observer: when closing took a while because many rows were still queued, the health counters (`dropped`, `duplicates` and others) could be lost although time was left. The final save now gets its 2 seconds from the end of the queue, still inside the `close()` timeout.
 - `tokenscope ingest claude-code`: completing a stored response could leave a cache-write split that no longer added up to its write total, or erase stored input counts, when a later copy of the transcript had other or fewer counts than the first. The input group is now filled only by an event with a complete total, and a split that does not add up becomes unknown. A row damaged earlier is corrected only if a later copy also has a larger output count.
 - `tokenscope ingest claude-code`: when two copies of one response read in the same run disagreed, their input counts were combined one by one into a total neither copy had. One copy's counts are now kept whole, a complete one if there is one. An unknown output count followed by a known 0 is now stored as 0. A mixed total stored by an earlier version is not corrected.
 - `tokenscope ingest opencode` now adds reasoning to `output_tokens` (OpenCode stores it separately). Before, output was under-counted and calls with more reasoning than visible output were rejected. Rows already in the ledger are not rewritten.

@@ -1,9 +1,11 @@
+import itertools
 import json
 import sqlite3
 import subprocess
 import sys
 import threading
 import time
+import types
 from contextlib import closing
 
 from tokenscope.cli import main
@@ -381,6 +383,67 @@ def test_unbounded_close_saves_counters_after_a_long_drain(tmp_path, monkeypatch
     closer.join(10)  # a regression must fail here, not hang the suite
     assert result == [True]
     assert _health(path)['duplicates'] == 1
+
+
+def test_close_saves_the_counters_whenever_there_is_time(monkeypatch):
+    """The real close(), drain and flush on a simulated clock, for every case of a small grid.
+
+    After close() the worker spends ``drain`` seconds on queued rows and another writer holds the ledger for a
+    further ``held`` seconds. The final flush may use FINAL_FLUSH_S from the end of the drain, but must stop 0.5 s
+    before the close() timeout. Real threads hit the interesting cases only when a runner happens to be slow."""
+    clock = types.SimpleNamespace(now=0.0)
+
+    class Thread:
+        def __init__(self, target, **_):
+            self.target = target
+
+        def start(self):
+            pass
+
+        def join(self, timeout):
+            self.ends_by = None if timeout is None else clock.now + timeout
+            self.target()
+
+        def is_alive(self):
+            return self.ends_by is not None and clock.now > self.ends_by
+
+    def sleep(seconds):
+        clock.now += seconds
+
+    monkeypatch.setattr(observer_module, 'threading',
+                        types.SimpleNamespace(Thread=Thread, Lock=threading.Lock, Event=threading.Event))
+    monkeypatch.setattr(observer_module, 'time', types.SimpleNamespace(monotonic=lambda: clock.now, sleep=sleep))
+    seen = set()
+    for timeout, drain, held in itertools.product((None, 0, 0.5, 1.5, 3, 15), (0, 0.5, 1.9, 2.1, 2.4, 2.6, 9, 14.4, 20),
+                                                  (0, 0.3, 1.5, 2.5)):
+        clock.now, case, saved = 100.0, (timeout, drain, held), []
+        free_at = clock.now + drain + held
+
+        def write(self, row):
+            if row is not None:
+                clock.now += drain
+            elif clock.now < free_at:
+                clock.now += 0.05  # core's busy_timeout
+                error = sqlite3.OperationalError('database is locked')
+                error.sqlite_errorcode = sqlite3.SQLITE_BUSY
+                raise error
+            else:
+                saved.append(clock.now)
+                self._counts.clear()
+
+        monkeypatch.setattr(Observer, '_write', write)
+        observer = Observer('unused')
+        observer.callback('post_api_request')(api_request_id='a')
+        finished = observer.close(timeout=timeout)
+        room = observer_module.FINAL_FLUSH_S if timeout is None else min(observer_module.FINAL_FLUSH_S, timeout - 0.5 - drain)
+        if room <= 0 or held >= room:
+            assert not saved, case
+        elif held + 0.2 <= room:  # 0.2: one busy attempt, one pause and the prediction of the next attempt
+            assert saved, case
+        if timeout is None or room > 0:
+            assert finished, case  # the flush never makes close() overrun
+        seen.add((bool(saved), finished))
+    assert seen == {(True, True), (False, True), (False, False)}
 
 
 def test_overlapping_observers_on_one_ledger_never_double_count(tmp_path):
