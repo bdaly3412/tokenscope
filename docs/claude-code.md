@@ -23,6 +23,7 @@ skipped by reason (counts only), and `merged_lines` (repeated lines of one respo
 |---|---|
 | `agent` / `provider` / `outcome` / `kind` | `claude-code` / `anthropic` / `success` / `main` |
 | `event_id` | `cc-` + sha256 of `requestId` and `message.id` (stable: re-running counts nothing twice) |
+| `request_id` | `rq-` + sha256 of `requestId`, used only to match the OTLP source |
 | `model` | `message.model` (`<synthetic>` placeholder messages are skipped) |
 | `session_id` | `sessionId` |
 | `started_at` | the line's `timestamp` (see below) |
@@ -76,8 +77,10 @@ this can over-report), `Bash`/`PowerShell` get command families from a fixed all
   limits are not in transcripts.
 - Failed requests (API errors are not usage rows), retries, and calls made outside transcripts (e.g. `--no-session-persistence`).
 - Transcripts Claude Code has deleted. Run ingest periodically (hook below) before they age out.
-- If you also use the OTLP source (`docs/otel.md`) for the same agent name, the two have different `event_id`s and
-  would double count: use one source per agent.
+- If you also use the OTLP source (`docs/otel.md`), an answered request that both report is counted once,
+  matched on the provider's request id (whichever source recorded it first stays). This assumes both log the same id, which
+  has not been checked against a live export. Transcript rows stored before this version, and rows without a request id,
+  cannot be matched, so one source per agent is still safer.
 
 ## Privacy
 

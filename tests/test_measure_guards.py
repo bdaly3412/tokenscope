@@ -3,13 +3,29 @@
 Each was written because removing the guard left the rest of the suite green (mutation run, docs/measurement.md).
 """
 import json
+import os
 import sqlite3
 import time
+from datetime import datetime, timezone
 
 import pytest
 from test_measurement_integrity import DAY, Ledger, cli, usage
 
-from tokenscope import attrib, breakdown, budgets, cachesim, evalharness, optimise, outcomes, profile, roundtrip, summary
+from tokenscope import (
+    attrib,
+    breakdown,
+    budgets,
+    cachesim,
+    claudecode,
+    evalharness,
+    optimise,
+    otel,
+    outcomes,
+    profile,
+    roundtrip,
+    sdk,
+    summary,
+)
 from tokenscope import counterfactual as cf
 
 
@@ -193,3 +209,40 @@ def test_optimise_groups_sessions_by_profile(tmp_path):
     sqlite3.connect(home / 'state.db').close()
     snap = optimise.Snapshot(home, None, 7, now)
     assert sorted(len(v) for v in snap.by_session.values()) == [3, 3]
+
+
+# --- one request, two sources ------------------------------------------------------------------------------------
+
+def claude_transcript(root, t):
+    folder = root / 'projects' / 'p'
+    folder.mkdir(parents=True)
+    line = dict(type='assistant', requestId='req_1', sessionId='S', timestamp=datetime.fromtimestamp(t, timezone.utc).isoformat(),
+                message=dict(id='msg_1', model='m', usage=dict(input_tokens=100, cache_read_input_tokens=0,
+                                                               cache_creation_input_tokens=0, output_tokens=10)))
+    (folder / 's.jsonl').write_text(json.dumps(line), encoding='utf-8')
+    os.utime(folder / 's.jsonl', (t, t))
+    return root
+
+
+def otlp_event(t, name='api_request'):
+    text = {'event.name': name, 'request_id': 'req_1', 'session.id': 'S', 'model': 'm'}
+    number = dict(input_tokens=100, cache_read_tokens=0, cache_creation_tokens=0, output_tokens=10, duration_ms=1000)
+    attrs = [dict(key=k, value=dict(stringValue=v)) for k, v in text.items()]
+    attrs += [dict(key=k, value=dict(intValue=str(v))) for k, v in number.items()]
+    return otel.map_log(dict(timeUnixNano=str(int(t * 1e9)), attributes=attrs), None)[0]
+
+
+@pytest.mark.parametrize('transcript_first', [True, False])
+def test_a_request_seen_by_transcript_and_otlp_is_counted_once(tmp_path, transcript_first):
+    home, t = tmp_path / 'h', time.time() - 7200
+    root = claude_transcript(tmp_path / 'cc', t)
+    steps = [lambda: claudecode.ingest(root, home), lambda: sdk.record_many([otlp_event(t)], home)]
+    for step in (steps if transcript_first else steps[::-1]) * 2:
+        step()
+    sdk.record_many([otlp_event(t - 60, 'api_error')], home)  # a failed try of the same request is a separate attempt
+    db = sqlite3.connect(sdk.ledger_path(home, 'claude-code'))
+    rows = db.execute('SELECT outcome, input_tokens, request_id FROM requests ORDER BY outcome').fetchall()
+    db.close()
+    assert [r[:2] for r in rows] == [('failed', None), ('success', 100)]
+    if transcript_first:
+        assert rows[1][2] == sdk.request_hash('req_1')  # the transcript row keeps a hash, not the id

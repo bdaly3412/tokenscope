@@ -6,6 +6,7 @@ value); rows go through core's writer and ``insert`` into the unchanged ``reques
 key, so recording an event twice counts it once. ``input_tokens`` is the TOTAL prompt, cache reads and writes included.
 """
 
+import hashlib
 import logging
 import sqlite3
 import time
@@ -115,9 +116,34 @@ def ledger_path(home, agent):
     return sources.agent_dir(home, agent) / 'tokenscope' / 'ledger.sqlite3'
 
 
+# Claude Code's transcripts and its OTLP export describe the same requests: event id prefix -> the other source's
+TWINS = {'cc-': 'otlp-', 'otlp-': 'cc-'}
+
+
+def request_hash(request_id):
+    """What a transcript row stores for its provider request id: enough to recognise the request, not the id itself."""
+    return 'rq-' + hashlib.sha256(request_id.encode()).hexdigest()[:32]
+
+
+def _source(event_id):
+    return event_id.split('-')[0] + '-'
+
+
+def _drop_twins(db, rows):
+    """``rows`` without the answered requests that the other Claude Code source already recorded: the first record stays."""
+    def key(event_id, request_id):  # an OTLP row holds the id itself
+        return request_id if event_id.startswith('cc-') else request_hash(request_id)
+    seen = {}
+    for prefix in {TWINS[_source(row[0])] for row in rows if _source(row[0]) in TWINS}:
+        seen[prefix] = {key(*r) for r in db.execute(
+            "SELECT event_id, request_id FROM requests WHERE event_id >= ? AND event_id < ? AND outcome = 'success'",
+            (prefix, prefix[:-1] + '.'))}  # '.' follows '-': a range on the primary key
+    return [row for row in rows if row[3] != 'success' or key(*row[:2]) not in seen.get(TWINS.get(_source(row[0])), ())]
+
+
 def record_many(events, home=None):
     """Write events; return ``(written, rejected)``. ``rejected`` is ``[(index into events, reason)]``; ``written``
-    counts new rows only (a repeated event_id is a no-op). One connection and transaction per agent, committed agent
+    counts new rows only (a repeated event_id, or a request the other Claude Code source recorded, is a no-op). One connection and transaction per agent, committed agent
     by agent: if a later agent's write fails, earlier agents keep their rows (a rerun is idempotent). After each write
     one bounded batch of expired rows is pruned (core.maintain), so agent ledgers honour the retention window too."""
     home, rejected, by_agent = sources.hermes_home(home), [], {}
@@ -133,7 +159,7 @@ def record_many(events, home=None):
         path = ledger_path(home, agent)
         with closing(connect_writer(path, max_bytes=max_bytes, retention_seconds=retention)) as db:
             with writer_transaction(db):
-                saved = sum(insert(db, row, retention) for row in rows)
+                saved = sum(insert(db, row, retention) for row in _drop_twins(db, rows))
                 if saved:
                     admit(db, path.resolve(), max_bytes, reserve=HEALTH_RESERVE)
             written += saved

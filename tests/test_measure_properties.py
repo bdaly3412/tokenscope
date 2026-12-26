@@ -118,6 +118,11 @@ def test_adding_failed_calls_never_strengthens_a_verdict():
     assert verdicts[0] and not verdicts[-1] and verdicts == sorted(verdicts, reverse=True)
 
 
+def test_the_note_names_answered_calls_that_reported_nothing():
+    v = experiment.compare(sessions([1000] * 30), sessions([500] * 30 + [None]))
+    assert v['verdict'] == 'inconclusive (some usage unknown)' and v['note'].startswith('calls with unknown usage')
+
+
 def population(home, seed):
     """Random ledgers in three profiles that reuse session ids. Returns the hand-kept truth: exact low end and call count."""
     rng, t = random.Random(seed), time.time() - 3 * 3600

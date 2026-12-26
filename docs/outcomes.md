@@ -57,7 +57,7 @@ whether `check` would accept it (exit 3 when missing or invalid).
 Each rule is `ok` (observed <= limit), `breach` (observed > limit) or `unknown`, with `observed`, `limit` and a one-line
 `reason`. Unknown means no data: no ledger rows in the last 7 days (or none for that route), no context reading,
 `cache_write_tokens` not recorded, or no rows and no tool results to measure waste. Unknown is never treated as zero. A
-quiet day with ledger rows older than 24 h is a real 0. A call's weighted units are known only when its input and output tokens are reported; a window containing only calls with unknown usage is unknown, and a mixed window is evaluated on the known calls with the count of left-out calls in `reason`. Waste from tool results needs `state.db`.
+quiet day with ledger rows older than 24 h is a real 0. Weighted rules count every attempt, failed calls included. Missing usage gives an interval ([measurement.md](measurement.md)): the rule is `ok` only if the most it could be is within the limit, `breach` if the least it could be is above it, and otherwise `unknown`, with `observed_max` and `headroom_per_unknown_call` (what each unreported call may have used without breaking the limit). Waste from tool results needs `state.db`.
 
 | Exit | Meaning |
 | --- | --- |
@@ -92,9 +92,10 @@ expat-level handler), as is any declared encoding other than UTF-8 or ASCII.
 profiles). A task with a time window costs every call whose start falls inside it (all profiles, or `--profile`;
 `--profile` limits only window joins, a session join always follows delegation across profiles). A task that cannot be
 tied (no key, session without ledger rows, empty window) is **unjoined**: counted and listed with a reason, never given
-a cost. A call's weighted units are known only when its input and output tokens are reported. Calls without are left
+a cost. A call's weighted units are known only when all four token counters are reported. Calls without are left
 out and never added as 0: a task with no known call is unjoined (`usage not reported`), and tasks with some are counted
-in `partially_unknown`.
+in `partially_unknown`, and `lower_bound` is true: every cost is then "at least". Failed attempts count as calls. A task on a
+session id that several profiles use is unjoined.
 
 **Overlap.** Tasks that share calls (the same session twice, a task on a session and another on its delegated child, or
 overlapping windows) are counted in `overlapping_tasks`. Each ledger call counts once in `total_weighted` and in weighted

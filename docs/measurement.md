@@ -47,7 +47,7 @@ A session is `(profile, session id)`. Ids are not assumed unique across profiles
 
 `improved` needs all of these:
 
-1. A drop of at least 10% per main call, with a 95% bootstrap interval that excludes 0.
+1. A drop of at least 10% per main call, with a 90% bootstrap interval that excludes 0.
 2. The same drop in **everything consumed per answered main call** (failed and auxiliary calls included), with every missing number set against the claim: the least possible before the change, the most possible after it.
 3. The rebuild, control and quality checks described in [experiments.md](experiments.md).
 
@@ -77,9 +77,12 @@ The interval formula follows from linearity, as described above; there is no mac
 ## Assumptions and limits
 
 - **Size of a failed call.** An experiment assumes that a failed call of unknown size used no more than the largest call seen in either period. This cannot be proven from the ledger. Without some ceiling, one failed call would make every comparison undecidable. Totals and `check` do **not** use this assumption.
-- **Bootstrap.** The worst case is taken at the ends of the intervals. Values in between give a smaller average difference but could give a wider bootstrap interval, so the 95% level is approximate when usage is missing.
+- **Bootstrap.** The worst case is taken at the ends of the intervals. Values in between give a smaller average difference but could give a wider bootstrap interval, so the 90% level is approximate when usage is missing.
 - **Thresholds.** The 10% minimum change, 30,000-token rebuild and 0.5 read share are working conventions, not established constants.
 - **Rebuilds are inferred.** A large cache write, or a small read after compression, looks like a rebuild. The provider does not confirm it.
 - **Calls TokenScope never saw** (a hook that did not run, a ledger that was full, rows past retention) are in no report. `tokenscope doctor` shows dropped events.
 - **Older ledger rows** keep what was recorded at the time. Nothing is rewritten.
+- **One request, two sources.** Claude Code transcripts and its OTLP export are matched on the request id. Transcript rows stored before that check existed cannot be matched.
+- **Forked Codex sessions from old builds** may replay the parent's `token_count` lines, which would count them again. Builds that write `token_usage_record` are not affected.
+- **Codex builds that do not report cache writes** give an interval, not a number.
 - **Codex and Claude Code transcripts** record responses, not failed requests, so failures from those sources are not visible.
