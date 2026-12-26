@@ -526,6 +526,18 @@ def test_codex_count_stands_in_for_a_record_the_ledger_rejects(tmp_path):
     assert codex_inputs(tmp_path, [record(1, 'r1', inp=5, cached=9), count(1, 110, (100, 60, 10, 4))]) == [100]
 
 
+@pytest.mark.parametrize('bad_first', [False, True])
+def test_codex_stand_in_and_a_good_copy_are_one_call(tmp_path, bad_first):
+    from test_codex import count, ctx, meta, write
+    from test_codex import use as record
+    good = [meta(), ctx(), record(1, 'r1', inp=100), count(1, 110, (100, 60, 10, 4))]
+    bad = [meta(), ctx(), record(1, 'r1', inp=5, cached=9), count(1, 110, (100, 60, 10, 4))]
+    for name, lines in zip(('rollout-1.jsonl', 'rollout-2.jsonl'), (bad, good) if bad_first else (good, bad)):
+        write(tmp_path / 'c', lines, name)
+        codex.ingest(tmp_path / 'c', tmp_path / 'h')  # separate runs: the ledger has to catch it
+    assert [r['input_tokens'] for r in sources.load_attempts(tmp_path / 'h')] == [100]
+
+
 def test_every_mcp_tool_says_when_a_ledger_is_missing(one_corrupt_ledger):
     from tokenscope import mcpserver
     led = Ledger(one_corrupt_ledger, 'third')
