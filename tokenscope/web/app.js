@@ -51,6 +51,7 @@ function num(n, { pct = false, full = false } = {}) {
   s.title = pct ? (n * 100).toFixed(1) + '%' : exact(n);
   return s;
 }
+const atLeast = (n, partial) => partial && n != null ? el('span', '', 'at least ', num(n)) : num(n);
 const tag = (kind, text) => { const t = el('span', 'tag ' + kind); t.append(el('i'), text || (kind === 'm' ? 'measured' : 'estimate')); return t; };
 const label = (id) => labels.get(id) || id;
 const day = (iso) => (iso || '').slice(0, 10);
@@ -276,14 +277,14 @@ function renderHead(models, overview) {
   const split = !input.unknown_rows && !read.unknown_rows && read.value != null && input.value >= read.value && input.value != null;
   const change = wk && wk.change_pct != null ? el('div', 'd', (wk.change_pct > 0 ? '+' : '') + Math.round(wk.change_pct) + '% vs previous ' + state.days + ' days') : null;
   SECTIONS.head.replaceChildren(
-    stat('Total tokens', 'm', num(complete ? input.value + output.value : null),
-      complete ? el('span', '', num(input.value), ' in / ', num(output.value), ' out') : t.calls ? 'Incomplete reporting' : 'No successful calls',
-      el('div', 'n', num(t.calls, { full: true }), ' successful calls')),
-    stat('Input tokens', 'm', num(input.value), split ? el('span', '', num(input.value - read.value), ' uncached · ', num(read.value), ' cache reads') : unk(input.unknown_rows),
+    stat('Total tokens', 'm', atLeast(input.value != null && output.value != null ? input.value + output.value : null, !complete),
+      complete ? el('span', '', num(input.value), ' in / ', num(output.value), ' out') : t.calls ? 'Some calls did not report usage' : 'No calls',
+      el('div', 'n', num(t.calls, { full: true }), ' calls', models.failed_calls ? `, ${exact(models.failed_calls)} failed` : '')),
+    stat('Input tokens', 'm', atLeast(input.value, input.unknown_rows), split ? el('span', '', num(input.value - read.value), ' uncached · ', num(read.value), ' cache reads') : unk(input.unknown_rows),
       el('div', 'n', 'Output ', num(output.value), output.unknown_rows ? ' · partial or missing' : '')),
     stat('Cache-read share', 'm', num(split ? t.cache_read_share : null, { pct: true }),
       split ? 'of input served from cache' : 'Incomplete cache or input reporting'),
-    stat('Relative usage', 'e', el('span', '', num(t.weighted), el('small', '', ' weighted units')),
+    stat('Relative usage', 'e', el('span', '', atLeast(t.weighted, t.weighted_unknown_rows), el('small', '', ' weighted units')),
       'an estimate for comparing usage, not a bill' + (t.weighted_unknown_rows ? `; ${exact(t.weighted_unknown_rows)} calls with unknown usage excluded` : ''),
       change, disclose('How is this calculated?', el('p', 'hint', weightsText(models)))),
   );
@@ -361,7 +362,7 @@ function renderTrend(d) {
   function inspect(i) {
     picker.selectedIndex = i;
     const b = bs[i];
-    values.replaceChildren(...(b.covered ? [num(b.calls), ' calls · ', num(b.weighted), ' units · ',
+    values.replaceChildren(...(b.covered ? [num(b.calls), ' calls · ', atLeast(b.weighted, b.weighted_unknown_rows), ' units · ',
       num(b.input_tokens), ' in · ', num(b.output_tokens), ' out · ', num(b.cache_read_share, { pct: true }), ' cache reads'] : ['Before ledger coverage']));
     wrap.querySelectorAll('.selected').forEach(n => n.classList.remove('selected'));
     wrap.querySelectorAll('[data-day="' + i + '"]').forEach(n => n.classList.add('selected'));

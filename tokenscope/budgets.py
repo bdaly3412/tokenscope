@@ -40,7 +40,9 @@ def percentile(values, p):
 
 
 def observe(home, only, now, days, multipliers=None):
-    """{key: (values of covered known periods, excluded_uncovered, excluded_unknown)}."""
+    """{key: (values of covered known periods, excluded_uncovered, excluded_unknown)}, from answered calls only. `check`
+    also counts failed attempts, but leaving out every period with one would drop the busiest periods and bias the
+    suggested limit down."""
     start = sources.ledger_start(home, only)
     rows = sources.load_requests(home, only, since=now - days * 86400)
     meta = sources.load_sessions(home)
@@ -68,7 +70,9 @@ def observe(home, only, now, days, multipliers=None):
             else:
                 if results is None:
                     results = sources.load_tool_results(home, only, since=now - days * 86400)
-                v = gate.waste_tokens([r for r, _ in part], [x for x in results if end - span < (x['ts'] or 0) <= end])
+                blind = any(r['cache_write_tokens'] is None for r, _ in part)  # each could be a rebuild: not a 0
+                v = None if blind else gate.waste_tokens([r for r, _ in part],
+                                                         [x for x in results if end - span < (x['ts'] or 0) <= end])
             if v is None:
                 unknown += 1
             else:

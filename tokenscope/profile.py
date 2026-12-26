@@ -71,8 +71,8 @@ def _rebuilds(calls):
     out = []
     for i in range(1, len(calls)):
         a, b = calls[i - 1], calls[i]
-        write = b['cache_write_tokens'] or 0
-        if write >= REBUILD_MIN and (b['cached_input_tokens'] or 0) < write:
+        write, read = b['cache_write_tokens'], b['cached_input_tokens']
+        if write is not None and write >= REBUILD_MIN and (read is None or read < write):
             gap = b['started_at'] - a['ended_at'] if a['ended_at'] and b['started_at'] else None
             out.append((i, gap, gap is not None and gap > IDLE_S))
     return out
@@ -92,7 +92,8 @@ def _sessions(rows, meta, mult):
         out.append(dict(session=sources.sid8(sid), profile=rs[0]['profile'], calls=len(rs),
                         weighted=round(sum(ws)) if ws else None, unknown_usage_calls=len(rs) - len(ws),
                         peak_prompt_tokens=max(peaks, default=None),
-                        cache_rebuilds=len(rb),
+                        cache_rebuilds=len(rb),  # a lower bound when the next count is above 0
+                        cache_write_unknown_calls=sum(c['cache_write_tokens'] is None for c in calls),
                         idle_rebuilds=sum(idle for _, _, idle in rb), _w=sum(ws) if ws else None))
     return out
 

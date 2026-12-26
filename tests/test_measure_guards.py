@@ -1,0 +1,195 @@
+"""One test for each place where missing usage or a shared session id could turn into a wrong conclusion.
+
+Each was written because removing the guard left the rest of the suite green (mutation run, docs/measurement.md).
+"""
+import json
+import sqlite3
+import time
+
+import pytest
+from test_measurement_integrity import DAY, Ledger, cli, usage
+
+from tokenscope import attrib, breakdown, budgets, cachesim, evalharness, optimise, outcomes, profile, roundtrip, summary
+from tokenscope import counterfactual as cf
+
+
+def row(sid, i, start, prompt=1000, read=0, write=0, out=0, prof='a', known=True, **kw):
+    return {**dict(event_id=f'{prof}-{sid}-{i}', kind='main', session_id=sid, profile=prof, model='m', started_at=float(start),
+                   ended_at=float(start) + 1, input_tokens=prompt if known else None, output_tokens=out if known else None,
+                   cached_input_tokens=read if known else None, cache_write_tokens=write if known else None,
+                   retry_count=0, outcome='success', error_type=None, aux_task=None), **kw}
+
+
+# --- outcomes and counterfactuals --------------------------------------------------------------------------------
+
+def tasks_and_rows(n, prompt, tag, failed=False):
+    rows = [row(f'{tag}{i}', 0, 100 * i, prompt) for i in range(n)]
+    if failed:
+        rows.append(row(f'{tag}0', 1, 5, known=False, outcome='failed'))
+    ts = [dict(outcomes._task(f't{i}', True, f'{tag}{i}'), id=f't{i}') for i in range(n)]
+    return outcomes.join(ts, rows, {})
+
+
+def test_no_interval_for_a_difference_between_lower_bounds():
+    base, cur = tasks_and_rows(20, 1000, 'b'), tasks_and_rows(20, 500, 'c')
+    assert outcomes.paired(base, cur)['ci95'] is not None
+    d = outcomes.paired(base, tasks_and_rows(20, 500, 'c', failed=True))
+    assert d['ci95'] is None and d['partially_unknown'] == [0, 1] and 'not established' in d['ci_note']
+
+
+def test_a_failed_attempt_makes_cost_per_accepted_task_a_lower_bound():
+    r = outcomes.report(tasks_and_rows(20, 500, 'c', failed=True))
+    assert r['lower_bound'] and r['weighted_per_success'] == 500 and r['weighted_per_success_text'].startswith('at least')
+
+
+def test_a_task_on_a_session_id_used_by_two_profiles_is_not_joined():
+    rows = [row('same', 0, 10, 1000), row('same', 0, 20, 9000, prof='b'), row('own', 0, 30, 700)]
+    shared, own = outcomes.join([outcomes._task('t1', True, 'same'), outcomes._task('t2', True, 'own')], rows, {})
+    assert shared['cost'] is None and 'more than one profile' in shared['unjoined']
+    assert own['cost'] == 700
+
+
+def test_unsuccessful_tasks_are_paid_for_by_the_accepted_ones():
+    rows = [row(f's{i}', 0, 100 * i, 1000) for i in range(10)]
+    joined = outcomes.join([outcomes._task(f't{i}', i < 2, f's{i}') for i in range(10)], rows, {})
+    assert outcomes.report(joined)['weighted_per_success'] == 5000  # 10 tasks x 1000 / 2 accepted
+    none = outcomes.report([dict(t, passed=False) for t in joined])
+    assert none['weighted_per_success'] is None and none['weighted_per_success_text'] == outcomes.UNDEFINED
+
+
+@pytest.mark.parametrize('failed', [False, True])
+def test_counterfactual_needs_complete_costs(failed):
+    rows, tasks = [], []
+    for model in ('big', 'small'):
+        for j in range(40):
+            rows.append(row(f'{model}{j}', 0, 1000 * j, 1000, out=100, model=model))
+            tasks.append(outcomes._task(f'{model}{j}', j < 30, f'{model}{j}'))
+    if failed:
+        rows.append(row('big0', 1, 3, known=False, model='big', outcome='failed'))
+    verdict = cf.compare(tasks, rows, {}, {'big': 2.0, 'small': 0.5}, ['small'], 'big', (0.75, 1.25))['targets'][0]['verdict']
+    assert verdict.startswith('inconclusive: some recorded calls' if failed else 'cheaper per verified success')
+
+
+# --- evaluation harness ------------------------------------------------------------------------------------------
+
+def arm(weighted, **extra):
+    return [dict(cost=dict(status='known', weighted=weighted + i % 3, **extra)) for i in range(20)]
+
+
+def test_eval_verdict_falls_when_failed_calls_could_overturn_it():
+    metric = lambda b, h: evalharness._cost_metric(b, h, (0, 0))['verdict']
+    assert metric(arm(1000), arm(500)) == 'improvement'
+    assert metric(arm(1000), arm(500, failed_calls=1, failed_unknown_calls=1, weighted_max=520)) == 'improvement'
+    assert metric(arm(1000), arm(500, failed_calls=9, failed_unknown_calls=9, weighted_max=5000)) == 'inconclusive'
+    assert metric(arm(1000), arm(500, failed_calls=1)) == 'inconclusive'  # manifest from before weighted_max
+    assert metric(arm(500, failed_calls=9, weighted_max=5000), arm(1000)) == 'inconclusive'  # the same for a regression
+
+
+def test_eval_counts_a_failed_auxiliary_call(tmp_path):
+    home, t = tmp_path / 'h', time.time() - 600
+    led = Ledger(home)
+    led.ok('s', t, usage(1000))
+    led.rows.append(('post_auxiliary_call', dict(api_request_id='x', session_id='s', started_at=t + 2, ended_at=t + 3, provider='p',
+                                                 model='m', aux_task='title', error='boom', error_type='Timeout')))
+    led.write()
+    attempts = [dict(task='t', started_at=t - 1, ended_at=t + 10)]
+    evalharness.attach_costs(home, attempts, {'t': True}, t - 10)
+    c = attempts[0]['cost']
+    assert (c['weighted'], c['failed_calls'], c['failed_unknown_calls'], c['weighted_max']) == (1000, 1, 1, 2000)
+
+
+# --- gate, budgets, profile, digest, diagnose --------------------------------------------------------------------
+
+def test_waste_budget_is_unknown_when_a_cache_write_was_not_reported(tmp_path, capsys):
+    home, t = tmp_path / 'h', time.time() - 600
+    led = Ledger(home)
+    led.ok('s', t, usage(1000))
+    led.ok('s', t + 5, dict(prompt_tokens=90_000, input_tokens=90_000, output_tokens=1))
+    led.write()
+    (home / 'tokenscope' / 'budgets.json').write_text(json.dumps({'max_waste_tokens_per_day': 10}), encoding='utf-8')
+    rule = cli(capsys, 'check', '--home', home, '--json')['rules'][0]
+    assert rule['status'] == 'unknown' and 'not recorded for 1 of 2 calls' in rule['reason']
+
+
+def test_budget_suggestion_leaves_out_days_with_an_unreported_cache_write(tmp_path):
+    home, now = tmp_path / 'h', time.time()
+    led = Ledger(home)
+    for k in range(4):
+        led.ok('s', now - k * DAY - 600, usage(1000))
+    led.ok('s', now - 500, dict(prompt_tokens=90_000, input_tokens=90_000, output_tokens=1))
+    led.write()
+    values, _, unknown = budgets.observe(home, None, now, 3)['max_waste_tokens_per_day']
+    assert (len(values), unknown) == (2, 1)
+
+
+def test_profile_says_when_rebuilds_are_a_lower_bound():
+    rows = [row('s', 0, 0), row('s', 1, 10, 50_000, write=40_000), row('s', 2, 20, 50_000, cache_write_tokens=None)]
+    s = profile._sessions(rows, {}, {})[0]
+    assert s['cache_rebuilds'] == 1 and s['cache_write_unknown_calls'] == 1
+
+
+def test_digest_gives_no_change_figure_from_a_lower_bound():
+    side = lambda w, unknown: dict(days=7, daily_min=0, daily_max=0,
+                                   profiles={'a': dict(weighted=w, calls=10, unknown_usage_calls=unknown)})
+    assert summary.diff_metrics(side(7000, 0), side(700, 0))['change_pct'] == -90
+    d = summary.diff_metrics(side(7000, 0), side(700, 99))
+    assert d['change_pct'] is None and d['partly_unknown_profiles'] == ['a']
+
+
+def test_diagnose_counts_failed_attempts(tmp_path, capsys):
+    home, t = tmp_path / 'h', time.time() - 600
+    led = Ledger(home)
+    led.ok('s', t, usage(1000)), led.fail('s', t + 5)
+    led.write()
+    w = cli(capsys, '--db', led.path, 'diagnose')['weighted_units']
+    assert w['failed_calls'] == 1 and w['total_bounds'] == [1000, None]
+
+
+# --- identity ----------------------------------------------------------------------------------------------------
+
+def test_delegation_trees_keep_shared_ids_apart():
+    meta = {'same': dict(model='m', cwd=None, root=None, parent='boss', started=None)}
+    keys = [('a', 'same'), ('b', 'same'), ('a', 'boss')]
+    trees = attrib.tree_ids(keys, meta)
+    assert trees[('a', 'same')] != trees[('b', 'same')] and trees[('a', 'boss')] == 'boss'
+    d = breakdown.sessions_report([row('same', 0, 1, 100), row('same', 0, 2, 9000, prof='b'), row('boss', 0, 3, 7)], meta, tree=True)
+    assert sorted(s['weighted'] for s in d['sessions']) == [7, 100, 9000]
+
+
+def interleaved():
+    """Two profiles, one session id, calls alternating in time; every second call belongs to the other profile."""
+    return ([row('same', k, 100 * (k + 1), 1000 * (k + 1), prof='ab'[k % 2]) for k in range(6)],
+            [dict(session='same', profile='ab'[k % 2], tool='terminal', chars=400, ts=100.0 * (k + 1) + 50, later_calls=1, bounded=False)
+             for k in range(6)])
+
+
+def renamed(items, key):
+    return [dict(x, **{key: f"{x[key]}-{x['profile']}"}) for x in items]
+
+
+def test_round_trips_are_the_same_whether_or_not_the_ids_collide():
+    rows, results = interleaved()
+    got = roundtrip.analyse(rows, results)
+    want = roundtrip.analyse(renamed(rows, 'session_id'), renamed(results, 'session'))
+    assert (got['follow_up_calls'], got['exposure'], got['tools']) == (want['follow_up_calls'], want['exposure'], want['tools'])
+
+
+def test_cache_simulation_does_not_charge_one_profile_for_the_other():
+    turn = lambda prof, t: dict(session='same', profile=prof, ts=float(t), end=float(t) + 9, text='how is the total worked out',
+                                answer=frozenset({'by', 'summing'}), tools=False, first=True)
+    rows = [row('same', 0, 12, 1000), row('same', 0, 13, 5000, prof='b')]
+    turns = [turn('a', 11), turn('b', 11.5)]
+    sim = lambda t, r: cachesim.simulate(t, r, {}, {'m': 1.0}, [1.0])
+    assert sim(turns, rows) == sim(renamed(turns, 'session'), renamed(rows, 'session_id'))
+
+
+def test_optimise_groups_sessions_by_profile(tmp_path):
+    home, now = tmp_path / 'h', time.time()
+    for prof in ('default', 'coder'):
+        led = Ledger(home, prof)
+        for i in range(3):
+            led.ok('same', now - 3600 + i * 10 + (prof == 'coder'), usage(1000))
+        led.write()
+    sqlite3.connect(home / 'state.db').close()
+    snap = optimise.Snapshot(home, None, 7, now)
+    assert sorted(len(v) for v in snap.by_session.values()) == [3, 3]

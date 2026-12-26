@@ -27,6 +27,7 @@ from . import anomalies, attrib, experiment, latency, outcomes, sources
 from .core import identifier, taskkill_tree
 from .diagnose import DEFAULT_WEIGHTS, LABEL, usage_known
 from .export import write_atomic
+from .measure import answered
 
 OK, REGRESSION, CONFIG, INCONCLUSIVE = 0, 1, 3, 4
 MIN_N = 10  # attempts (or samples) per side before any verdict; below it the metric is inconclusive
@@ -267,9 +268,9 @@ def _first_chunks(lat, lo, hi, meta=None):
 def attach_costs(home, attempts, llm_of, since, profiles=None):
     """Fill attempts[i]['cost'] from the ledgers (loaded once, read-only): every profile, or only `profiles`. Running
     the arm in its own profile and naming it here is the strongest guard against counting someone else's calls."""
-    rows = sources.load_requests(home, only=profiles, since=since)
+    every = sources.load_attempts(home, only=profiles, since=since)  # failed auxiliary calls too: they were paid for
+    rows, failed = [r for r in every if answered(r)], [r for r in every if not answered(r)]
     lat = sources.load_latency_rows(home, only=profiles, since=since)
-    failed = [r for r in lat if r.get('outcome') != 'success']
     meta, mult = sources.load_sessions(home), sources.load_config(home).get('multipliers') or {}
     for a in attempts:
         a['cost'] = window_cost(a, rows, failed, meta, mult, llm_of[a['task']])
