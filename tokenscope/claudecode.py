@@ -138,7 +138,7 @@ def _event(obj, ts):
     msg, usage = obj['message'], obj['message']['usage']
     rid, mid = _s(obj.get('requestId')), _s(msg.get('id'))
     digest = hashlib.sha256(f'{rid or ""}\n{mid or ""}'.encode()).hexdigest()[:32]
-    return {'event_id': f'cc-{digest}', 'model': _s(msg.get('model')), 'session_id': _s(obj.get('sessionId')),
+    return {'event_id': f'cc-{digest}', 'request_id': sdk.request_hash(rid) if rid else None, 'model': _s(msg.get('model')), 'session_id': _s(obj.get('sessionId')),
             'started_at': ts, 'output_tokens': _int(usage.get('output_tokens')), '_p': [_int(usage.get(k)) for k in PARTS],
             '_w': _split(usage)}
 

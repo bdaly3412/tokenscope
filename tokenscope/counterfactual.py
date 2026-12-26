@@ -207,6 +207,8 @@ def _target_block(key, joined, by_key, meta, multipliers, base_key, band, strata
         out['verdict'] = 'unknown: target has no price'
     elif cps is None:
         out['verdict'] = outcomes.UNDEFINED.replace('joined', 'base') + '; no cost per success to compare'
+    elif actual['partially_unknown_tasks']:
+        out['verdict'] = 'inconclusive: some recorded calls reported no usage, so both costs are lower bounds'
     elif rates is None:
         out['verdict'] = 'cost only: quality on the target is unknown, so no cost-per-success claim'
     else:
@@ -343,7 +345,8 @@ def run(args):
             raise InputError('--since filters the outcome store; it cannot be combined with --results')
         tasks, _ = (outcomes.load_tasks(args.results, args.format), {}) if args.results else outcomes.load_store(home, args.since)
         mult = {**(sources.load_config(home).get('multipliers') or {}), **(args.multipliers or {})}
-        rows, meta = sources.load_requests(home), sources.load_sessions(home)
+        sources.require_readable(home)
+        rows, meta = sources.load_attempts(home), sources.load_sessions(home)
     except (InputError, outcomes.InputError) as e:
         print(f'tokenscope counterfactual: {e}', file=sys.stderr)
         return 3

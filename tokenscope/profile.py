@@ -11,7 +11,8 @@ import time
 from collections import defaultdict
 
 from . import anomalies, attrib, breakdown, sources, summary
-from .diagnose import DEFAULT_WEIGHTS, LABEL, usage_known
+from .diagnose import DEFAULT_WEIGHTS, LABEL, tokens_known, usage_known
+from .measure import model_of, separate_sessions
 
 SCHEMA = 'tokenscope.profile.v1'
 REBUILD_MIN = breakdown.REBUILD_MIN  # cache-write tokens that count as a rebuild
@@ -39,7 +40,7 @@ def usage_split(rows):
     t = dict(cache_read=0, cache_write=0, uncached=0, cache_unreported=0, output=0)
     unknown = unreported = 0
     for r in rows:
-        if not usage_known(r):
+        if not tokens_known(r):
             unknown += 1
             continue
         read, write = r['cached_input_tokens'], r['cache_write_tokens']
@@ -70,8 +71,8 @@ def _rebuilds(calls):
     out = []
     for i in range(1, len(calls)):
         a, b = calls[i - 1], calls[i]
-        write = b['cache_write_tokens'] or 0
-        if write >= REBUILD_MIN and (b['cached_input_tokens'] or 0) < write:
+        write, read = b['cache_write_tokens'], b['cached_input_tokens']
+        if write is not None and write >= REBUILD_MIN and (read is None or read < write):
             gap = b['started_at'] - a['ended_at'] if a['ended_at'] and b['started_at'] else None
             out.append((i, gap, gap is not None and gap > IDLE_S))
     return out
@@ -91,7 +92,8 @@ def _sessions(rows, meta, mult):
         out.append(dict(session=sources.sid8(sid), profile=rs[0]['profile'], calls=len(rs),
                         weighted=round(sum(ws)) if ws else None, unknown_usage_calls=len(rs) - len(ws),
                         peak_prompt_tokens=max(peaks, default=None),
-                        cache_rebuilds=len(rb),
+                        cache_rebuilds=len(rb),  # a lower bound when the next count is above 0
+                        cache_write_unknown_calls=sum(c['cache_write_tokens'] is None for c in calls),
                         idle_rebuilds=sum(idle for _, _, idle in rb), _w=sum(ws) if ws else None))
     return out
 
@@ -134,6 +136,7 @@ def build(rows, meta, results, outcomes=None, *, days=7, session=None, multiplie
     if session is not None:
         return _build_session(rows, meta, results, session, days, multipliers, top)
     mult = multipliers or {}
+    rows, results = separate_sessions(rows, results)
     sess = _flag(_sessions(rows, meta, mult))
     flagged = sorted((s for s in sess if s['flags']), key=lambda s: -(s['_w'] or 0))
     tools = attrib.tools_report(results, top)
@@ -141,7 +144,7 @@ def build(rows, meta, results, outcomes=None, *, days=7, session=None, multiplie
     by_model = defaultdict(float)
     for r in rows:
         if usage_known(r):
-            by_model[r['model'] or (meta.get(r['session_id']) or {}).get('model') or 'unknown'] += attrib.weighted_or_none(
+            by_model[model_of(r, meta) or 'unknown'] += attrib.weighted_or_none(
                 r, DEFAULT_WEIGHTS, mult, meta)
     ws = [w for w in (attrib.weighted_or_none(r, DEFAULT_WEIGHTS, mult, meta) for r in rows) if w is not None]
     clean = lambda s: {k: v for k, v in s.items() if not k.startswith('_')}
@@ -365,6 +368,9 @@ def resolve_session(rows, arg):
     a = arg.lower()
     hits = sorted(s for s in ids if s == arg or sources.sid8(s).startswith(a))
     if len(hits) == 1:
+        owners = sorted({str(r.get('profile')) for r in rows if r['session_id'] == hits[0]})
+        if len(owners) > 1:
+            return None, f'session {arg!r} exists in {len(owners)} profiles ({", ".join(owners)}); add --profile'
         return hits[0], None
     return None, (f'session {arg!r} not found in this window (try a longer --days)' if not hits
                   else f'session {arg!r} is ambiguous ({len(hits)} matches); give more characters')
@@ -417,5 +423,9 @@ def run(args):
     else:
         report, note = _load_outcomes(home, args, rows, meta, mult)
         d = build(rows, meta, results, report, days=args.days, multipliers=mult, top=args.top, outcome_note=note)
+    lost = sources.unreadable(home, only)
+    if lost:
+        d = dict(d, unreadable_ledgers=lost)
+        print(f"tokenscope profile: the ledger of {', '.join(lost)} could not be read; totals are lower bounds", file=sys.stderr)
     print(json.dumps(d, indent=2) if args.json else (render_session(d) if session else render(d)))
     return 0

@@ -129,13 +129,17 @@ def test_compression_with_no_later_call_does_not_block_improved():
     assert ex.compare(side(b), side(a + tail))['verdict'] == 'improved'
 
 
-def test_unreported_calls_block_improved_on_either_side():
+def test_unreported_calls_block_the_claim_they_could_overturn():
     b, a = shrunk()
     lost = [row('u', T + 12 * 86400, None, None, None, out=None)]
-    for pair in ((b, a + lost), (b + lost, a)):
-        v = ex.compare(*map(side, pair))
-        assert v['verdict'] == 'inconclusive (some usage unknown)' and 'unknown usage' in v['note']
-        assert v['rel'] is not None  # the measured change is still shown
+    v = ex.compare(side(b), side(a + lost))
+    assert v['verdict'] == 'inconclusive (some usage unknown)' and 'unknown usage' in v['note']
+    assert v['rel'] is not None  # the measured change is still shown
+    # before the change, a missing number can only make the saving larger: 40 x 100,000 over 41 calls is still > 10,000
+    assert ex.compare(side(b + lost), side(a))['verdict'] == 'improved'
+    # the same missing call does block the opposite claim
+    assert ex.compare(side(a), side(b))['verdict'] == 'worse'
+    assert ex.compare(side(a + lost), side(b))['verdict'] == 'inconclusive (some usage unknown)'
 
 
 def test_active_days_counts_only_days_with_a_reported_call():

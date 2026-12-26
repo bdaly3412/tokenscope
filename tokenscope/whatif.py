@@ -11,6 +11,7 @@ from statistics import median
 
 from .attrib import _weighted_total
 from .diagnose import DEFAULT_WEIGHTS, _multiplier, usage_known
+from .measure import session_key
 
 BASE_CUTS = (5_000, 10_000, 15_000)
 CAPS, CLIPS, MASKS = (60_000, 80_000, 100_000, 120_000), (2_000, 5_000, 10_000, 20_000), (5, 10, 20)
@@ -50,14 +51,20 @@ def _session(calls, events, cap=None, idle=False, summary=4000, rewrite_base=Fal
     return out
 
 
+def _results_of(results, key):
+    """Tool results of one (profile, session id): a result that names another profile belongs to another session."""
+    return [r for r in results.get(key[1], ()) if r.get('profile') in (None, key[0])]
+
+
 def _delta(sessions, results, weights, mult, meta, refetch, summary, **policy):
     """{profile: weighted-unit change vs actual} (negative = saving), refetch penalty included."""
     clip, mask, only = policy.pop('clip', None), policy.pop('mask', None), policy.pop('only', None)
     by = defaultdict(float)
-    for sid, calls in sessions.items():
+    for key, calls in sessions.items():
+        sid = key[1]
         starts = [c['started_at'] or 0 for c in calls]
         events, pen = [], []
-        for r in results.get(sid, ()):
+        for r in _results_of(results, key):
             t = (r['chars'] or 0) // 4
             j = next((i for i, s in enumerate(starts) if s > (r['ts'] or 0)), None)
             if j is None or (only and r['tool'] != only):
@@ -84,8 +91,8 @@ def whatif(rows, results, meta, days, weights=None, multipliers=None, summary=40
     profiles = {r['profile'] for r in rows}
     unknown = [r for r in rows if not usage_known(r)]
     lost = [r for r in unknown if r['kind'] == 'main' and r['session_id']]
-    gone = {r['session_id'] for r in lost}
-    kept = [r for r in rows if usage_known(r) and not (r['kind'] == 'main' and r['session_id'] in gone)]
+    gone = {session_key(r) for r in lost}
+    kept = [r for r in rows if usage_known(r) and not (r['kind'] == 'main' and session_key(r) in gone)]
     left_out = dict(unknown_usage_rows=len(unknown), unknown_usage_sessions=len(gone),
                     known_rows_in_those_sessions=len(rows) - len(unknown) - len(kept),
                     session_profiles=sorted({r['profile'] for r in lost}))
@@ -93,7 +100,7 @@ def whatif(rows, results, meta, days, weights=None, multipliers=None, summary=40
     mains = defaultdict(list)
     for r in rows:
         if r['kind'] == 'main' and r['session_id']:
-            mains[r['session_id']].append(r)
+            mains[session_key(r)].append(r)
     for calls in mains.values():  # _session and the result alignment assume time order
         calls.sort(key=lambda c: c['started_at'] or 0)
     res = defaultdict(list)
@@ -113,13 +120,13 @@ def whatif(rows, results, meta, days, weights=None, multipliers=None, summary=40
         out.append(dict(policy=name, by_profile={p: round(d.get(p, 0)) if p in base else None for p in sorted(profiles)},
                         total=round(sum(d.values())) if base else None))
     one_m = defaultdict(float)
-    for sid, calls in mains.items():
+    for (_, sid), calls in mains.items():
         model = (meta.get(sid) or {}).get('model') or calls[0]['model'] or ''
         if '[1m]' in model.lower() and max(_n(c, 'input_tokens') for c in calls) < ONE_M_CAP:
             for c in calls:
                 one_m[c['profile']] += _weighted_total(c, weights, multipliers, meta)
     bases, cut = defaultdict(list), defaultdict(lambda: defaultdict(float))
-    for sid, calls in mains.items():
+    for (_, sid), calls in mains.items():
         p = calls[0]['profile']
         bases[p].append(min(_n(c, 'cached_input_tokens') + _n(c, 'cache_write_tokens') for c in calls[:5]))
         for c in calls:

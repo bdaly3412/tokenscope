@@ -27,7 +27,7 @@ Reports aggregate across profiles, so they read a home, not one `--db`; a shortc
 4. `tokenscope/sources.py:load_requests` returns successful rows only; an unreadable ledger is skipped silently. Latency has its own loader, `tokenscope/sources.py:load_latency_rows`.
 5. Each ledger opens with `mode=ro` (`tokenscope/core.py:reader`); state.db too (`tokenscope/sources.py:_ro`), for `tokenscope/sources.py:load_sessions` and `tokenscope/sources.py:load_tool_results`.
 6. `tokenscope/sources.py:load_config` reads optional `limits.json` (multipliers, route limits); invalid entries are dropped, so limits stay unknown.
-7. The report computes with `tokenscope/diagnose.py:weighted`; `tokenscope/diagnose.py:usage_known` separates unknown rows. `diagnose` itself skips that split and reads one ledger.
+7. The report computes with `tokenscope/diagnose.py:weighted`; `tokenscope/measure.py:usage_known` separates unknown rows and `tokenscope/measure.py:bounds` says what they could have cost. `diagnose` reads one ledger.
 8. Print: `render` text or JSON; `check`, `outcomes`, `profile` and others have published shapes in `schemas/`, held by `tests/test_json_schemas.py`.
 
 Writes happen only on explicit request: `export`/`report --out`, `budgets suggest --write`, `route recommend --write`, `outcome`, `experiment`, `eval`, `compress-experiment`, `cachebust on/off`.

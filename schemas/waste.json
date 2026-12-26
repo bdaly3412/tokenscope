@@ -6,6 +6,9 @@
   "type": "object",
   "required": ["findings", "heuristic_note"],
   "properties": {
+    "unknown_cache_write_calls": { "type": "integer", "minimum": 0 },
+    "unreadable_ledgers": { "type": "array", "items": { "type": "string" },
+      "description": "Present only when a ledger could not be read. Every total is then a lower bound." },
     "findings": {
       "type": "array",
       "items": { "$ref": "#/$defs/finding" }

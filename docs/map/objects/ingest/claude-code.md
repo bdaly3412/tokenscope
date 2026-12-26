@@ -32,7 +32,7 @@ One response spans several transcript lines, may appear in several files and may
 - **owns:** `<home>/tokenscope/agents/claude-code/tokenscope/ledger.sqlite3` rows from transcripts
 - **owned-by:** `tokenscope ingest claude-code` (`tokenscope/claudecode.py:run`)
 - **joins:** [sdk-and-otel](sdk-and-otel.md), [hooks-and-init](hooks-and-init.md), [loaders](../ledger/loaders.md)
-- **looks-like-but-is-not:** OTLP Claude Code logs (`tokenscope/otel.py:map_log`) write the same agent with other ids; using both counts calls twice (`docs/claude-code.md:double`).
+- **looks-like-but-is-not:** OTLP Claude Code logs (`tokenscope/otel.py:map_log`) write the same agent with other event ids; `tokenscope/sdk.py:record_many` matches the two on the request id (`docs/claude-code.md:OTLP`).
 
 ## If you change this
 

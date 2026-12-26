@@ -19,8 +19,8 @@ def tasks(prefix, n, passed):
     return [outcomes._task(f'{prefix}-t{i}', i < passed, sid=f'{prefix}{i}') for i in range(n)]
 
 
-def rep(rows, ts, **kw):
-    return ex.report(EXP, rows, {}, {}, '.', now=T + 12 * DAY, tasks=ts, **kw)
+def rep(rows, ts, meta=None, **kw):
+    return ex.report(EXP, rows, meta or {}, {}, '.', now=T + 12 * DAY, tasks=ts, **kw)
 
 
 S = T + 10 * DAY  # EXP['started_at']
@@ -52,7 +52,7 @@ def test_regression_is_surfaced_without_a_cost_change():
 
 def test_small_samples_are_unclear_not_held():
     r = rep(rows_with_ids(build(*CHEAPER)), tasks('b', 10, 10) + tasks('a', 10, 9))
-    assert r['quality']['status'] == 'unclear' and r['verdict'] == 'improved (quality unclear)'
+    assert r['quality']['status'] == 'unclear' and r['verdict'] == 'improved per call (quality unclear)'
     assert any(s.startswith('record more outcomes') for s in r['next'])
 
 
@@ -60,7 +60,7 @@ def test_too_few_outcomes_not_checked_with_counts():
     r = rep(rows_with_ids(build(*CHEAPER)), tasks('b', 5, 5) + tasks('a', 30, 30))
     q = r['quality']
     assert q['status'] == 'not checked' and '5 before / 30 after' in q['reason'] and q['diff'] is None
-    assert r['verdict'] == 'improved (quality not checked)'
+    assert r['verdict'] == 'improved per call (quality not checked)'
     assert any('tokenscope outcome run' in s for s in r['next'])
 
 
@@ -90,8 +90,8 @@ def test_newcombe_matches_published_example(monkeypatch):
 
 
 @pytest.mark.parametrize('verdict,status,want', [
-    ('improved', 'held', 'improved'),
-    ('improved (control not checked)', 'unclear', 'improved (control not checked; quality unclear)'),
+    ('improved', 'held', 'improved per call (cost per accepted task unclear)'),
+    ('improved (control not checked)', 'unclear', 'improved per call (control not checked; quality unclear)'),
     ('inconclusive (model mix shifted)', 'not checked', 'inconclusive (model mix shifted)'),
     ('worse', 'regressed', 'worse (quality regressed)'),
     ('improved (control not checked)', 'regressed', 'rejected (quality regressed)'),
@@ -135,20 +135,21 @@ def test_task_spanning_the_start_is_skipped_so_cost_never_crosses():
 
 def test_unknown_usage_affected_call_still_makes_the_task_eligible():
     rows = rows_with_ids(build(*CHEAPER))
-    for r in rows:  # session b0 runs on the control profile (known usage) plus one affected call with unknown usage
+    for r in rows:  # session b0 runs on the control profile (known usage) and delegates one call of unknown usage to p
         if r['session_id'] == 'b0':
             r['profile'] = 'c'
-    rows.append(dict(rows[0], profile='p', session_id='b0', input_tokens=None, output_tokens=None, event_id='unk',
+    meta = dict(meta={'b0-child': dict(model=None, cwd=None, root=None, parent='b0', started=None)})
+    rows.append(dict(rows[0], profile='p', session_id='b0-child', input_tokens=None, output_tokens=None, event_id='unk',
                      started_at=rows[0]['started_at'] + 5))
-    q = rep(rows, tasks('b', 30, 30) + tasks('a', 30, 30))['quality']
+    q = rep(rows, tasks('b', 30, 30) + tasks('a', 30, 30), **meta)['quality']
     assert 'other profiles only' not in q['skipped'] and q['before']['outcomes'] == 30 and q['before']['partially_unknown'] == 1
-    assert 'unknown usage: a lower bound' in ex.render(rep(rows, tasks('b', 30, 30) + tasks('a', 30, 30)))
+    assert 'unknown usage: a lower bound' in ex.render(rep(rows, tasks('b', 30, 30) + tasks('a', 30, 30), **meta))
 
 
 def test_all_fail_is_not_held_and_never_says_keep():
     r = rep(rows_with_ids(build(*CHEAPER)), tasks('b', 30, 0) + tasks('a', 30, 0))
     assert r['quality']['status'] == 'not checked' and r['quality']['reason'] == 'no verified successes on either side'
-    assert r['verdict'] == 'improved (quality not checked)' and not any(s.startswith('keep the change') for s in r['next'])
+    assert r['verdict'] == 'improved per call (quality not checked)' and not any(s.startswith('keep the change') for s in r['next'])
 
 
 def test_unreadable_outcomes_reason_has_no_path_or_ids(tmp_path):

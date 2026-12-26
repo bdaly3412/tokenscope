@@ -5,6 +5,7 @@ from pathlib import Path
 
 from .diagnose import DEFAULT_WEIGHTS, LABEL, _bucket, _multiplier, usage_known
 from .diagnose import weighted as _weighted
+from .measure import add, bounds, model_of, public, session_key, session_meta, shared_ids
 from .sources import READ_TOOLS, sid8
 
 TOOL_NOTE = ('result tokens = chars/4 (estimate); re-read = result tokens x later assistant turns, counted only up to '
@@ -47,13 +48,18 @@ def tools_report(results, top=10):
 
 def _weighted_total(row, weights, multipliers=None, meta=None):
     """Weighted units of one ledger row; model (ledger, else state.db session) picks the multiplier."""
-    model = row.get('model') or ((meta or {}).get(row.get('session_id')) or {}).get('model')
-    return sum(_weighted(row, weights, _multiplier(model, multipliers)).values())
+    return sum(_weighted(row, weights, _multiplier(model_of(row, meta), multipliers)).values())
 
 
 def weighted_or_none(row, weights, multipliers=None, meta=None):
-    """_weighted_total, or None when diagnose.usage_known says the row's usage is unknown."""
-    return _weighted_total(row, weights, multipliers, meta) if usage_known(row) else None
+    """The row's weighted units, or None when measure.usage_known says its usage is unknown. A known row's interval is one
+    point, so either end is the figure."""
+    return weighted_bounds(row, weights, multipliers, meta)[0] if usage_known(row) else None
+
+
+def weighted_bounds(row, weights, multipliers=None, meta=None):
+    """(lo, hi) weighted units the row's counters allow (measure.bounds) with the row's model multiplier."""
+    return bounds(row, weights, _multiplier(model_of(row, meta), multipliers))
 
 
 def project_key(meta, home_dir):
@@ -75,45 +81,67 @@ def _root(sid, meta):
     return sid
 
 
+def tree_ids(keys, meta):
+    """{session key: delegation-tree id} for (profile, session id) keys. Parents are recorded by bare session id, so an id
+    used by more than one profile cannot be placed in a tree: each such session stays a tree of its own."""
+    shared = shared_ids(keys)
+    return {k: k if k[1] in shared else _root(k[1], meta) for k in keys}
+
+
 def projects_report(rows, meta, weights=None, home_dir=None, top=8, multipliers=None):
     weights = {**DEFAULT_WEIGHTS, **(weights or {})}
     home_dir = home_dir or Path.home()
     # unknown is not zero: only rows with known usage are summed; the others are counted and reported, and a project
     # or tree with no known row has weighted/raw_tokens None
-    per_session = defaultdict(lambda: [0, 0.0, 0, 0])  # raw, weighted, known rows, unknown rows
+    # Conservation: every row lands in exactly one session, or in `loose` (no session id), which is reported, not dropped.
+    new_sum = lambda: [0, 0.0, 0, 0, (0.0, 0.0)]  # raw, weighted, known rows, unknown rows, weighted interval
+    per_session, loose, everything = defaultdict(new_sum), new_sum(), new_sum()
     for r in rows:
-        if r['session_id']:
-            s = per_session[r['session_id']]
-            if usage_known(r):
+        span, known = weighted_bounds(r, weights, multipliers, meta), usage_known(r)
+        for s in (per_session[session_key(r)] if r['session_id'] else loose, everything):
+            s[4] = s[4][0] + span[0], s[4][1] + span[1]
+            if known:
                 s[0] += r['input_tokens'] + r['output_tokens']
-                s[1] += _weighted_total(r, weights, multipliers, meta)
+                s[1] += span[0]  # a known row's interval is one point
                 s[2] += 1
             else:
                 s[3] += 1
-    new = lambda **kw: dict(sessions=0, raw_tokens=0, weighted=0.0, known_rows=0, unknown_usage_rows=0, **kw)
+    new = lambda **kw: dict(sessions=0, raw_tokens=0, weighted=0.0, known_rows=0, unknown_usage_rows=0,
+                            weighted_bounds=(0.0, 0.0), **kw)
     proj, trees = defaultdict(new), {}
-    for sid, (raw, w, known, unknown) in per_session.items():
-        for d in (proj[project_key(meta.get(sid), home_dir)], trees.setdefault(_root(sid, meta), new(children=0))):
+    tree_of, shared = tree_ids(per_session, meta), shared_ids(per_session)
+    for key, (raw, w, known, unknown, span) in per_session.items():
+        for d in (proj[project_key(session_meta(meta, key, shared), home_dir)], trees.setdefault(tree_of[key], new(children=0))):
             d['sessions'] += 1
             d['raw_tokens'] += raw
             d['weighted'] += w
             d['known_rows'] += known
             d['unknown_usage_rows'] += unknown
+            d['weighted_bounds'] = add((d['weighted_bounds'], span))
+    with_rows = {k[1] for k in per_session} | set(per_session)
     for root, t in trees.items():
-        t['children'] = t['sessions'] - (root in per_session)
+        t['children'] = t['sessions'] - (root in with_rows)
 
     def fmt(d):
         out = {k: round(v) if isinstance(v, float) else v for k, v in d.items() if k != 'known_rows'}
         if not d['known_rows']:
             out['raw_tokens'] = out['weighted'] = None
+        out['weighted_bounds'] = public(d['weighted_bounds'])
         return out
+
+    def part(s):
+        return dict(calls=s[2] + s[3], unknown_usage_rows=s[3], weighted=round(s[1]) if s[2] or not s[3] else None,
+                    weighted_bounds=public(s[4]))
 
     key = lambda kv: -kv[1]['weighted']  # an all-unknown entry sums 0.0 here only for ordering; fmt reports it as None
     unmatched = proj.get('unmatched (session not in state.db)', {}).get('sessions', 0)
     return {'label': LABEL, 'unmatched_sessions': unmatched,
-            'unknown_usage_rows': sum(s[3] for s in per_session.values()),
+            'unknown_usage_rows': everything[3],
+            # total = all projects (also those below `top`) + unattributed
+            'total': part(everything), 'unattributed': part(loose),
+            'total_projects': len(proj),  # `projects` lists the `top` largest
             'projects': [dict(project=k, **fmt(v)) for k, v in sorted(proj.items(), key=key)[:top]],
-            'delegation_trees': [dict(tree=sid8(k), **fmt(v)) for k, v in
+            'delegation_trees': [dict(tree=sid8(k if isinstance(k, str) else k[1]), **fmt(v)) for k, v in
                                  sorted(trees.items(), key=key)[:top] if v['sessions'] > 1]}
 
 
@@ -130,8 +158,8 @@ def waste_report(rows, results, threshold_tokens=20_000, rebuild_min=30_000):
     reads = defaultdict(list)
     for r in results:
         if r['tool'] in READ_TOOLS and r['path']:
-            reads[(r['session'], r['path'])].append(r['chars'] // 4)
-    rep = [(Path(p).name, len(v), sum(v[1:])) for (_, p), v in reads.items() if len(v) > 1]
+            reads[(r.get('profile'), r['session'], r['path'])].append(r['chars'] // 4)
+    rep = [(Path(p).name, len(v), sum(v[1:])) for (*_, p), v in reads.items() if len(v) > 1]
     if rep:
         worst = max(rep, key=lambda x: x[2])
         findings.append(dict(kind='repeated_file_reads', count=len(rep), tokens=sum(x[2] for x in rep),
@@ -156,10 +184,12 @@ def waste_report(rows, results, threshold_tokens=20_000, rebuild_min=30_000):
     sessions = defaultdict(list)
     for r in rows:
         if r['kind'] == 'main' and r['session_id']:
-            sessions[r['session_id']].append(r)
+            sessions[session_key(r)].append(r)
+    unknown_writes = 0  # a missing cache-write count could be a rebuild: counted, never read as "no rebuild"
     for calls in sessions.values():
         for a, b in zip(calls, calls[1:]):
-            if (b['cache_write_tokens'] or 0) >= rebuild_min and a['ended_at'] and b['started_at']:
+            unknown_writes += b['cache_write_tokens'] is None
+            if b['cache_write_tokens'] is not None and b['cache_write_tokens'] >= rebuild_min and a['ended_at'] and b['started_at']:
                 gap = _bucket(b['started_at'] - a['ended_at'])
                 if gap != '<=5min':
                     idle[gap][0] += 1
@@ -169,7 +199,7 @@ def waste_report(rows, results, threshold_tokens=20_000, rebuild_min=30_000):
                              tokens=sum(v[1] for v in idle.values()), worst=max(idle, key=lambda k: idle[k][1]),
                              fix='hand off / batch work so the session does not sit idle past the cache lifetime'))
     findings.sort(key=lambda f: -f['tokens'])
-    return {'findings': findings,
+    return {'findings': findings, 'unknown_cache_write_calls': unknown_writes,
             'heuristic_note': HEURISTIC_NOTE}
 
 
@@ -195,11 +225,13 @@ def windows_report(rows, now, limits=None, reserve=0.25, weights=None, multiplie
         # unknown is not zero: rows with unknown usage are left out of every sum and counted per window
         pts = [(r['started_at'], _weighted_total(r, weights, multipliers, meta)) for r in mine if usage_known(r)]
         unknown_ts = [r['started_at'] for r in mine if not usage_known(r)]
+        spans_known = [(r['started_at'], weighted_bounds(r, weights, multipliers, meta)) for r in mine]
         entry = {}
         for name, span in spans.items():
             known = [w for t, w in pts if now - span < t <= now]
             left_out = sum(now - span < t <= now for t in unknown_ts)
             used = None if left_out and not known else sum(known)  # only unknown calls: unknown, never 0
+            span_sum = add(b for t, b in spans_known if now - span < t <= now)
             peak, lo, cur = 0.0, 0, 0.0
             for hi, (t, w) in enumerate(pts):
                 cur += w
@@ -210,6 +242,7 @@ def windows_report(rows, now, limits=None, reserve=0.25, weights=None, multiplie
             lim = limits.get(name) or (route_limits.get(route) or {}).get(name)
             ok = used is not None
             entry[name] = dict(used=round(used) if ok else None, unknown_usage_calls=left_out, lower_bound=bool(known and left_out),
+                               used_bounds=public(span_sum),
                                # no known call in the loaded data but unknown ones: the peak is unknown, not 0
                                peak_in_data=None if not pts and unknown_ts else round(peak), limit=lim if lim else 'unknown',
                                pct_of_peak=round(100 * used / peak, 1) if ok and peak else 'unknown',

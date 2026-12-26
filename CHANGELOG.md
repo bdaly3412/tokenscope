@@ -5,6 +5,8 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 ## [Unreleased]
 
 ### Added
+- [docs/measurement.md](docs/measurement.md): what a missing number means, which calls each report counts, and what a comparison may conclude. `tokenscope/measure.py` implements it, checked against brute force.
+- `weighted_bounds` (`[low, high]`, `high` is `null` when there is no upper end) and `failed_calls` in usage reports; `total` and `unattributed` in `projects`, `unattributed` in `sessions`; `observed_max` and `headroom_per_unknown_call` in `check`; `break_even_per_failed_call` in `experiment report`; `lower_bound` in outcome reports.
 - Code map in `docs/map/`: which files own each part of TokenScope, what else a change hits, and the main flows. `tests/test_code_map.py` fails when a link or cited symbol stops existing, or a module has no card.
 - Price sheet: Claude Sonnet 5.6 and Opus 5.6 (read 2026-12-22).
 - `tokenscope tools --round-trips` (and the standalone dashboard's Tool exposure section): the model calls that ran after tool results (observed), cumulative context exposure capped at each call's reported input (estimated), and batching candidates with a ceiling on re-sent prompt (inferred, not a saving), per tool and per profile. See [docs/round-trips.md](docs/round-trips.md).
@@ -28,6 +30,10 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 - Dashboard profiler: section navigation, a session explorer that compares two sessions call by call, and on-demand tool exposure in the standalone dashboard; matching section navigation in the Hermes tab and desktop page. See [docs/dashboard-redesign.md](docs/dashboard-redesign.md).
 
 ### Changed
+- Usage totals, budgets, outcome costs and experiments count **every attempt**. They left failed calls out. Failed calls usually report no usage, so a period with one now has a lower bound instead of an exact total, and `check` answers `unknown` (exit 4 with `--strict`) where it said `ok`. Call counts rise by the number of failed calls.
+- `experiment report` says `improved` only if everything consumed per answered call also fell, with every missing number set against the claim. A run with 1,000 failed calls of unknown size no longer reads as a 90% saving.
+- `experiment report` says plain `improved` only when less was also spent per accepted task. Without that evidence it says `improved per call (...)`; if it rose, `rejected (cost per accepted task rose)`. Scripts that match the old text need updating.
+- `weighted` is `null` for a call whose cache counters were not reported. It was priced as if nothing had been cached. In `export` this affects sources that do not report cache writes.
 - `pytest -n auto` runs the tests in parallel locally, using the hash-pinned `pytest-xdist` test dependency. CI and plain `pytest` stay serial.
 - Eval manifests record `"attribution": "scoped-v1"`. `compress-experiment report` treats runs priced by another method, or over a different profile set, as invalid rather than pairing them, and `run` will not resume over them.
 - Eval and compress-experiment cost attribution excludes ledger rows of sessions that started before the attempt, or were delegated from one (`excluded_calls`, `unscoped_calls` in the cost block). On the 2026-12 CCE pilot, time-window attribution matched per-session ground truth in 5 of 12 attempts and reported the off → on cost ratio as 1.35 instead of 0.95. Scoping alone gives 9/12; with `profiles`, 12/12.
@@ -39,6 +45,18 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 - `optimise` capabilities name `codex` and `opencode` separately instead of folding them into `sdk`.
 
 ### Fixed
+- Sessions of two profiles that share an id are no longer mixed in compression events, rebuilds, delegation trees, round trips, cache simulation, `optimise`, `profile` and outcome costs.
+- Percentage changes in `today`, `week`, `trend` and digests are not given when either period has unknown usage; `today`, `week` and `trend` give the possible range (`change_pct_bounds`).
+- The `sessions` schema allows a null `cache_rebuilds`, which the report already returned when no call reported cache writes.
+- `today` and `week` give no change figure when the ledger does not cover the whole earlier period. Steady use on a 10-day-old ledger read as +133%. `check` says when a window is only partly covered (`covered_hours`).
+- `projects` says how many projects it left out of the list (`total_projects`).
+- An unreported cache write is no longer read as "no rebuild" by budgets, `profile`, `experiment` and compression reports.
+- A ledger that cannot be read no longer disappears silently: totals become lower bounds, `check` answers `unknown`, and comparisons refuse to run.
+- `optimise` gives no change against your baseline when either period has unknown usage; model shares say when they are shares of known usage (`share_basis`).
+- A Claude Code request recorded by both transcript ingestion and OTLP is counted once.
+- Codex ingestion keeps a call whose newer usage record is empty when the older record has its usage.
+- The dashboard, MCP and text reports say `at least` for partial totals, and which figures are shares of known usage.
+- `anomalies --fail-on-anomaly` exits 4 when a ledger could not be read and nothing high was found in the rest.
 - Unreported usage is no longer read as 0 in five more places. The context meter and hand-off status are unknown when the latest main call reported no prompt size (before, it showed `0%` and `ok`), and no older reading stands in for it; `check` says that is why. `today`/`week --json` `top_context` is `null` when no main call reported usage (schemas updated). `compress-audit` leaves before, after, cache write and rebuild unknown, and no longer counts an unreported cache read as a rebuild. `diagnose` leaves unreported calls out of its totals and sizes and counts them in `unknown_usage_calls`. `experiment report` leaves them out of its averages and active days and shows how many; a result that would be `improved` is `inconclusive (some usage unknown)` when either side has such a call, or a call after a compression with no usage, so missing data can no longer look like a saving. Failed calls are noted, not blocking, and `compress-audit` looks past them for the call after a compression.
 - Hermes observer: when closing took a while because many rows were still queued, the health counters (`dropped`, `duplicates` and others) could be lost although time was left. The final save now gets its 2 seconds from the end of the queue, still inside the `close()` timeout.
 - `tokenscope ingest claude-code`: completing a stored response could leave a cache-write split that no longer added up to its write total, or erase stored input counts, when a later copy of the transcript had other or fewer counts than the first. The input group is now filled only by an event with a complete total, and a split that does not add up becomes unknown. A row damaged earlier is corrected only if a later copy also has a larger output count.

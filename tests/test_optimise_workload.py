@@ -127,9 +127,10 @@ def test_f5_unknown_usage_is_excluded_and_counted_never_zero():
 
 def test_f6_mixed_profiles_never_pooled_or_compared():
     mixed_rows, mixed_meta, mixed_tasks = [], {}, []
-    for i in range(12):  # one session whose calls are split between two profiles
+    for i in range(12):  # one task whose calls are split between two profiles: a session and the child it delegated to
         sid = f'm{i}'
-        mixed_rows += [row(sid, 0, T0 + i, 10_000, profile='coder'), row(sid, 1, T0 + i + 1, 10_000, profile='research')]
+        mixed_rows += [row(sid, 0, T0 + i, 10_000, profile='coder'), row(f'{sid}-child', 1, T0 + i + 1, 10_000, profile='research')]
+        mixed_meta[f'{sid}-child'] = dict(model='m', cwd=None, root='/repos/alpha', parent=sid)
         mixed_meta[sid] = dict(model='m', cwd=None, root='/repos/alpha', parent=None)
         mixed_tasks.append(outcomes._task(f't-{sid}', True, sid=sid))
     research = stratum('r', 40, lambda i: 500_000 + (i % 5) * 1_000, profile='research')

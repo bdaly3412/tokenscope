@@ -18,6 +18,7 @@ import heapq
 from collections import defaultdict
 
 from . import attrib, diagnose
+from .measure import separate_sessions
 
 SMALL_RESULT = 500  # est. tokens: at or below this, the call that carries the result costs more than the result
 MIN_RUN = 3         # back-to-back single-result steps before a run is a candidate
@@ -175,6 +176,7 @@ def _add_run(e, n, units):
 def analyse(rows, results, weights=None, multipliers=None, top=20):
     """The report dict. `rows` are successful ledger calls, `results` come from sources/claudecode.load_tool_results."""
     weights = {**diagnose.DEFAULT_WEIGHTS, **(weights or {})}
+    rows, results = separate_sessions(rows, results)
     sessions, by = _sessions(rows), defaultdict(list)
     for r in results:
         by[r['session']].append(r)

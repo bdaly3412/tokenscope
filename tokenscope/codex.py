@@ -72,10 +72,11 @@ def _usage(u):
 
 
 def _file_events(path, skipped, stats):
-    """Events of one session file (before ``since`` and validation). token_usage_record lines count; token_count
-    (older builds) only covers the span before the file's first token_usage_record, so no response counts twice."""
+    """Events of one session file (before ``since`` and validation). token_usage_record lines count. A token_count
+    line describes the response of the record just before it, so it counts only when that record is absent (older builds)
+    or the ledger would not take it. File order decides, not timestamps: they can be equal, out of order or missing."""
     state = {'provider': 'openai', 'model': None, 'turn': None, 'session': None}
-    records, counts, last_total = [], [], None
+    records, counts, last_total, covered, spare = [], [], None, False, None
     try:
         for obj in _lines(path, skipped, KEEP, _opener(path)):
             kind, p = obj.get('type'), obj.get('payload')
@@ -98,38 +99,53 @@ def _file_events(path, skipped, stats):
                     stats['usage_limit_turns'] += err == 'usage_limit_exceeded'
             elif kind == 'token_usage_record':
                 u = _usage(p.get('usage'))
-                records.append((_epoch(obj.get('timestamp')), u, _s(p.get('thread_id')) or _s(p.get('session_id')),
-                                _s(p.get('response_id')), _s(p.get('model')), _s(p.get('turn_id')), dict(state)))
+                ts, rid = _epoch(obj.get('timestamp')), _s(p.get('response_id'))
+                thread = _s(p.get('thread_id')) or _s(p.get('session_id')) or state['session']
+                model, turn = _s(p.get('model')), _s(p.get('turn_id'))
+                eid = _record_id(thread, rid) if rid and thread else None
+                covered = bool(u is not None and eid) and _accepted(_event(
+                    ts, eid, u, model or state['model'], thread, turn or state['turn'], state['provider'], Counter()))
+                spare = None if covered else eid  # a count standing in takes the record's id, so copies count once
+                records.append((ts, u, thread, rid, model, turn, dict(state)))
             elif kind == 'event_msg' and p.get('type') == 'token_count':
                 info = p.get('info')
                 total = info.get('total_token_usage') if type(info) is dict else None
                 if type(info) is dict and type(info.get('last_token_usage')) is dict and total != last_total:
-                    tot = total.get('total_tokens') if type(total) is dict else None
-                    counts.append((_epoch(obj.get('timestamp')), _usage(info['last_token_usage']), _int(tot),
-                                   dict(state)))
+                    if not covered:
+                        tot = total.get('total_tokens') if type(total) is dict else None
+                        counts.append((_epoch(obj.get('timestamp')), _usage(info['last_token_usage']), _int(tot),
+                                       dict(state), spare))
+                    covered, spare = False, None  # one record stands for one response
                 last_total = total if total is not None else last_total
     except Exception:  # noqa: BLE001 - a corrupt .zst stream or similar: skip the rest of this file, never echo it
         skipped['unreadable_file'] += 1
     events = []
     for ts, use, thread, rid, model, turn, st in records:
-        thread = thread or st['session']
         if use is None or not rid or not thread:
             skipped['no_usage'] += 1
             continue
-        digest = hashlib.sha256(f'{thread}\n{rid}'.encode()).hexdigest()[:32]
-        events.append(_event(ts, f'cx-{digest}', use, model or st['model'], thread, turn or st['turn'],
+        events.append(_event(ts, _record_id(thread, rid), use, model or st['model'], thread, turn or st['turn'],
                              st['provider'], skipped))
-    stamps = [r[0] for r in records if r[0] is not None]
-    first = min(stamps) if stamps else None
-    for ts, use, total, st in counts:
-        if records and (ts is None or first is None or ts >= first):
-            continue
+    for ts, use, total, st, eid in counts:
         if use is None or total is None or not st['session']:
             skipped['no_usage'] += 1
             continue
         digest = hashlib.sha256(f"{st['session']}\ntc\n{total}".encode()).hexdigest()[:32]
-        events.append(_event(ts, f'cx-{digest}', use, st['model'], st['session'], st['turn'], st['provider'], skipped))
+        events.append(_event(ts, eid or f'cx-{digest}', use, st['model'], st['session'], st['turn'], st['provider'],
+                             skipped))
     return [e for e in events if e]
+
+
+def _record_id(thread, rid):
+    return 'cx-' + hashlib.sha256(f'{thread}\n{rid}'.encode()).hexdigest()[:32]
+
+
+def _accepted(event):
+    """Whether the ledger would take this event."""
+    try:
+        return event is not None and bool(sdk.validate(event))
+    except ValueError:
+        return False
 
 
 def _event(ts, event_id, use, model, session, turn, provider, skipped):
@@ -211,7 +227,9 @@ def ingest(codex_dir, home=None, since_days=None, dry_run=False, full=False, now
             continue
         bad = skipped['unreadable_file']
         for e in _file_events(path, skipped, stats):  # read errors inside a file are counted as unreadable_file
-            found.setdefault(e['event_id'], e)  # one call per response, even across forked/archived copies
+            # one call per response, even across forked/archived copies; an unusable one never takes a usable one's place
+            if e['event_id'] not in found or not _accepted(found[e['event_id']]):
+                found[e['event_id']] = e
         if skipped['unreadable_file'] == bad:  # an unreadable file is retried next run
             new[_key(path, codex_dir)] = mark
     events = list(found.values())

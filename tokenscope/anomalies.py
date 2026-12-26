@@ -12,6 +12,7 @@ from . import attrib, breakdown, outcomes
 from .diagnose import LABEL
 from .gate import ConfigError, _num
 from .sources import sid8
+from .measure import session_key, session_meta, shared_ids
 
 METHOD = 'modified z (median/MAD); sessions on a log1p scale'
 BASELINE_DAYS = 28
@@ -225,16 +226,17 @@ def _quality(day, prior, by_day):
     return dict(q, baseline=base, verdict=v)
 
 
-def _project_of(r, meta, home_dir):
-    m = meta.get(r['session_id']) if r['session_id'] else None
+def _project_of(r, meta, home_dir, shared):
+    m = session_meta(meta, session_key(r), shared) if r['session_id'] else None
     return attrib.project_key(m, home_dir) if m else None
 
 
 def _projects(rows, meta, now, days, mult, local, covered_from, seasonal, threshold, min_baseline, cfg, home_dir, names,
               span):
     by, unmatched = {}, []
+    shared = shared_ids(session_key(r) for r in rows if r['session_id'])
     for r in rows:
-        p = _project_of(r, meta, home_dir)
+        p = _project_of(r, meta, home_dir, shared)
         if p is None:
             unmatched.append(r)
         else:

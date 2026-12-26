@@ -15,6 +15,7 @@ from pathlib import Path
 from . import core
 from .core import LEDGER_SCHEMA_VERSION, inspect_task, reader, summary
 from .diagnose import DEFAULT_WEIGHTS, TTL_1H_WEIGHT
+from .measure import figure, incomplete
 
 
 def _default_db():
@@ -207,6 +208,9 @@ def _v2(args):
     mult = {**cfg_mult, **(getattr(args, 'multipliers', None) or {})}
     cfg['multipliers'] = mult
     since = now - args.days * 86400 if getattr(args, 'days', None) else None
+    lost = sources.unreadable(home, only)
+    if lost:
+        print(f"tokenscope: the ledger of {', '.join(lost)} could not be read; its calls are missing from this report", file=sys.stderr)
     if args.command in ('today', 'week'):
         data = summary.build(home, only, 1 if args.command == 'today' else 7, now, calendar=args.calendar,
                              multipliers=getattr(args, 'multipliers', None) or None)
@@ -245,12 +249,12 @@ def _v2(args):
     elif args.command == 'compress-audit':
         from . import compress
 
-        data = compress.audit(sources.load_requests(home, only, since))
+        data = compress.audit(sources.load_attempts(home, only, since))
         text = compress.render(data)
     elif args.command in ('models', 'sessions', 'trend'):
         from . import breakdown as bd
 
-        rows, meta = sources.load_requests(home, only, now - (args.days + 1) * 86400), sources.load_sessions(home)
+        rows, meta = sources.load_attempts(home, only, now - (args.days + 1) * 86400), sources.load_sessions(home)
         if args.command == 'models':
             data = bd.models_report([r for r in rows if r['started_at'] >= since], meta, mult)
         elif args.command == 'sessions':
@@ -279,8 +283,13 @@ def _v2(args):
                                 min_baseline=args.min_baseline or cfg.get('min_baseline'), recent_days=args.recent_days,
                                 seasonal=args.seasonal, by_project=args.by_project, project_cfg=cfg, tasks=tasks,
                                 include_projects=args.include_projects)
-        print(json.dumps(data, indent=2) if args.json else anomalies.render(data))
-        return 1 if args.fail_on_anomaly and anomalies.has_high(data) else 0
+        text = anomalies.render(data)
+        if lost:
+            data, text = incomplete(data, lost), f"INCOMPLETE: the ledger of {', '.join(lost)} could not be read and was not assessed\n{text}"
+        print(json.dumps(data, indent=2) if args.json else text)
+        if not args.fail_on_anomaly:
+            return 0
+        return 1 if anomalies.has_high(data) else gate.UNKNOWN_STRICT if lost else 0  # "nothing unusual" was not established
     elif args.command == 'latency':
         from . import latency
 
@@ -288,15 +297,18 @@ def _v2(args):
                               args.by, mult, args.days)
         text = latency.render(data)
     elif args.command == 'projects':
-        data = attrib.projects_report(sources.load_requests(home, only, since), sources.load_sessions(home),
+        data = attrib.projects_report(sources.load_attempts(home, only, since), sources.load_sessions(home),
                                       multipliers=mult)
         text = '\n'.join([f"weighted units ({data['label']}); model multipliers: {mult or 'none configured'}"] +
                          [f"{p['project']:<34} sessions {p['sessions']:>4}  raw {_num(p['raw_tokens']):>12}  "
-                          f"weighted {_num(p['weighted']):>12}" + _left_out(p['unknown_usage_rows'])
+                          f"weighted {figure(p['weighted'], p['unknown_usage_rows']):>12}" + _left_out(p['unknown_usage_rows'])
                           for p in data['projects']] +
+                         ([f"{data['total_projects'] - len(data['projects'])} smaller projects not listed; all projects: "
+                           f"{figure(data['total']['weighted'], data['total']['unknown_usage_rows'])}"]
+                          if data['total_projects'] > len(data['projects']) else []) +
                          ([f"unmatched sessions: {data['unmatched_sessions']} (ledger rows whose session is not in any "
                            'state.db, so no project)'] if data['unmatched_sessions'] else []) + ['delegation trees (hub + children):'] +
-                         [f"  tree {t['tree']}  sessions {t['sessions']}  weighted {_num(t['weighted'])}"
+                         [f"  tree {t['tree']}  sessions {t['sessions']}  weighted {figure(t['weighted'], t['unknown_usage_rows'])}"
                           + _left_out(t['unknown_usage_rows']) for t in data['delegation_trees']])
     elif args.command == 'waste':
         rows = sources.load_requests(home, only, since, columns=attrib.WASTE_COLUMNS)
@@ -305,15 +317,20 @@ def _v2(args):
         data = attrib.waste_report(rows, _tool_results(args, home, only, since, args.threshold),
                                    args.threshold)
         text = '\n'.join([f"{w['kind']}: {w['count']} x, {w['tokens']:,} tokens (est.), worst {w['worst']} -> {w['fix']}"
-                          for w in data['findings']] + [data['heuristic_note']])
+                          for w in data['findings']]
+                         + ([f"{data['unknown_cache_write_calls']:,} calls did not report cache writes, so rebuilds may be missing here"]
+                            if data['unknown_cache_write_calls'] else []) + [data['heuristic_note']])
     else:
         limits = {k: v for k, v in (('5h', args.limit_5h), ('week', args.limit_week)) if v}
-        data = attrib.windows_report(sources.load_requests(home, only, now - 7 * 86400), now, limits, multipliers=mult,
+        data = attrib.windows_report(sources.load_attempts(home, only, now - 7 * 86400), now, limits, multipliers=mult,
                                      meta=sources.load_sessions(home), route_limits=cfg.get('routes'))
         text = '\n'.join([f"weighted units ({data['label']}); reserve {data['interactive_reserve']:.0%} for interactive; "
                           'account not in ledgers, route = provider is the finest grain; limits from flags or limits.json, else unknown'] +
                          [f"{route}: {n} used {attrib.used_text(w)}{_left_out(w['unknown_usage_calls'])} limit {w['limit']} pct {attrib.pct_text(w, 'pct_of_limit')} peak {_num(w['peak_in_data'])}"
                           for route, ws in data['routes'].items() for n, w in ws.items()])
+    if lost:
+        data = incomplete(data, lost)
+        text = f"INCOMPLETE: the ledger of {', '.join(lost)} could not be read; every total below is a lower bound\n{text}"
     print(json.dumps(data, indent=2) if args.json else text)
     return 0
 
@@ -356,6 +373,7 @@ def _export(args):
 
 
 def _experiment(args, parser):
+    import sqlite3
     import time
 
     from . import experiment as ex, sources
@@ -376,10 +394,11 @@ def _experiment(args, parser):
             lo = ex.lower_bound(e, now)
             cfg = sources.load_config(home)
             tasks, why = ex.load_outcomes(home, args.results)
-            r = ex.report(e, sources.load_requests(home, None, lo), sources.load_sessions(home),
+            sources.require_readable(home)
+            r = ex.report(e, sources.load_attempts(home, None, lo), sources.load_sessions(home),
                           cfg.get('multipliers') or {}, home, control=args.control, now=now, tasks=tasks, outcomes_reason=why)
             print(json.dumps(r, indent=2) if args.json else ex.render(r))
-    except ValueError as error:
+    except (ValueError, sqlite3.DatabaseError) as error:
         parser.error(str(error))
     return 0
 

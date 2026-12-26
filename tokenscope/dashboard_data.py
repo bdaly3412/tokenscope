@@ -5,6 +5,7 @@ import time
 
 from . import attrib, breakdown, roundtrip, sources, summary
 from .diagnose import DEFAULT_WEIGHTS, LABEL
+from .measure import incomplete
 
 MAX_RECS = 5
 TOP_SESSIONS = 10
@@ -36,7 +37,7 @@ def to_100(rows, truncated=False):
 
 def overview(home, only=None, days=7, now=None):
     now = now or time.time()
-    keep = ('calls', 'weighted', 'prev_weighted', 'change_pct', 'by_model', 'by_profile', 'by_project')
+    keep = ('calls', 'failed_calls', 'weighted', 'weighted_bounds', 'unknown_usage_calls', 'share_basis', 'covered', 'prev_covered', 'prev_weighted', 'change_pct', 'by_model', 'by_profile', 'by_project')
 
     def pick(d):  # by_project -> [[name, pct of weighted]], the same shape as by_model / by_profile
         total = d['weighted'] or 1
@@ -46,38 +47,43 @@ def overview(home, only=None, days=7, now=None):
     # The 24-hour filter requests identical windows. Build once so both comparisons share the same snapshot.
     today = pick(summary.build(home, _only(only), 1, now, light=True, scope_sessions=True))
     week = today if days == 1 else pick(summary.build(home, _only(only), days, now, light=True, scope_sessions=True))
-    return dict(label=LABEL, week_days=days, today=today, week=week)
+    lost = sources.unreadable(home, _only(only))
+    return dict(label=LABEL, week_days=days, today=incomplete(today, lost), week=incomplete(week, lost))
 
 
-def _breakdown(home, only, days, now, pad=0):
+def _breakdown(home, only, days, now, pad=0, load=sources.load_attempts):
     """(rows from the last `days` (+pad) days, session meta, config multipliers) for the breakdown routes."""
     now = now or time.time()
     cfg = sources.load_config(home)
-    return (sources.load_requests(home, _only(only), now - (days + pad) * 86400), sources.load_sessions(home, _only(only)),
+    return (load(home, _only(only), now - (days + pad) * 86400), sources.load_sessions(home, _only(only)),
             cfg.get('multipliers'), now)
 
 
 def models(home, only=None, days=7, now=None):
     rows, meta, mult, now = _breakdown(home, only, days, now)
     # `weights`: how weighted units are formed, so the page can explain the metric without hard-coding it
-    return dict(breakdown.models_report(rows, meta, mult), days=days, weights=dict(DEFAULT_WEIGHTS), model_multipliers=bool(mult))
+    d = dict(breakdown.models_report(rows, meta, mult), days=days, weights=dict(DEFAULT_WEIGHTS), model_multipliers=bool(mult))
+    return incomplete(d, sources.unreadable(home, _only(only)))
 
 
 def sessions(home, only=None, days=7, now=None, *, profile_calls=False):
     rows, meta, mult, now = _breakdown(home, only, days, now)
-    return dict(breakdown.sessions_report(rows, meta, mult, TOP_SESSIONS, profile_calls=profile_calls), days=days)
+    d = dict(breakdown.sessions_report(rows, meta, mult, TOP_SESSIONS, profile_calls=profile_calls), days=days)
+    return incomplete(d, sources.unreadable(home, _only(only)))
 
 
 def trend(home, only=None, days=14, now=None):
     rows, meta, mult, now = _breakdown(home, only, days, now, pad=1)
-    return breakdown.trend_report(rows, meta, days, now, mult, covered_from=sources.ledger_start(home, _only(only)))
+    d = breakdown.trend_report(rows, meta, days, now, mult, covered_from=sources.ledger_start(home, _only(only)))
+    return incomplete(d, sources.unreadable(home, _only(only)))
 
 
 def anomalies_report(home, only=None, days=28, now=None):
     from . import anomalies
-    rows, meta, mult, now = _breakdown(home, only, days, now, pad=anomalies.BASELINE_DAYS + 2)
+    rows, meta, mult, now = _breakdown(home, only, days, now, pad=anomalies.BASELINE_DAYS + 2,
+                                       load=sources.load_requests)  # compares answered calls with answered calls
     out = anomalies.report(rows, meta, now, days, mult, covered_from=sources.ledger_start(home, _only(only)))
-    return dict(out, assessment=assessment(out['summary']))
+    return incomplete(dict(out, assessment=assessment(out['summary'])), sources.unreadable(home, _only(only)))
 
 
 def assessment(s):
@@ -112,9 +118,10 @@ def waste(home, only=None, days=7, now=None):
     since = now - days * 86400
     d = attrib.waste_report(sources.load_requests(home, _only(only), since, columns=attrib.WASTE_COLUMNS),
                             sources.load_tool_results(home, _only(only), since))
-    return dict(days=days, heuristic_note=d['heuristic_note'], estimate_note='tokens are chars/4 or ledger counts: estimates',
+    out = dict(days=days, heuristic_note=d['heuristic_note'], unknown_cache_write_calls=d['unknown_cache_write_calls'], estimate_note='tokens are chars/4 or ledger counts: estimates',
                 findings=[dict(what=f['kind'].replace('_', ' '), kind=f['kind'], count=f['count'], tokens=f['tokens'],
                                worst=f['worst'], heuristic=bool(f.get('heuristic')), fix=f['fix']) for f in d['findings']])
+    return incomplete(out, sources.unreadable(home, _only(only)))
 
 
 def context(home, only=None, now=None):
@@ -145,11 +152,12 @@ def _iso(epoch):
 def windows(home, only=None, now=None):
     now = now or time.time()
     cfg = sources.load_config(home)
-    d = attrib.windows_report(sources.load_requests(home, _only(only), now - 7 * 86400), now,
+    d = attrib.windows_report(sources.load_attempts(home, _only(only), now - 7 * 86400), now,
                               multipliers=cfg.get('multipliers'), meta=sources.load_sessions(home, _only(only)),
                               route_limits=cfg.get('routes'))
-    return dict(label=d['label'], interactive_reserve=d['interactive_reserve'], routes=d['routes'],
-                note='limit is "unknown" unless set in limits.json; account is not recorded, route = provider')
+    out = dict(label=d['label'], interactive_reserve=d['interactive_reserve'], routes=d['routes'],
+               note='limit is "unknown" unless set in limits.json; account is not recorded, route = provider')
+    return incomplete(out, sources.unreadable(home, _only(only)))
 
 
 # Fixed priority, highest first: a rule that fires takes its slot, so a hand-off-level context (>= summary.SOON) is
@@ -192,8 +200,10 @@ def recommendations(home, only=None, days=7, now=None, context=True):
     home_w = next((p['weighted'] or 0 for p in proj['projects'] if p['project'] == attrib.NO_PROJECT), 0)
     if total and home_w / total > 0.5:
         add('home_folder', 'home_folder', 'Most usage comes from chats opened in the home folder',
-            {'home_folder_share_pct': round(100 * home_w / total), 'weighted_units': home_w, 'label': LABEL},
-            'Open chats inside the project folder so context and tools stay scoped to it.', 'measured')
+            {'home_folder_share_pct': round(100 * home_w / total), 'weighted_units': home_w, 'label': LABEL,
+             'unknown_usage_calls': proj['total']['unknown_usage_rows']},
+            'Open chats inside the project folder so context and tools stay scoped to it.',
+            'estimate' if proj['total']['unknown_usage_rows'] else 'measured')
     by_kind = {f['kind']: f for f in attrib.waste_report(rows, results)['findings']}
     f = by_kind.get('idle_gap_cache_rebuilds')
     if f:

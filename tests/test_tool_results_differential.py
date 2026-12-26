@@ -12,6 +12,12 @@ from tokenscope import sources
 WORDS = ['alpha', 'beta', 'a1b2c3d4e5f6g7', 'file-12345.txt', 'main.py', 'util_lib.rs', 'ticket-98765', 'plain', 'text']
 
 
+def unprofiled(rows):
+    """The references predate the `profile` field: check it on every row, then compare the rest exactly."""
+    assert all(r['profile'] == 'default' for r in rows)
+    return [{k: v for k, v in r.items() if k != 'profile'} for r in rows]
+
+
 def make(path, rng, active_col, summary_col):
     cols = 'session_id, role, content, tool_call_id, tool_calls, tool_name, timestamp'
     cols += ', _compressed_summary INTEGER DEFAULT 0' if summary_col else ''
@@ -77,7 +83,7 @@ def test_matches_reference(tmp_path, seed, indexed):
     for big in (20_000, 3_000):
         want = load_tool_results_reference(home, None, since, big)
         got = sources.load_tool_results(home, None, since, big)
-        assert got == want
+        assert unprofiled(got) == want
 
 
 def make_cross(path, rng, sessions=12, odd=False):
@@ -144,7 +150,7 @@ def test_windowed_scan_matches_v081_with_cross_session_calls(tmp_path, seed, ind
     for since in (None, 0, 1000 + (last - 1000) // 2, last - 200, last - 10, last + 1):
         for big in (20_000, 3_000):
             new, old = sources._load_tool_results(home, None, since, big), load_tool_results_v081(home, None, since, big)
-            assert consumed(new) == consumed(old), (since, big)
+            assert consumed(unprofiled(new)) == consumed(old), (since, big)
 
 
 def test_windowed_scan_skips_sessions_outside_the_window(tmp_path, monkeypatch):
@@ -287,5 +293,5 @@ def test_scoped_scan_resolves_calls_made_before_the_window(tmp_path, seed):
     for since in (end - 3000, end - 600, end - 100, 1000 + rng.randint(0, 2000)):
         for big in (20_000, 3_000):
             new, old = sources._load_tool_results(home, None, since, big), load_tool_results_v081(home, None, since, big)
-            assert consumed(new) == consumed(old), (since, big)
+            assert consumed(unprofiled(new)) == consumed(old), (since, big)
             assert any(r['tool'] in sources.READ_TOOLS and r['path'] for r in new) or not new or since > end - 200

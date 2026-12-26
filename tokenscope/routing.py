@@ -302,6 +302,7 @@ def run(args):
         if args.since is not None and args.results:
             raise InputError('--since filters the outcome store; it cannot be combined with --results')
         mult = {**(sources.load_config(home).get('multipliers') or {}), **(args.multipliers or {})}
+        sources.require_readable(home)
         rows, meta = sources.load_requests(home, args.profile), sources.load_sessions(home)
         try:
             tasks = (outcomes.load_tasks(args.results, args.format) if args.results else outcomes.load_store(home, args.since)[0])

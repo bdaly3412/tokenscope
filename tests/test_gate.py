@@ -23,7 +23,7 @@ def make_home(tmp_path, rows=True):
     (home / 'tokenscope').mkdir(parents=True)
     if rows:
         db = home / 'tokenscope' / 'ledger.sqlite3'
-        call(db, 1, 's1', NOW - 600, 1000, write=40_000)  # one rebuild, big context
+        call(db, 1, 's1', NOW - 600, 41_000, write=40_000)  # one rebuild, big context
         call(db, 2, 's1', NOW - 500, 80_000)
         call(db, 3, 's2', NOW - 400, 100, provider='other')
     return home
@@ -156,7 +156,8 @@ def test_unknown_usage_rows_are_not_zero(tmp_path, capsys):
     assert code == 4 and r['status'] == 'unknown' and r['observed'] is None
     call(db, 2, 's', NOW - 100, 100)
     r = by_rule(check(capsys, home, '--max-day', '100000')[1])['weighted_day', None]
-    assert r['status'] == 'ok' and '1 rows with unknown usage not counted' in r['reason']
+    assert r['status'] == 'unknown' and r['observed'] == 150 and r['observed_max'] is None
+    assert '1 calls reported no usage' in r['reason'] and r['headroom_per_unknown_call'] == 99_850
 
 
 def test_partial_cache_field_is_unknown_unless_known_rows_breach(tmp_path, capsys):

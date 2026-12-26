@@ -288,6 +288,7 @@ def run(args):
             raise InputError('--since filters the outcome store; it cannot be combined with --results')
         if args.write and os.path.lexists(args.write) and not args.force:
             raise InputError(f'{args.write} exists; pass --force to overwrite')
+        sources.require_readable(home)
         all_rows, meta = sources.load_requests(home), sources.load_sessions(home)  # one load; profiles filter in memory
         try:
             tasks = outcomes.load_tasks(args.results, args.format) if args.results else outcomes.load_store(home, args.since)[0]

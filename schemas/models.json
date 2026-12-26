@@ -6,6 +6,12 @@
   "type": "object",
   "required": ["label", "calls", "weighted", "weighted_unknown_rows", "models"],
   "properties": {
+    "failed_calls": { "type": "integer", "minimum": 0 },
+    "weighted_bounds": { "type": ["array", "null"], "items": { "type": ["integer", "null"] }, "minItems": 2, "maxItems": 2,
+      "description": "[low, high]. A null high end means there is no upper limit, because some usage was not reported." },
+    "share_basis": { "enum": ["total", "known usage"], "description": "What the shares are shares of." },
+    "unreadable_ledgers": { "type": "array", "items": { "type": "string" },
+      "description": "Present only when a ledger could not be read. Every total is then a lower bound." },
     "label": { "type": "string" },
     "calls": { "type": "integer", "minimum": 0 },
     "weighted": { "type": ["number", "null"], "minimum": 0 },
@@ -62,6 +68,9 @@
         "kinds"
       ],
       "properties": {
+        "failed_calls": { "type": "integer", "minimum": 0 },
+        "weighted_bounds": { "type": ["array", "null"], "items": { "type": ["integer", "null"] }, "minItems": 2, "maxItems": 2,
+          "description": "[low, high]. A null high end means there is no upper limit, because some usage was not reported." },
         "model": { "type": "string" },
         "calls": { "type": "integer", "minimum": 0 },
         "input_tokens": { "type": ["integer", "null"], "minimum": 0 },

@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 
 from . import breakdown, dashboard_data as dd, sources
+from .measure import answered, figure, incomplete, public
 from .optimise import clean
 
 SUPPORTED = ('2025-06-18', '2024-11-05')  # 2025-03-26 allowed JSON-RPC batches, which this server does not answer
@@ -88,14 +89,16 @@ def _label(profile):
 def _agg(home, only, days, now):
     """Aggregate of the requests in the window: calls, weighted, unknown counts, token sums, cache share, latency."""
     since = now - days * 86400
-    rows = sources.load_requests(home, only, since)
+    rows = sources.load_attempts(home, only, since)  # totals: failed attempts used resources too
     meta = sources.load_sessions(home, only)
     mult = sources.load_config(home).get('multipliers')
-    w, w_unknown = breakdown._wsum(rows, meta, mult)
+    w, w_unknown, span = breakdown._price(rows, meta, mult)
     sums, unknown = breakdown._sums(rows)
-    lat = [r['ended_at'] - r['started_at'] for r in rows if r['ended_at'] is not None and r['ended_at'] >= r['started_at']]
-    return dict(calls=len(rows), weighted=None if w is None else round(w), unknown_usage_calls=w_unknown, **sums,
+    lat = [r['ended_at'] - r['started_at'] for r in rows if answered(r) and r['ended_at'] is not None and r['ended_at'] >= r['started_at']]
+    out = dict(calls=len(rows), failed_calls=breakdown._failed(rows), weighted=None if w is None else round(w),
+                weighted_bounds=public(span), unknown_usage_calls=w_unknown, **sums,
                 unknown_rows=unknown, cache_read_share=breakdown._cache_share(rows), latency_p50_s=breakdown._pct(lat, 0.5))
+    return incomplete(out, sources.unreadable(home, only, since))
 
 
 def _by_agent(home, days, now, names=COMPARED):
@@ -104,6 +107,11 @@ def _by_agent(home, days, now, names=COMPARED):
 
 def _num(v):
     return 'unknown' if v is None else f'{v:,}'
+
+
+def _units(d):
+    """Weighted units as text: 'at least' when calls without usage, or a whole unreadable ledger, are missing from them."""
+    return figure(d['weighted'], d.get('unknown_usage_calls') or d.get('weighted_unknown_rows') or d.get('unreadable_ledgers'))
 
 
 def _pct(v):
@@ -115,28 +123,28 @@ def usage_summary(home, a, now):
     total = _agg(home, only, a['days'], now)
     models = dd.models(home, only, a['days'], now)['models'][:10]
     trend = dd.trend(home, only, a['days'], now)
-    days = [{k: b[k] for k in ('day', 'covered', 'calls', 'weighted', 'input_tokens', 'output_tokens')} for b in trend['buckets']]
+    days = [{k: b[k] for k in ('day', 'covered', 'calls', 'weighted', 'weighted_unknown_rows', 'input_tokens', 'output_tokens')} for b in trend['buckets']]
     out = dict(days=a['days'], agent=a['agent'], note=NOTE, totals=total,
                by_agent=_by_agent(home, a['days'], now) if a['agent'] == 'all' else None,
-               by_model=[{k: m[k] for k in ('model', 'calls', 'weighted', 'share_pct', 'input_tokens', 'output_tokens')} for m in models],
+               by_model=[{k: m[k] for k in ('model', 'calls', 'weighted', 'weighted_unknown_rows', 'share_pct', 'input_tokens', 'output_tokens')} for m in models],
                by_day=days)
-    text = (f"Last {a['days']} days ({a['agent']}): {total['calls']:,} calls, {_num(total['weighted'])} weighted units "
+    text = (f"Last {a['days']} days ({a['agent']}): {total['calls']:,} calls, {_units(total)} weighted units "
             f"({total['unknown_usage_calls']} calls with unknown usage). " +
-            ('; '.join(f"{_scrub(m['model'])} {_num(m['weighted'])}" for m in models[:3]) or 'No model data.') + f' {NOTE}')
+            ('; '.join(f"{_scrub(m['model'])} {_units(m)}" for m in models[:3]) or 'No model data.') + f' {NOTE}')
     return text, out
 
 
 def expensive_sessions(home, a, now):
     only = _only(home, a['agent'])
     since = now - a['days'] * 86400
-    rows = sources.load_requests(home, only, since)
+    rows = sources.load_attempts(home, only, since)
     d = breakdown.sessions_report(rows, sources.load_sessions(home, only), sources.load_config(home).get('multipliers'), a['limit'])
     keep = ('session', 'model', 'calls', 'weighted', 'weighted_unknown_rows', 'peak_prompt_tokens', 'cache_rebuilds',
             'duration_s', 'first_call', 'last_call', 'delegated')
     sessions = [dict({k: s[k] for k in keep}, agent=_label(s['profile'])) for s in d['sessions']]
     out = dict(days=a['days'], agent=a['agent'], note=NOTE, total_sessions=d['total_sessions'], sessions=sessions)
     text = (f"Top {len(sessions)} of {d['total_sessions']} sessions, last {a['days']} days: " +
-            '; '.join(f"{s['session']} ({s['agent']}) {_num(s['weighted'])} units, {s['calls']} calls" for s in sessions[:5]) + f'. {NOTE}')
+            '; '.join(f"{s['session']} ({s['agent']}) {_units(s)} units, {s['calls']} calls" for s in sessions[:5]) + f'. {NOTE}')
     return text, out
 
 
@@ -156,9 +164,12 @@ def context_waste(home, a, now):
     if a['agent'] in ('all', 'hermes'):
         c = dd.context(home, only if a['agent'] == 'hermes' else None, now)
         ctx = {k: c[k] for k in ('status', 'context_tokens', 'cap', 'pct', 'handoff_soon', 'handoff_now')}
-    out = dict(days=a['days'], agent=a['agent'], note=d['estimate_note'], heuristic_note=d['heuristic_note'], findings=found, context=ctx)
+    out = dict(days=a['days'], agent=a['agent'], note=d['estimate_note'], heuristic_note=d['heuristic_note'],
+               unknown_cache_write_calls=d['unknown_cache_write_calls'], findings=found, context=ctx)
     text = (f"Last {a['days']} days ({a['agent']}): " + ('; '.join(f"{f['what']}: {f['count']} (~{_num(f['tokens'])} tokens)" for f in found)
-                                                           or 'no waste findings') + '. Token figures are estimates.')
+                                                           or 'no waste findings')
+            + (f". {d['unknown_cache_write_calls']} calls did not report cache writes, so rebuilds may be missing" if d['unknown_cache_write_calls'] else '')
+            + '. Token figures are estimates.')
     return text, out
 
 
@@ -175,7 +186,7 @@ def recommendations(home, a, now):
 
 def cache_efficiency(home, a, now):
     only = _only(home, a['agent'])
-    keep = ('calls', 'input_tokens', 'cached_input_tokens', 'cache_write_tokens', 'unknown_rows', 'cache_read_share')
+    keep = ('calls', 'input_tokens', 'cached_input_tokens', 'cache_write_tokens', 'unknown_rows', 'unknown_usage_calls', 'cache_read_share')
     total = {k: v for k, v in _agg(home, only, a['days'], now).items() if k in keep}
     models = [{k: m[k] for k in ('model', 'calls', 'cache_read_share', 'cached_input_tokens', 'cache_write_tokens')}
               for m in dd.models(home, only, a['days'], now)['models'][:10]]
@@ -183,9 +194,12 @@ def cache_efficiency(home, a, now):
     _, found = _waste(home, only, a['days'], now)
     rebuilds = next((f for f in found if f['kind'] == 'idle_gap_cache_rebuilds'), None)
     out = dict(days=a['days'], agent=a['agent'], note=NOTE, totals=total, by_model=models, by_day=byday, idle_rebuilds=rebuilds)
-    text = (f"Cache-read share {_pct(total['cache_read_share'])}, cache-write tokens {_num(total['cache_write_tokens'])} "
+    text = (f"Cache-read share {_pct(total['cache_read_share'])}{' of calls that reported it' if total['unknown_rows']['cached_input_tokens'] else ''}, "
+            f"cache-write tokens {figure(total['cache_write_tokens'], total['unknown_rows']['cache_write_tokens'])} "
             f"(last {a['days']} days, {a['agent']}). " + (f"{rebuilds['count']} idle-gap rebuilds, ~{_num(rebuilds['tokens'])} tokens."
-                                                          if rebuilds else 'No idle-gap rebuilds found.'))
+                                                          if rebuilds else 'No idle-gap rebuilds found.')
+            + (f" {total['unknown_rows']['cache_write_tokens']} calls did not report cache writes, so rebuilds may be missing."
+               if total['unknown_rows']['cache_write_tokens'] else ''))
     return text, out
 
 
@@ -195,7 +209,7 @@ def compare_agents(home, a, now):
         agents[name] = dict(v, latency_available=v['latency_p50_s'] is not None, caveat=CAVEATS[name],
                             has_data=v['calls'] > 0)
     out = dict(days=a['days'], note=NOTE + ' Agents report different fields, so compare shares, not absolute totals.', agents=agents)
-    text = (f"Last {a['days']} days: " + '; '.join(f"{n} {v['calls']:,} calls, {_num(v['weighted'])} units, cache {_pct(v['cache_read_share'])}"
+    text = (f"Last {a['days']} days: " + '; '.join(f"{n} {v['calls']:,} calls, {_units(v)} units, cache {_pct(v['cache_read_share'])}"
                                                   for n, v in agents.items()) + '. Transcript sources (Claude Code, Codex) have no latency.')
     return text, out
 
@@ -292,6 +306,10 @@ def call_tool(home, name, arguments, now=None):
         saved, sources.SCAN_TTL = sources.SCAN_TTL, 30  # the loads inside one call share a ledger scan
         try:
             text, data = RUN[name](home, args, now)
+            lost = sources.unreadable(home, _only(home, args.get('agent', 'all')))
+            if lost:  # here, so that no tool can leave it out
+                text = f"INCOMPLETE: the ledger of {', '.join(map(_label, lost))} could not be read; totals are lower bounds. {text}"
+                data = incomplete(data, [_label(x) for x in lost])
             data = _scrub(data)
             blob = json.dumps(data, separators=(',', ':'))
         except Exception as e:  # noqa: BLE001 - a broken ledger must not kill the server

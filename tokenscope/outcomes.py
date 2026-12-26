@@ -10,6 +10,7 @@ import random
 import re
 import secrets
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
@@ -20,6 +21,7 @@ from collections import defaultdict
 from . import attrib, export, sources
 from .core import identifier
 from .diagnose import DEFAULT_WEIGHTS, LABEL
+from .measure import model_of
 
 Z95 = 1.959963984540054
 UNDEFINED = 'undefined: 0 joined successes'
@@ -318,13 +320,25 @@ def _key(r):
     return (r['profile'], r['event_id'])
 
 
-def subtree_rows(rows, meta, multipliers=None):
-    """session -> [(row key, weighted units or None when usage is unknown)] of that session plus every delegated
-    descendant (attrib._root logic, inverted). Only sessions with at least one ledger row below them appear."""
-    own = defaultdict(list)
+def shared_ids(rows):
+    """Session ids that more than one profile uses. Outcomes and delegation name a session by its bare id, so work under
+    such an id cannot be tied to one profile."""
+    owners = defaultdict(set)
     for r in rows:
         if r['session_id']:
-            own[r['session_id']].append((_key(r), attrib.weighted_or_none(r, DEFAULT_WEIGHTS, multipliers, meta)))
+            owners[r['session_id']].add(r['profile'])
+    return {sid for sid, p in owners.items() if len(p) > 1}
+
+
+def subtree_rows(rows, meta, multipliers=None):
+    """session -> [(row key, weighted units or None when usage is unknown)] of that session plus every delegated
+    descendant (attrib._root logic, inverted). Only sessions with at least one ledger row below them appear. Rows under an
+    id shared by several profiles have an unknown weight here: they may belong to someone else's work."""
+    own, shared = defaultdict(list), shared_ids(rows)
+    for r in rows:
+        if r['session_id']:
+            own[r['session_id']].append((_key(r), None if r['session_id'] in shared else
+                                         attrib.weighted_or_none(r, DEFAULT_WEIGHTS, multipliers, meta)))
     tree = defaultdict(list)
     for sid, items in own.items():
         seen = set()
@@ -348,15 +362,17 @@ def _attach(t, items):
 def join(tasks, rows, meta, multipliers=None, window_profiles=None):
     """Copy of tasks with 'cost' (weighted units) or None plus 'unjoined' reason. Never assigns a cost it cannot tie.
     Session joins follow delegation across every profile; `window_profiles` only limits time-window joins."""
-    tree = subtree_rows(rows, meta, multipliers)
-    info = {_key(r): (r.get('model') or (meta.get(r['session_id']) or {}).get('model') or 'unknown', r['profile']) for r in rows}
+    tree, shared = subtree_rows(rows, meta, multipliers), shared_ids(rows)
+    info = {_key(r): (model_of(r, meta) or 'unknown', r['profile']) for r in rows}
     wrows = [(r['started_at'], _key(r), attrib.weighted_or_none(r, DEFAULT_WEIGHTS, multipliers, meta)) for r in rows
              if not window_profiles or r['profile'] in window_profiles]
     out = []
     for t in tasks:
         t = dict(t, cost=None, unjoined=None, usage_unknown=False)
         if t['session_id']:
-            if t['session_id'] in tree:
+            if t['session_id'] in shared:
+                t['unjoined'] = 'session id used by more than one profile'
+            elif t['session_id'] in tree:
                 _attach(t, tree[t['session_id']])
             else:
                 t['unjoined'] = 'session has no ledger rows'
@@ -424,6 +440,7 @@ def report(tasks, seed=0, resamples=2000):
     total = sum(rw.values()) if rw else sum(t['cost'] for t in joined)
     overlap = sum(any(uses[k] > 1 for k in t.get('rowweights') or ()) for t in joined)
     cps = total / succ if succ else None
+    partial = sum(bool(t.get('unknown_rows')) for t in joined)  # above 0, costs below are at least this much
     scored = [t for t in joined if t.get('score') is not None]
     ssum = sum(t['score'] for t in scored)
     qtotal = sum({k: w for t in scored for k, w in (t.get('rowweights') or {}).items()}.values()) if any(
@@ -439,10 +456,12 @@ def report(tasks, seed=0, resamples=2000):
                 ignored_fields={n: sum(n in t.get('ignored', ()) for t in tasks) for n in IGNORABLE},
                 unjoined_tasks=[dict(id=t['id'], reason=t['unjoined']) for t in tasks if t['cost'] is None],
                 joined=len(joined), joined_successes=succ, total_weighted=round(total, 2),
-                partially_unknown=sum(bool(t.get('unknown_rows')) for t in joined), overlapping_tasks=overlap,
+                partially_unknown=partial, overlapping_tasks=overlap, lower_bound=bool(partial),
+                # every passed task, joined or not, against all the use that was seen: true whatever went unreported
+                weighted_per_passed_at_least=round(total / passed, 2) if passed else None,
                 mean_weighted_per_task=round(sum(t['cost'] for t in joined) / len(joined), 2) if joined else None,
                 weighted_per_success=None if cps is None else round(cps, 2),
-                weighted_per_success_text=UNDEFINED if cps is None else f'{cps:,.1f}',
+                weighted_per_success_text=UNDEFINED if cps is None else f"{'at least ' if partial else ''}{cps:,.1f}",
                 weighted_per_success_ci95=None if ci is None else [round(x, 2) for x in ci],
                 bootstrap=dict(method='percentile', seed=seed, resamples=resamples, undefined_resamples=skipped),
                 scored_tasks=len(scored), score_out_of_range=sum(bool(t.get('score_out_of_range')) for t in tasks),
@@ -490,7 +509,7 @@ def grouped(tasks, by, seed=0, resamples=2000):
         gs[group_of(t, by)].append(t)
     keys = ('tasks', 'passed', 'joined', 'unknown_usage', 'joined_successes', 'weighted_per_success', 'weighted_per_success_text',
             'weighted_per_success_ci95', 'scored_tasks', 'weighted_per_quality_point', 'weighted_per_quality_point_text',
-            'weighted_per_quality_point_ci95', 'overlapping_tasks', 'small_sample', 'pass_rate', 'pass_rate_wilson95')
+            'weighted_per_quality_point_ci95', 'overlapping_tasks', 'partially_unknown', 'lower_bound', 'small_sample', 'pass_rate', 'pass_rate_wilson95')
     out = []
     for g in sorted(gs, key=lambda g: (g in ('unjoined', 'unknown usage', 'mixed', 'unspecified', '(none)'), -len(gs[g]), g)):
         r = report(gs[g], seed, resamples)
@@ -515,6 +534,10 @@ def paired(base, cur, seed=0, resamples=2000):
         return out
     out['difference'] = round(cs - bs, 2)
     out['difference_text'] = f'{cs - bs:+,.1f}'
+    out['partially_unknown'] = [sum(bool(p[i].get('unknown_rows')) for p in pairs) for i in (0, 1)]
+    if any(out['partially_unknown']):  # both sides are "at least": their difference has no sign that can be trusted
+        out['ci_note'] = 'no interval: some calls (failed attempts included) reported no usage, so the difference is not established'
+        return out
     out['overlapping_tasks'] = _overlap([p[0] for p in pairs]) + _overlap([p[1] for p in pairs])
     if out['overlapping_tasks']:  # per-task costs double count shared calls; see report()
         out['ci_note'] = 'no interval: tasks share calls'
@@ -568,7 +591,7 @@ def render(r, base=None):
         lines.append(f"WARNING small sample: {r['joined']} joined tasks < {r['min_reliable_n']} (rule of thumb, not a test); "
                      'read intervals and ratios as indicative')
     if r['partially_unknown'] or r['overlapping_tasks']:
-        lines.append(f"{r['partially_unknown']} joined tasks include calls with unknown usage (left out); "
+        lines.append(f"{r['partially_unknown']} joined tasks include calls with unknown usage (left out, so costs are lower bounds); "
                      f"{r['overlapping_tasks']} tasks share calls with another task (each call counted once in the total)")
     lines += [f"unjoined: {u['id']} ({u['reason']})" for u in r['unjoined_tasks']]
     if r.get('group_by'):
@@ -801,11 +824,12 @@ def run(args):
             raise InputError('--since filters the outcome store; it cannot be combined with --results')
         tasks, stats = (load_tasks(args.results, args.format), {}) if args.results else load_store(home, args.since)
         base_tasks = load_tasks(args.baseline, args.format) if args.baseline else None
-    except InputError as e:
+        sources.require_readable(home)
+    except (InputError, sqlite3.DatabaseError) as e:
         print(f'tokenscope outcomes: {e}', file=sys.stderr)
         return 3
     mult = sources.load_config(home).get('multipliers') or {}
-    rows, meta = sources.load_requests(home), sources.load_sessions(home)  # all profiles: delegation crosses them
+    rows, meta = sources.load_attempts(home), sources.load_sessions(home)  # all profiles: delegation crosses them
     cur = join(tasks, rows, meta, mult, args.profile)
     data = dict(report(cur, args.seed, args.resamples), **stats)
     if base_tasks:

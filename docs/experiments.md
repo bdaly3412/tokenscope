@@ -27,7 +27,7 @@ last part (`compression.threshold_tokens` -> `threshold_tokens`); `=VALUE` is wh
   Weighted units use the default weights (uncached 1, cache_read 0.1, cache_write 1.25, output 5) and the configured
   model multipliers.
 - **Compression event.** For each compression call: last main call before, next two main calls after, same
-  `session_id`. "Rebuilt" = the next main call reads <10% of its prompt from cache. A compression that continues in a
+  profile and `session_id`. "Rebuilt" = the next main call reads <10% of its prompt from cache. A compression that continues in a
   child session shows as "no call after" and is excluded from the rebuild share (the `n_after` column says how many).
 - **Interval.** Per session: weighted units / call. Bootstrap (stdlib `random`, fixed seed, 2000 draws) resamples
   *sessions*, not calls, on each side; the 90% interval is the 5th-95th percentile of mean(after) - mean(before),
@@ -35,9 +35,11 @@ last part (`compression.threshold_tokens` -> `threshold_tokens`); `=VALUE` is wh
 - **Verdict.** `too little data` unless >=30 sessions each side, or >=10 sessions and >=3 active days each side.
   Active days are days with at least one call that reported usage.
   `improved` needs the interval entirely below 0, a >=10% reduction, and no rise in the share of compressions followed by
-  a rebuild. It becomes `inconclusive (some usage unknown)` when either side has a call with unknown usage, or a call
-  after a compression with no usage, because what went unreported could be the cost. Failed calls never report usage, so
-  they are noted beside the verdict and do not block it. `worse` = interval entirely above 0. Otherwise `no detectable change` (a note says if it was only below the
+  a rebuild. Both must also hold for everything consumed (failed and auxiliary calls included) per answered call,
+  with every missing number set against the claim; see [measurement.md](measurement.md). If they hold only when missing
+  numbers are ignored, or a call after a compression reported no usage, it is `inconclusive (some usage unknown)`; if the
+  total itself did not fall by 10%, `inconclusive (total use disagrees)`. `break_even_per_failed_call` is what each failed
+  call must have used to cancel the saving. `worse` = interval entirely above 0. Otherwise `no detectable change` (a note says if it was only below the
   10% threshold). The same comparison is made against the 14-day baseline.
 - **Neutral control.** The same windows and comparison on a profile the lever does not touch (busiest other profile,
   or `--control`). Its change is shown as "control profile change"; a control with unknown usage cannot clear a result (`improved (control not checked)`); if it moved the same way (or its interval overlaps), `improved` is downgraded to `inconclusive (control moved similarly)`, and a model-mix shift above 15 points gives `inconclusive (model mix shifted)`.
@@ -51,8 +53,9 @@ last part (`compression.threshold_tokens` -> `threshold_tokens`); `=VALUE` is wh
   on either side, or when two outcomes share a call (they are not independent: record one outcome per session). The
   ledger is read from 2 days before the earliest window so a session that began earlier shows as spanning; a session
   with a longer gap across that edge can still be anchored late. The top-level `VERDICT` is the cost verdict gated by
-  quality: `improved` stays only when quality `held`; otherwise it reads `improved (quality unclear)` /
-  `improved (quality not checked)`, a regression turns it into `rejected (quality regressed)`, and any other verdict
+  quality: `improved` stays only when quality `held` **and** everything spent per accepted task fell (90% interval below 0,
+  unsuccessful tasks included). Otherwise it reads `improved per call (quality unclear)`, `(quality not checked)` or
+  `(cost per accepted task unclear)`; if the cost per accepted task rose it is `rejected (cost per accepted task rose)`, a regression turns it into `rejected (quality regressed)`, and any other verdict
   gains `(quality regressed)`. `vs_same_length` keeps the ungated cost verdict. Skipped outcomes are counted by reason.
 - **Next steps.** The report ends with `NEXT:` lines: keep it running, record outcomes, revert, or keep the change.
 - **Config check.** The lever keys (`threshold_tokens`, `proactive_prune_tokens`, `idle_compact_after_seconds`,
