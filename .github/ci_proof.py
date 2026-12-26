@@ -13,7 +13,7 @@ What a green `ci-ok` claims, and nothing more:
    ci-exempt.txt. A listed test that starts running, or disappears, fails too, so the list cannot go stale.
 3. Every required cell delivered its report.
 
-A pull request can edit this file and the workflows, so changes under .github/ still need a reviewer.
+A pull request can edit this file and the workflows, so changes under .github/ and ci/ still need a reviewer.
 It does not claim that the code is correct, that exempted tests pass, or anything about macOS (macos.yml).
 """
 import itertools
@@ -153,7 +153,7 @@ MUTANTS = (
     (WHEEL, WHEEL + ' &'),
     (WHEEL, '! ' + WHEEL),
     (WHEEL, WHEEL + '\n          echo "checked `python scripts/summary.py`"'),
-    (WHEEL, 'cat <(' + WHEEL + ')'),
+    (WHEEL, WHEEL + '\n          cat <(python scripts/summary.py)'),
     ('  pytest:\n', '  pytest:\n    env:\n      PYTEST_ADDOPTS: -k core\n'),
     (WHEEL, WHEEL + '\n          echo "checked $(python scripts/summary.py)"'),
     (RUFF, 'uses: ./.github/actions/lint'),
