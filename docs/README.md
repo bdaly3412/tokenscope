@@ -1,5 +1,6 @@
 # Documentation index
 
+- [map/AGENTS.md](map/AGENTS.md): code map for contributors and agents: which files own each part and what else a change hits.
 - [quickstart.md](quickstart.md): `tokenscope init`, the first command to run: finds your agents' data, ingests it and says what to run next.
 - [evidence.md](evidence.md): what is verified and what is not, plus limitations.
 - [context-alert.md](context-alert.md): the context alert, its settings and the handoff note.

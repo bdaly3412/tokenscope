@@ -47,6 +47,7 @@ hermes plugins validate .
 | `plugins/` | Claude Code and Codex plugin packages (`claude-code/`, `codex/`) and the one source of their skills (`shared-skills/`, copied by `scripts/sync_plugin_skills.py`); marketplaces at `.claude-plugin/` and `.agents/plugins/`. Bump their versions with the others when releasing |
 | `tests/` | `test_release_ready.py` guards the install layout |
 | `docs/` | Design notes and evidence; see `docs/README.md` |
+| `docs/map/` | Code map: before changing code, `docs/map/AGENTS.md` says which files own a part and what else moves |
 
 ## Pull requests
 

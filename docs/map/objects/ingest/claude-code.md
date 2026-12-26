@@ -1,0 +1,48 @@
+---
+type: object
+universe: live
+status: verified
+verified: 2026-12-26 514bcda
+title: claude-code
+description: Ingest Claude Code transcripts and derive their tool results
+files: [tokenscope/claudecode.py]
+tests: [tests/test_claudecode.py, tests/test_review_split.py, tests/test_integrity.py]
+---
+
+# claude-code
+
+`claudecode.py` turns Claude Code transcript files into usage events (agent `claude-code`) and, separately, into in-memory tool results.
+
+## Why this shape
+
+One response spans several transcript lines, may appear in several files and may still be streaming. Transcripts are untrusted and private: only counts, ids and timestamps are stored.
+
+## Shape
+
+- Directory: `--claude-dir`, `CLAUDE_CONFIG_DIR`, `~/.claude`: `tokenscope/claudecode.py:default_dir`. Links and escapes are not followed (`tokenscope/claudecode.py:transcripts`).
+- Key is `requestId` plus `message.id`, giving `cc-…` ids (`tokenscope/claudecode.py:_event`); repeats merge across files (`tokenscope/claudecode.py:_merge`).
+- Input total is the sum of three parts, unknown if any is missing; a 5m/1h split that does not add up is dropped (`tokenscope/claudecode.py:_final`).
+- The newest response of a file modified within `tokenscope/claudecode.py:IN_PROGRESS` (120 s) is deferred (`tokenscope/claudecode.py:ingest`).
+- `ON CONFLICT DO NOTHING` cannot complete a row stored mid-stream, so `tokenscope/claudecode.py:_UPGRADE` fills unknowns and raises `output_tokens` directly in SQL (`tokenscope/claudecode.py:_upgrade`).
+- No checkpoint: every run reads every transcript.
+- `tokenscope/claudecode.py:load_tool_results` runs at report time, stores nothing; a subagent is its own session `<sessionId>:<agentId>`.
+
+## Connected to
+
+- **owns:** `<home>/tokenscope/agents/claude-code/tokenscope/ledger.sqlite3` rows from transcripts
+- **owned-by:** `tokenscope ingest claude-code` (`tokenscope/claudecode.py:run`)
+- **joins:** [sdk-and-otel](sdk-and-otel.md), [hooks-and-init](hooks-and-init.md), [loaders](../ledger/loaders.md)
+- **looks-like-but-is-not:** OTLP Claude Code logs (`tokenscope/otel.py:map_log`) write the same agent with other ids; using both counts calls twice (`docs/claude-code.md:double`).
+
+## If you change this
+
+- **Hits:** the helpers `_int`, `_lines`, `_s`, `_epoch` and `transcripts` are imported by [codex](codex.md) (`_int` also by [opencode](opencode.md)). Changing the `event_id` recipe re-inserts stored history. New `requests` token columns need `tokenscope/claudecode.py:_UPGRADE`. `tokenscope/init.py:collect` calls `ingest` positionally. The tool-result shape (used by `tokenscope/cli.py:_tool_results`, profile and optimise) is shared with `tokenscope/sources.py:_load_tool_results`.
+- **Does not hit:** `tokenscope/sources.py:_load_tool_results` is Hermes `state.db` only; transcript parsing is not there. `plugins/claude-code/` only runs the hook.
+
+## Surfaces
+
+| Surface | Role |
+|---|---|
+| transcripts `*.jsonl` | reads |
+| agent ledger | writes |
+| optimise, profile, CLI reports | consume tool results |

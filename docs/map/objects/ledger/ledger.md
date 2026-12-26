@@ -1,0 +1,50 @@
+---
+type: object
+universe: live
+status: verified
+verified: 2026-12-26 514bcda
+title: ledger
+description: The SQLite ledger: schema, writes, retention, task attribution
+files: [tokenscope/core.py]
+tests: [tests/test_core.py, tests/test_ledger_properties.py, tests/test_upgrade.py, tests/test_retention.py, tests/test_review_core.py, tests/test_pilot_storage.py, tests/test_model_id.py]
+---
+
+# ledger
+
+The ledger is one SQLite file per profile or agent (`tokenscope/ledger.sqlite3`); `core.py` is its schema and writer.
+
+## Why this shape
+
+Hermes hooks, CLI ingests and older releases share the file, so writes are short, idempotent and bounded on disk, and schema changes are additive.
+
+## Shape
+
+- One row per event; a repeated `event_id` is ignored: `tokenscope/core.py:insert`. Hermes event ids and field checks come from `tokenscope/core.py:project`; unknown values are NULL. `input_tokens` is the total prompt (`tokenscope/core.py:_usage`).
+- Version is `PRAGMA user_version` (`tokenscope/core.py:LEDGER_SCHEMA_VERSION`), steps in `tokenscope/core.py:UPGRADE_STEPS`. Released steps and DDL are frozen. `tokenscope/core.py:_upgrade` re-reads the version under the write lock.
+- A writer refuses a newer ledger (`tokenscope/core.py:LedgerTooNew`); `tokenscope/core.py:reader` opens read-only, one snapshot, no version check, and yields None if the file is missing.
+- `requests_started` is deliberately not a numbered step, and is skipped if over budget: `tokenscope/core.py:ensure_request_index`.
+- Stream timing is a side table (`tokenscope/core.py:REQUEST_TIMING`), so older positional inserts still work.
+- Writes use `BEGIN IMMEDIATE` (`tokenscope/core.py:writer_transaction`) and wait only `tokenscope/core.py:WRITER_TIMEOUT` (50 ms) when busy.
+- Call `tokenscope/core.py:admit` inside the transaction, after the writes; it raises `tokenscope/core.py:LedgerFull` and rolls back. A few paths skip it on purpose (migrations in `tokenscope/core.py:connect_writer`).
+- Retention counts from receipt time, not call time (`tokenscope/core.py:insert`); `tokenscope/core.py:maintain` prunes a batch per call, keeping request rows under `tokenscope/core.py:study_mode` (fingerprints still expire). A pruned event ingested again is stored again.
+- Tasks are computed at read time (`tokenscope/core.py:ATTRIBUTED`); `tokenscope/core.py:bind_task` therefore applies to past rows too.
+
+## Connected to
+
+- **owns:** `requests`, `task_bindings`, `observer_health`, `request_receipts`, `ledger_retention`, `cache_fingerprints`, `request_timing`, `ledger_meta`
+- **owned-by:** the profile or agent directory holding the file
+- **joins:** [observer](observer.md), [sdk-and-otel](../ingest/sdk-and-otel.md), [loaders](loaders.md)
+- **looks-like-but-is-not:** `tokenscope/sources.py:load_requests` reads ledgers but is not the schema.
+
+## If you change this
+
+- **Hits:** a schema change needs a new step, a version bump and a frozen-schema test in `tests/test_upgrade.py`. A new `requests` column also touches `tokenscope/core.py:REQUEST_COLUMNS` (or a side list like `tokenscope/core.py:SPLIT_COLUMNS`) and the row builders `tokenscope/core.py:project` and `tokenscope/sdk.py:_row`. Demo ledgers (`tokenscope/demo.py:_write_profile`) use only `tokenscope/core.py:SCHEMA` (v1 and v2), so they lack later additions. Column renames reach direct SQL in `tokenscope/sources.py:_load_requests`, `tokenscope/export.py`, `tokenscope/alert.py`, `tokenscope/statusline.py`, `tokenscope/webdash.py`, `tokenscope/cachebust.py`, `tokenscope/cli.py`, `tokenscope/init.py:_count`, `tokenscope/pilot_check.py` and `tokenscope/claudecode.py:_UPGRADE`.
+- **Does not hit:** `tokenscope/demo.py:INSERT` names its own columns, so a new nullable column needs no edit there. Hermes `state.db` is a different database ([loaders](loaders.md)).
+
+## Surfaces
+
+| Surface | Role |
+|---|---|
+| Hermes observer, SDK/ingest | writes |
+| `bind_task` callers (no CLI command) | write `task_bindings` |
+| reports, dashboards, statusline, alert | read |

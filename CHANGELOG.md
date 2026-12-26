@@ -5,6 +5,7 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 ## [Unreleased]
 
 ### Added
+- Code map in `docs/map/`: which files own each part of TokenScope, what else a change hits, and the main flows. `tests/test_code_map.py` fails when a link or cited symbol stops existing, or a module has no card.
 - Price sheet: Claude Sonnet 5.6 and Opus 5.6 (read 2026-12-22).
 - `tokenscope tools --round-trips` (and the standalone dashboard's Tool exposure section): the model calls that ran after tool results (observed), cumulative context exposure capped at each call's reported input (estimated), and batching candidates with a ceiling on re-sent prompt (inferred, not a saving), per tool and per profile. See [docs/round-trips.md](docs/round-trips.md).
 - `optimise` R15 proposes a batching experiment when runs of small single results are at least 1% of weighted units, and drops to an observation when your own completed batching experiment did not support it.

@@ -1,0 +1,38 @@
+---
+type: process
+universe: live
+status: verified
+verified: 2026-12-26 514bcda
+title: ingest-other-agents
+description: Other agents' usage is read and written to per-agent ledgers
+---
+
+# ingest-other-agents
+
+Usage from Claude Code, Codex, OpenCode or OTLP is mapped to `tokenscope.usage.v1` events and recorded in one ledger per agent.
+
+## Input → Movement → Output
+
+A person runs `ingest` or `init`, a plugin hook spawns an ingest, or an exporter posts OTLP to the receiver. An adapter reads the source without changing it and maps each call to an event with a stable id. The SDK validates and inserts them, and reports show them as `agent:<name>`.
+
+## Why this shape
+
+Writing rows straight from an adapter would skip validation, retention and the disk budget. Random ids would double count on every rerun, since sources are re-read.
+
+## Steps
+
+1. Trigger: `tokenscope/cli.py:_ingest` (under a 10 s busy wait set by `tokenscope/cli.py:main`), `tokenscope/init.py:collect`, `tokenscope/hookrun.py:trigger`, or `tokenscope/otel.py:run_receiver`.
+2. Read and map: `tokenscope/claudecode.py:ingest`, `tokenscope/codex.py:ingest`, `tokenscope/opencode.py:ingest`, `tokenscope/otel.py:ingest`.
+3. `tokenscope/sdk.py:record_many` validates (`tokenscope/sdk.py:validate`), builds rows (`tokenscope/sdk.py:_row`) and inserts into `tokenscope/sdk.py:ledger_path`; repeats are no-ops.
+4. Claude Code only: `tokenscope/claudecode.py:_upgrade` completes rows stored mid-stream.
+5. Codex only: the checkpoint is saved after a successful write without `--since`.
+6. `tokenscope/sources.py:profile_dirs` includes the agent ledger in reports.
+
+## If you change this
+
+- **Hits:** event-id recipes (re-inserts history), and `tokenscope/sdk.py:validate` for every source. Rows expire by receipt time, so a re-read after pruning stores them again.
+- **Does not hit:** Hermes capture ([observe-a-call](observe-a-call.md)) shares only the ledger code. Claude Code tool results are not ingested; reports read transcripts live (`tokenscope/claudecode.py:load_tool_results`).
+
+## See
+
+- Objects: [claude-code](../objects/ingest/claude-code.md), [codex](../objects/ingest/codex.md), [opencode](../objects/ingest/opencode.md), [sdk-and-otel](../objects/ingest/sdk-and-otel.md), [hooks-and-init](../objects/ingest/hooks-and-init.md)

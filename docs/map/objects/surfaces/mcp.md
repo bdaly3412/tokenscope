@@ -1,0 +1,46 @@
+---
+type: object
+universe: live
+status: verified
+verified: 2026-12-26 514bcda
+title: mcp
+description: Read-only MCP server over stdio exposing six reports as tools.
+files: [tokenscope/mcpserver.py]
+tests: [tests/test_mcp.py]
+---
+
+# mcp
+
+`tokenscope mcp`: hand-written JSON-RPC 2.0, newline-delimited, standard library only.
+
+## Why this shape
+
+The output goes into a model's context, so results are aggregates, scrubbed and size-capped, errors are fixed text, and stdout carries only protocol.
+
+## Shape
+
+- Six tools in `tokenscope/mcpserver.py:TOOLS`, dispatched by `tokenscope/mcpserver.py:RUN`; arguments are checked by `tokenscope/mcpserver.py:_args`.
+- Protocol versions: `tokenscope/mcpserver.py:SUPPORTED`. Methods: `tokenscope/mcpserver.py:handle`.
+- Every payload passes `tokenscope/mcpserver.py:_scrub`; limits are `tokenscope/mcpserver.py:MAX_TEXT` and `tokenscope/mcpserver.py:MAX_LINE`.
+- Results are memoised per tool, arguments, ledger file stamps and minute: `tokenscope/mcpserver.py:call_tool`, `tokenscope/mcpserver.py:_stamp`.
+- `tokenscope/mcpserver.py:run` points `sys.stdout` at stderr before serving.
+- `opencode` is not a choice in `tokenscope/mcpserver.py:AGENTS` or a row in `tokenscope/mcpserver.py:COMPARED`; `all` still reads its ledger, so per-agent rows can sum below the total.
+
+## Connected to
+
+- **owns:** tool schemas and text summaries.
+- **owned-by:** [cli](cli.md).
+- **joins:** the builders in `tokenscope/dashboard_data.py:waste` and neighbours ([hermes-tabs](hermes-tabs.md)), [loaders](../ledger/loaders.md).
+- **looks-like-but-is-not:** MCP tool sizes in the `tools` report are measurements of other servers, not this one.
+
+## If you change this
+
+- **Hits:** MCP clients configured by users (tool names and schemas are the contract); `tests/test_mcp.py`. A new finding field that holds log text must survive `_scrub`; a new `worst` kind must be added to `tokenscope/mcpserver.py:WORST_KINDS` to be passed on.
+- **Does not hit:** neither agent plugin registers this server (their manifests and hooks do not mention it); editing the [plugins](agent-plugins.md) does not change it. The dashboards do not use `_scrub`.
+
+## Surfaces
+
+| Surface | Role |
+|---|---|
+| MCP clients | read |
+| Ledgers, state files | read only |

@@ -1,0 +1,47 @@
+---
+type: object
+universe: live
+status: verified
+verified: 2026-12-26 514bcda
+title: eval-and-experiments
+description: Before/after experiments, eval suites and paired compression experiments.
+files: [tokenscope/experiment.py, tokenscope/paired.py, tokenscope/evalharness.py, tokenscope/compressexp.py]
+tests: [tests/test_experiment.py, tests/test_experiment_quality.py, tests/test_eval.py, tests/test_compressexp.py, tests/test_paired.py]
+---
+
+# eval-and-experiments
+
+Three ways to ask "did the change help": compare time windows, run a task suite twice, or run paired arms.
+
+## Why this shape
+
+Cost alone rewards doing the job badly, so savings are gated on quality. TokenScope never edits Hermes config: you apply the change, it records and measures.
+
+## Shape
+
+- `experiment.py`: record a lever change, compare before vs after: `tokenscope/experiment.py:start`, `tokenscope/experiment.py:report`, `tokenscope/experiment.py:quality`, `tokenscope/experiment.py:gated`.
+- Its store is outside the Hermes home, in Documents: `tokenscope/experiment.py:STORE`.
+- `evalharness.py`: runs a suite's commands, records outcomes, writes a manifest without prompts or output, compares two runs: `tokenscope/evalharness.py:run_suite`, `tokenscope/evalharness.py:compare_runs`. Cost is attributed by time window, so concurrent activity is included; unknown is None.
+- `compressexp.py`: order-balanced arms, each block one eval run; the arm is applied by your command via env: `tokenscope/compressexp.py:run_experiment`, `tokenscope/compressexp.py:report`. LLM attempts need `--confirm-spend`.
+- `paired.py`: paired log-ratio statistics, stdlib only: `tokenscope/paired.py:ratio_interval`, `tokenscope/paired.py:pairs_needed`, `tokenscope/paired.py:verdict`.
+- All three report association or a measured difference on this machine, not proof: `tokenscope/experiment.py:NOTE`.
+- No files in `schemas/`; `compressexp` output carries `tokenscope/compressexp.py:SCHEMA`.
+
+## Connected to
+
+- **owns:** experiments.json, eval manifests, compression experiment manifests.
+- **owned-by:** [answer-a-report](../../processes/answer-a-report.md) for the reading half.
+- **joins:** [gates-outcomes](../reports/gates-outcomes.md), [loaders](../ledger/loaders.md), [cache-analysis](../reports/cache-analysis.md).
+- **looks-like-but-is-not:** [lab](lab.md) is a separate unwired sandbox. `compress-audit` (`tokenscope/compress.py:audit`) observes past events; `compress-experiment` runs new ones.
+
+## If you change this
+
+- **Hits:** `experiment`: eval (imports it for the bootstrap), CLI, `scripts/tokenscope_digest.py`. `evalharness`: `compressexp`, `benchmarks/attribution_check.py`. `compressexp.report`: [recommendations](../reports/recommendations.md) reads its verdicts. `paired`: `compressexp` and `benchmarks/`.
+- **Does not hit:** `paired.py` does not drive `experiment` or `eval compare` (their intervals are bootstrap/Newcombe). `tokenscope/outcomes.py:paired` is another function.
+
+## Surfaces
+
+| Surface | Role |
+|---|---|
+| [cli](../surfaces/cli.md) | `experiment`, `eval`, `compress-experiment` |
+| `scripts/tokenscope_digest.py` | reads experiment status |

@@ -1,0 +1,48 @@
+---
+type: object
+universe: live
+status: verified
+verified: 2026-12-26 514bcda
+title: sdk-and-otel
+description: The usage.v1 write path for agents, and OTLP/JSON input
+files: [tokenscope/sdk.py, tokenscope/otel.py]
+tests: [tests/test_sdk.py, tests/test_otel.py, tests/test_integrity.py, tests/test_model_id.py]
+---
+
+# sdk-and-otel
+
+`sdk.py` is the one door into agent ledgers (`tokenscope.usage.v1`); `otel.py` maps OTLP/JSON spans and Claude Code logs onto it.
+
+## Why this shape
+
+Every non-Hermes source is validated by the same rules and lands in the same `requests` table, so reports need no per-source code.
+
+## Shape
+
+- `tokenscope/sdk.py:validate`: unknown keys are rejected (`tokenscope/sdk.py:FIELDS`), identifiers only, token and split consistency in `tokenscope/sdk.py:_check_consistent`; errors never echo values.
+- `tokenscope/sdk.py:_row` must build the same tuple as `tokenscope/core.py:project`.
+- `tokenscope/sdk.py:record_many`: one transaction per agent, so a later failure keeps earlier agents; then best-effort pruning.
+- `tokenscope/sdk.py:track` wraps a caller's code: it re-raises the caller's exception and only logs recording failures.
+- OTLP reads allowlisted attributes only (`tokenscope/otel.py:SPAN_KEYS`, `tokenscope/otel.py:LOG_KEYS`); JSON, no protobuf.
+- Span agent is `--agent` or `service.name` (`tokenscope/otel.py:ingest`); logs default to `claude-code` (`tokenscope/otel.py:map_log`). Log time is treated as request end.
+- Receiver: loopback only (`tokenscope/otel.py:Server`), refuses `Origin`, serialises writes with a lock, at most `tokenscope/otel.py:MAX_HANDLERS` requests (`tokenscope/otel.py:_Handler`).
+- `tokenscope record` and the receiver keep the 50 ms busy wait; only `tokenscope ingest` raises it (`tokenscope/cli.py:main`).
+
+## Connected to
+
+- **owns:** `<home>/tokenscope/agents/<agent>/tokenscope/ledger.sqlite3` (`tokenscope/sdk.py:ledger_path`)
+- **owned-by:** SDK users, `tokenscope record` (`tokenscope/cli.py:_record`), `ingest otlp`, `otlp-receiver`
+- **joins:** [ledger](../ledger/ledger.md), [claude-code](claude-code.md), [codex](codex.md), [opencode](opencode.md)
+- **looks-like-but-is-not:** the Hermes observer writes profile ledgers and does not use `sdk`.
+
+## If you change this
+
+- **Hits:** `validate`/`record_many` changes reach the three transcript adapters, OTLP and `tokenscope/cli.py:_record`. The event schema is a public contract (`docs/sdk.md:tokenscope.usage.v1`). Span attribute names are shared with `tokenscope/export.py`, whose output `tokenscope/otel.py:map_span` reads back. ID and number validators are shared with Hermes rows (`tokenscope/core.py:identifier`, `tokenscope/core.py:model_id`).
+- **Does not hit:** `tokenscope/core.py:project` does not call `validate`, so a new rule here does not apply to Hermes rows. `tokenscope/export.py` does not change by editing the mapping in `otel.py`.
+
+## Surfaces
+
+| Surface | Role |
+|---|---|
+| Python callers, stdin/files, HTTP exporters | send events |
+| agent ledgers | written |
