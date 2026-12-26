@@ -26,23 +26,35 @@ last part (`compression.threshold_tokens` -> `threshold_tokens`); `=VALUE` is wh
   (a main call after a >1h gap that writes >=30K cache) and their tokens; active days and total calls; model mix.
   Weighted units use the default weights (uncached 1, cache_read 0.1, cache_write 1.25, output 5) and the configured
   model multipliers.
-- **Compression event.** For each compression call: last main call before, next two main calls after, same
-  profile and `session_id`. "Rebuilt" = the next main call reads <10% of its prompt from cache. A compression that continues in a
-  child session shows as "no call after" and is excluded from the rebuild share (the `n_after` column says how many).
-- **Interval.** Per session: weighted units / call. Bootstrap (stdlib `random`, fixed seed, 2000 draws) resamples
-  *sessions*, not calls, on each side; the 90% interval is the 5th-95th percentile of mean(after) - mean(before),
-  reported relative to the before mean.
-- **Verdict.** `too little data` unless >=30 sessions each side, or >=10 sessions and >=3 active days each side.
-  Active days are days with at least one call that reported usage.
-  `improved` needs the interval entirely below 0, a >=10% reduction, and no rise in the share of compressions followed by
-  a rebuild. Both must also hold for everything consumed (failed and auxiliary calls included) per answered call,
-  with every missing number set against the claim; see [measurement.md](measurement.md). If they hold only when missing
-  numbers are ignored, or a call after a compression reported no usage, it is `inconclusive (some usage unknown)`; if the
-  total itself did not fall by 10%, `inconclusive (total use disagrees)`. `break_even_per_failed_call` is what each failed
-  call must have used to cancel the saving. `worse` = interval entirely above 0. Otherwise `no detectable change` (a note says if it was only below the
-  10% threshold). The same comparison is made against the 14-day baseline.
-- **Neutral control.** The same windows and comparison on a profile the lever does not touch (busiest other profile,
-  or `--control`). Its change is shown as "control profile change"; a control with unknown usage cannot clear a result (`improved (control not checked)`); if it moved the same way (or its interval overlaps), `improved` is downgraded to `inconclusive (control moved similarly)`, and a model-mix shift above 15 points gives `inconclusive (model mix shifted)`.
+- **Compression event.** For each compression call: last answered main call before, next two after, same profile and
+  `session_id`. The later call may lie after the window. "Rebuilt" (inferred) = the next call reads <10% of its prompt from
+  cache. A compression that continues in a child session shows as "no call after": the recorded parent is the same for a
+  continuation, a subagent and a branch, so the next call is not known.
+- **Interval.** Bootstrap (stdlib `random`, fixed seed, 2000 draws, fewer above 5,000 units) resamples *sessions*, not
+  calls. It describes the answered calls that reported their usage; the verdict does not come from it.
+- **Verdict.** `too little data` unless >=30 sessions each side, or >=10 sessions and >=3 active days each side. Sessions and
+  days count when they hold an answered call, whether or not it reported usage. Calls without a session id do not count as
+  sessions, but keep their cost and their answers, each as a unit of its own. Known limit: when a large session loses its id,
+  its calls look independent, so the interval gets narrower than it should.
+  `improved` and `worse` follow the claim rules in [measurement.md](measurement.md): the direction must hold per answered main
+  call and for everything consumed (failed and auxiliary calls included), with every missing number set against it.
+  `improved` also needs a fall of >=10% and no rise in rebuilds after a compression.
+  - A main call whose outcome was not recorded counts as an answer on the dear side of a claim and not on the cheap side
+    (`outcome_unknown_calls`), so a lost outcome never makes an answer look cheaper.
+  - A failed call of unknown size is assumed to have used at most a full context, which is about 1.57 million units at the
+    default weights. That one call can undo a small experiment. Recording the model's context size in `limits.json` lowers
+    it. `break_even_per_failed_call` is what each such call must have used to cancel the saving.
+  - Rebuilds: a later call that did not report its cache reads counts as rebuilt. If no compression after the change can be
+    assessed, the result is `improved (rebuild not assessed)`.
+  - `inconclusive (some usage unknown)`: only the reported numbers show the change. `inconclusive (total use disagrees)`:
+    everything is known, but the total did not follow. `inconclusive (periods recorded differently)`: the share of calls read
+    from transcripts differs by more than 15 points (transcripts never show failed calls), or a profile has calls only after
+    the change. Otherwise `no detectable change`. The same comparison is made against the 14-day baseline.
+- **Neutral control.** The same windows on a profile the lever does not touch (busiest other profile, or `--control`). The
+  control clears a result only if it surely fell by less than the change did. If it moved the same way the result is
+  `inconclusive (control moved similarly)`, or `may have moved` when usage is missing. A control that is too small, or has
+  unknown usage or rebuilds, gives `improved (control not checked)`. A model-mix shift above 15 points gives
+  `inconclusive (model mix shifted)`.
 - **Quality guard.** Outcomes (the outcome store written by `tokenscope outcome record|run`, or `--results` files) are
   joined to the ledger as in `tokenscope outcomes`. An outcome counts only if it covers at least one call of an affected
   profile (known usage or not) and ALL its calls fall inside BEFORE or inside AFTER, so its cost never crosses the start;
@@ -57,6 +69,9 @@ last part (`compression.threshold_tokens` -> `threshold_tokens`); `=VALUE` is wh
   unsuccessful tasks included). Otherwise it reads `improved per call (quality unclear)`, `(quality not checked)` or
   `(cost per accepted task unclear)`; if the cost per accepted task rose it is `rejected (cost per accepted task rose)`, a regression turns it into `rejected (quality regressed)`, and any other verdict
   gains `(quality regressed)`. `vs_same_length` keeps the ungated cost verdict. Skipped outcomes are counted by reason.
+  A task without calls in the ledger may have cost anything and may belong to either side, so it blocks a fall in cost per
+  accepted task and counts against `held` and `regressed`. The report names how many there are, and how little they would have
+  to have used for the claim to hold (`break_even_per_unjoined_task`). Tasks tied to calls only by time block it too.
 - **Next steps.** The report ends with `NEXT:` lines: keep it running, record outcomes, revert, or keep the change.
 - **Config check.** The lever keys (`threshold_tokens`, `proactive_prune_tokens`, `idle_compact_after_seconds`,
   `target_ratio`, `protect_last_n`) are read at `start`. The report warns if the lever was not set at start, differs from

@@ -221,8 +221,11 @@ def test_improved_downgraded_by_control_and_model_mix(tmp_path):
 
 
 def test_compare_threshold_boundary_and_rebuild_guard():
-    def m(per, rebuild=None):
-        return dict(_per_session=per, active_days=5, compression_rebuild_share=rebuild, model_mix={'m': 100.0})
+    def m(per, rebuild=None):  # rebuild: the share of 10 compressions
+        seen = (0, 0, 0, 0) if rebuild is None else (round(10 * rebuild), round(10 - 10 * rebuild), 0, 10)
+        return dict(_per_session=per, active_days=5, _rebuild=seen, model_mix={'m': 100.0}, _sessions=len(per), _units=[(w, w, w, w, n, n) for w, n in per],
+                    answered_calls=len(per), unbounded_failed_calls=0, outcome_unknown_calls=0, calls_without_session=0, transcript_calls=0,
+                    _rows=len(per), _profiles={'p'})
     base = [(1000.0, 1)] * 30
     assert ex.compare(m(base), m([(900.0, 1)] * 30))['verdict'] == 'improved'  # exactly -10%
     v = ex.compare(m(base), m([(910.0, 1)] * 30))

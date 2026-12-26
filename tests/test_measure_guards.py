@@ -434,13 +434,14 @@ def test_dashboard_overview_says_when_usage_is_missing(tmp_path):
 
 
 def test_task_cost_with_missing_evidence_is_unclear():
-    side = lambda cost, **kw: [dict(cost=cost + i % 3, passed=True, unknown_rows=0, **kw) for i in range(30)]
+    side = lambda cost: [dict(passed=True, link='session', rowbounds={(cost, i): (cost + i % 3,) * 3}) for i in range(30)]
     before, after = side(1000), side(500)
     cost = lambda b, a: experiment._task_cost(b, a)['result']
+    silent = lambda ts: [dict(ts[0], rowbounds={**ts[0]['rowbounds'], 'silent': (0, float('inf'), float('inf'))}), *ts[1:]]
     assert cost(before, after) == 'fell' and cost(after, before) == 'rose'
-    assert cost(before, [dict(after[0], unknown_rows=1), *after[1:]]) == 'unclear'  # the after side could be dearer
-    assert cost([dict(before[0], unknown_rows=1), *before[1:]], after) == 'fell'  # a dearer before side only helps
-    assert cost(before, [dict(after[0], cost=None), *after[1:]]) == 'unclear'
+    assert cost(before, silent(after)) == 'unclear'  # the after side could be dearer
+    assert cost(silent(before), after) == 'fell'  # a dearer before side only helps
+    assert cost(before, [dict(after[0], link=None, rowbounds={}), *after[1:]]) == 'unclear'
     assert cost(before, [dict(t, passed=False) for t in after]) == 'unclear'  # no accepted task: undefined, not 0
 
 
