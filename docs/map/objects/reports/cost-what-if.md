@@ -37,6 +37,7 @@ An estimate must not look like a measurement: results are weighted proxy units w
 
 - **Hits:** `counterfactual` (`InputError`, `price_factor`, `units`, bands): routing, route_recommend, [cache-analysis](cache-analysis.md) (`cache-sim`), [recommendations](recommendations.md). `routing`: route_recommend. `whatif`, `route_recommend`: CLI only.
 - **Does not hit:** `prices.py` edits change no report. `whatif` does not feed `counterfactual` or `routing`. `route` never changes Hermes' routing.
+- **Prices:** follow the update rule in `docs/prices.md` (add a dated entry, never edit an old number); tests pin rates and dates. Multipliers are matched in two places: `tokenscope/counterfactual.py:price_factor` and `tokenscope/diagnose.py:_multiplier`.
 
 ## Surfaces
 

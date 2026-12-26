@@ -60,6 +60,8 @@ def indexes():
 
 def problems():
     owners = {}
+    if not (MAP / 'AGENTS.md').is_file():
+        yield 'docs/map/AGENTS.md: missing (a local Git exclude can hide it: git add -f)'
     for index, text in indexes():
         if not index.exists() or read(index) != text:
             yield f'{index.relative_to(ROOT)}: stale index, run check.py --write'

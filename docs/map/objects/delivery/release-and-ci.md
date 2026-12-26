@@ -5,7 +5,7 @@ status: verified
 verified: 2026-12-26 514bcda
 title: release-and-ci
 description: CI gate, release workflow, packaging metadata and the version and package checks.
-files: [.github, pyproject.toml, plugin.yaml, scripts/release_check.py, scripts/check_dist.py]
+files: [.github, ci, pyproject.toml, plugin.yaml, scripts/release_check.py, scripts/check_dist.py]
 tests: [tests/test_release_check.py, tests/test_release_ready.py, tests/test_version_flag.py, tests/test_plugins.py]
 ---
 
@@ -32,11 +32,10 @@ One required check (`ci-ok`) lets the matrix change without editing the ruleset,
 - **owns:** workflows, packaging metadata, release checks.
 - **owned-by:** repository rulesets and environments on GitHub.
 - **joins:** [agent-plugins](../surfaces/agent-plugins.md), [demo-and-pilot](demo-and-pilot.md) (`check_dist` runs the demo).
-- **looks-like-but-is-not:** `AGENTS.md`'s local Stop hook is not CI.
 
 ## If you change this
 
-- **Hits:** `.github/` changes go in their own PR (`CONTRIBUTING.md:.github/`). Editing `tests.yml` can break `selftest` mutants; a new job joins `ci-ok`'s `needs`; a matrix change changes the report count in `coverage reports 7`. Renaming an exempt test means editing `ci-exempt.txt`. Actions are SHA-pinned; `pip install` uses hash-locked files (`ci/requirements`, `tests/requirements.txt`), regenerated from their `.in`. `release.yml` takes `release_check.py`, pins and build toolchain from `main`, also for old tags.
+- **Hits:** `.github/` changes go in their own PR (`CONTRIBUTING.md:.github/`). Editing `tests.yml` can break `selftest` mutants; a new job joins `ci-ok`'s `needs`; a matrix change changes the report count in `coverage reports 7`. Renaming an exempt test means editing `ci-exempt.txt`. Actions are SHA-pinned; `pip install` uses hash-locked files (`ci/requirements`, `tests/requirements.txt`), regenerated from their `.in`. `release.yml` takes `release_check.py` and the build toolchain from `main`, also for old tags; tests use the tag's own pins, and `main`'s only when the tag has no hash-locked file.
 - **Does not hit:** `dashboard/manifest.json` is version-checked here but owned by [hermes-tabs](../surfaces/hermes-tabs.md). `ci_proof.py versions` does not check plugin manifests; tests do.
 
 ## Surfaces

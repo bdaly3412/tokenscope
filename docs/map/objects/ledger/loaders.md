@@ -39,7 +39,7 @@ Reports span profiles and SDK agents; one unreadable database must not break the
 ## If you change this
 
 - **Hits:** row shape changes reach report modules and `tokenscope/claudecode.py:load_tool_results`. Directory layout changes reach `tokenscope/sdk.py:ledger_path`. Tool-result output must still match the reference in `tests/test_tool_results_differential.py`, which also imports private helpers. Hermes `state.db` schema differences are handled here by column probing.
-- **Does not hit:** writes and schema live in [ledger](ledger.md). `tokenscope/export.py:load_rows` (only with `all_outcomes`), `tokenscope/webdash.py` and `tokenscope/statusline.py` run their own ledger SQL, so a filter changed here does not change theirs.
+- **Does not hit:** writes and schema live in [ledger](ledger.md). `tokenscope/export.py:load_rows` (only with `all_outcomes`), `tokenscope/webdash.py`, `tokenscope/statusline.py`, `tokenscope/alert.py`, `tokenscope/diagnose.py` and `tokenscope/cachebust.py` run their own ledger SQL, so a filter changed here does not change theirs.
 
 ## Surfaces
 

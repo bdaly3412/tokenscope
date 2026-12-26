@@ -37,7 +37,7 @@ One formula and one usage rule, so reports agree. Weighted units are a proxy, no
 
 ## If you change this
 
-- **Hits:** `weighted` / `usage_known`: nearly every report card ([gates](gates-outcomes.md), [what-if](cost-what-if.md), [profiler](profiler.md), [export](export-share.md), [experiments](../experiments/eval-and-experiments.md), [cache](cache-analysis.md)). `attrib`: also the dashboard. `breakdown`: `report`, profiler, recommendations, MCP, dashboard. `summary`: alerts, `check`, `optimise`, `profile`, dashboard, `scripts/tokenscope_digest.py`.
+- **Hits:** `weighted` / `usage_known`: nearly every report card ([gates](gates-outcomes.md), [what-if](cost-what-if.md), [profiler](profiler.md), [export](export-share.md), [experiments](../experiments/eval-and-experiments.md), [cache](cache-analysis.md)). `attrib` (weighted totals, windows, waste): also `check`, budgets, outcomes, anomalies, latency, experiment, eval, whatif, round trips, profile, optimise, breakdown, summary, CLI and the dashboard. `breakdown`: `report`, profiler, recommendations, MCP, dashboard. `summary`: alerts, `check`, `optimise`, `profile`, dashboard, `scripts/tokenscope_digest.py`.
 - **Does not hit:** the text renderers `tokenscope/summary.py:render` and `tokenscope/breakdown.py:render_models` do not reach the HTML of `tokenscope/report.py:build`. `tokenscope/prices.py:reprice_row` (USD) does not use these weights.
 
 ## Surfaces

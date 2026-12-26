@@ -25,7 +25,7 @@ Histories are large and forked or archived copies repeat responses, so unchanged
 - Codex `input_tokens` is taken as the total, not summed (`tokenscope/codex.py:FIELDS`).
 - `.zst` needs Python 3.14, else counted `zst_unsupported` (`tokenscope/codex.py:ingest`).
 - Checkpoint `codex-checkpoint.json` sits beside the agent ledger: path hash to size and mtime (`tokenscope/codex.py:_checkpoint_path`, `tokenscope/codex.py:_key`).
-- It is saved only when not a dry run and there is no `--since` (`tokenscope/codex.py:ingest`). The hook passes `--since` after its first success (`tokenscope/hookrun.py:_child_command`), so hook runs never advance it and re-read every file not already in it.
+- It is saved only when not a dry run and there is no `--since` (`tokenscope/codex.py:ingest`). The hook passes `--since` after its first success (`tokenscope/hookrun.py:_child_command`), so later hook runs never advance it and re-read every file not already in it.
 - The checkpoint outlives the ledger rows: after deleting or pruning rows, only `--full` rereads unchanged files.
 - Limits are read at run time, never stored (`tokenscope/codex.py:load_limits`).
 
