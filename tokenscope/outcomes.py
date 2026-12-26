@@ -551,7 +551,7 @@ def _basis(n, links, silent, partly):
 
 def _ratio_text(value, lower, basis=()):
     if value is None:
-        return 'unknown: no call reported its usage'
+        return 'unknown: no call reported its full usage'
     return f"{'at least ' if lower else ''}{value:,.1f}" + (f" ({'; '.join(basis)})" if basis else '')
 
 
@@ -758,7 +758,7 @@ def use_split(tasks, rows, meta, multipliers=None, since=None):
         return dict(calls=calls, unknown_usage_calls=unknown, weighted=None if calls and calls == unknown else round(units, 2),
                     weighted_bounds=public((least if lo is None else lo, most if hi is None else hi)))
     return dict(since=since, total=part((0, 1, 2)), tied=part((0, 1)) if sure else part((0, 1), sums[0][3], sum(s[4] for s in sums)),
-                tied_by_time_only=part((1,)), not_tied=part((2,)) if sure else part((2,), 0.0, sums[1][4] + sums[2][4]))
+                tied_by_time_only={k: v for k, v in part((1,)).items() if k != 'weighted_bounds'}, not_tied=part((2,)) if sure else part((2,), 0.0, sums[1][4] + sums[2][4]))
 
 
 def _all(r, key):
