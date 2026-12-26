@@ -133,15 +133,7 @@ def _file_events(path, skipped, stats):
         digest = hashlib.sha256(f"{st['session']}\ntc\n{total}".encode()).hexdigest()[:32]
         events.append(_event(ts, eid or f'cx-{digest}', use, st['model'], st['session'], st['turn'], st['provider'],
                              skipped))
-    out = []
-    for e in events:
-        if e is None:
-            continue
-        if _accepted(e):
-            out.append(e)
-        else:  # dropped here, so it cannot take the id of a usable copy of the same response
-            skipped['rejected_invalid'] += 1
-    return out
+    return [e for e in events if e]
 
 
 def _record_id(thread, rid):
@@ -235,7 +227,9 @@ def ingest(codex_dir, home=None, since_days=None, dry_run=False, full=False, now
             continue
         bad = skipped['unreadable_file']
         for e in _file_events(path, skipped, stats):  # read errors inside a file are counted as unreadable_file
-            found.setdefault(e['event_id'], e)  # one call per response, even across forked/archived copies
+            # one call per response, even across forked/archived copies; an unusable one never takes a usable one's place
+            if e['event_id'] not in found or not _accepted(found[e['event_id']]):
+                found[e['event_id']] = e
         if skipped['unreadable_file'] == bad:  # an unreadable file is retried next run
             new[_key(path, codex_dir)] = mark
     events = list(found.values())

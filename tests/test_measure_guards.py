@@ -538,6 +538,14 @@ def test_codex_stand_in_and_a_good_copy_are_one_call(tmp_path, bad_first):
     assert [r['input_tokens'] for r in sources.load_attempts(tmp_path / 'h')] == [100]
 
 
+def test_codex_unusable_copies_of_one_response_are_one_rejection(tmp_path):
+    from test_codex import count, ctx, meta, write
+    from test_codex import use as record
+    for name in ('rollout-1.jsonl', 'rollout-2.jsonl'):
+        write(tmp_path / 'c', [meta(), ctx(), record(1, 'r1', inp=5, cached=9), count(1, 110, (5, 9, 10, 4))], name)
+    assert codex.ingest(tmp_path / 'c', tmp_path / 'h')['skipped'] == {'rejected_invalid': 1}
+
+
 def test_codex_unusable_copy_cannot_displace_a_usable_one(tmp_path):
     from test_codex import count, ctx, meta, write
     from test_codex import use as record
