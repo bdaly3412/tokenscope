@@ -46,6 +46,7 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 - `route simulate` and `counterfactual` did not always treat the `[1m]` variant as the same model. A routing policy refused it in `route_to` and `default`, and `counterfactual` refused it in `--to` and `--from`. `counterfactual` also simulated moving `claude-opus-5-5` tasks to `claude-opus-5-5[1m]`, and both counted a task that used the two names as mixed. These now work. A policy's `when.model` condition still does not accept the suffix. Without `--to`, `counterfactual` now lists such a model once.
 - R01, R02 and R15 divided tool-result tokens by the input of every agent, including agents whose tool results are never read (Codex, OpenCode, SDK). A large Codex window could push a real Claude Code or Hermes tool-output problem below the 10% threshold, or shrink its reported share. They now divide by the input of the sources whose tool results were read. R04 and R14 (usage-only) are unchanged.
 - `tokenscope ingest opencode`: read-only ingestion of OpenCode v2's local SQLite session database (`opencode.db` and channel databases under its XDG data directory) as agent `opencode`; one row per assistant message, deduplicated on re-runs. See [docs/opencode.md](docs/opencode.md).
+- When saving only the health counters fails for a reason other than a busy ledger, the counted `write_errors` now records its error text, so `status` and `doctor` show why. A full disk is still not a write error.
 
 ## [0.10.0] - 2026-12-19
 

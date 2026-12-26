@@ -246,12 +246,13 @@ class Observer:
                         self._purge_retry_at = time.monotonic() + PURGE_RETRY_S
                     return True
                 with self._lock:
+                    counted = not disk and (row is not None or not self._warned)
+                    if not tag and (row is not None or counted):  # a counted counters-only failure explains itself too
+                        self._errors['last_write_error'] = error_text(error)
                     if row is not None:
-                        if not tag:
-                            self._errors['last_write_error'] = error_text(error)
                         self._counts[tag + 'dropped'] += 1
                         self._counts[tag + ('disk_dropped' if disk else 'retry_exhausted' if busy else 'permanent')] += 1
-                    if not disk and (row is not None or not self._warned):
+                    if counted:
                         self._counts[tag + 'write_errors'] += 1
                 if tag and (disk or busy):
                     return True  # a diagnostic's headroom or its single attempt; request rows are unaffected
