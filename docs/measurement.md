@@ -18,7 +18,7 @@ Weighted units are a proxy for relative use. They are not money, and not a provi
 | Lower bound only | input or output missing | at least what was reported; no upper end |
 | Contradictory | `read + write > input` | nothing can be said: from 0, no upper end |
 | Not applicable | no call was made | an exact 0 for that period |
-| Not covered | before the ledger's first row | `null`, not 0 |
+| Not covered | before the ledger's first row | `null`, not 0. A period that starts earlier is partly recorded: no change figure, `covered: false`, and `check` says how many hours it measured |
 
 Estimates (what-if, cache simulation, counterfactuals) are separate reports and are labelled as estimates. They are never added to observed totals.
 
@@ -84,6 +84,8 @@ The interval formula follows from linearity, as described above; there is no mac
 - **Thresholds.** The 10% minimum change, 30,000-token rebuild and 0.5 read share are working conventions, not established constants.
 - **Model of a shared id.** If a row has no model, its id is shared and only one profile's `state.db` knows the session, that model is used for both.
 - **Rebuilds are inferred.** A large cache write, or a small read after compression, looks like a rebuild. The provider does not confirm it.
+- **Coverage is ledger-wide.** It starts at the first row of any selected profile, so a profile added later looks like growth.
+- **`check` on a new ledger** can be `ok` for a week it has only partly recorded. The reason text says so; the status does not change.
 - **Calls TokenScope never saw** (a hook that did not run, a ledger that was full, rows past retention) are in no report. `tokenscope doctor` shows dropped events.
 - **Older ledger rows** keep what was recorded at the time. Nothing is rewritten.
 - **One request, two sources.** Claude Code transcripts and its OTLP export are matched on the request id. Transcript rows stored before that check existed cannot be matched.

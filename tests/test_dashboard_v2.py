@@ -273,7 +273,8 @@ def test_breakdowns_total_100_with_other_row(api):
 
 def test_unattributed_weight_becomes_other_row(api, monkeypatch):
     from tokenscope import dashboard_data, summary
-    d = dict(calls=1, failed_calls=0, weighted=100, weighted_bounds=[100, 100], unknown_usage_calls=0, share_basis='total', prev_weighted=None, change_pct=None, by_model=[['m', 100]], by_profile=[['p', 100]],
+    d = dict(calls=1, failed_calls=0, weighted=100, weighted_bounds=[100, 100], unknown_usage_calls=0, share_basis='total', covered=True, prev_covered=False,
+             prev_weighted=None, change_pct=None, by_model=[['m', 100]], by_profile=[['p', 100]],
              by_project=[['a', 50], ['b', 20]], truncated=dict(by_model=False, by_profile=False, by_project=False))
     monkeypatch.setattr(summary, 'build', lambda *a, **k: d)
     assert dashboard_data.overview('x')['week']['by_project'] == [['a', 50], ['b', 20], ['other', 30]]

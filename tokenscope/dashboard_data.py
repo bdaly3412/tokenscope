@@ -37,7 +37,7 @@ def to_100(rows, truncated=False):
 
 def overview(home, only=None, days=7, now=None):
     now = now or time.time()
-    keep = ('calls', 'failed_calls', 'weighted', 'weighted_bounds', 'unknown_usage_calls', 'share_basis', 'prev_weighted', 'change_pct', 'by_model', 'by_profile', 'by_project')
+    keep = ('calls', 'failed_calls', 'weighted', 'weighted_bounds', 'unknown_usage_calls', 'share_basis', 'covered', 'prev_covered', 'prev_weighted', 'change_pct', 'by_model', 'by_profile', 'by_project')
 
     def pick(d):  # by_project -> [[name, pct of weighted]], the same shape as by_model / by_profile
         total = d['weighted'] or 1

@@ -7,7 +7,7 @@ from collections import defaultdict
 from .attrib import _weighted_total, pct_text, projects_report, tools_report, used_text, waste_report, weighted_bounds, windows_report
 from .diagnose import DEFAULT_WEIGHTS, LABEL, usage_known
 from .diagnose import weighted as _weighted
-from .measure import add, answered, figure, model_of, pct_range, pct_range_text, public
+from .measure import UNBOUNDED, add, answered, figure, model_of, pct_range, pct_range_text, public
 from .sources import (latest_main, latest_main_by_profile, ledger_start, load_attempts, load_config, load_sessions,
                       load_tool_results, sid8)
 
@@ -64,6 +64,12 @@ def build(home, only=None, days=1, now=None, home_dir=None, calendar=False, mult
     unknown, punknown = sum(not usage_known(r) for r in cur), sum(not usage_known(r) for r in prev)
     sizes = [prompt_size(r) for r in cur if r['kind'] == 'main' and answered(r)]
     span, pspan = (add(weighted_bounds(r, DEFAULT_WEIGHTS, mult, meta) for r in rs) for rs in (cur, prev))
+    # A period that began before the ledger's first row (across the selected profiles) is only partly recorded. Comparing
+    # it with a whole one would report growth that is only the ledger filling up.
+    first = ledger_start(home, only)
+    covered, prev_covered = (first is not None and first <= t for t in (start, pstart))
+    if not prev_covered:
+        pspan = pspan[0], UNBOUNDED
     unweighed = {r['profile'] for r in cur} - set(by['profile'])
     return dict(label=LABEL, days=days, calendar=calendar, calls=len(cur),
                 failed_calls=sum(r['outcome'] == 'failed' for r in cur),
@@ -73,8 +79,9 @@ def build(home, only=None, days=1, now=None, home_dir=None, calendar=False, mult
                 unknown_usage_calls=unknown, prev_unknown_usage_calls=punknown,
                 prev_weighted=round(ptotal) if prev and punknown < len(prev) else None,
                 # a change computed over partly unknown periods could be an artefact of what went unreported
-                change_pct=round(100 * (total - ptotal) / ptotal) if ptotal and not unknown and not punknown else None,
-                change_pct_bounds=pct_range(pspan, span),  # what every possible value of the missing usage agrees on
+                change_pct=round(100 * (total - ptotal) / ptotal) if ptotal and prev_covered and not unknown and not punknown else None,
+                covered=covered, prev_covered=prev_covered,  # False: the ledger starts inside the period
+                change_pct_bounds=pct_range(pspan, span) if ptotal else None,  # what every possible value of the missing usage agrees on
                 share_basis='known usage' if unknown else 'total',  # of by_model, by_profile and by_project
                 by_model=_shares(by['model'], 3), by_profile=_shares(by['profile'], 3),
                 by_project=[(p['project'], p['weighted']) for p in proj['projects'][:3] if p['weighted'] is not None],
@@ -104,6 +111,7 @@ def render(d, name):
     chg = (f"{d['change_pct']:+d}% vs same span of previous period" if d.get('calendar') else
            f"{d['change_pct']:+d}% vs previous {d['days']}d") if d['change_pct'] is not None else (
         f"some usage unknown: change is {pct_range_text(d['change_pct_bounds'])}" if (d.get('change_pct_bounds') or [-100])[0] > -100 else
+        'no change figure: the ledger does not cover all of the previous period' if d['prev_weighted'] is not None and d.get('prev_covered') is False else
         'no change figure: some calls have unknown usage' if d.get('unknown_usage_calls') or d.get('prev_unknown_usage_calls')
         else 'no previous period')
     wt = figure(d['weighted'], d.get('unknown_usage_calls'))

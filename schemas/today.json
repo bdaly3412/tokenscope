@@ -17,6 +17,8 @@
     "weighted": { "type": ["number", "null"], "minimum": 0 },
     "unknown_usage_calls": { "type": "integer", "minimum": 0 },
     "failed_calls": { "type": "integer", "minimum": 0 },
+    "covered": { "type": "boolean", "description": "False when the ledger starts inside this period." },
+    "prev_covered": { "type": "boolean", "description": "False when the ledger does not cover the whole earlier period." },
     "weighted_bounds": { "type": ["array", "null"], "items": { "type": ["integer", "null"] }, "minItems": 2, "maxItems": 2,
       "description": "[low, high]. A null high end means there is no upper limit, because some usage was not reported." },
     "change_pct_bounds": { "type": ["array", "null"], "items": { "type": ["integer", "null"] }, "minItems": 2, "maxItems": 2,

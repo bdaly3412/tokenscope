@@ -450,6 +450,7 @@ def test_task_cost_with_missing_evidence_is_unclear():
 def test_week_gives_the_change_that_missing_usage_cannot_alter(tmp_path, capsys, now_size, want, text):
     home, t = tmp_path / 'h', time.time()
     led = Ledger(home)
+    led.ok('s', t - 20 * DAY, usage(1))  # the ledger covers all of the earlier week
     led.ok('s', t - 10 * DAY, usage(1000)), led.ok('s', t - 60, usage(now_size)), led.fail('s', t - 30)
     led.write()
     d = cli(capsys, 'week', '--home', home, '--json')
@@ -527,3 +528,29 @@ def test_every_mcp_tool_says_when_a_ledger_is_missing(one_corrupt_ledger):
 def test_optimise_and_profile_name_the_missing_ledger(one_corrupt_ledger, capsys):
     assert cli(capsys, 'optimise', '--home', one_corrupt_ledger, '--json')['notes'][0].startswith('INCOMPLETE: the ledger of coder')
     assert cli(capsys, 'profile', '--home', one_corrupt_ledger, '--json')['unreadable_ledgers'] == ['coder']
+
+
+# --- partly recorded periods -------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize('age_days, change', [(10, None), (15, 0)])
+def test_steady_use_never_reads_as_growth(tmp_path, capsys, age_days, change):
+    home, t = tmp_path / 'h', time.time()
+    led = Ledger(home)
+    for k in range(age_days):
+        led.ok('s', t - k * DAY - 600, usage(1000))
+    led.write()
+    d = cli(capsys, 'week', '--home', home, '--json')
+    assert (d['weighted'], d['change_pct'], d['covered'], d['prev_covered']) == (7000, change, True, change is not None)
+    assert d['change_pct_bounds'][0] <= 0 <= d['change_pct_bounds'][1]
+    assert main(['week', '--home', str(home)]) == 0
+    assert ('does not cover all of the previous period' in capsys.readouterr().out) == (change is None)
+
+
+def test_check_says_how_much_of_the_window_it_measured(tmp_path, capsys):
+    home, t = tmp_path / 'h', time.time()
+    led = Ledger(home)
+    led.ok('s', t - 2 * DAY, usage(1000)), led.ok('s', t - 60, usage(1000))
+    led.write()
+    day, week = cli(capsys, 'check', '--home', home, '--max-day', 5000, '--max-week', 5000, '--json')['rules']
+    assert day['status'] == week['status'] == 'ok' and 'covered_hours' not in day
+    assert week['covered_hours'] == 48 and 'covers only the last 48 of 168 hours' in week['reason']
