@@ -199,7 +199,7 @@ def test_observer_stores_the_failure_text_with_the_next_write(tmp_path):
 
 @pytest.mark.parametrize('error,warned,expected', [
     (sqlite3.OperationalError('disk I/O error'), False, 'OperationalError: disk I/O error'),
-    (core.LedgerFull('no room'), False, None),  # a full disk is not a write error, so it leaves no error text
+    (core.LedgerFull('no room'), False, None),  # an exhausted disk budget is not a write error: no text
     (sqlite3.OperationalError('disk I/O error'), True, None),  # not counted again: keep what was counted
 ])
 def test_a_counted_counters_only_failure_keeps_its_text(tmp_path, monkeypatch, error, warned, expected):
@@ -213,14 +213,20 @@ def test_a_counted_counters_only_failure_keeps_its_text(tmp_path, monkeypatch, e
     def fail(row):
         raise error
 
-    monkeypatch.setattr(obs, '_write', fail)
-    assert obs._persist()
+    with monkeypatch.context() as patched:
+        patched.setattr(obs, '_write', fail)
+        assert obs._persist()
     assert obs._errors.get('last_write_error') == expected
-    assert bool(obs._counts['write_errors']) == (expected is not None)
-    monkeypatch.undo()
+    counted = 0 if expected is None else 1
+    assert obs._counts['write_errors'] == counted
     assert obs._persist()  # the ledger is writable again: counters and text are saved together
+    obs._db.close()
+    assert not obs._errors
     with closing(sqlite3.connect(obs.db_path)) as db:
+        saved = db.execute("SELECT coalesce(sum(count), 0) FROM observer_health WHERE name = 'write_errors'").fetchone()
+        assert saved[0] == counted
         assert dict(db.execute('SELECT * FROM ledger_meta')).get('last_write_error') == expected
+
 
 # --- orphaned shim ---------------------------------------------------------------------------------------------------
 
