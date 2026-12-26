@@ -99,3 +99,14 @@ def test_identical_ratios_are_no_variation_not_saves():
     iv = paired.ratio_interval([math.log(0.5)] * 6)
     assert iv['degenerate'] and paired.verdict(iv) == 'no variation'
     assert not paired.ratio_interval([math.log(0.5), math.log(0.51), math.log(0.49)])['degenerate']
+
+
+def test_a_pair_that_cannot_be_priced_leaves_no_direction():
+    """Five pairs that halve in cost and one whose arm did not report its output: that one could have cost anything."""
+    c = dict(input_tokens=1000, cache_read_tokens=800, cache_write_tokens=100, output_tokens=50)
+    half = [(c, {k: v * (.5 + i / 100) for k, v in c.items()}) for i in range(5)]
+    assert paired.corner_robustness(half)['robust'] == 'saves'
+    r = paired.corner_robustness([*half, (c, dict(c, output_tokens=None))])
+    assert r['robust'] == 'inconclusive' and {x['n'] for x in r['corners']} == {5}
+    nothing = dict.fromkeys(c, 0)
+    assert paired.corner_robustness([*half, (nothing, nothing)])['robust'] == 'saves'  # no calls on either side: no ratio, nothing hidden
