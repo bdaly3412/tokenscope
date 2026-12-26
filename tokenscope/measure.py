@@ -90,6 +90,11 @@ def incomplete(data, ledgers):
     return out
 
 
+def figure(n, missing):
+    """A sum for text output, where `missing` calls did not report what is being summed: 'unknown', 'at least N' or 'N'."""
+    return 'unknown' if n is None else ('at least ' if missing else '') + f'{n:,}'
+
+
 def span_text(pair):
     """A public() interval for text output: 'N', 'between N and M', 'at least N' or 'unknown'."""
     lo, hi = pair

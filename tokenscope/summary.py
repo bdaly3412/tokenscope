@@ -7,7 +7,7 @@ from collections import defaultdict
 from .attrib import _weighted_total, pct_text, projects_report, tools_report, used_text, waste_report, weighted_bounds, windows_report
 from .diagnose import DEFAULT_WEIGHTS, LABEL, usage_known
 from .diagnose import weighted as _weighted
-from .measure import add, answered, model_of, public
+from .measure import add, answered, figure, model_of, public
 from .sources import (latest_main, latest_main_by_profile, ledger_start, load_attempts, load_config, load_sessions,
                       load_tool_results, sid8)
 
@@ -58,7 +58,7 @@ def build(home, only=None, days=1, now=None, home_dir=None, calendar=False, mult
     by = _weigh(cur, meta, mult)
     proj = projects_report(cur, meta, home_dir=home_dir, top=4, multipliers=mult)  # one extra row only tells us the list was cut
     tools = dict(tools=[]) if light else tools_report(results, top=3)
-    waste = dict(findings=[]) if light else waste_report(cur, results)
+    waste = dict(findings=[]) if light else waste_report([r for r in cur if answered(r)], results)  # as `waste` does
     total = sum(by['model'].values())
     ptotal = sum(_weighted_total(r, DEFAULT_WEIGHTS, mult, meta) for r in prev if usage_known(r))
     unknown, punknown = sum(not usage_known(r) for r in cur), sum(not usage_known(r) for r in prev)
@@ -76,7 +76,7 @@ def build(home, only=None, days=1, now=None, home_dir=None, calendar=False, mult
                 by_model=_shares(by['model'], 3), by_profile=_shares(by['profile'], 3),
                 by_project=[(p['project'], p['weighted']) for p in proj['projects'][:3] if p['weighted'] is not None],
                 truncated=dict(by_model=len(by['model']) > 3, by_profile=len(by['profile']) > 3, by_project=len(proj['projects']) > 3),
-                tools=tools['tools'], waste=waste['findings'],
+                tools=tools['tools'], waste=waste['findings'], waste_unknown_calls=waste.get('unknown_cache_write_calls', 0),
                 # no main call is 0; main calls that all reported nothing are unknown
                 top_context=max((n for n in sizes if n is not None), default=None if sizes else 0),
                 windows=[] if light else windows_report(load_attempts(home, only, since=now - 7 * 86400), now,
@@ -102,7 +102,7 @@ def render(d, name):
            f"{d['change_pct']:+d}% vs previous {d['days']}d") if d['change_pct'] is not None else (
         'no change figure: some calls have unknown usage' if d.get('unknown_usage_calls') or d.get('prev_unknown_usage_calls')
         else 'no previous period')
-    wt = 'unknown' if d['weighted'] is None else f"{d['weighted']:,}"
+    wt = figure(d['weighted'], d.get('unknown_usage_calls'))
     lines = [f"tokenscope {name}: {span}, {d['calls']:,} calls, {wt} weighted units"
              + (f" ({d['unknown_usage_calls']:,} calls with unknown usage left out"
                 + (f", {d['failed_calls']:,} failed" if d.get('failed_calls') else '') + ')' if d.get('unknown_usage_calls') else '')
@@ -112,6 +112,8 @@ def render(d, name):
              f"project: {f([(k, round(100 * v / (d['weighted'] or 1))) for k, v in d['by_project']])}",
              'tool re-read (est. tokens): ' + (', '.join(f"{t['tool']} {t['reread_tokens']:,}" for t in d['tools']) or 'n/a')]
     lines += [f"waste:   {w['kind']} x{w['count']} = {w['tokens']:,} tokens" for w in d['waste'][:3]] or ['waste:   none found']
+    if d.get('waste_unknown_calls'):
+        lines[-1] += f" ({d['waste_unknown_calls']:,} calls did not report cache writes: rebuilds may be missing)"
     for route, w in d['windows'].items():
         if all(w[k]['limit'] == 'unknown' for k in ('5h', 'week')):  # no known limit: no budget text, show use vs own 7d peak
             def peak(k):  # peak_in_data is the highest rolling window total inside the loaded 7-day data, not an all-time peak

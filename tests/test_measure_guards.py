@@ -346,3 +346,32 @@ def test_optimise_gives_no_baseline_change_with_unknown_usage(tmp_path, hidden):
     sqlite3.connect(home / 'state.db').close()
     ratio = optimise.usage_context(optimise.Snapshot(home, None, 7, now))['baseline']['change_ratio']
     assert ratio is None if hidden else ratio == pytest.approx(-0.9, abs=0.05)
+
+
+# --- text output -------------------------------------------------------------------------------------------------
+
+def test_text_reports_mark_partial_totals(tmp_path, capsys):
+    home, t = tmp_path / 'h', time.time() - 5
+    led = Ledger(home)
+    led.ok('s', t, usage(1000)), led.ok('s', t + 1, None), led.fail('s', t + 2)
+    led.write()
+
+    def text(command):
+        assert main([command, '--home', str(home)]) == 0
+        return capsys.readouterr().out
+    assert 'at least 1,000 weighted units' in text('week') and 'at least 1,000 weighted units' in text('models')
+    assert 'weighted at least 1,000' in ' '.join(text('projects').split())
+    assert 'rebuilds at least 0' in text('sessions')
+    assert '1 calls did not report cache writes' in text('waste') and '1 calls did not report cache writes' in text('week')
+    assert 'at least 1,000 input tokens' in text('optimise')
+
+
+def test_waste_agrees_between_the_digest_and_its_own_report(tmp_path, capsys):
+    """A failed attempt just before the rebuild must not hide the idle gap in one report and not the other."""
+    home, t = tmp_path / 'h', time.time() - 4000
+    led = Ledger(home)
+    led.ok('s', t, usage(1000)), led.fail('s', t + 3900), led.ok('s', t + 3905, usage(90_000, 0, 80_000))
+    led.write()
+    find = lambda fs: [(f['kind'], f['count'], f['tokens']) for f in fs]
+    alone = find(cli(capsys, 'waste', '--home', home, '--json')['findings'])
+    assert alone == [('idle_gap_cache_rebuilds', 1, 80_000)] == find(cli(capsys, 'week', '--home', home, '--json')['waste'])

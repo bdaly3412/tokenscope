@@ -15,6 +15,7 @@ from pathlib import Path
 from . import core
 from .core import LEDGER_SCHEMA_VERSION, inspect_task, reader, summary
 from .diagnose import DEFAULT_WEIGHTS, TTL_1H_WEIGHT
+from .measure import figure, incomplete
 
 
 def _default_db():
@@ -295,11 +296,11 @@ def _v2(args):
                                       multipliers=mult)
         text = '\n'.join([f"weighted units ({data['label']}); model multipliers: {mult or 'none configured'}"] +
                          [f"{p['project']:<34} sessions {p['sessions']:>4}  raw {_num(p['raw_tokens']):>12}  "
-                          f"weighted {_num(p['weighted']):>12}" + _left_out(p['unknown_usage_rows'])
+                          f"weighted {figure(p['weighted'], p['unknown_usage_rows']):>12}" + _left_out(p['unknown_usage_rows'])
                           for p in data['projects']] +
                          ([f"unmatched sessions: {data['unmatched_sessions']} (ledger rows whose session is not in any "
                            'state.db, so no project)'] if data['unmatched_sessions'] else []) + ['delegation trees (hub + children):'] +
-                         [f"  tree {t['tree']}  sessions {t['sessions']}  weighted {_num(t['weighted'])}"
+                         [f"  tree {t['tree']}  sessions {t['sessions']}  weighted {figure(t['weighted'], t['unknown_usage_rows'])}"
                           + _left_out(t['unknown_usage_rows']) for t in data['delegation_trees']])
     elif args.command == 'waste':
         rows = sources.load_requests(home, only, since, columns=attrib.WASTE_COLUMNS)
@@ -308,7 +309,9 @@ def _v2(args):
         data = attrib.waste_report(rows, _tool_results(args, home, only, since, args.threshold),
                                    args.threshold)
         text = '\n'.join([f"{w['kind']}: {w['count']} x, {w['tokens']:,} tokens (est.), worst {w['worst']} -> {w['fix']}"
-                          for w in data['findings']] + [data['heuristic_note']])
+                          for w in data['findings']]
+                         + ([f"{data['unknown_cache_write_calls']:,} calls did not report cache writes, so rebuilds may be missing here"]
+                            if data['unknown_cache_write_calls'] else []) + [data['heuristic_note']])
     else:
         limits = {k: v for k, v in (('5h', args.limit_5h), ('week', args.limit_week)) if v}
         data = attrib.windows_report(sources.load_attempts(home, only, now - 7 * 86400), now, limits, multipliers=mult,
@@ -318,8 +321,6 @@ def _v2(args):
                          [f"{route}: {n} used {attrib.used_text(w)}{_left_out(w['unknown_usage_calls'])} limit {w['limit']} pct {attrib.pct_text(w, 'pct_of_limit')} peak {_num(w['peak_in_data'])}"
                           for route, ws in data['routes'].items() for n, w in ws.items()])
     if lost:
-        from .measure import incomplete
-
         data = incomplete(data, lost)
         text = f"INCOMPLETE: the ledger of {', '.join(lost)} could not be read; every total below is a lower bound\n{text}"
     print(json.dumps(data, indent=2) if args.json else text)

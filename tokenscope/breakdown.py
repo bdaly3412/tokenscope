@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .attrib import project_key, tree_ids, weighted_bounds, weighted_or_none
 from .diagnose import DEFAULT_WEIGHTS, LABEL
-from .measure import add, answered, change, model_of, public, session_key, session_meta, shared_ids, span_text
+from .measure import add, answered, change, figure, model_of, public, session_key, session_meta, shared_ids, span_text
 from .sources import sid8
 
 REBUILD_MIN = 30_000  # cache-write tokens that count as a rebuild (diagnose's rebuild_min)
@@ -244,7 +244,7 @@ def render_sessions(d):
                       f"{' by delegation tree' if tree else ''}"] + [
         f"{s['session']} {s['profile']}/{s['model']} {s['project']}  calls {s['calls']:,}  weighted {_wt(s)}  "
         f"peak {_n(s['peak_prompt_tokens'])}  {s['first_call']}..{s['last_call']} ({s['duration_s']:g}s)  "
-        f"rebuilds {_n(s['cache_rebuilds'])}" + (f"  tree of {s['sessions']}" if tree else '  delegated' * s['delegated'])
+        f"rebuilds {figure(s['cache_rebuilds'], s['cache_write_unknown_calls'])}" + (f"  tree of {s['sessions']}" if tree else '  delegated' * s['delegated'])
         for s in d['sessions']] + ([f"no session id: {d['unattributed']['calls']:,} calls, weighted {_wt(d['unattributed'])}"]
                                    if d['unattributed']['calls'] else []))
 
