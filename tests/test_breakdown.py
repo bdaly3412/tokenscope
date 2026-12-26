@@ -98,7 +98,7 @@ def test_trend_zero_days_sparkline_and_change(tmp_path):
     today, empty = days['2026-12-10'], days['2026-12-08']
     assert today['calls'] == 4 and days['2026-12-07']['calls'] == 2
     assert empty == dict(day='2026-12-08', covered=True, calls=0, weighted=0, weighted_unknown_rows=0, input_tokens=0, output_tokens=0,
-                         cache_read_share=None)
+                         cache_read_share=None, failed_calls=0, weighted_bounds=[0, 0])
     assert len(d['sparkline']) == 14 and d['sparkline'][-1] == '█' and d['sparkline'][0] == '▁'
     assert d['change_pct'] is None  # nothing in the previous 7 days
     assert breakdown.trend_report(rows, meta, 7, T0, covered_from=0)['change_pct'] is None
@@ -132,7 +132,7 @@ def test_trend_days_before_the_ledger_are_unknown_and_block_change(tmp_path):
     for b in d['buckets']:
         if b['day'] < first:
             assert b == dict(day=b['day'], covered=False, calls=None, weighted=None, weighted_unknown_rows=None, input_tokens=None,
-                             output_tokens=None, cache_read_share=None)
+                             output_tokens=None, cache_read_share=None, failed_calls=None, weighted_bounds=None)
         else:
             assert b['covered'] is True and b['calls'] is not None
     assert d['change_pct'] is None and ' ' in d['sparkline'] and 'not covered' in breakdown.render_trend(d)
@@ -201,12 +201,13 @@ def test_unknown_usage_is_unknown_not_zero():
     assert 'None' not in text and 'weighted unknown (unknown)' in text
     t = breakdown.trend_report(rows, {}, 14, T0, covered_from=0)
     assert t['buckets'][-1]['weighted'] is None and t['change_pct'] is None
-    full = breakdown.sessions_report([bare(input_tokens=10, output_tokens=1, cache_write_tokens=0)], {})['sessions'][0]
+    full = breakdown.sessions_report([bare(input_tokens=10, output_tokens=1, cached_input_tokens=0, cache_write_tokens=0)], {})['sessions'][0]
     assert full['cache_rebuilds'] == 0 and full['peak_prompt_tokens'] == 10 and full['weighted'] == 15
 
 
 def test_trend_partial_day_is_disclosed_and_blocks_change():
-    known = [bare(event_id=f'k{i}', started_at=T0 - 10 - i * 86400, input_tokens=10, output_tokens=1) for i in range(14)]
+    known = [bare(event_id=f'k{i}', started_at=T0 - 10 - i * 86400, input_tokens=10, output_tokens=1,
+                  cached_input_tokens=0, cache_write_tokens=0) for i in range(14)]
     full = breakdown.trend_report(known, {}, 14, T0, covered_from=0)
     assert full['change_pct'] is not None and all(b['weighted_unknown_rows'] == 0 for b in full['buckets'])
     mixed = breakdown.trend_report(known + [bare(event_id='u')], {}, 14, T0, covered_from=0)

@@ -61,12 +61,16 @@ def profile_dirs(home, only=None, agents=True):
     return [(n, d) for n, d in out if not (d / 'tokenscope' / EXCLUDE_MARKER).exists() and (not only or n in only)]
 
 
+OK_ROWS = "outcome = 'success' AND "
+
+
 def _ro(path):
     return sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True)
 
 
-def _load_requests(home, only=None, since=None, columns=None):
-    """Successful ledger rows from all profiles, each tagged with 'profile'. `columns` (a tuple of requests-table column
+def _load_requests(home, only=None, since=None, columns=None, attempts=False):
+    """Ledger rows from all profiles, each tagged with 'profile': successful responses only, or with `attempts` every
+    attempt (also failed calls and stream handoffs, whose usage is usually unknown). `columns` (a tuple of requests-table column
     names, must include started_at) keeps only those fields per row: a caller that reads a handful of fields
     avoids holding the other ~15 for every call. A column a ledger lacks raises ValueError (it is never read as an
     empty ledger). Default: every column."""
@@ -86,7 +90,7 @@ def _load_requests(home, only=None, since=None, columns=None):
                     have = {h.lower() for h in have}
                     if have and not set(columns) <= have:  # no table at all: the query below fails and the ledger is skipped
                         raise ValueError(f"ledger of profile {name} lacks column(s): {', '.join(sorted(set(columns) - have))}")
-                q = f"SELECT {sel} FROM requests WHERE outcome = 'success' AND typeof(started_at) IN ('integer', 'real')" + (
+                q = f"SELECT {sel} FROM requests WHERE {'' if attempts else OK_ROWS}typeof(started_at) IN ('integer', 'real')" + (
                     ' AND started_at >= ?' if since is not None else '')
                 rows += [dict(r, profile=name) for r in db.execute(q, (since,) if since is not None else ())]
         except (OSError, sqlite3.Error):
@@ -180,8 +184,11 @@ def load_sessions(home, only=None):
                   'SELECT id, model, cwd, git_repo_root, parent_session_id, NULL FROM sessions'):
             try:
                 for sid, model, cwd, root, parent, started in db.execute(q):
-                    meta.setdefault(sid, dict(model=model, cwd=cwd, root=root, parent=parent,
-                                              started=started if isinstance(started, (int, float)) else None))
+                    new = dict(model=model, cwd=cwd, root=root, parent=parent,
+                               started=started if isinstance(started, (int, float)) else None)
+                    old = meta.setdefault(sid, new)
+                    if old != new:  # one id, two profiles: a field they disagree on is unknown, not the first one read
+                        meta[sid] = {k: v if v == new[k] else None for k, v in old.items()}
                 break
             except sqlite3.Error:
                 continue
@@ -606,12 +613,19 @@ def _memo(kind, home, only, since, extra, load, ts_key):
     return [dict(r) for r in rows if (r.get(ts_key) or 0) >= since]
 
 
-def load_requests(home, only=None, since=None, columns=None):
-    """See ``_load_requests``; shared across concurrent callers when SCAN_TTL > 0."""
+def load_requests(home, only=None, since=None, columns=None, attempts=False):
+    """Successful responses only: for reports about answers (latency, prompt sizes, cache behaviour). Anything that totals
+    what was consumed must use ``load_attempts``. Shared across concurrent callers when SCAN_TTL > 0."""
     if columns is not None and not (isinstance(columns, (tuple, list)) and columns):
-        return _load_requests(home, only, since, columns)  # malformed: let the loader reject it, uncached
-    return _memo('requests', home, only, since, tuple(columns) if columns else None,
-                 lambda h, o, f: _load_requests(h, o, f, columns), 'started_at')
+        return _load_requests(home, only, since, columns, attempts)  # malformed: let the loader reject it, uncached
+    return _memo('attempts' if attempts else 'requests', home, only, since, tuple(columns) if columns else None,
+                 lambda h, o, f: _load_requests(h, o, f, columns, attempts), 'started_at')
+
+
+def load_attempts(home, only=None, since=None, columns=None):
+    """Every request attempt whatever its outcome: a failed or handed-off call may have consumed tokens, so a total that
+    leaves it out is not a total. Its usage is usually unknown (None), never 0."""
+    return load_requests(home, only, since, columns, attempts=True)
 
 
 def load_tool_results(home, only=None, since=None, big_tokens=20_000):

@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 
 from . import breakdown, dashboard_data as dd, sources
+from .measure import public
 from .optimise import clean
 
 SUPPORTED = ('2025-06-18', '2024-11-05')  # 2025-03-26 allowed JSON-RPC batches, which this server does not answer
@@ -88,13 +89,14 @@ def _label(profile):
 def _agg(home, only, days, now):
     """Aggregate of the requests in the window: calls, weighted, unknown counts, token sums, cache share, latency."""
     since = now - days * 86400
-    rows = sources.load_requests(home, only, since)
+    rows = sources.load_attempts(home, only, since)  # totals: failed attempts used resources too
     meta = sources.load_sessions(home, only)
     mult = sources.load_config(home).get('multipliers')
     w, w_unknown = breakdown._wsum(rows, meta, mult)
     sums, unknown = breakdown._sums(rows)
-    lat = [r['ended_at'] - r['started_at'] for r in rows if r['ended_at'] is not None and r['ended_at'] >= r['started_at']]
-    return dict(calls=len(rows), weighted=None if w is None else round(w), unknown_usage_calls=w_unknown, **sums,
+    lat = [r['ended_at'] - r['started_at'] for r in rows if r['outcome'] != 'failed' and r['ended_at'] is not None and r['ended_at'] >= r['started_at']]
+    return dict(calls=len(rows), failed_calls=breakdown._failed(rows), weighted=None if w is None else round(w),
+                weighted_bounds=public(breakdown._span(rows, meta, mult)), unknown_usage_calls=w_unknown, **sums,
                 unknown_rows=unknown, cache_read_share=breakdown._cache_share(rows), latency_p50_s=breakdown._pct(lat, 0.5))
 
 
@@ -129,7 +131,7 @@ def usage_summary(home, a, now):
 def expensive_sessions(home, a, now):
     only = _only(home, a['agent'])
     since = now - a['days'] * 86400
-    rows = sources.load_requests(home, only, since)
+    rows = sources.load_attempts(home, only, since)
     d = breakdown.sessions_report(rows, sources.load_sessions(home, only), sources.load_config(home).get('multipliers'), a['limit'])
     keep = ('session', 'model', 'calls', 'weighted', 'weighted_unknown_rows', 'peak_prompt_tokens', 'cache_rebuilds',
             'duration_s', 'first_call', 'last_call', 'delegated')

@@ -49,11 +49,11 @@ def overview(home, only=None, days=7, now=None):
     return dict(label=LABEL, week_days=days, today=today, week=week)
 
 
-def _breakdown(home, only, days, now, pad=0):
+def _breakdown(home, only, days, now, pad=0, load=sources.load_attempts):
     """(rows from the last `days` (+pad) days, session meta, config multipliers) for the breakdown routes."""
     now = now or time.time()
     cfg = sources.load_config(home)
-    return (sources.load_requests(home, _only(only), now - (days + pad) * 86400), sources.load_sessions(home, _only(only)),
+    return (load(home, _only(only), now - (days + pad) * 86400), sources.load_sessions(home, _only(only)),
             cfg.get('multipliers'), now)
 
 
@@ -75,7 +75,8 @@ def trend(home, only=None, days=14, now=None):
 
 def anomalies_report(home, only=None, days=28, now=None):
     from . import anomalies
-    rows, meta, mult, now = _breakdown(home, only, days, now, pad=anomalies.BASELINE_DAYS + 2)
+    rows, meta, mult, now = _breakdown(home, only, days, now, pad=anomalies.BASELINE_DAYS + 2,
+                                       load=sources.load_requests)  # compares answered calls with answered calls
     out = anomalies.report(rows, meta, now, days, mult, covered_from=sources.ledger_start(home, _only(only)))
     return dict(out, assessment=assessment(out['summary']))
 
@@ -145,7 +146,7 @@ def _iso(epoch):
 def windows(home, only=None, now=None):
     now = now or time.time()
     cfg = sources.load_config(home)
-    d = attrib.windows_report(sources.load_requests(home, _only(only), now - 7 * 86400), now,
+    d = attrib.windows_report(sources.load_attempts(home, _only(only), now - 7 * 86400), now,
                               multipliers=cfg.get('multipliers'), meta=sources.load_sessions(home, _only(only)),
                               route_limits=cfg.get('routes'))
     return dict(label=d['label'], interactive_reserve=d['interactive_reserve'], routes=d['routes'],

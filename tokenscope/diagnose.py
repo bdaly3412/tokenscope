@@ -7,6 +7,7 @@ from contextlib import closing
 from pathlib import Path
 
 from .core import reader
+from .measure import tokens_known, usage_known  # noqa: F401  (re-exported: the one rule for known usage)
 
 DEFAULT_WEIGHTS = {'uncached': 1.0, 'cache_read': 0.1, 'cache_write': 1.25, 'output': 5.0}
 THRESHOLDS = (150_000, 200_000, 300_000)
@@ -62,14 +63,9 @@ def _multiplier(model, multipliers):
     return max(hits, key=lambda h: h[0])[1] if hits else 1.0
 
 
-def usage_known(row):
-    """The one rule for known usage: input AND output tokens were reported. Cache fields may be NULL; they then add
-    no cache-read/write share. A row failing this has unknown weighted units (None), never 0."""
-    return row.get('input_tokens') is not None and row.get('output_tokens') is not None
-
-
 def weighted(row, weights, mult=1.0, ttl_split=False):
-    """Weighted units per bucket. Cache writes are one flat weight unless ``ttl_split`` is set and the row's 5m/1h split
+    """Weighted units per bucket of a row with known usage (measure.usage_known; otherwise use measure.bounds: here a
+    missing counter would count as 0). Cache writes are one flat weight unless ``ttl_split`` is set and the row's 5m/1h split
     is known: then the 1h part weighs TTL_1H_WEIGHT. A row with an unknown split stays flat either way."""
     n = lambda k: row[k] or 0
     read, write = n('cached_input_tokens'), n('cache_write_tokens')
@@ -130,6 +126,7 @@ def diagnose(db_path, state_db=None, weights=None, multipliers=None, cap=200_000
     for calls in sessions.values():  # re-rooting interleaves parent/child calls
         calls.sort(key=lambda c: (c['started_at'] or 0, c['ended_at'] or 0))
     report_sessions = []
+    unknown_writes = 0  # calls after the first whose cache write was not reported: each could be a rebuild
     rebuilds = {name: {'calls': 0, 'write_tokens': 0} for name in [b[0] for b in GAP_BUCKETS] + ['unknown']}
     calls_over = dict.fromkeys(THRESHOLDS, 0)
     for sid, calls in sessions.items():
@@ -139,7 +136,8 @@ def diagnose(db_path, state_db=None, weights=None, multipliers=None, cap=200_000
         for t in THRESHOLDS:
             calls_over[t] += over[t]
         for a, b in zip(calls, calls[1:]):
-            if (b['cache_write_tokens'] or 0) >= rebuild_min:
+            unknown_writes += b['cache_write_tokens'] is None
+            if b['cache_write_tokens'] is not None and b['cache_write_tokens'] >= rebuild_min:
                 gap = None
                 if a['ended_at'] is not None and b['started_at'] is not None:
                     gap = b['started_at'] - a['ended_at']  # ledger timestamps are epoch seconds
@@ -169,5 +167,5 @@ def diagnose(db_path, state_db=None, weights=None, multipliers=None, cap=200_000
                     'calls_over': {f'{t // 1000}k': n for t, n in calls_over.items()},
                     'flagged_sessions': sum(s['flag_no_compression_over_cap'] for s in report_sessions),
                     'top_sessions': report_sessions[:10]},
-        'cache_rebuilds': {'min_write_tokens': rebuild_min, 'by_idle_gap': rebuilds},
+        'cache_rebuilds': {'min_write_tokens': rebuild_min, 'by_idle_gap': rebuilds, 'unknown_write_calls': unknown_writes},
     }

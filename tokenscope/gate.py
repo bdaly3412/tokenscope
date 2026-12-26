@@ -8,6 +8,7 @@ from pathlib import Path
 
 from . import attrib, sources, summary
 from .diagnose import DEFAULT_WEIGHTS, LABEL
+from .measure import UNBOUNDED, add, compliance
 
 CONTEXT_MAX_AGE_H = 24
 
@@ -96,6 +97,13 @@ def window_used(w, now, span, route=None):
     return (sum(known) if known or not xs else None), note
 
 
+def window_bounds(rows, now, span, route, meta, multipliers):
+    """(interval of the weighted total, calls with no known ceiling) for the attempts in (now - span, now]."""
+    spans = [attrib.weighted_bounds(r, DEFAULT_WEIGHTS, multipliers, meta) for r in rows
+             if now - span < r['started_at'] <= now and (route is None or (r['provider'] or 'unknown') == route)]
+    return add(spans), sum(hi == UNBOUNDED for _, hi in spans)
+
+
 def rebuild_count(day):
     """(calls with >= REBUILD_MIN cache-write tokens, calls with a known cache_write_tokens)."""
     known = [r for r in day if r['cache_write_tokens'] is not None]
@@ -109,12 +117,12 @@ def waste_tokens(day, results):
 
 
 def evaluate(home, only, budgets, now, multipliers=None, context_max_age_h=CONTEXT_MAX_AGE_H):
-    """List of rule results (status ok / breach / unknown) for the configured budgets. Rows whose usage is unknown
-    (diagnose.usage_known) are never counted as 0: a window of only such rows is unknown, a mixed window is
-    evaluated on the known rows and says how many were left out."""
-    rows = sources.load_requests(home, only, since=now - SPANS['week'])
+    """List of rule results for the configured budgets, over every request attempt. `breach` and `ok` are both proven:
+    breach when even the lowest possible total is over the limit, ok when even the highest is within it. Anything else
+    is `unknown`, with the average cost per unreported call that would use up the budget (docs/measurement.md)."""
+    rows = [r for r in sources.load_attempts(home, only, since=now - SPANS['week']) if r['started_at'] <= now]
     meta = sources.load_sessions(home)
-    w = [(r, attrib.weighted_or_none(r, DEFAULT_WEIGHTS, multipliers, meta)) for r in rows if r['started_at'] <= now]
+    w = [(r, attrib.weighted_or_none(r, DEFAULT_WEIGHTS, multipliers, meta)) for r in rows]
     out = []
 
     def used(span, route=None):
@@ -125,7 +133,20 @@ def evaluate(home, only, budgets, now, multipliers=None, context_max_age_h=CONTE
         lim = budgets['routes'][route][key] if route else budgets[key]
         why = (f'no ledger rows for route {route} in the last 7 days' if route else 'no ledger rows in the last 7 days'
                ) if not present else 'every call in the window has unknown usage'
-        out.append(_rule(key[4:], lim, obs, why, route, note))
+        rule = _rule(key[4:], lim, obs, why, route, note)
+        if present:
+            (lo, hi), open_calls = window_bounds(rows, now, SPANS[key.rsplit('_', 1)[1]], route, meta, multipliers)
+            rule.update(status=compliance((lo, hi), lim), observed_max=None if hi == UNBOUNDED else round(hi, 2),
+                        unknown_usage_calls=open_calls)
+            if rule['status'] == 'breach' and lo != obs:
+                rule['reason'] = f'at least {lo:,.0f} > limit {lim:,}{note}'
+            elif rule['status'] == 'unknown' and open_calls and obs is not None:
+                each = rule['headroom_per_unknown_call'] = round((lim - lo) / open_calls, 2)
+                rule['reason'] = (f'at least {lo:,.0f} of limit {lim:,}; {open_calls} calls reported no usage and would '
+                                  f'exceed it at an average of {each:,.0f} each')
+            elif rule['status'] == 'unknown' and hi != UNBOUNDED:
+                rule['reason'] = f'between {lo:,.0f} and {hi:,.0f}, limit {lim:,}: some calls did not report their cache use'
+        out.append(rule)
 
     for key in sorted(ROUTE_KEYS & set(budgets)):
         weighted_rule(key, present=bool(w))
@@ -134,6 +155,7 @@ def evaluate(home, only, budgets, now, multipliers=None, context_max_age_h=CONTE
         for key in sorted(lim):
             weighted_rule(key, route, has)
     day = [r for r, _ in w if now - SPANS['day'] < r['started_at']]
+    waste_day = [r for r in day if r.get('outcome') != 'failed']
     if 'max_context_pct' in budgets:
         last = sources.latest_main(home, only)
         age = None if last is None else now - last['started_at']
@@ -152,9 +174,12 @@ def evaluate(home, only, budgets, now, multipliers=None, context_max_age_h=CONTE
                          note='' if known == len(day) else f' ({len(day) - known} calls without cache_write_tokens not counted)'))
     if 'max_waste_tokens_per_day' in budgets:
         results = sources.load_tool_results(home, only, since=now - SPANS['day'])
-        tokens = waste_tokens(day, results)
-        out.append(_rule('waste_tokens_per_day', budgets['max_waste_tokens_per_day'], tokens if w or results else None,
-                         'no ledger rows or tool results to measure'))
+        limit = budgets['max_waste_tokens_per_day']
+        tokens, blind = waste_tokens(waste_day, results), sum(r['cache_write_tokens'] is None for r in waste_day)
+        seen = (w or results) and (not blind or tokens > limit)  # a missing cache write could be a rebuild
+        out.append(_rule('waste_tokens_per_day', limit, tokens if seen else None,
+                         f'cache_write_tokens not recorded for {blind} of {len(waste_day)} calls in the last day' if blind
+                         else 'no ledger rows or tool results to measure'))
     return out
 
 

@@ -11,6 +11,7 @@ from statistics import median
 
 from .attrib import _weighted_total
 from .diagnose import DEFAULT_WEIGHTS, _multiplier, usage_known
+from .measure import session_key
 
 BASE_CUTS = (5_000, 10_000, 15_000)
 CAPS, CLIPS, MASKS = (60_000, 80_000, 100_000, 120_000), (2_000, 5_000, 10_000, 20_000), (5, 10, 20)
@@ -84,8 +85,8 @@ def whatif(rows, results, meta, days, weights=None, multipliers=None, summary=40
     profiles = {r['profile'] for r in rows}
     unknown = [r for r in rows if not usage_known(r)]
     lost = [r for r in unknown if r['kind'] == 'main' and r['session_id']]
-    gone = {r['session_id'] for r in lost}
-    kept = [r for r in rows if usage_known(r) and not (r['kind'] == 'main' and r['session_id'] in gone)]
+    gone = {session_key(r) for r in lost}
+    kept = [r for r in rows if usage_known(r) and not (r['kind'] == 'main' and session_key(r) in gone)]
     left_out = dict(unknown_usage_rows=len(unknown), unknown_usage_sessions=len(gone),
                     known_rows_in_those_sessions=len(rows) - len(unknown) - len(kept),
                     session_profiles=sorted({r['profile'] for r in lost}))
@@ -93,7 +94,7 @@ def whatif(rows, results, meta, days, weights=None, multipliers=None, summary=40
     mains = defaultdict(list)
     for r in rows:
         if r['kind'] == 'main' and r['session_id']:
-            mains[r['session_id']].append(r)
+            mains[session_key(r)].append(r)
     for calls in mains.values():  # _session and the result alignment assume time order
         calls.sort(key=lambda c: c['started_at'] or 0)
     res = defaultdict(list)

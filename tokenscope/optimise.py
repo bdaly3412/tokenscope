@@ -22,7 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import anomalies, attrib, breakdown, hermesconfig, latency, modelcaps, outcomes, profile, roundtrip, sources, summary
-from .diagnose import DEFAULT_WEIGHTS, LABEL, usage_known
+from .diagnose import DEFAULT_WEIGHTS, LABEL, tokens_known, usage_known
 
 SCHEMA = 'tokenscope.recommendations.v1'
 # Evidence levels, strongest first. 'experimentally_verified' needs a completed paired experiment with a predeclared
@@ -186,10 +186,12 @@ class Snapshot:
         return s
 
     def _derive(self):
-        self.joined_all = outcomes.join(self.tasks, self.rows, self.meta, self.mult) if self.tasks else []  # R16 counts unjoined too
+        # a task also paid for its failed attempts: with them it is a lower bound, and R10/R16 must know that
+        attempts = self.rows + [r for r in self.failed if r.get('event_id') and r['started_at'] >= self.since]
+        self.joined_all = outcomes.join(self.tasks, attempts, self.meta, self.mult) if self.tasks else []  # R16 counts unjoined too
         self.joined = [t for t in self.joined_all if t['cost'] is not None]
         self.w = {id(r): attrib.weighted_or_none(r, DEFAULT_WEIGHTS, self.mult, self.meta) for r in self.rows}
-        known = [r for r in self.rows if usage_known(r)]
+        known = [r for r in self.rows if tokens_known(r)]  # raw tokens; weighted units (self.w) also need the cache split
         self.input_total = sum(r['input_tokens'] for r in known)
         # Tool-result shares (R01/R02/R15) are divided by the input of the profiles whose tool results this run read, so
         # usage from an agent with no tool data here (Codex, OpenCode, OTLP) cannot dilute them below a threshold.
@@ -303,14 +305,14 @@ def coverage(s):
     covered = round((s.now - covered_from) / 86400, 2) if covered_from is not None else 0.0
     ts = sorted(r['started_at'] for r in s.rows)
     gaps = [b - a for a, b in zip(ts, ts[1:]) if b - a > 12 * 3600]
-    known = sum(usage_known(r) for r in s.rows)
+    known = sum(tokens_known(r) for r in s.rows)
     return dict(
         requested_days=s.days, window_start=_iso(s.since), window_end=_iso(s.now), ledger_start=_iso(start),
         covered_days=covered, retention_limited=bool(start is not None and start > s.since + 3600),
         retention_note='the observer prunes rows older than its retention (default 7 days, TOKENSCOPE_RETENTION_SECONDS); '
                        'days before the earliest row are not observed, never zero',
         calls=len(s.rows), main_calls=sum(r['kind'] == 'main' for r in s.rows), unknown_usage_calls=len(s.rows) - known,
-        cache_unreported_calls=sum(usage_known(r) and (r['cached_input_tokens'] is None or r['cache_write_tokens'] is None)
+        cache_unreported_calls=sum(tokens_known(r) and (r['cached_input_tokens'] is None or r['cache_write_tokens'] is None)
                                    for r in s.rows),
         failed_calls_recorded=len(s.failed), tool_results=len(s.results), tool_results_source=s.source,
         tool_result_input_tokens=s.tool_input_total,  # denominator of R01/R02/R15 shares: input of profiles with tool data
@@ -330,7 +332,7 @@ def capabilities(s):
     lat = latency_availability(s)
     for kind in sorted({_source_of(r['profile']) for r in s.rows}):
         rs = [r for r in s.rows if _source_of(r['profile']) == kind]
-        known = [r for r in rs if usage_known(r)]
+        known = [r for r in rs if tokens_known(r)]
         cache = [r for r in known if r['cached_input_tokens'] is not None and r['cache_write_tokens'] is not None]
         level = lambda n, d: 'unavailable' if not n else 'available' if n == d else 'partial'  # noqa: E731
         if kind == 'hermes':
@@ -446,7 +448,7 @@ def _settings(*blocks):
 def pressure(s, sids):
     """What the calls of these sessions are made of, as shares of THEIR OWN tokens (known usage only; a route that does not
     report a cache field leaves that share unknown, never zero). A resource profile for people without a per-token bill."""
-    rows = [r for sid in sids for r in s.by_session.get(sid, ()) if usage_known(r)]
+    rows = [r for sid in sids for r in s.by_session.get(sid, ()) if tokens_known(r)]
     if not rows:
         return None
     inp, out = sum(r['input_tokens'] for r in rows), sum(r['output_tokens'] for r in rows)
@@ -1232,7 +1234,8 @@ def r10_quality(s):
     g = outcomes.grouped(s.joined, 'profile', resamples=500)
     ok = [x for x in g['groups'] if x['joined'] >= R10_MIN_GROUP and x['weighted_per_success_ci95']
           and len(x['weighted_per_success_ci95']) == 2 and x['group'] not in ('mixed', 'unjoined', 'unknown usage')]
-    pairs = [(hi, lo) for hi in ok for lo in ok if hi['weighted_per_success_ci95'][0] > lo['weighted_per_success_ci95'][1]
+    # the dearer group may be a lower bound (it only gets dearer); the cheaper one must be complete
+    pairs = [(hi, lo) for hi in ok for lo in ok if not lo['partially_unknown'] and hi['weighted_per_success_ci95'][0] > lo['weighted_per_success_ci95'][1]
              and lo['weighted_per_success']]
     if not pairs:
         return []
@@ -1936,7 +1939,7 @@ def build(home, only=None, days=7, now=None, source='hermes', claude_dir=None, m
     actionable = [f for f in fs if f['status'] in ('verified', 'investigate', 'experiment')]
     doc = dict(schema=SCHEMA, label=LABEL, generated_at=_iso(s.now), window_days=s.days, source=s.source,
                profiles=sorted({clean(r['profile']) for r in s.rows}),
-               observed=dict(calls=len(s.rows), input_tokens=s.input_total, output_tokens=sum(r['output_tokens'] for r in s.rows if usage_known(r)),
+               observed=dict(calls=len(s.rows), input_tokens=s.input_total, output_tokens=sum(r['output_tokens'] for r in s.rows if tokens_known(r)),
                              cache_read_share_of_input=_share(sum(r['cached_input_tokens'] or 0 for r in s.rows if usage_known(r)), s.input_total),
                              weighted_units=round(s.weighted_total)),
                usage_context=usage_context(s) if s.rows else None,

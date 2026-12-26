@@ -245,12 +245,12 @@ def _v2(args):
     elif args.command == 'compress-audit':
         from . import compress
 
-        data = compress.audit(sources.load_requests(home, only, since))
+        data = compress.audit(sources.load_attempts(home, only, since))
         text = compress.render(data)
     elif args.command in ('models', 'sessions', 'trend'):
         from . import breakdown as bd
 
-        rows, meta = sources.load_requests(home, only, now - (args.days + 1) * 86400), sources.load_sessions(home)
+        rows, meta = sources.load_attempts(home, only, now - (args.days + 1) * 86400), sources.load_sessions(home)
         if args.command == 'models':
             data = bd.models_report([r for r in rows if r['started_at'] >= since], meta, mult)
         elif args.command == 'sessions':
@@ -288,7 +288,7 @@ def _v2(args):
                               args.by, mult, args.days)
         text = latency.render(data)
     elif args.command == 'projects':
-        data = attrib.projects_report(sources.load_requests(home, only, since), sources.load_sessions(home),
+        data = attrib.projects_report(sources.load_attempts(home, only, since), sources.load_sessions(home),
                                       multipliers=mult)
         text = '\n'.join([f"weighted units ({data['label']}); model multipliers: {mult or 'none configured'}"] +
                          [f"{p['project']:<34} sessions {p['sessions']:>4}  raw {_num(p['raw_tokens']):>12}  "
@@ -308,7 +308,7 @@ def _v2(args):
                           for w in data['findings']] + [data['heuristic_note']])
     else:
         limits = {k: v for k, v in (('5h', args.limit_5h), ('week', args.limit_week)) if v}
-        data = attrib.windows_report(sources.load_requests(home, only, now - 7 * 86400), now, limits, multipliers=mult,
+        data = attrib.windows_report(sources.load_attempts(home, only, now - 7 * 86400), now, limits, multipliers=mult,
                                      meta=sources.load_sessions(home), route_limits=cfg.get('routes'))
         text = '\n'.join([f"weighted units ({data['label']}); reserve {data['interactive_reserve']:.0%} for interactive; "
                           'account not in ledgers, route = provider is the finest grain; limits from flags or limits.json, else unknown'] +
@@ -376,7 +376,7 @@ def _experiment(args, parser):
             lo = ex.lower_bound(e, now)
             cfg = sources.load_config(home)
             tasks, why = ex.load_outcomes(home, args.results)
-            r = ex.report(e, sources.load_requests(home, None, lo), sources.load_sessions(home),
+            r = ex.report(e, sources.load_attempts(home, None, lo), sources.load_sessions(home),
                           cfg.get('multipliers') or {}, home, control=args.control, now=now, tasks=tasks, outcomes_reason=why)
             print(json.dumps(r, indent=2) if args.json else ex.render(r))
     except ValueError as error:

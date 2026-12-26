@@ -4,10 +4,11 @@ import datetime
 import time
 from collections import defaultdict
 
-from .attrib import _weighted_total, pct_text, projects_report, tools_report, used_text, waste_report, windows_report
+from .attrib import _weighted_total, pct_text, projects_report, tools_report, used_text, waste_report, weighted_bounds, windows_report
 from .diagnose import DEFAULT_WEIGHTS, LABEL, usage_known
 from .diagnose import weighted as _weighted
-from .sources import (latest_main, latest_main_by_profile, ledger_start, load_config, load_requests, load_sessions,
+from .measure import add, public
+from .sources import (latest_main, latest_main_by_profile, ledger_start, load_attempts, load_config, load_sessions,
                       load_tool_results, sid8)
 
 CAP = 160_000  # default reference size for the meter; set `cap` in <home>/tokenscope/alert-settings.json
@@ -49,7 +50,7 @@ def build(home, only=None, days=1, now=None, home_dir=None, calendar=False, mult
         pend = pstart + (now - start)
     else:
         start, pstart, pend = now - days * 86400, now - 2 * days * 86400, now - days * 86400
-    rows = load_requests(home, only, since=pstart)
+    rows = load_attempts(home, only, since=pstart)  # what was used, so failed attempts too
     cur = [r for r in rows if r['started_at'] > start]
     prev = [r for r in rows if pstart <= r['started_at'] <= pend and r['started_at'] <= start]
     meta = load_sessions(home, only if scope_sessions else None)  # scope_sessions: session metadata stays inside `only`
@@ -61,8 +62,12 @@ def build(home, only=None, days=1, now=None, home_dir=None, calendar=False, mult
     total = sum(by['model'].values())
     ptotal = sum(_weighted_total(r, DEFAULT_WEIGHTS, mult, meta) for r in prev if usage_known(r))
     unknown, punknown = sum(not usage_known(r) for r in cur), sum(not usage_known(r) for r in prev)
-    sizes = [prompt_size(r) for r in cur if r['kind'] == 'main']
+    sizes = [prompt_size(r) for r in cur if r['kind'] == 'main' and r['outcome'] != 'failed']
+    unweighed = {r['profile'] for r in cur} - set(by['profile'])
     return dict(label=LABEL, days=days, calendar=calendar, calls=len(cur),
+                failed_calls=sum(r['outcome'] == 'failed' for r in cur),
+                weighted_bounds=public(add(weighted_bounds(r, DEFAULT_WEIGHTS, mult, meta) for r in cur)),
+                profiles_of_unknown_usage=sorted(unweighed),  # made calls, but none that can be weighed: not in by_profile
                 weighted=None if cur and unknown == len(cur) else round(total),  # all calls unknown: unknown, not 0
                 unknown_usage_calls=unknown, prev_unknown_usage_calls=punknown,
                 prev_weighted=round(ptotal) if prev and punknown < len(prev) else None,
@@ -74,7 +79,7 @@ def build(home, only=None, days=1, now=None, home_dir=None, calendar=False, mult
                 tools=tools['tools'], waste=waste['findings'],
                 # no main call is 0; main calls that all reported nothing are unknown
                 top_context=max((n for n in sizes if n is not None), default=None if sizes else 0),
-                windows=[] if light else windows_report(load_requests(home, only, since=now - 7 * 86400), now,
+                windows=[] if light else windows_report(load_attempts(home, only, since=now - 7 * 86400), now,
                                                         multipliers=mult, meta=meta, route_limits=cfg.get('routes'))['routes'])
 
 
@@ -99,7 +104,8 @@ def render(d, name):
         else 'no previous period')
     wt = 'unknown' if d['weighted'] is None else f"{d['weighted']:,}"
     lines = [f"tokenscope {name}: {span}, {d['calls']:,} calls, {wt} weighted units"
-             + (f" ({d['unknown_usage_calls']:,} calls with unknown usage left out)" if d.get('unknown_usage_calls') else '')
+             + (f" ({d['unknown_usage_calls']:,} calls with unknown usage left out"
+                + (f", {d['failed_calls']:,} failed" if d.get('failed_calls') else '') + ')' if d.get('unknown_usage_calls') else '')
              + " "
              f"({d['label']}), {chg}",
              f"model:   {f(d['by_model'])}", f"profile: {f(d['by_profile'])}",
@@ -184,7 +190,7 @@ def digest_metrics(home, only, days, now):
     first = end_day - datetime.timedelta(days=days)
     start = datetime.datetime.combine(first, datetime.time()).timestamp()
     end = datetime.datetime.combine(end_day, datetime.time()).timestamp()
-    rows = [r for r in load_requests(home, only, since=start) if r['started_at'] < end]
+    rows = [r for r in load_attempts(home, only, since=start) if r['started_at'] < end]
     day, day_calls = defaultdict(float), defaultdict(int)
     prof = defaultdict(lambda: dict(weighted=0.0, calls=0, unknown_usage_calls=0))
     for r in rows:
@@ -239,6 +245,9 @@ def diff_metrics(base, cur):
     return dict(common_profiles=len(common), excluded=sorted(set(base['profiles']) ^ set(cur['profiles'])),
                 unknown_usage_profiles=sorted(both - set(common)), uncovered_days=[ub, uc],
                 baseline_per_day=None if b is None else round(b), current_per_day=None if c is None else round(c),
-                change_pct=round(100 * (c - b) / b) if b and c is not None and not ub and not uc else None,
+                # a profile with some calls of unknown usage is a lower bound on that side: no change figure from those
+                partly_unknown_profiles=(partly := [p for p in common if base['profiles'][p].get('unknown_usage_calls')
+                                                    or cur['profiles'][p].get('unknown_usage_calls')]),
+                change_pct=round(100 * (c - b) / b) if b and c is not None and not ub and not uc and not partly else None,
                 baseline_daily_range=[base['daily_min'], base['daily_max']],
                 current_daily_range=[cur['daily_min'], cur['daily_max']])

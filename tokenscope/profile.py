@@ -11,7 +11,7 @@ import time
 from collections import defaultdict
 
 from . import anomalies, attrib, breakdown, sources, summary
-from .diagnose import DEFAULT_WEIGHTS, LABEL, usage_known
+from .diagnose import DEFAULT_WEIGHTS, LABEL, tokens_known, usage_known
 
 SCHEMA = 'tokenscope.profile.v1'
 REBUILD_MIN = breakdown.REBUILD_MIN  # cache-write tokens that count as a rebuild
@@ -39,7 +39,7 @@ def usage_split(rows):
     t = dict(cache_read=0, cache_write=0, uncached=0, cache_unreported=0, output=0)
     unknown = unreported = 0
     for r in rows:
-        if not usage_known(r):
+        if not tokens_known(r):
             unknown += 1
             continue
         read, write = r['cached_input_tokens'], r['cache_write_tokens']

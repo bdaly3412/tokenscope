@@ -223,12 +223,15 @@ def scoped(rows, lo, hi, meta, key='session_id', ts='started_at'):
 
 
 def window_cost(a, rows, failed, meta, mult, llm=True):
-    """Cost block of one attempt from ledger `rows` (successful) with a.started_at <= started_at <= a.ended_at, minus
+    """Cost block of one attempt from ledger `rows` (answered) with a.started_at <= started_at <= a.ended_at, minus
     rows of sessions that started before the attempt (`excluded_calls`; see `scoped`). status 'known' with weighted
-    units, or 'unknown' with a reason and weighted None. llm=False declares zero."""
+    units, or 'unknown' with a reason and weighted None. llm=False declares zero. `failed` attempts are paid for too: one
+    with reported usage is in `weighted`; one without is counted in `failed_unknown_calls` and raises only `weighted_max`,
+    by the largest call of the attempt (the assumption in docs/measurement.md), never `weighted`."""
     lo, hi = a['started_at'], a['ended_at']
     inw, out, unscoped = scoped(rows, lo, hi, meta)
-    block = dict(calls=len(inw), failed_calls=len(scoped(failed, lo, hi, meta)[0]), ttfc_s=[], excluded_calls=len(out),
+    lost = scoped(failed, lo, hi, meta)[0]
+    block = dict(calls=len(inw), failed_calls=len(lost), ttfc_s=[], excluded_calls=len(out),
                  unscoped_calls=unscoped)
     if not llm:
         return dict(block, status='known', reason='declared no llm', weighted=0.0, unknown_calls=0, input_tokens=0,
@@ -244,8 +247,11 @@ def window_cost(a, rows, failed, meta, mult, llm=True):
     ws = [attrib.weighted_or_none(r, DEFAULT_WEIGHTS, mult, meta) for r in inw]
     if None in ws:
         return dict(block, status='unknown', reason='weight unknown', unknown_calls=ws.count(None), **blank)
-    w = sum(ws)
-    return dict(block, status='known', reason='ledger rows', weighted=round(w, 3), unknown_calls=0, **_tokens(inw))
+    paid = [x for r in lost if (x := attrib.weighted_or_none(r, DEFAULT_WEIGHTS, mult, meta)) is not None]
+    blind, w = len(lost) - len(paid), sum(ws) + sum(paid)
+    return dict(block, status='known', reason='ledger rows', weighted=round(w, 3), unknown_calls=0,
+                failed_unknown_calls=blind, weighted_max=round(w + blind * max(ws + paid), 3),
+                **_tokens(inw + [r for r in lost if usage_known(r)]))
 
 
 def _first_chunks(lat, lo, hi, meta=None):
@@ -413,8 +419,21 @@ def _med(xs):
     return round(median(xs), 4) if xs else None
 
 
-def _known(attempts):
-    return [a['cost']['weighted'] for a in attempts if a['cost']['status'] == 'known']
+def ceiling(cost):
+    """Most a known cost block may have used. A manifest from before `weighted_max` that counted failed calls has no ceiling."""
+    return cost.get('weighted_max', math.inf if cost.get('failed_calls') else cost['weighted'])
+
+
+def _cost_metric(ab, ah, unknown):
+    """_mean_diff of the attempts' cost; a verdict that failed calls of unknown size could overturn is inconclusive."""
+    kb, kh = ([a['cost'] for a in x if a['cost']['status'] == 'known'] for x in (ab, ah))
+    out = _mean_diff([c['weighted'] for c in kb], [c['weighted'] for c in kh], unknown)
+    if out['verdict'] in ('improvement', 'regression'):
+        better = out['verdict'] == 'improvement'  # set every missing number against the claim
+        xb, xh = [c['weighted'] if better else ceiling(c) for c in kb], [ceiling(c) if better else c['weighted'] for c in kh]
+        if math.inf in xb + xh or _mean_diff(xb, xh, unknown)['verdict'] != out['verdict']:
+            out.update(verdict='inconclusive', reason='failed calls reported no usage: they could overturn the measured change')
+    return out
 
 
 def compare_runs(base, head):
@@ -422,7 +441,7 @@ def compare_runs(base, head):
     ab, ah = base['attempts'], head['attempts']
     metrics = {'pass_rate': pass_rate(ab, ah)}
     ub, uh = (sum(a['cost']['status'] != 'known' for a in x) for x in (ab, ah))
-    metrics['cost_per_attempt'] = dict(unit='weighted units (proxy)', **_mean_diff(_known(ab), _known(ah), unknown=(ub, uh)))
+    metrics['cost_per_attempt'] = dict(unit='weighted units (proxy)', **_cost_metric(ab, ah, (ub, uh)))
     metrics['wall_time_s'] = _mean_diff([a['ended_at'] - a['started_at'] for a in ab], [a['ended_at'] - a['started_at'] for a in ah])
     tb, th = ([t for a in x for t in a['cost'].get('ttfc_s') or ()] for x in (ab, ah))
     metrics['ttfc_s'] = _mean_diff(tb, th) if tb or th else dict(verdict='not measured', base_n=0, head_n=0)
