@@ -34,11 +34,14 @@ jobs:
       - name: ruff (syntax and pyflakes rules, configured in pyproject.toml)
         run: ruff check --output-format=github .
       - name: workflow lint and security audit (actionlint, zizmor)
-        run: actionlint && zizmor --offline --format=github .github/workflows
+        shell: bash
+        run: |
+          actionlint
+          zizmor --offline --format=github .github/workflows
       - name: the gate, the coverage rule and this workflow keep their invariants
         run: python .github/ci_proof.py selftest
       - name: plugin.yaml, pyproject.toml and the dashboard manifest carry one version
-        run: python -c "import runpy; v = runpy.run_path('scripts/release_check.py')['versions'](); assert len(set(v.values())) == 1, v; print(v)"
+        run: python .github/ci_proof.py versions
 
   pytest:
     strategy:
@@ -117,10 +120,10 @@ jobs:
           python scripts/check_dist.py dist/*.whl
           python scripts/check_dist.py dist/*.tar.gz
       - name: pipx install of the wheel
-        shell: bash
         env:
           PIPX_HOME: ${{ runner.temp }}/pipx
           PIPX_BIN_DIR: ${{ runner.temp }}/pipx-bin
+        shell: bash
         run: |
           wheel=$(ls "$PWD"/dist/*.whl)
           cd "$RUNNER_TEMP"
@@ -144,6 +147,7 @@ jobs:
       - name: every required job passed
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
+        shell: bash
         run: |
           read -ra results <<< "$RESULTS"
           python3 .github/ci_proof.py gate "${results[@]}"

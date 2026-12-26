@@ -1,7 +1,8 @@
 """The claims behind `ci-ok`, checked by machine. Standard library only.
 
     python .github/ci_proof.py selftest          the checker and the workflow keep their invariants
-    python .github/ci_proof.py gate RESULT...    exit 0 only if there is a result and every one is `success`
+    python .github/ci_proof.py gate RESULT...    selftest, then exit 0 only if every result is `success`
+    python .github/ci_proof.py versions          the version files agree
     python .github/ci_proof.py coverage DIR N    N junit reports: collected tests == tests that ran + exemptions
 
 What a green `ci-ok` claims, and nothing more:
@@ -12,10 +13,12 @@ What a green `ci-ok` claims, and nothing more:
    ci-exempt.txt. A listed test that starts running, or disappears, fails too, so the list cannot go stale.
 3. Every required cell delivered its report.
 
+A pull request can edit this file and the workflows, so changes under .github/ still need a reviewer.
 It does not claim that the code is correct, that exempted tests pass, or anything about macOS (macos.yml).
 """
 import itertools
 import re
+import runpy
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
@@ -56,44 +59,66 @@ def coverage_errors(collected, ran, exempt):
 
 
 def workflow_errors(text):
-    """Ways this workflow could report a green `ci-ok` without every job having passed.
+    """Ways this workflow could report a green `ci-ok` without every command having passed.
 
-    Deliberately stricter than YAML: a line it cannot read is an error, never ignored."""
-    code = re.sub(r'(^|\s)#.*', '', text, flags=re.M)  # a `#` inside a string only makes the check stricter
-    body = code.split('\njobs:', 1)[1]
+    An allowlist, deliberately stricter than YAML: a run is one plain command, or a `run: |` block of them under
+    `shell: bash` (which stops at the first failure). Whatever it cannot read is an error, never ignored."""
+    lines = [line.rstrip() for line in text.split('\njobs:\n', 1)[1].splitlines() if not re.match(r'\s*(#|$)', line)]
     blocks, errors = {}, []
-    for line in body.splitlines():
-        header = re.fullmatch(r'  ([A-Za-z0-9_-]+):\s*', line)
+    for line in lines:
+        header = re.fullmatch(r'  ([A-Za-z0-9_-]+):', line)
         if header:
             block = blocks.setdefault(header[1], [])
-        elif re.match(r' {0,3}\S', line):
+        elif not blocks or not line.startswith('    '):
             errors.append(f'cannot read this line under jobs: {line!r}')
-        elif blocks:
-            block.append(line.rstrip())
+        else:
+            block.append(line)
     gate_job = blocks.pop('ci-ok', [])
     # Without always(), a failed job leaves ci-ok skipped, and GitHub accepts a skipped required check.
     if '    if: always()' not in gate_job:
         errors.append('ci-ok must run with `if: always()`')
     if f"    needs: [{', '.join(blocks)}]" not in gate_job:
         errors.append(f"ci-ok must need every other job, in order: [{', '.join(blocks)}]")
-    if '          RESULTS: ${{ join(needs.*.result, \' \') }}' not in gate_job \
-            or gate_job[-1:] != ['          python3 .github/ci_proof.py gate "${results[@]}"']:
+    if gate_job[-6:] != GATE_STEP:
         errors.append('ci-ok must end by passing every result to the gate')
-    if len(re.findall(r'\bif["\']?\s*:', body)) != 1:
-        errors.append('only ci-ok may have an `if:`: a skipped step does not fail its job')
-    for word in ('continue-on-error', '||', 'set +e', 'macos'):  # macos: a required job must not wait for a runner
-        if word in body:
-            errors.append(f'not allowed in the required workflow: {word}')
-    for name, block in blocks.items():
-        for step in re.split(r'^      - ', '\n'.join(block), flags=re.M)[1:]:
-            # PowerShell, the default on Windows, goes on after a failed command that is not the last one, and the
-            # default Linux shell ignores a failure before a pipe. `shell: bash` does neither.
-            if re.search(r'\brun:.*\|', step) and '\n        shell: bash\n' not in step:
-                errors.append(f'{name}: a multi-line or piped run needs `shell: bash`')
+    for before, line in zip(['', *lines], lines):
+        if re.search(r'\brun["\']?\s*:\s*([|>]|$)', line):
+            # PowerShell, the default on Windows, goes on after a failed command that is not the last one.
+            if (before, line) != ('        shell: bash', '        run: |'):
+                errors.append(f'a multi-line run must be `run: |` right after `shell: bash`: {line!r}')
+        elif found := re.search(r'[;&|]|\bset \+|\bexit\b|\btrap\b|continue-on-error', line):
+            errors.append(f'{found[0]!r} could hide a failure: {line!r}')
+        if re.search(r'\bshell["\']?\s*:', line) and line != '        shell: bash':
+            errors.append(f'only `shell: bash` is allowed: {line!r}')
+        if re.search(r'\bif["\']?\s*:', line) and line != '    if: always()':
+            errors.append(f'a skipped step does not fail its job: {line!r}')
+        if 'macos' in line:
+            errors.append(f'a required job must not wait for a macOS runner: {line!r}')
+    for name, command in REQUIRED:
+        if not any(command in line for line in blocks.get(name, [])):
+            errors.append(f'{name} must run `{command}`')
     return errors
 
 
+GATE_STEP = [
+    '        env:',
+    "          RESULTS: ${{ join(needs.*.result, ' ') }}",
+    '        shell: bash',
+    '        run: |',
+    '          read -ra results <<< "$RESULTS"',
+    '          python3 .github/ci_proof.py gate "${results[@]}"',
+]
+REQUIRED = (
+    ('lint', 'python .github/ci_proof.py versions'),
+    ('pytest', 'run: python -m pytest -q -p no:cacheprovider -rs --junitxml='),
+    ('coverage', 'run: python .github/ci_proof.py coverage reports '),
+    ('package', 'python scripts/check_dist.py dist/*.whl'),
+    ('package', 'python scripts/check_dist.py dist/*.tar.gz'),
+)
+
 # (text in tests.yml, replacement): each one could hide a failure, so workflow_errors must reject it.
+RUFF, WHEEL = 'run: ruff check --output-format=github .', 'python scripts/check_dist.py dist/*.whl'
+COVERAGE = '      - run: python .github/ci_proof.py coverage reports 7\n'
 MUTANTS = (
     ('    if: always()\n', ''),
     ('    if: always()\n', '    if: success()\n'),
@@ -107,8 +132,19 @@ MUTANTS = (
     ('gate "${results[@]}"', 'gate "${results[@]}" || true'),
     ('      - run: python -m pytest', '      - if: false\n        run: python -m pytest'),
     ('        shell: bash\n', ''),
-    ('--junitxml=', '| tee log --junitxml='),
+    ('        shell: bash\n', '        shell: bash {0}\n'),
     ('windows-latest', 'macos-latest'),
+    ('--junitxml=', '| tee log --junitxml='),
+    ('.xml\n        timeout', '.xml; python scripts/summary.py\n        timeout'),
+    (RUFF, 'shell: sh {0}\n        ' + RUFF),
+    (RUFF, 'run: >-\n          ruff check .\n          | tee ruff.log'),
+    (RUFF, 'run:\n          ruff check .\n          | tee ruff.log'),
+    (WHEEL, WHEEL + ' && echo "wheel ok"'),
+    (WHEEL, 'echo "wheel #1"; ' + WHEEL + ' || true'),
+    (WHEEL, 'exit 0\n          ' + WHEEL),
+    (WHEEL, WHEEL + ' &'),
+    (COVERAGE, ''),
+    ('  package:\n', '  extra:\n    steps:\n    - run: make | tee log\n  package:\n'),
 )
 
 
@@ -154,7 +190,12 @@ def main(argv):
     if command == 'selftest':
         selftest()
         return 0
+    if command == 'versions':
+        versions = runpy.run_path(str(HERE.parent / 'scripts' / 'release_check.py'))['versions']()
+        print(versions)
+        return 0 if len(set(versions.values())) == 1 else 1
     if command == 'gate':
+        selftest()  # here too, so removing the lint step cannot switch the checks off
         print('job results:', ' '.join(args))
         return 0 if gate(args) else 1
     if command == 'coverage':
