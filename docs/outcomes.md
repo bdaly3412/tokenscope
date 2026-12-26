@@ -50,7 +50,7 @@ whether `check` would accept it (exit 3 when missing or invalid).
 | Rule | Observed value |
 | --- | --- |
 | `weighted_5h` / `weighted_day` / `weighted_week` | weighted units in the rolling 5 h / 24 h / 7 d window (all routes; `routes` entries use one provider) |
-| `context_pct` | context of the latest main call as a percent of the meter cap (`tokenscope alert --cap`); unknown when that call is older than `--context-max-age-hours` (default 24) |
+| `context_pct` | context of the latest main call as a percent of the meter cap (`tokenscope alert --cap`); unknown when that call reported no prompt size or is older than `--context-max-age-hours` (default 24) |
 | `cache_rebuilds_per_day` | calls in the last 24 h that wrote >= 30,000 cache tokens; unknown if any call that day has no `cache_write_tokens` (unless the known calls already breach) |
 | `waste_tokens_per_day` | `waste` finding tokens for the last 24 h, heuristic findings excluded; findings can overlap, so read it as an upper bound |
 

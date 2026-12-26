@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 
-from tokenscope import compress
+from tokenscope import cli, compress
 from tokenscope import experiment as ex
 from tokenscope import gate
 from tokenscope.core import record
@@ -155,3 +155,39 @@ def test_gate_names_the_unreported_call_not_the_age(tmp_path):
     put(tmp_path, 2, T, None)
     (r,) = gate.evaluate(tmp_path, None, dict(max_context_pct=80), T + 60)
     assert r['status'] == 'unknown' and 'reported no prompt size' in r['reason'] and 'older' not in r['reason']
+
+def failed(sid, t):
+    return dict(row(sid, t, None, None, None, out=None), outcome='failed')
+
+
+def test_a_failed_call_alone_does_not_block_improved_but_is_reported():
+    b, a = shrunk()
+    v = ex.compare(side(b), side(a + [failed('a0', T + 10 * 86400 + 50)]))
+    assert v['verdict'] == 'improved' and '1 failed call' in v['note']
+    assert side(a + [failed('a0', T + 10 * 86400 + 50)])['unknown_usage_calls'] == 1  # still counted as unknown
+
+
+def test_a_failed_retry_after_a_compression_is_skipped():
+    rows = compacted('c', 0)
+    rows.insert(2, failed('c', T + 40 * 86400 + 1.5))
+    (e,) = compress.events(rows)
+    assert (e['after'], e['rebuild'], e['unreported']) == (50_000, True, False)
+
+
+def test_unreported_control_calls_leave_the_control_unchecked():
+    b, a = shrunk()
+    cb, ca = sessions(50_000, tag='x'), sessions(50_000, day=10, tag='y')
+    checked = ex.compare(side(b), side(a), (side(cb), side(ca)))
+    assert checked['verdict'] == 'improved'
+    lost = [row('u', T + 12 * 86400, None, None, None, out=None)]
+    v = ex.compare(side(b), side(a), (side(cb), side(ca + lost)))
+    assert v['verdict'] == 'improved (control not checked)' and 'unknown usage' in v['note']
+
+
+def test_context_command_says_why_it_is_unknown(tmp_path, capsys):
+    cli.main(['context', '--home', str(tmp_path)])
+    assert 'no main call recorded' in capsys.readouterr().out
+    put(tmp_path, 1, T, 150_000)
+    put(tmp_path, 2, T + 60, None)
+    cli.main(['context', '--home', str(tmp_path)])
+    assert 'latest main call reported no prompt size' in capsys.readouterr().out

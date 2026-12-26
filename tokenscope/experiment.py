@@ -172,6 +172,7 @@ def window_metrics(rows, meta, mult, a, b, weights=None):
     parts, per, models = Counter(), {}, Counter()
     prompts, hours, hour_wu, idle_n, idle_tok, over, calls_n, unknown = [], 0.0, 0.0, 0, 0, 0, 0, 0
     days = set()  # days with at least one reported call: the evidence behind the MIN_DAYS rule
+    failed = 0  # unknown calls that failed; they never carry usage, so they are reported but do not block a verdict
     for sid, calls in mains.items():
         calls.sort(key=lambda c: c['started_at'])
         wu, known = 0.0, 0
@@ -185,6 +186,8 @@ def window_metrics(rows, meta, mult, a, b, weights=None):
                 prompts.append(c['input_tokens'])
                 days.add(_day(c['started_at']))
                 known += 1
+            else:
+                failed += c.get('outcome') == 'failed'
             if k and c['started_at'] - (calls[k - 1]['ended_at'] or calls[k - 1]['started_at']) > IDLE_GAP \
                     and _n(c, 'cache_write_tokens') >= REBUILD_MIN:
                 idle_n, idle_tok = idle_n + 1, idle_tok + _n(c, 'cache_write_tokens')
@@ -200,7 +203,7 @@ def window_metrics(rows, meta, mult, a, b, weights=None):
     evs = [e for e in compress.events(rows) if a <= e['ts'] < b]
     comp = compress.summarize(evs)
     share = lambda k: round(parts[k] / total, 4) if total else None
-    return dict(calls=calls_n, unknown_usage_calls=unknown, sessions=len(mains), active_days=len(days),
+    return dict(calls=calls_n, unknown_usage_calls=unknown, failed_unknown_calls=failed, sessions=len(mains), active_days=len(days),
                 weighted=None if calls_n and not n else round(total), wu_per_call=round(total / n, 2) if n else None,
                 wu_per_session_hour=round(hour_wu / hours, 1) if hours else None,
                 cache_write_share=share('cache_write'), cache_read_share=share('cache_read'), output_share=share('output'),
@@ -231,12 +234,18 @@ def _overlap(a, b):
     return a[0] <= b[1] and b[0] <= a[1]
 
 
+def _unreported(m):
+    """Calls in window_metrics `m` that answered but reported no usage."""
+    return m.get('unknown_usage_calls', 0) - m.get('failed_unknown_calls', 0)
+
+
 def compare(before, after, control=None):
     """Verdict + interval for one before/after pair of window_metrics. 'improved' needs >=10% reduction with the 90%
     interval excluding 0 and no rise in the share of compressions followed by a rebuild. It is downgraded to
-    'inconclusive' when a side has calls or post-compression calls with unreported usage (they could hide the cost),
-    when the model mix shifted > MIX_FLAG points or the neutral control (a (before, after) pair of
-    window_metrics) moved the same way (its 90% interval below 0) or its interval overlaps this one."""
+    'inconclusive' when a side has answered calls or post-compression calls with unreported usage (they could hide the
+    cost; failed calls are only noted), when the model mix shifted > MIX_FLAG points or the neutral control (a
+    (before, after) pair of window_metrics) moved the same way (its 90% interval below 0) or its interval overlaps this
+    one. A control with unreported calls cannot clear a result."""
     sb, sa = before['_per_session'], after['_per_session']
     enough = (len(sb) >= MIN_SESSIONS and len(sa) >= MIN_SESSIONS) or (
         min(len(sb), len(sa)) >= MIN_SESSIONS_DAYS and min(before['active_days'], after['active_days']) >= MIN_DAYS)
@@ -257,9 +266,14 @@ def compare(before, after, control=None):
     if hi < 0 and verdict == 'no detectable change':
         note = 'below the pre-declared 10% threshold' if -diff / base < thr else 'compression-after-rebuild share rose'
     if verdict == 'improved':
-        lost = [label for key, label in (('unknown_usage_calls', 'calls with unknown usage'),
-                                         ('compression_unreported', 'compressions with unknown rebuild status'))
-                if before.get(key) or after.get(key)]
+        lost = []
+        if _unreported(before) or _unreported(after):
+            lost.append('calls with unknown usage')
+        if before.get('compression_unreported') or after.get('compression_unreported'):
+            lost.append('compressions with unknown rebuild status')
+        n_failed = before.get('failed_unknown_calls', 0) + after.get('failed_unknown_calls', 0)
+        if n_failed:
+            note = f"{n_failed} failed call{'s' * (n_failed > 1)} reported no usage"
         if lost:
             verdict = 'inconclusive (some usage unknown)'
             note = ' and '.join(lost) + ': the saving cannot be confirmed'
@@ -272,6 +286,9 @@ def compare(before, after, control=None):
                 note = (note + '; ' if note else '') + 'control insufficient; not checked'
             elif (c['interval_rel'][1] < 0 or _overlap(c['interval_rel'], (lo / base, hi / base))):
                 verdict = 'inconclusive (control moved similarly)'
+            elif any(map(_unreported, control)):
+                verdict = 'improved (control not checked)'
+                note = (note + '; ' if note else '') + 'control has calls with unknown usage; not checked'
     return dict(verdict=verdict, sessions=(len(sb), len(sa)), days=(before['active_days'], after['active_days']),
                 diff=round(diff, 2), rel=round(diff / base, 4), interval_rel=(round(lo / base, 4), round(hi / base, 4)), note=note)
 

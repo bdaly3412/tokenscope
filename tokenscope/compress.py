@@ -16,7 +16,8 @@ def events(rows):
     main calls (None if either is unreported); rebuild = True/False/None (None = no call after, or its usage is unreported)."""
     mains = defaultdict(list)
     for r in rows:
-        if r['kind'] == 'main' and r['session_id']:
+        # a failed call with no usage got no response: it is neither the size before nor the call that reads the new cache
+        if r['kind'] == 'main' and r['session_id'] and not (r.get('outcome') == 'failed' and r.get('input_tokens') is None):
             mains[r['session_id']].append(r)
     for calls in mains.values():  # prev/next below assume time order; rows may arrive in any order
         calls.sort(key=lambda c: c['started_at'] or 0)
