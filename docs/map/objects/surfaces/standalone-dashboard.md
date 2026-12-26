@@ -1,0 +1,48 @@
+---
+type: object
+universe: live
+status: verified
+verified: 2026-12-26 514bcda
+title: standalone-dashboard
+description: Loopback-only local web page over every ledger (tokenscope dashboard).
+files: [tokenscope/webdash.py, tokenscope/web]
+tests: [tests/test_webdash.py, tests/test_dashboard_simple.py, tests/test_roundtrip.py]
+---
+
+# standalone-dashboard
+
+`tokenscope dashboard` in the CLI, `webdash` in code: an HTTP server plus static files, with no Hermes dependency.
+
+## Why this shape
+
+It serves private usage data on a local port, so hardening is in the server, not the page. Payloads come from the same builders as the Hermes tabs.
+
+## Shape
+
+- Routes, default days and cacheability: `tokenscope/webdash.py:ROUTES`, plus `sources` in `tokenscope/webdash.py:Service.handle`.
+- Binds 127.0.0.1 (`tokenscope/webdash.py:Server`); Host, Origin, token and GET/HEAD checks are in `tokenscope/webdash.py:_Handler`. The API header is `tokenscope/webdash.py:TOKEN_HEADER`; the CSP is `tokenscope/webdash.py:CSP`.
+- Static files are read once at start into a name table: `tokenscope/webdash.py:Server.__init__`.
+- Caching is stale-while-revalidate (`tokenscope/webdash.py:CACHE_TTL`, `tokenscope/webdash.py:CACHE_STALE`); `context` is never cached.
+- `source=` must match a known ledger name; default is all of them.
+- The page: `tokenscope/web/index.html:sec-ctx` holds structure, `tokenscope/web/app.js:SECTIONS` the DOM wiring, `tokenscope/web/app.css` the tokens. Data is inserted as text, not markup.
+- Its section order and nav labels are its own (`tokenscope/web/index.html:sec-anoms`); only the two Hermes pages mirror each other. [DESIGN.md](../../../../DESIGN.md) agrees.
+
+## Connected to
+
+- **owns:** `tokenscope/web` files and the HTTP layer.
+- **owned-by:** [cli](cli.md).
+- **joins:** [hermes-tabs](hermes-tabs.md) through `dashboard_data` and `TTLCache`.
+- **looks-like-but-is-not:** `dashboard/` is the Hermes tab, not this page.
+
+## If you change this
+
+- **Hits:** wheel packaging (`pyproject.toml:web/*`; a new file type also needs `tokenscope/webdash.py:TYPES`, a subfolder is not loaded); the `dashboard` [shared skill](agent-plugins.md), which describes the page.
+- **Does not hit:** `dashboard/dist/index.js:TokenScopePage` and `desktop/plugin.js:TokenScopePage`; `dashboard/plugin_api.py:router`, a separate HTTP layer with its own cache.
+
+## Surfaces
+
+| Surface | Role |
+|---|---|
+| Browser | reads |
+| Ledgers | read only |
+| Temp dir | writes a one-run launcher page holding the URL |

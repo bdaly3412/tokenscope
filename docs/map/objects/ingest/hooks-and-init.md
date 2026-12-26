@@ -1,0 +1,48 @@
+---
+type: object
+universe: live
+status: verified
+verified: 2026-12-26 514bcda
+title: hooks-and-init
+description: Non-blocking agent hook ingest and first-run `init`
+files: [tokenscope/hookrun.py, tokenscope/init.py]
+tests: [tests/test_hookrun.py, tests/test_init.py, tests/test_plugins.py, tests/test_share.py]
+---
+
+# hooks-and-init
+
+`hookrun.py` is `tokenscope hook <agent>` (start one background ingest); `init.py` is `tokenscope init` (detect, ingest, show one finding).
+
+## Why this shape
+
+A hook must never slow or fail its host: it exits 0, waits for nothing, and overlapping events must not start overlapping ingests.
+
+## Shape
+
+- `tokenscope/hookrun.py:run` reads at most 64 KiB of stdin, prints `{}` for Codex, always returns 0; `tokenscope/cli.py:_parse` also silences bad arguments.
+- State in `<hermes home>/tokenscope/hooks/` (`tokenscope/hookrun.py:_state_dir`): `<agent>.lock` (child pid), `.lock.guard` (OS file lock), `.stamp`, `.ok`, `hook.log`.
+- `tokenscope/hookrun.py:_acquire` checks and takes the lock under the guard; `tokenscope/hookrun.py:_hand_over` gives it to the child; `tokenscope/hookrun.py:_release` removes it only if still owned.
+- One start per 60 s, or per hour until a first success (`tokenscope/hookrun.py:trigger`). `--since` covers days since `.ok`, at least 2 (`tokenscope/hookrun.py:_since_days`).
+- The child loads this package by path, not `sys.path`, because the cwd may be hostile (`tokenscope/hookrun.py:_BOOTSTRAP`).
+- The child keeps the short busy wait (`tokenscope/hookrun.py:run_ingest`); agent data dirs come from environment defaults.
+- `tokenscope/init.py:collect` runs each agent isolated, then `tokenscope/init.py:first_finding` calls `optimise.build`. `--dry-run` writes nothing. Errors report the class name only. It calls adapters directly, so it keeps the 50 ms busy wait, unlike `tokenscope ingest`.
+
+## Connected to
+
+- **owns:** the hooks state directory, the `tokenscope.init.v1` JSON (`tokenscope/init.py:SCHEMA`)
+- **owned-by:** `plugins/claude-code/hooks/hooks.json:SessionStart`, `plugins/codex/hooks/hooks.json:SessionStart` (also Stop and SessionEnd)
+- **joins:** [claude-code](claude-code.md), [codex](codex.md), [opencode](opencode.md)
+- **looks-like-but-is-not:** Hermes hooks are in-process, in [observer](../ledger/observer.md).
+
+## If you change this
+
+- **Hits:** the `hook` command line is called by installed plugins that update separately, so keep `tokenscope hook <agent> --event X` working (`tests/test_plugins.py`). A new hook agent needs `tokenscope/hookrun.py:AGENTS`, the CLI choices and a plugin. `init` depends on each adapter's discovery and `ingest` signature; `tokenscope/share.py` imports `tokenscope/init.py:_count`.
+- **Does not hit:** `plugin.yaml:provides_hooks` and `__init__.py:register` are Hermes, not this. Parsing fixes belong in the adapters.
+
+## Surfaces
+
+| Surface | Role |
+|---|---|
+| Claude Code / Codex plugins | call `hook` |
+| user terminal | runs `init` |
+| agent ledgers | written by the adapters |

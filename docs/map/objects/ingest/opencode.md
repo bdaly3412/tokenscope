@@ -1,0 +1,46 @@
+---
+type: object
+universe: live
+status: verified
+verified: 2026-12-26 514bcda
+title: opencode
+description: Ingest the OpenCode SQLite session database
+files: [tokenscope/opencode.py]
+tests: [tests/test_opencode.py, tests/test_model_id.py]
+---
+
+# opencode
+
+`opencode.py` reads OpenCode v2's `opencode*.db` and records one event per assistant message (agent `opencode`).
+
+## Why this shape
+
+Message JSON holds prompts and tool output, so SQL extracts only the mapped fields and content never enters Python.
+
+## Shape
+
+- `--opencode-dir`, `OPENCODE_DATA_DIR`, `XDG_DATA_HOME`, `~/.local/share/opencode`: `tokenscope/opencode.py:default_dir`.
+- `tokenscope/opencode.py:databases` takes `opencode.db` and `opencode-*.db`, or a `.db` path given directly. Opened `mode=ro` (`tokenscope/opencode.py:_ro`).
+- The allowlist of JSON paths is `tokenscope/opencode.py:_COLUMNS`; table `session_message`, else counted and skipped (`tokenscope/opencode.py:_rows`). v1 JSON files are not read.
+- `tokenscope/opencode.py:_event`: id `oc-` + hash of session and message; input = input + cache read + cache write; output = output + reasoning; any missing part leaves the total unknown.
+- Successful rows without a completion time are skipped as `in_progress`; errored rows are recorded as failures.
+- No checkpoint and no row completion: rows are stored once (`tokenscope/opencode.py:ingest`).
+
+## Connected to
+
+- **owns:** `opencode` agent rows
+- **owned-by:** `tokenscope ingest opencode` (`tokenscope/opencode.py:run`)
+- **joins:** [sdk-and-otel](sdk-and-otel.md), [hooks-and-init](hooks-and-init.md)
+- **looks-like-but-is-not:** Hermes `state.db`, also SQLite session data, is read by [loaders](../ledger/loaders.md).
+
+## If you change this
+
+- **Hits:** the `event_id` recipe re-inserts history. A new extracted field must be in `tokenscope/sdk.py:FIELDS` or validation rejects the event. `tokenscope/init.py:collect` uses `default_dir`, `databases` and positional `ingest`; `tokenscope/init.py:_agent` requires the path to be a directory, so `init` does not find a database file that `ingest` accepts.
+- **Does not hit:** there is no OpenCode hook: `tokenscope/hookrun.py:AGENTS` is Claude Code and Codex only, and no OpenCode tool results are loaded.
+
+## Surfaces
+
+| Surface | Role |
+|---|---|
+| `opencode*.db` | reads (SQLite may create `-shm`) |
+| agent ledger | writes |

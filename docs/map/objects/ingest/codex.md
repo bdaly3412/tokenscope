@@ -1,0 +1,50 @@
+---
+type: object
+universe: live
+status: verified
+verified: 2026-12-26 514bcda
+title: codex
+description: Ingest OpenAI Codex session files, with a checkpoint
+files: [tokenscope/codex.py]
+tests: [tests/test_codex.py]
+---
+
+# codex
+
+`codex.py` turns Codex session JSONL into usage events (agent `codex`) and prints the plan limits Codex recorded.
+
+## Why this shape
+
+Histories are large and forked or archived copies repeat responses, so unchanged files are skipped and ids come from the response, not the file.
+
+## Shape
+
+- `--codex-dir`, `CODEX_HOME`, `~/.codex` (`tokenscope/codex.py:default_dir`); `sessions/` and `archived_sessions/` (`tokenscope/codex.py:session_files`).
+- Lines are prefiltered by substring (`tokenscope/codex.py:KEEP`): a new record type is invisible until listed there.
+- `token_usage_record` is preferred; older `token_count` lines count only before a file's first record, identified by cumulative total (`tokenscope/codex.py:_file_events`).
+- Codex `input_tokens` is taken as the total, not summed (`tokenscope/codex.py:FIELDS`).
+- `.zst` needs Python 3.14, else counted `zst_unsupported` (`tokenscope/codex.py:ingest`).
+- Checkpoint `codex-checkpoint.json` sits beside the agent ledger: path hash to size and mtime (`tokenscope/codex.py:_checkpoint_path`, `tokenscope/codex.py:_key`).
+- It is saved only when not a dry run and there is no `--since` (`tokenscope/codex.py:ingest`). The hook passes `--since` after its first success (`tokenscope/hookrun.py:_child_command`), so later hook runs never advance it and re-read every file not already in it.
+- The checkpoint outlives the ledger rows: after deleting or pruning rows, only `--full` rereads unchanged files.
+- Limits are read at run time, never stored (`tokenscope/codex.py:load_limits`).
+
+## Connected to
+
+- **owns:** the checkpoint file and `codex` agent rows
+- **owned-by:** `tokenscope ingest codex` (`tokenscope/codex.py:run`)
+- **joins:** [sdk-and-otel](sdk-and-otel.md), [hooks-and-init](hooks-and-init.md)
+- **looks-like-but-is-not:** `tokenscope/sources.py:load_config` holds user-set limits; Codex's percentages are not those.
+
+## If you change this
+
+- **Hits:** the `event_id` recipe (`tokenscope/codex.py:_file_events`) re-inserts history. A parsing fix does not reach checkpointed files without `--full`. `tokenscope/init.py:collect` uses `default_dir`, `session_files` and positional `ingest`.
+- **Does not hit:** file walking and line reading live in `tokenscope/claudecode.py:transcripts` and `tokenscope/claudecode.py:_lines`, not here; editing them changes [claude-code](claude-code.md) too. `plugins/codex/` only runs the hook.
+
+## Surfaces
+
+| Surface | Role |
+|---|---|
+| session files | reads |
+| agent ledger, checkpoint | writes |
+| CLI output | plan windows |
