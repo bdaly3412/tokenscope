@@ -7,7 +7,7 @@ from contextlib import closing
 from pathlib import Path
 
 from .core import reader
-from .measure import add, bounds, public, tokens_known, usage_known  # noqa: F401  (re-exported: the one rule for known usage)
+from .measure import add, bounds, public, tally, tokens_known, usage_known  # noqa: F401  (re-exported: the one rule for known usage)
 
 DEFAULT_WEIGHTS = {'uncached': 1.0, 'cache_read': 0.1, 'cache_write': 1.25, 'output': 5.0}
 THRESHOLDS = (150_000, 200_000, 300_000)
@@ -104,7 +104,8 @@ def diagnose(db_path, state_db=None, weights=None, multipliers=None, cap=200_000
             r['model'], resolved = models[r['session_id']], resolved + 1
     by_model, total = defaultdict(lambda: defaultdict(float)), defaultdict(float)
     writers = [r for r in rows if r['cache_write_tokens']]  # rows where the 5m/1h split matters
-    known = sum(r['cache_write_5m_tokens'] is not None and r['cache_write_1h_tokens'] is not None for r in writers)
+    n_writers = tally(None if r['cache_write_tokens'] is None else r['cache_write_tokens'] > 0 for r in rows)[0]
+    known = None if n_writers is None else sum(r['cache_write_5m_tokens'] is not None and r['cache_write_1h_tokens'] is not None for r in writers)
     measured = [r for r in rows if usage_known(r)]  # unknown is not zero: the rest are counted, not summed
     for r in measured:
         name = r['model'] or 'unknown'
@@ -129,17 +130,16 @@ def diagnose(db_path, state_db=None, weights=None, multipliers=None, cap=200_000
     for calls in sessions.values():  # re-rooting interleaves parent/child calls
         calls.sort(key=lambda c: (c['started_at'] or 0, c['ended_at'] or 0))
     report_sessions = []
-    unknown_writes = 0  # calls after the first whose cache write was not reported: each could be a rebuild
+    writes = []  # cache write of every call after a session's first; None = not reported, so it could be a rebuild
     rebuilds = {name: {'calls': 0, 'write_tokens': 0} for name in [b[0] for b in GAP_BUCKETS] + ['unknown']}
-    calls_over = dict.fromkeys(THRESHOLDS, 0)
+    sizes = []  # prompt size of every main call, None where it was not reported
     for sid, calls in sessions.items():
-        ctx = [c['input_tokens'] for c in calls if c['input_tokens'] is not None]
-        first, peak = calls[0]['input_tokens'], max(ctx, default=None)
-        over = {t: sum(x > t for x in ctx) for t in THRESHOLDS}
-        for t in THRESHOLDS:
-            calls_over[t] += over[t]
+        ctx = [c['input_tokens'] for c in calls]
+        sizes += ctx
+        first, peak = calls[0]['input_tokens'], max((x for x in ctx if x is not None), default=None)
+        over = {t: tally(None if x is None else x > t for x in ctx) for t in THRESHOLDS}
         for a, b in zip(calls, calls[1:]):
-            unknown_writes += b['cache_write_tokens'] is None
+            writes.append(b['cache_write_tokens'])
             if b['cache_write_tokens'] is not None and b['cache_write_tokens'] >= rebuild_min:
                 gap = None
                 if a['ended_at'] is not None and b['started_at'] is not None:
@@ -151,15 +151,22 @@ def diagnose(db_path, state_db=None, weights=None, multipliers=None, cap=200_000
         report_sessions.append({
             'session': _sid(sid), 'calls': len(calls), 'first_context': first, 'peak_context': peak,
             'growth_factor': round(peak / first, 2) if first else None,
-            **{f'calls_over_{t // 1000}k': n for t, n in over.items()},
+            **{f'calls_over_{t // 1000}k': n for t, (n, _) in over.items()},
+            'unknown_context_calls': ctx.count(None),
             'compression_events': compressions[sid],
-            'flag_no_compression_over_cap': peak is not None and peak > cap and not compressions[sid]})
+            # yes if a reported size is over the cap, no if every size was reported (or it did compress), else unknown
+            'flag_no_compression_over_cap': False if compressions[sid] else True if peak is not None and peak > cap
+                                            else None if None in ctx else False})
     report_sessions.sort(key=lambda s: -(s['peak_context'] or 0))
+    calls_over = {t: tally(None if x is None else x > t for x in sizes)[0] for t in THRESHOLDS}
+    flagged, flagged_unknown = tally(s['flag_no_compression_over_cap'] for s in report_sessions)
+    if writes and all(x is None for x in writes):
+        rebuilds = {name: {'calls': None, 'write_tokens': None} for name in rebuilds}
     return {
         'weighted_units': {'label': LABEL, 'weights': weights, 'model_multipliers': multipliers or {},
                            **({'cache_write_ttl_split': {
-                               '1h_weight': weights['cache_write_1h'], 'rows_with_cache_writes': len(writers),
-                               'rows_split_known': known, 'rows_flat': len(writers) - known}} if ttl_split else {}),
+                               '1h_weight': weights['cache_write_1h'], 'rows_with_cache_writes': n_writers,
+                               'rows_split_known': known, 'rows_flat': None if known is None else len(writers) - known}} if ttl_split else {}),
                            'total': None if attempts and not measured else round(sum(total.values())),
                            'unknown_usage_calls': attempts - len(measured), 'failed_calls': n_failed,
                            'total_bounds': public(span),
@@ -168,8 +175,8 @@ def diagnose(db_path, state_db=None, weights=None, multipliers=None, cap=200_000
         'model_resolved_from_state_db': resolved,
         **({'state_db': state_status} if state_db else {}),
         'context': {'cap': cap, 'sessions': len(report_sessions), 'compression_events': sum(compressions.values()),
-                    'calls_over': {f'{t // 1000}k': n for t, n in calls_over.items()},
-                    'flagged_sessions': sum(s['flag_no_compression_over_cap'] for s in report_sessions),
+                    'calls_over': {f'{t // 1000}k': n for t, n in calls_over.items()}, 'unknown_context_calls': sizes.count(None),
+                    'flagged_sessions': flagged, 'flagged_sessions_unknown': flagged_unknown,
                     'top_sessions': report_sessions[:10]},
-        'cache_rebuilds': {'min_write_tokens': rebuild_min, 'by_idle_gap': rebuilds, 'unknown_write_calls': unknown_writes},
+        'cache_rebuilds': {'min_write_tokens': rebuild_min, 'by_idle_gap': rebuilds, 'unknown_write_calls': writes.count(None)},
     }
