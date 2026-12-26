@@ -23,7 +23,7 @@ from pathlib import Path
 
 from . import anomalies, attrib, breakdown, hermesconfig, latency, modelcaps, outcomes, profile, roundtrip, sources, summary
 from .diagnose import DEFAULT_WEIGHTS, LABEL, tokens_known, usage_known
-from .measure import figure, separate_sessions
+from .measure import answered, figure, separate_sessions
 
 SCHEMA = 'tokenscope.recommendations.v1'
 # Evidence levels, strongest first. 'experimentally_verified' needs a completed paired experiment with a predeclared
@@ -136,7 +136,8 @@ class Snapshot:
         self.mult = {**(cfg.get('multipliers') or {}), **(multipliers or {})}
         self.route_limits = cfg.get('routes') or {}
         base_since = self.since - (anomalies.BASELINE_DAYS + 2) * 86400
-        self.all_rows = [_sane(r) for r in sources.load_requests(self.home, self.only, base_since)]  # anomalies need the baseline days
+        self.attempts = [_sane(r) for r in sources.load_attempts(self.home, self.only, base_since)]  # failed calls too: tasks paid for them
+        self.all_rows = [r for r in self.attempts if answered(r)]  # anomalies need the baseline days
         self.rows = [r for r in self.all_rows if r['started_at'] >= self.since]
         self.meta = sources.load_sessions(self.home, self.only if scope_sessions and source != 'claude-code' else None)
         self.results = list(sources.load_tool_results(self.home, self.only, self.since)) if source in ('hermes', 'all') else []
@@ -160,6 +161,8 @@ class Snapshot:
                 pass
             except (outcomes.InputError, OSError, ValueError) as e:
                 self.outcome_note = f'outcome store unreadable ({type(e).__name__})'
+            if self.tasks and self.only:
+                self.attempts = [_sane(r) for r in sources.load_attempts(self.home, None, base_since)]  # delegation crosses profiles
             self.experiments = _experiments(self.home)
         self._derive()
 
@@ -176,6 +179,7 @@ class Snapshot:
         s.rows = [r for r in rows if r['started_at'] >= s.since]
         s.all_rows = list(base_rows) + list(rows)
         s.meta, s.results, s.failed = meta or {}, list(results), list(failed)
+        s.attempts = s.all_rows + [r for r in s.failed if r.get('event_id')]
         s.latency_rows = [_sane(r) if isinstance(r, dict) else r for r in latency_rows] if latency_rows is not None else [r for r in s.rows if r['kind'] == 'main'] + s.failed
         s.hermes_results = len(s.results)
         s.start = start if start is not None else min((r['started_at'] for r in s.all_rows), default=None)
@@ -188,9 +192,11 @@ class Snapshot:
         return s
 
     def _derive(self):
-        # a task also paid for its failed attempts: with them it is a lower bound, and R10/R16 must know that
-        attempts = self.rows + [r for r in self.failed if r.get('event_id') and r['started_at'] >= self.since]
-        self.joined_all = outcomes.join(self.tasks, attempts, self.meta, self.mult) if self.tasks else []  # R16 counts unjoined too
+        # A task also paid for its failed attempts and for calls before the window. Rules draw conclusions from joined_all:
+        # `joined` has only the tasks with a known cost, and what the others cost could reverse any comparison.
+        self.joined_all = outcomes.join(self.tasks, self.attempts, self.meta, self.mult) if self.tasks else []
+        if self.only:
+            self.joined_all = [t for t in self.joined_all if outcomes._dominant(t, 1) in (*self.only, 'mixed', 'unknown', outcomes.UNDECIDED)]
         self.joined = [t for t in self.joined_all if t['cost'] is not None]
         # the join above needs the ids as recorded; the rules below group by session and must not mix two profiles
         self.recorded = self.rows, self.results
@@ -225,7 +231,7 @@ class Snapshot:
     def row_index(self):
         """{outcomes row key: ledger row}: built once, for rules that look at the calls behind a joined task."""
         if self._row_ix is None:
-            self._row_ix = {outcomes._key(r): r for r in self.rows}
+            self._row_ix = {outcomes._key(r): r for r in self.attempts}
         return self._row_ix
 
     def project_of(self, sid):
@@ -491,7 +497,8 @@ def usage_context(s):
         if attr != 'unavailable':
             proj[label] += w
     top = max(sorted(proj.items()), key=lambda kv: kv[1], default=None)
-    passed = sum(t['passed'] for t in s.joined)
+    tied = outcomes.report([t for t in s.joined_all if t['link']], resamples=0)  # tasks that reported nothing stay in it
+    cost = tied['total_weighted'] / tied['accepted_with_calls'] if len(s.joined) >= MIN_TASKS and tied['accepted_with_calls'] else None
     return dict(
         weighted_units=round(s.weighted_total), active_days=len(cur_days),
         weighted_per_active_day=None if per_day is None else round(per_day),
@@ -503,7 +510,8 @@ def usage_context(s):
                            top_project=clean(top[0]) if top else None, top_project_share_of_weighted=_share(top[1], s.weighted_total) if top else None,
                            attributed_share_of_weighted=_share(sum(proj.values()), s.weighted_total)),
         verified=dict(joined_tasks=len(s.joined), min_tasks=MIN_TASKS,
-                      weighted_per_verified_success=round(sum(t['cost'] for t in s.joined) / passed, 1) if len(s.joined) >= MIN_TASKS and passed else None),
+                      weighted_per_verified_success=None if cost is None else round(cost, 1), lower_bound=tied['lower_bound'],
+                      tasks_without_calls=len(s.joined_all) - tied['tasks']),
         subscription_quota='not_observable', note=QUOTA_NOTE)
 
 
@@ -1067,7 +1075,7 @@ def r05_model_allocation(s):
                         limitations=['Usage share is not evidence of inefficiency', 'Weighted units are a proxy, not billing'], **common)]
     from . import counterfactual
     try:
-        cf = counterfactual.compare(s.tasks, s.rows, s.meta, s.mult, quality_target=None, resamples=500)
+        cf = counterfactual.compare(s.joined_all, s.attempts, s.meta, s.mult, quality_target=None, resamples=500)
     except Exception:  # noqa: BLE001 - counterfactual input errors leave the finding at 'collect evidence'
         cf = None
     cheaper = [b for b in (cf or {}).get('targets', []) if str(b.get('verdict', '')).startswith('cheaper per verified success')]
@@ -1137,20 +1145,20 @@ def r07_failures(s):
     main = sum(r['kind'] == 'main' for r in s.rows) + len(s.failed)
     retried = [r for r in s.rows if (r.get('retry_count') or 0) > 0]
     share = _share(len(s.failed), main)
-    failed_tasks = [t for t in s.joined if not t['passed']]
+    failed_tasks = [t for t in s.joined_all if t['link'] and not t['passed']]
     if not ((len(s.failed) >= R07_MIN_FAILED and (share or 0) >= R07_MIN_SHARE) or len(failed_tasks) >= 5):
         return []
     types = defaultdict(int)
     for r in s.failed:
         types[clean(r.get('error_type') or 'unknown', 40)] += 1
     top = sorted(types.items(), key=lambda kv: (-kv[1], kv[0]))[:3]
-    fw = sum(t['cost'] for t in failed_tasks)
+    fw = outcomes._used(failed_tasks)[0]  # of the calls that reported; None when none did
     return [finding(
         'R07', 'failures', category='failures', title='Failed model calls recur',
         status='investigate' if (share or 0) >= 0.05 else 'observation', level='observed', scope=dict(source=s.source),
         observation=dict(failed_calls=len(s.failed), share_of_main_calls=share, top_error_types=[dict(type=k, calls=v) for k, v in top],
                          successful_calls_after_retries=len(retried), failed_tasks=len(failed_tasks),
-                         weighted_on_failed_tasks=round(fw) if failed_tasks else None, window_days=s.days),
+                         weighted_on_failed_tasks=round(fw) if failed_tasks and fw is not None else None, window_days=s.days),
         impact=dict(metric='failed_calls', value=len(s.failed), qualifier='observed', share_of_window_input=None,
                     basis='calls the observer saw fail; their token usage is usually unknown, not zero'),
         action='Look at the most common error type first (rate limits, timeouts, context overflow) before changing models.',
@@ -1240,12 +1248,14 @@ def r10_quality(s):
                                             automatic=False),
             limitations=['Outcomes must be recorded by a check, never inferred from model output'],
             inspect=['tokenscope outcomes'])]
-    g = outcomes.grouped(s.joined, 'profile', resamples=500)
+    # every task counts, with or without a known cost: a group gets an interval only when none of its costs is missing
+    g, members = outcomes.grouped(s.joined_all, 'profile', resamples=500), defaultdict(list)
+    for t in s.joined_all:
+        members[outcomes.group_of(t, 'profile')].append(t)
     ok = [x for x in g['groups'] if x['joined'] >= R10_MIN_GROUP and x['weighted_per_success_ci95']
-          and len(x['weighted_per_success_ci95']) == 2 and x['group'] not in ('mixed', 'unjoined', 'unknown usage')]
-    # the dearer group may be a lower bound (it only gets dearer); the cheaper one must be complete
-    pairs = [(hi, lo) for hi in ok for lo in ok if not lo['partially_unknown'] and hi['weighted_per_success_ci95'][0] > lo['weighted_per_success_ci95'][1]
-             and lo['weighted_per_success']]
+          and len(x['weighted_per_success_ci95']) == 2 and x['group'] not in ('mixed', 'unjoined', outcomes.UNDECIDED)]
+    pairs = [(hi, lo) for hi in ok for lo in ok if hi['weighted_per_success_ci95'][0] > lo['weighted_per_success_ci95'][1]
+             and lo['weighted_per_success'] and outcomes.cheaper(members[hi['group']], members[lo['group']])]
     if not pairs:
         return []
     hi, lo = max(pairs, key=lambda p: (p[0]['weighted_per_success'] / p[1]['weighted_per_success'], p[0]['group']))
@@ -1537,38 +1547,43 @@ def _period(tasks):
 
 
 def _r16_tasks(s):
-    """(strata, excluded). A stratum = project x profile x model x kind x explicit labels; only tasks with known usage on every
-    call, one dominant profile and model, and a recorded project enter. Everything else is counted, never guessed."""
-    ix, res = s.row_index(), defaultdict(int)
+    """(strata, excluded, tasks that could belong to any stratum). A stratum = project x profile x model x kind x explicit
+    labels; a task needs one dominant profile and model and a recorded project to enter. A task whose cost is not fully known
+    enters as well (`_silent`): its stratum cannot be compared. Everything else is counted, never guessed."""
+    ix, res, loose = s.row_index(), defaultdict(int), 0
     for r in s.rs:
         res[r['session']] += 1
     ex = dict(unknown_usage=0, partially_unknown_usage=0, unjoined=0, mixed_profile_or_model=0, no_project=0)
     strata = defaultdict(list)
     for t in s.joined_all:
-        if t['cost'] is None:
-            ex['unknown_usage' if t.get('usage_unknown') else 'unjoined'] += 1
-            continue
-        if t.get('unknown_rows'):
-            ex['partially_unknown_usage'] += 1  # a lower bound on cost: comparing it would understate that task
-            continue
         prof, model = outcomes._dominant(t, 1), outcomes._dominant(t, 0)
+        silent = 'unknown_usage' if t['usage_unknown'] else 'partially_unknown_usage' if t.get('unknown_rows') or t['covered'] is False else None
+        loose += t['link'] != 'session' or outcomes.UNDECIDED in (prof, model)
+        if not t['link']:
+            ex['unjoined'] += 1
+            continue
+        if silent:
+            ex[silent] += 1
+        if outcomes.UNDECIDED in (prof, model):
+            continue
         if 'mixed' in (prof, model):
-            ex['mixed_profile_or_model'] += 1
+            ex['mixed_profile_or_model'] += not silent
             continue
         label, attr = s.project_of(t['session_id']) if t['session_id'] else (None, 'unavailable')
-        rows = [ix[k] for k in t['rowweights'] if k in ix]
-        if attr == 'unavailable' or not rows:
-            ex['no_project'] += 1
+        rows = [ix[k] for k in t['rowbounds']]
+        if attr == 'unavailable':
+            ex['no_project'] += not silent
             continue
         cw = [r['cache_write_tokens'] for r in rows]
         ends = [r['ended_at'] for r in rows]
         sids = {r['session_id'] for r in rows}
-        t = dict(t, _ts=min(r['started_at'] for r in rows), _sids=sids, _attr=attr,
+        start = min(r['started_at'] for r in rows)
+        t = dict(t, _ts=start, _sids=sids, _attr=attr, _silent=silent,
                  _cw=None if any(c is None for c in cw) else sum(cw),
-                 _calls=sum(res[x] for x in sids) if s.rs else None,
+                 _calls=sum(res[x] for x in sids) if s.rs and start >= s.since else None,  # tool results were read from there on
                  _wall=None if any(not _num(e) for e in ends) else max(ends) - min(r['started_at'] for r in rows))
         strata[(label, prof, model, t.get('kind') or 'unspecified', tuple(sorted((t.get('labels') or {}).items())))].append(t)
-    return strata, ex
+    return strata, ex, loose
 
 
 def _stratum_scope(s, key, tasks):
@@ -1583,7 +1598,7 @@ def r16_workload(s):
     reads prompt text, and abstains (evidence_collection) until each period has outcomes' min_reliable_n joined outcomes."""
     if not s.tasks:
         return []  # R10 already asks for outcomes
-    strata, ex = _r16_tasks(s)
+    strata, ex, loose = _r16_tasks(s)
     base = dict(min_joined_per_period=R16_MIN_N, excluded=ex, strata=len(strata))
     out, short, compared = [], [], 0
     for key, tasks in sorted(strata.items(), key=lambda kv: (-len(kv[1]), str(kv[0]))):
@@ -1594,6 +1609,10 @@ def r16_workload(s):
         reason = None
         if min(len(a), len(b)) < R16_MIN_N:
             reason = f'{len(a)} of {R16_MIN_N} joined outcomes in the earlier period, {len(b)} of {R16_MIN_N} in the later'
+        elif loose:
+            reason = f'{loose} tasks without calls, or tied to them by time only, may belong to this stratum'
+        elif silent := sum(bool(t['_silent']) for t in tasks):
+            reason = f'the cost of {silent} tasks is not fully known'
         else:
             pa, pb = _period(a), _period(b)
             if pa['weighted_per_success']['value'] is None or pb['weighted_per_success']['value'] is None:
@@ -1605,7 +1624,7 @@ def r16_workload(s):
             continue
         compared += 1
         ca, cb = pa['weighted_per_success']['ci95'], pb['weighted_per_success']['ci95']
-        direction = 'higher' if cb[0] > ca[1] else 'lower' if cb[1] < ca[0] else None
+        direction = 'higher' if cb[0] > ca[1] and outcomes.cheaper(b, a) else 'lower' if cb[1] < ca[0] and outcomes.cheaper(a, b) else None
         if direction is None:
             continue  # intervals overlap: no difference is claimed
         sessions = set().union(*(t['_sids'] for t in tasks))
@@ -1630,7 +1649,7 @@ def r16_workload(s):
                                     confounders=['task difficulty drift inside the stratum (explicit labels only)', 'model or agent version change', 'cache warmth']),
             limitations=['Association over time, not a cause; strata are defined by explicit project, profile, model, kind and labels only',
                          'Task difficulty is never inferred from prompts; unlabelled difficulty differences remain', 'Weighted units are a proxy, not billing',
-                         'Tasks with unknown or partly unknown usage, mixed profile/model or no recorded project are excluded and counted'],
+                         'Tasks with a mixed profile/model or no recorded project are excluded and counted'],
             inspect=['tokenscope outcomes --group-by profile'], sessions=sessions))
     for f in out:
         f['observation']['strata_compared'] = compared
@@ -1650,7 +1669,7 @@ def r16_workload(s):
             tradeoffs=['Recording outcomes costs test runs and discipline before it pays back'],
             verification=dict(method='evidence_collection', automatic=False, commands=['tokenscope outcomes --group-by profile --json']),
             limitations=['Outcomes must be recorded by a check, never inferred from model output', 'Prompt text is never read to infer task difficulty',
-                         'Tasks with unknown usage are excluded and counted, never treated as zero cost'],
+                         'A stratum with a task of unknown cost is not compared: that task could reverse the result'],
             inspect=['tokenscope outcomes']))
     return out
 
@@ -2137,7 +2156,8 @@ def render(doc, top=DEFAULT_TOP, show_all=False):
             lines.append(f"  Largest session: {_pct(k['top_session_share_of_weighted'])} of weighted units across {k['sessions']} sessions"
                          + (f"; largest project {k['top_project']}: {_pct(k['top_project_share_of_weighted'])}" if k['top_project'] else ''))
         v = u['verified']
-        lines.append(f"  Per verified success: {_n(v['weighted_per_verified_success'])} weighted units" if v['weighted_per_verified_success'] is not None
+        lines.append(f"  Per verified success: {'at least ' if v['lower_bound'] else ''}{_n(v['weighted_per_verified_success'])} weighted units"
+                     + (f" ({v['tasks_without_calls']} tasks without calls in the ledger are not in it)" if v['tasks_without_calls'] else '') if v['weighted_per_verified_success'] is not None
                      else f"  Per verified success: not stated ({v['joined_tasks']} of {v['min_tasks']} joined tasks needed)")
         lines.append('  Subscription quota: not observable here. ' + u['note'])
         lines.append('')
