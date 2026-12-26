@@ -250,3 +250,18 @@ def test_commands_that_run_things_need_owner_approval_and_nothing_runs_automatic
     run = [p for p in d['command_plan'] if p['command'].startswith('tokenscope eval run')]
     assert run and all(p['requires_owner_approval'] and p['approval_reason'] for p in run) and d['requires_owner_approval'] is True
     assert all(p['automatic'] is False for p in d['command_plan'])
+
+
+def test_hiding_usage_never_creates_or_flips_a_direction():
+    """Later half: 40 tasks at ~5K and 40 at ~100K, against 80 at ~10K: dearer. Hide the usage of the dear 40 and only
+    the cheap ones are left, which used to read as 'lower' (docs/measurement.md, "Claims")."""
+    def case(known):
+        early = stratum('a', 80, lambda i: 10_000 + (i % 5) * 100)
+        cheap = stratum('b', 40, lambda i: 5_000 + (i % 5) * 100, start=T0 + 10_000)
+        dear = stratum('c', 40, lambda i: 100_000 + (i % 5) * 100, start=T0 + 20_000, known=known)
+        return r16(combine(early, cheap, dear))
+    full, = case(True)
+    assert full['observation']['direction'] == 'higher'
+    hidden, = case(False)
+    assert hidden['status'] == 'collect_evidence' and 'direction' not in hidden['observation']
+    assert '40 tasks' in hidden['recommendation']['reason']

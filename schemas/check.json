@@ -35,6 +35,8 @@
           "description": "What each unreported call may have used without breaking the limit." },
         "rule": { "type": "string" },
         "covered_hours": { "type": "number", "minimum": 0, "description": "Present when the ledger covers only this much of the window." },
+        "partly_recorded_profiles": { "type": "array", "items": { "type": "string" },
+          "description": "Profiles whose record starts inside the window." },
         "route": { "type": ["string", "null"] },
         "limit": { "type": ["number", "null"], "minimum": 0 },
         "observed": { "type": ["number", "null"], "minimum": 0 },

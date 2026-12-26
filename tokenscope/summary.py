@@ -7,9 +7,9 @@ from collections import defaultdict
 from .attrib import _weighted_total, pct_text, projects_report, tools_report, used_text, waste_report, weighted_bounds, windows_report
 from .diagnose import DEFAULT_WEIGHTS, LABEL, usage_known
 from .diagnose import weighted as _weighted
-from .measure import UNBOUNDED, add, answered, figure, model_of, pct_range, pct_range_text, public
-from .sources import (latest_main, latest_main_by_profile, ledger_start, load_attempts, load_config, load_sessions,
-                      load_tool_results, sid8)
+from .measure import add, answered, figure, model_of, pct_range, pct_range_text, public
+from .sources import (change_coverage, latest_main, latest_main_by_profile, load_attempts, load_config, load_sessions,
+                      load_tool_results, profile_starts, sid8, unreadable, unrecorded)
 
 CAP = 160_000  # default reference size for the meter; set `cap` in <home>/tokenscope/alert-settings.json
 SOON, NOW = 120_000, 150_000
@@ -58,18 +58,20 @@ def build(home, only=None, days=1, now=None, home_dir=None, calendar=False, mult
     by = _weigh(cur, meta, mult)
     proj = projects_report(cur, meta, home_dir=home_dir, top=4, multipliers=mult)  # one extra row only tells us the list was cut
     tools = dict(tools=[]) if light else tools_report(results, top=3)
-    waste = dict(findings=[]) if light else waste_report([r for r in cur if answered(r)], results)  # as `waste` does
+    waste = dict(findings=[]) if light else waste_report(cur, results)  # as `waste` does: it keeps the answered calls
     total = sum(by['model'].values())
     ptotal = sum(_weighted_total(r, DEFAULT_WEIGHTS, mult, meta) for r in prev if usage_known(r))
     unknown, punknown = sum(not usage_known(r) for r in cur), sum(not usage_known(r) for r in prev)
     sizes = [prompt_size(r) for r in cur if r['kind'] == 'main' and answered(r)]
     span, pspan = (add(weighted_bounds(r, DEFAULT_WEIGHTS, mult, meta) for r in rs) for rs in (cur, prev))
-    # A period that began before the ledger's first row (across the selected profiles) is only partly recorded. Comparing
-    # it with a whole one would report growth that is only the ledger filling up.
-    first = ledger_start(home, only)
-    covered, prev_covered = (first is not None and first <= t for t in (start, pstart))
-    if not prev_covered:
-        pspan = pspan[0], UNBOUNDED
+    # A period that began before a profile's first row is only partly recorded. Comparing it with a whole one would
+    # report growth that is only the ledger filling up.
+    starts = profile_starts(home, only)
+    first = min(starts.values(), default=None)
+    later = {r['profile'] for r in cur}
+    uncovered, silent = change_coverage(starts, {r['profile'] for r in prev}, later, pstart)
+    covered = first is not None and first <= start and not unrecorded(starts, later, start)
+    prev_covered = first is not None and first <= pstart and not uncovered
     unweighed = {r['profile'] for r in cur} - set(by['profile'])
     return dict(label=LABEL, days=days, calendar=calendar, calls=len(cur),
                 failed_calls=sum(r['outcome'] == 'failed' for r in cur),
@@ -81,7 +83,8 @@ def build(home, only=None, days=1, now=None, home_dir=None, calendar=False, mult
                 # a change computed over partly unknown periods could be an artefact of what went unreported
                 change_pct=round(100 * (total - ptotal) / ptotal) if ptotal and prev_covered and not unknown and not punknown else None,
                 covered=covered, prev_covered=prev_covered,  # False: the ledger starts inside the period
-                change_pct_bounds=pct_range(pspan, span) if ptotal else None,  # what every possible value of the missing usage agrees on
+                change_pct_bounds=pct_range(pspan, span) if ptotal and prev_covered else None,  # what every possible value of the missing usage agrees on
+                uncovered_profiles=uncovered, silent_profiles=silent,
                 share_basis='known usage' if unknown else 'total',  # of by_model, by_profile and by_project
                 by_model=_shares(by['model'], 3), by_profile=_shares(by['profile'], 3),
                 by_project=[(p['project'], p['weighted']) for p in proj['projects'][:3] if p['weighted'] is not None],
@@ -110,10 +113,14 @@ def render(d, name):
     span = ('this local day so far' if d['days'] == 1 else 'this local week so far (Mon start)') if d.get('calendar') else f"last {d['days']}d"
     chg = (f"{d['change_pct']:+d}% vs same span of previous period" if d.get('calendar') else
            f"{d['change_pct']:+d}% vs previous {d['days']}d") if d['change_pct'] is not None else (
+        f"no change figure: the ledger does not cover all of the previous period ({', '.join(d['uncovered_profiles'])} not recorded)"
+        if d.get('uncovered_profiles') else
         f"some usage unknown: change is {pct_range_text(d['change_pct_bounds'])}" if (d.get('change_pct_bounds') or [-100])[0] > -100 else
         'no change figure: the ledger does not cover all of the previous period' if d['prev_weighted'] is not None and d.get('prev_covered') is False else
         'no change figure: some calls have unknown usage' if d.get('unknown_usage_calls') or d.get('prev_unknown_usage_calls')
         else 'no previous period')
+    if d.get('silent_profiles'):
+        chg += f"; no calls from {', '.join(d['silent_profiles'])} this period (stopped, or not recording)"
     wt = figure(d['weighted'], d.get('unknown_usage_calls'))
     lines = [f"tokenscope {name}: {span}, {d['calls']:,} calls, {wt} weighted units"
              + (f" ({d['unknown_usage_calls']:,} calls with unknown usage left out"
@@ -217,11 +224,10 @@ def digest_metrics(home, only, days, now):
         w = sum(_weighted(r, DEFAULT_WEIGHTS).values())
         day[d] += w
         prof[r['profile']]['weighted'] += w
-    # a day (or profile) with calls but none of known usage is None; a day with no calls is 0 only when the ledger
-    # covers it (on or after the local day of the ledger's first row), else None: not covered is unknown, not zero.
-    # Coverage is ledger-wide (earliest row across the selected profiles), as in breakdown.trend_report.
-    covered_from = ledger_start(home, only)
-    first_covered = None if covered_from is None else datetime.datetime.fromtimestamp(covered_from).date()
+    # a day (or profile) with calls but none of known usage is None; a day with no calls is 0 only when every profile's
+    # record reaches it (on or after the local day of its first row), else None: not covered is unknown, not zero.
+    starts = profile_starts(home, only)
+    first_covered = max((datetime.datetime.fromtimestamp(t).date() for t in starts.values()), default=None)
     daily, uncovered = [], 0
     for i in range(days):
         d = first + datetime.timedelta(days=i)
@@ -239,6 +245,9 @@ def digest_metrics(home, only, days, now):
     rnd = lambda f, xs: round(f(xs)) if xs else None
     return dict(label=LABEL, multipliers='none (default weights only)', start=start, end=end, days=days, calls=len(rows),
                 unknown_usage_calls=unknown_usage_calls, uncovered_days=uncovered,
+                record_start=starts,  # per profile, for diff_metrics: who was recorded for the whole period
+                selected=sorted(only) if only else None,  # the profiles asked for; None = all of them
+                **({'unreadable_ledgers': lost} if (lost := unreadable(home, only, start)) else {}),
                 weighted=None if not known or (rows and len(rows) == unknown_usage_calls) else round(sum(known)),
                 daily_min=rnd(min, known), daily_max=rnd(max, known),
                 profiles={k: dict(weighted=None if v['unknown_usage_calls'] == v['calls'] else round(v['weighted']),
@@ -246,22 +255,48 @@ def digest_metrics(home, only, days, now):
                           for k, v in sorted(prof.items())})
 
 
+def _recorded(doc, profile):
+    """Was `profile` recorded from the start of this digest's period? A baseline pinned before the digest said so counts
+    as recorded for the profiles it lists."""
+    if 'record_start' not in doc or 'uncovered_days' not in doc:
+        return profile in doc['profiles']
+    return not unrecorded(doc['record_start'], [profile], doc['start'])
+
+
 def diff_metrics(base, cur):
-    """Compare weighted units per covered day over the profile set present in both; report interval of the baseline
-    days. Days the ledger did not cover are unknown: they are left out of the per-day average, and the change figure
-    is None when either side has any (baselines pinned before uncovered_days existed count as fully covered)."""
-    both = set(base['profiles']) & set(cur['profiles'])
-    common = sorted(p for p in both if base['profiles'][p]['weighted'] is not None and cur['profiles'][p]['weighted'] is not None)
+    """Compare weighted units per covered day over every profile both digests looked at; report interval of the baseline
+    days. A profile is in the figure whatever it reported: missing usage, a profile not recorded for either whole period,
+    or an unreadable ledger withhold the change figure and are named."""
+    active_b, active_c = set(base['profiles']), set(cur['profiles'])
+    # a digest looked at the profiles it was asked for; one it could have seen and did not list had no calls
+    looked = lambda d, p: p in d['profiles'] or d.get('selected') is None or p in d['selected']
+    included = sorted(p for p in active_b | active_c if looked(base, p) and looked(cur, p))
+    sides = [[d['profiles'].get(p, dict(weighted=0, calls=0, unknown_usage_calls=0)) for p in included] for d in (base, cur)]
+    unknown = [p for p, x, y in zip(included, *sides) if x['weighted'] is None or y['weighted'] is None]
+    both = active_b & active_c
+    common = [p for p in included if p in both and p not in unknown]
+    partly = [p for p, x, y in zip(included, *sides)
+              if p not in unknown and (x.get('unknown_usage_calls') or y.get('unknown_usage_calls'))]
+    # everyone with calls now must have been recorded for both periods; a silent profile is named, not decided
+    uncovered = [p for p in included if p in active_c and not (_recorded(base, p) and _recorded(cur, p))]
     ub, uc = base.get('uncovered_days', 0), cur.get('uncovered_days', 0)
-    nb, nc = base['days'] - ub, cur['days'] - uc
-    b = sum(base['profiles'][p]['weighted'] for p in common) / nb if nb else None
-    c = sum(cur['profiles'][p]['weighted'] for p in common) / nc if nc else None
-    return dict(common_profiles=len(common), excluded=sorted(set(base['profiles']) ^ set(cur['profiles'])),
-                unknown_usage_profiles=sorted(both - set(common)), uncovered_days=[ub, uc],
+
+    def per_day(doc, side, skipped):
+        n = doc['days'] - skipped
+        known = [x['weighted'] for x in side if x['weighted'] is not None]
+        return sum(known) / n if n and known else None
+
+    b, c = per_day(base, sides[0], ub), per_day(cur, sides[1], uc)
+    lost = sorted(set(base.get('unreadable_ledgers', ())) | set(cur.get('unreadable_ledgers', ())))
+    return dict(common_profiles=len(common), excluded=sorted((active_b | active_c) - set(included)),
+                unknown_usage_profiles=unknown, uncovered_days=[ub, uc],
+                uncovered_profiles=uncovered, silent_profiles=sorted(active_b.intersection(included) - active_c),
+                baseline_unknown_usage_calls=sum(x.get('unknown_usage_calls', 0) for x in sides[0]),
+                current_unknown_usage_calls=sum(x.get('unknown_usage_calls', 0) for x in sides[1]),
                 baseline_per_day=None if b is None else round(b), current_per_day=None if c is None else round(c),
                 # a profile with some calls of unknown usage is a lower bound on that side: no change figure from those
-                partly_unknown_profiles=(partly := [p for p in common if base['profiles'][p].get('unknown_usage_calls')
-                                                    or cur['profiles'][p].get('unknown_usage_calls')]),
-                change_pct=round(100 * (c - b) / b) if b and c is not None and not ub and not uc and not partly else None,
+                partly_unknown_profiles=partly,
+                change_pct=round(100 * (c - b) / b)
+                if b and c is not None and not (ub or uc or partly or unknown or uncovered or lost) else None,
                 baseline_daily_range=[base['daily_min'], base['daily_max']],
                 current_daily_range=[cur['daily_min'], cur['daily_max']])

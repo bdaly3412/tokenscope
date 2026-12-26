@@ -14,6 +14,9 @@
     "label": { "type": "string" },
     "window_days": { "type": "number", "minimum": 1 },
     "calls": { "$ref": "#/$defs/count" },
+    "failed_calls_left_out": { "$ref": "#/$defs/count" },
+    "flagged_sessions_unknown": { "$ref": "#/$defs/count" },
+    "other_attempts_left_out": { "$ref": "#/$defs/count" },
     "sessions": { "$ref": "#/$defs/count" },
     "profiles": { "type": "array", "items": { "type": "string" } },
     "weighted": { "$ref": "#/$defs/nullableCount" },
@@ -73,7 +76,7 @@
       }
     },
     "inefficient_sessions": { "type": "array", "items": { "$ref": "#/$defs/session" } },
-    "flagged_sessions": { "$ref": "#/$defs/count" },
+    "flagged_sessions": { "$ref": "#/$defs/nullableCount" },
     "outcomes": {
       "type": "object",
       "required": ["available"],
@@ -155,8 +158,8 @@
         "weighted": { "$ref": "#/$defs/nullableCount" },
         "unknown_usage_calls": { "$ref": "#/$defs/count" },
         "peak_prompt_tokens": { "$ref": "#/$defs/nullableCount" },
-        "cache_rebuilds": { "$ref": "#/$defs/count" },
-        "idle_rebuilds": { "$ref": "#/$defs/count" },
+        "cache_rebuilds": { "$ref": "#/$defs/nullableCount" },
+        "idle_rebuilds": { "$ref": "#/$defs/nullableCount" },
         "flags": { "type": "array", "items": { "type": "string" } }
       }
     }

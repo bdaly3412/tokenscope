@@ -7,6 +7,11 @@
   "required": ["findings", "heuristic_note"],
   "properties": {
     "unknown_cache_write_calls": { "type": "integer", "minimum": 0 },
+    "idle_gap_rebuilds": { "type": ["integer", "null"], "minimum": 0,
+      "description": "Idle-gap cache rebuilds. Null when no call said, never a guessed 0." },
+    "idle_gap_rebuilds_unknown": { "type": "integer", "minimum": 0 },
+    "failed_calls_left_out": { "type": "integer", "minimum": 0, "description": "This report covers answered calls only." },
+    "other_attempts_left_out": { "type": "integer", "minimum": 0 },
     "unreadable_ledgers": { "type": "array", "items": { "type": "string" },
       "description": "Present only when a ledger could not be read. Every total is then a lower bound." },
     "findings": {

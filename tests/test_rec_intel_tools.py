@@ -186,7 +186,8 @@ def test_exposure_split_uses_recorded_cache_fields_and_names_the_rest_unattribut
     sp = op.exposure_split(snap(rows=rows), r)
     assert (sp['cache_read_tokens'], sp['cache_write_tokens'], sp['uncached_tokens'], sp['unattributed_tokens']) == (3200, 400, 400, 0)
     sub = op.exposure_split(snap(rows=rows), [res('a:agent7', 'read_file', 4_000, T0 - 1, later=4)])  # a subagent has no ledger session
-    assert sub == dict(sub, cache_read_tokens=0, unattributed_tokens=4_000)
+    # nothing could be split, so the parts are unknown; 0 would say that none of it was read from the cache
+    assert sub == dict(sub, cache_read_tokens=None, cache_write_tokens=None, uncached_tokens=None, unattributed_tokens=4_000)
     short = op.exposure_split(snap(rows=rows[:2]), r)  # only 2 of the 4 later calls are in the ledger
     assert short['unattributed_tokens'] == 2_000 and short['cache_read_tokens'] == 1_600
     nocache = [dict(x, cached_input_tokens=None, cache_write_tokens=None) for x in rows]

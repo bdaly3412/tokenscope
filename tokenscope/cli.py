@@ -261,7 +261,7 @@ def _v2(args):
             data = bd.sessions_report([r for r in rows if r['started_at'] >= since], meta, mult, args.top, args.tree)
         else:
             data = bd.trend_report(rows, meta, int(args.days), now, mult, args.local,
-                                covered_from=sources.ledger_start(home, only))
+                                covered_from=sources.profile_starts(home, only))
         text = getattr(bd, f'render_{args.command}')(data)
     elif args.command == 'anomalies':
         from . import anomalies, gate, outcomes
@@ -276,9 +276,9 @@ def _v2(args):
             print('tokenscope anomalies: config error: input nested too deeply', file=sys.stderr)
             return gate.CONFIG
         reach = anomalies.SEASONAL_WEEKS * 7 if args.seasonal else anomalies.BASELINE_DAYS
-        rows = sources.load_requests(home, only, now - (args.days + reach + 2) * 86400)
+        rows = sources.load_attempts(home, only, now - (args.days + reach + 2) * 86400)  # the report keeps the answers
         data = anomalies.report(rows, sources.load_sessions(home), now, args.days, mult, args.local,
-                                covered_from=sources.ledger_start(home, only),
+                                covered_from=sources.profile_starts(home, only),
                                 threshold=args.threshold or cfg.get('threshold', 3.5),
                                 min_baseline=args.min_baseline or cfg.get('min_baseline'), recent_days=args.recent_days,
                                 seasonal=args.seasonal, by_project=args.by_project, project_cfg=cfg, tasks=tasks,
@@ -311,7 +311,7 @@ def _v2(args):
                          [f"  tree {t['tree']}  sessions {t['sessions']}  weighted {figure(t['weighted'], t['unknown_usage_rows'])}"
                           + _left_out(t['unknown_usage_rows']) for t in data['delegation_trees']])
     elif args.command == 'waste':
-        rows = sources.load_requests(home, only, since, columns=attrib.WASTE_COLUMNS)
+        rows = sources.load_attempts(home, only, since, columns=attrib.WASTE_COLUMNS)
         if args.source == 'claude-code':  # request findings must describe the same source as the tool findings
             rows = [r for r in rows if r['profile'] == 'agent:claude-code']
         data = attrib.waste_report(rows, _tool_results(args, home, only, since, args.threshold),
@@ -319,7 +319,9 @@ def _v2(args):
         text = '\n'.join([f"{w['kind']}: {w['count']} x, {w['tokens']:,} tokens (est.), worst {w['worst']} -> {w['fix']}"
                           for w in data['findings']]
                          + ([f"{data['unknown_cache_write_calls']:,} calls did not report cache writes, so rebuilds may be missing here"]
-                            if data['unknown_cache_write_calls'] else []) + [data['heuristic_note']])
+                            if data['unknown_cache_write_calls'] else [])
+                         + [sources.left_out_text(data['failed_calls_left_out'], data['other_attempts_left_out']),
+                            data['heuristic_note']])
     else:
         limits = {k: v for k, v in (('5h', args.limit_5h), ('week', args.limit_week)) if v}
         data = attrib.windows_report(sources.load_attempts(home, only, now - 7 * 86400), now, limits, multipliers=mult,

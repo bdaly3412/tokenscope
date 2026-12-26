@@ -12,6 +12,7 @@ from contextlib import closing
 from pathlib import Path
 
 from .core import reader
+from .measure import answered
 from .ttlcache import TTLCache
 
 READ_TOOLS = frozenset({'read_file', 'Read'})  # whole-file reads (attrib, optimise): the only results whose path is read
@@ -144,21 +145,59 @@ def require_readable(home, only=None):
         raise sqlite3.DatabaseError(f"the ledger of {', '.join(lost)} could not be read, so its calls would be missing")
 
 
-def ledger_start(home, only=None):
-    """Epoch of the earliest ledger row (any outcome) across the profiles, or None when there is no readable ledger.
-    Days before it are not covered by the ledger: report them as unknown, never as zero."""
-    starts = []
-    for _name, d in profile_dirs(home, only):
+def profile_starts(home, only=None):
+    """{profile: epoch of its first ledger row (any outcome)}. A profile's record starts there: before it its use is
+    unknown, not 0 (docs/measurement.md, "Coverage is per profile"). No readable row, no entry."""
+    starts = {}
+    for name, d in profile_dirs(home, only):
         try:
             with reader(d / 'tokenscope' / 'ledger.sqlite3') as db:
                 if db is None:
                     continue
                 v = db.execute('SELECT MIN(started_at) FROM requests').fetchone()[0]
-                if v is not None:
-                    starts.append(v)
+                if isinstance(v, (int, float)):
+                    starts[name] = v
         except (OSError, sqlite3.Error):
             continue
-    return min(starts, default=None)
+    return starts
+
+
+def ledger_start(home, only=None):
+    """Epoch of the earliest row across the profiles, or None. For "when does the record begin"; whether a period is
+    covered is decided per profile (`unrecorded`), never from this."""
+    return min(profile_starts(home, only).values(), default=None)
+
+
+def unrecorded(starts, profiles, since):
+    """The `profiles` (those with calls) whose record does not reach back to `since`."""
+    return sorted(p for p in set(profiles) if not (p in starts and starts[p] <= since))
+
+
+def change_coverage(starts, earlier, later, since):
+    """The one rule for a figure that compares two periods; `since` is where the earlier one begins, `earlier` / `later`
+    the profiles with calls in each. -> (uncovered, silent): with any `uncovered` profile there is no change figure;
+    `silent` ones (calls before, none now) are named beside it."""
+    return unrecorded(starts, later, since), sorted(set(earlier) - set(later))
+
+
+def split_answered(rows):
+    """(answered rows, failed attempts, other unanswered attempts): a report about answers uses the first and names how
+    many of the others it leaves out."""
+    kept, failed, other = [], 0, 0
+    for r in rows:
+        if answered(r):
+            kept.append(r)
+        elif r.get('outcome') == 'failed':
+            failed += 1
+        else:
+            other += 1
+    return kept, failed, other
+
+
+def left_out_text(failed, other):
+    """What a report about answers says it leaves out."""
+    return (f'answered calls only: {failed:,} failed attempts left out'
+            + (f', {other:,} other attempts without an answer' if other else ''))
 
 
 def latest_main_by_profile(home, only=None):

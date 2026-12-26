@@ -37,12 +37,13 @@ def to_100(rows, truncated=False):
 
 def overview(home, only=None, days=7, now=None):
     now = now or time.time()
-    keep = ('calls', 'failed_calls', 'weighted', 'weighted_bounds', 'unknown_usage_calls', 'share_basis', 'covered', 'prev_covered', 'prev_weighted', 'change_pct', 'by_model', 'by_profile', 'by_project')
+    keep = ('calls', 'failed_calls', 'weighted', 'weighted_bounds', 'unknown_usage_calls', 'share_basis', 'covered', 'prev_covered', 'prev_weighted', 'change_pct', 'uncovered_profiles', 'silent_profiles', 'by_model',
+            'by_profile', 'by_project')
 
     def pick(d):  # by_project -> [[name, pct of weighted]], the same shape as by_model / by_profile
         total = d['weighted'] or 1
         return {k: to_100([[n, round(100 * w / total)] for n, w in d[k]] if k == 'by_project' else d[k], d['truncated'][k] or (k == 'by_project' and sum(w for _, w in d[k]) < (d['weighted'] or 0)))  # left-out weight = cut
-                if k.startswith('by_') else d[k] for k in keep}
+                if k.startswith('by_') else d.get(k, []) if k.endswith('_profiles') else d[k] for k in keep}
 
     # The 24-hour filter requests identical windows. Build once so both comparisons share the same snapshot.
     today = pick(summary.build(home, _only(only), 1, now, light=True, scope_sessions=True))
@@ -51,11 +52,11 @@ def overview(home, only=None, days=7, now=None):
     return dict(label=LABEL, week_days=days, today=incomplete(today, lost), week=incomplete(week, lost))
 
 
-def _breakdown(home, only, days, now, pad=0, load=sources.load_attempts):
+def _breakdown(home, only, days, now, pad=0):
     """(rows from the last `days` (+pad) days, session meta, config multipliers) for the breakdown routes."""
     now = now or time.time()
     cfg = sources.load_config(home)
-    return (load(home, _only(only), now - (days + pad) * 86400), sources.load_sessions(home, _only(only)),
+    return (sources.load_attempts(home, _only(only), now - (days + pad) * 86400), sources.load_sessions(home, _only(only)),
             cfg.get('multipliers'), now)
 
 
@@ -74,15 +75,14 @@ def sessions(home, only=None, days=7, now=None, *, profile_calls=False):
 
 def trend(home, only=None, days=14, now=None):
     rows, meta, mult, now = _breakdown(home, only, days, now, pad=1)
-    d = breakdown.trend_report(rows, meta, days, now, mult, covered_from=sources.ledger_start(home, _only(only)))
+    d = breakdown.trend_report(rows, meta, days, now, mult, covered_from=sources.profile_starts(home, _only(only)))
     return incomplete(d, sources.unreadable(home, _only(only)))
 
 
 def anomalies_report(home, only=None, days=28, now=None):
     from . import anomalies
-    rows, meta, mult, now = _breakdown(home, only, days, now, pad=anomalies.BASELINE_DAYS + 2,
-                                       load=sources.load_requests)  # compares answered calls with answered calls
-    out = anomalies.report(rows, meta, now, days, mult, covered_from=sources.ledger_start(home, _only(only)))
+    rows, meta, mult, now = _breakdown(home, only, days, now, pad=anomalies.BASELINE_DAYS + 2)
+    out = anomalies.report(rows, meta, now, days, mult, covered_from=sources.profile_starts(home, _only(only)))
     return incomplete(dict(out, assessment=assessment(out['summary'])), sources.unreadable(home, _only(only)))
 
 
@@ -116,9 +116,11 @@ def tools(home, only=None, days=7, now=None, trips=False):
 def waste(home, only=None, days=7, now=None):
     now = now or time.time()
     since = now - days * 86400
-    d = attrib.waste_report(sources.load_requests(home, _only(only), since, columns=attrib.WASTE_COLUMNS),
+    d = attrib.waste_report(sources.load_attempts(home, _only(only), since, columns=attrib.WASTE_COLUMNS),
                             sources.load_tool_results(home, _only(only), since))
-    out = dict(days=days, heuristic_note=d['heuristic_note'], unknown_cache_write_calls=d['unknown_cache_write_calls'], estimate_note='tokens are chars/4 or ledger counts: estimates',
+    out = dict(days=days, heuristic_note=d['heuristic_note'], estimate_note='tokens are chars/4 or ledger counts: estimates',
+               **{k: d[k] for k in ('unknown_cache_write_calls', 'idle_gap_rebuilds', 'idle_gap_rebuilds_unknown',
+                                    'failed_calls_left_out', 'other_attempts_left_out')},
                 findings=[dict(what=f['kind'].replace('_', ' '), kind=f['kind'], count=f['count'], tokens=f['tokens'],
                                worst=f['worst'], heuristic=bool(f.get('heuristic')), fix=f['fix']) for f in d['findings']])
     return incomplete(out, sources.unreadable(home, _only(only)))
@@ -186,7 +188,7 @@ def with_context(out, home, only=None, now=None):
 def recommendations(home, only=None, days=7, now=None, context=True):
     now = now or time.time()
     only, since = _only(only), now - days * 86400
-    rows = sources.load_requests(home, only, since)
+    rows, failed, other = sources.split_answered(sources.load_attempts(home, only, since))
     results = sources.load_tool_results(home, only, since)
     cfg = sources.load_config(home)
     recs = {}
@@ -229,6 +231,7 @@ def recommendations(home, only=None, days=7, now=None, context=True):
             'Ask this tool for narrower results, or move its output out of the chat.', 'estimate')
     ordered = [recs[k] for k in PRIORITY if k in recs]
     out = dict(days=days, label=LABEL, note='rule-based from measured data; no savings are promised',
+               failed_calls_left_out=failed, other_attempts_left_out=other,
                recommendations=[dict(rank=i, **r) for i, r in enumerate(ordered[:MAX_RECS], 1)])
     return with_context(out, home, only, now) if context else out
 
@@ -326,6 +329,7 @@ def optimise(home, only=None, days=7, now=None):
         cause=f['possible_cause'], alternatives=f['alternative_explanations'][:3])
     return dict(days=days, label=LABEL, schema=doc['schema'], conclusion=doc['conclusion'], order=ORDER_NOTE,
                 coverage=dict(covered_days=c['covered_days'], requested_days=c['requested_days'],
-                              retention_limited=c['retention_limited'], outcomes_joined=c['outcomes']['joined']),
+                              retention_limited=c['retention_limited'], outcomes_joined=c['outcomes']['joined'],
+                              failed_calls_left_out=c['failed_calls_left_out']),
                 total=len(doc['findings']), findings=[keep(f) for f in doc['findings'][:MAX_RECS]],
                 note='impacts overlap and are not additive; nothing is changed automatically')

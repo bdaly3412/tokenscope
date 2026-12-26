@@ -85,8 +85,8 @@ def source_list(home):
             with reader(d / 'tokenscope' / 'ledger.sqlite3') as db:
                 if db is None:
                     continue
-                n, lo, hi = db.execute("SELECT COUNT(*), MIN(started_at), MAX(started_at) FROM requests WHERE outcome = 'success' "
-                                       "AND typeof(started_at) IN ('integer', 'real')").fetchone()
+                n, lo, hi = db.execute("SELECT COUNT(*), MIN(started_at), MAX(started_at) FROM requests "  # every attempt
+                                       "WHERE typeof(started_at) IN ('integer', 'real')").fetchone()
         except (OSError, sqlite3.Error):
             continue
         out.append(dict(id=name, kind='agent' if name.startswith('agent:') else 'hermes-profile', label=_label(name),

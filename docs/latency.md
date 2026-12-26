@@ -47,4 +47,5 @@ Auxiliary calls and failed attempts have no timing.
   firing `api_request_error` cannot be seen and would inflate TTFC.
 - **Output tokens/s includes reasoning and tool-call tokens** and any client-side stall in reading the stream.
 - **Invalid timings** (first chunk before the start or after the end, beyond 1 ms) are counted and left out.
+- Attempts that are neither answered nor failed (a stream handed off) are not timed; `other_attempts` counts them.
 - Percentiles are nearest-rank over the sample. The interval describes this sample, not the provider in general.
