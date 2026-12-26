@@ -190,10 +190,13 @@ Large tool results, repeated reads, long sessions and cache rebuilds often descr
 `coverage` records:
 
 - the requested window and the observed one (`covered_days` starts at the ledger's earliest row);
+- failed and other unanswered attempts, which the findings about answered calls leave out (R09's budget windows include them);
 - `retention_limited`;
 - calls with unknown usage, and calls with no cache fields;
 - failed calls recorded;
 - gaps over 12 hours with no calls. An idle user and an inactive observer look the same, so a gap is not proof of either.
+
+`observed` totals are `null` when there were calls and none reported usage. `usage_context.baseline` compares only days that every profile of the window was recorded for, and names the others. R16 gives no direction when any task is left out for missing usage or calls, or is tied to its calls only by time: otherwise losing evidence about the expensive tasks would read as an improvement.
 
 The observer keeps 7 days by default (`TOKENSCOPE_RETENTION_SECONDS`). `--days 30` on a 7-day ledger is reported as about 7 covered days, not 30, and the anomaly baseline is only scored where days are covered.
 

@@ -25,6 +25,7 @@ Weighted units are a proxy for relative cost, not billing; there are no dollar f
 
 ### How the numbers are computed
 
+- **Answered calls only.** Failed and other unanswered attempts are counted in `failed_calls_left_out` and `other_attempts_left_out`, not summed. Rebuild counts and `flagged_sessions` are `null` when no call could say, with the number that could not beside them.
 - **Unknown is not zero.** A call whose input or output tokens were not reported is counted ("unknown usage") and left out of every sum. A known call with NULL cache fields adds no cache share and is counted separately. If nothing is known the value is `unknown` (`null` in JSON).
 - **Tool tokens are estimates:** result tokens = characters / 4. Re-read tokens = result tokens x assistant turns after the result, counted only up to a detected compression summary; where none is detectable the figure is an upper bound (the report says for how many results).
 - **Session flags:** `context > 120K` (peak prompt of a main call); `N idle rebuilds`; `anomalous vs other sessions` = modified z-score (median/MAD on log1p weighted units, the `anomalies` scoring, threshold 3.5) against the other sessions of this window, only with >= 7 peers, only for the 50 heaviest. This is a within-window comparison, not the trailing baseline of `tokenscope anomalies`. `rebuilds` counts main calls after the first that wrote >= 30K cache tokens and read fewer than they wrote (an incremental append that mostly hits the cache is not a rebuild), idle or not; both modes use the same count.
