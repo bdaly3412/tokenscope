@@ -61,6 +61,7 @@ def build(home, only=None, days=1, now=None, home_dir=None, calendar=False, mult
     total = sum(by['model'].values())
     ptotal = sum(_weighted_total(r, DEFAULT_WEIGHTS, mult, meta) for r in prev if usage_known(r))
     unknown, punknown = sum(not usage_known(r) for r in cur), sum(not usage_known(r) for r in prev)
+    sizes = [prompt_size(r) for r in cur if r['kind'] == 'main']
     return dict(label=LABEL, days=days, calendar=calendar, calls=len(cur),
                 weighted=None if cur and unknown == len(cur) else round(total),  # all calls unknown: unknown, not 0
                 unknown_usage_calls=unknown, prev_unknown_usage_calls=punknown,
@@ -71,7 +72,8 @@ def build(home, only=None, days=1, now=None, home_dir=None, calendar=False, mult
                 by_project=[(p['project'], p['weighted']) for p in proj['projects'][:3] if p['weighted'] is not None],
                 truncated=dict(by_model=len(by['model']) > 3, by_profile=len(by['profile']) > 3, by_project=len(proj['projects']) > 3),
                 tools=tools['tools'], waste=waste['findings'],
-                top_context=max((prompt_size(r) for r in cur if r['kind'] == 'main'), default=0),
+                # no main call is 0; main calls that all reported nothing are unknown
+                top_context=max((n for n in sizes if n is not None), default=None if sizes else 0),
                 windows=[] if light else windows_report(load_requests(home, only, since=now - 7 * 86400), now,
                                                         multipliers=mult, meta=meta, route_limits=cfg.get('routes'))['routes'])
 
@@ -122,8 +124,9 @@ def render(d, name):
 
 def prompt_size(row):
     """Total prompt tokens of one call. The ledger's input_tokens is already uncached + cache_read + cache_write
-    (core._usage), so this is NOT the uncached part; adding the cache columns again would double-count."""
-    return row['input_tokens'] or 0
+    (core._usage), so this is NOT the uncached part; adding the cache columns again would double-count.
+    None when the call reported none: unknown, not 0."""
+    return row['input_tokens']
 
 
 def limits(home):

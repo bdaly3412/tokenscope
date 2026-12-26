@@ -10,14 +10,10 @@ from statistics import median
 REBUILD_READ_SHARE = 0.10  # next call reads < 10% of its prompt from cache => prefix lost, a full rebuild
 
 
-def _n(r, k):
-    return r.get(k) or 0
-
-
 def events(rows):
     """[{profile, session, ts, before, after, cw_after, rebuild}]; before/after = prompt tokens of the last main call
-    before / first main call after (None if absent); cw_after = cache_write tokens summed over the next two main calls;
-    rebuild = True/False/None (None = no call after)."""
+    before / first main call after (None if absent or unreported); cw_after = cache_write tokens summed over the next two
+    main calls (None if either is unreported); rebuild = True/False/None (None = no call after, or its usage is unreported)."""
     mains = defaultdict(list)
     for r in rows:
         if r['kind'] == 'main' and r['session_id']:
@@ -32,11 +28,13 @@ def events(rows):
         prev = [c for c in calls if c['started_at'] < t]
         nxt = [c for c in calls if c['started_at'] >= t][:2]
         a = nxt[0] if nxt else None
+        written = [c.get('cache_write_tokens') for c in nxt]
+        read, size = (a.get('cached_input_tokens'), a.get('input_tokens')) if a else (None, None)
         out.append(dict(profile=r['profile'], session=r['session_id'], ts=t,
-                        before=_n(prev[-1], 'input_tokens') if prev else None,
-                        after=_n(a, 'input_tokens') if a else None,
-                        cw_after=sum(_n(c, 'cache_write_tokens') for c in nxt) if a else None,
-                        rebuild=(_n(a, 'cached_input_tokens') < REBUILD_READ_SHARE * _n(a, 'input_tokens')) if a else None))
+                        before=prev[-1].get('input_tokens') if prev else None,
+                        after=size,
+                        cw_after=sum(written) if written and None not in written else None,  # unknown is not zero
+                        rebuild=None if read is None or size is None else read < REBUILD_READ_SHARE * size))
     return out
 
 

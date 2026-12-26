@@ -136,7 +136,8 @@ def ledger_start(home, only=None):
 
 
 def latest_main_by_profile(home, only=None):
-    """[row]: the most recent successful main-call row of each profile (SQL ORDER BY/LIMIT), tagged with 'profile'."""
+    """[row]: the most recent successful main-call row with a reported prompt size of each profile (SQL ORDER BY/LIMIT),
+    tagged with 'profile'. A call with no usage says nothing about the context, so it never stands for the chat."""
     out = []
     for name, d in profile_dirs(home, only, agents=False):
         try:
@@ -144,7 +145,7 @@ def latest_main_by_profile(home, only=None):
                 if db is None:
                     continue
                 r = db.execute("SELECT * FROM requests WHERE outcome = 'success' AND kind = 'main' AND session_id IS NOT NULL "
-                               'AND started_at IS NOT NULL ORDER BY started_at DESC LIMIT 1').fetchone()
+                               'AND started_at IS NOT NULL AND input_tokens IS NOT NULL ORDER BY started_at DESC LIMIT 1').fetchone()
         except (OSError, sqlite3.Error):
             continue
         if r:
@@ -153,7 +154,7 @@ def latest_main_by_profile(home, only=None):
 
 
 def latest_main(home, only=None):
-    """Most recent successful main-call row across profiles (or only those named), or None."""
+    """Most recent main-call row with a reported prompt size across profiles (or only those named), or None."""
     return max(latest_main_by_profile(home, only), key=lambda r: r['started_at'], default=None)
 
 
