@@ -6,7 +6,8 @@
 
 What a green `ci-ok` claims, and nothing more:
 
-1. Every job in tests.yml reported `success`. A new job cannot be left out of the gate (invariant below).
+1. Every job in tests.yml reported `success`. A new job cannot be left out of the gate, and a failed or skipped
+   step cannot look like a success (`workflow_errors`; `MUTANTS` are broken workflows it must reject).
 2. Every test collected on a required cell ran on at least one required cell, or is listed by name in
    ci-exempt.txt. A listed test that starts running, or disappears, fails too, so the list cannot go stale.
 3. Every required cell delivered its report.
@@ -54,9 +55,59 @@ def coverage_errors(collected, ran, exempt):
             + [f'exempt but no such test, remove the line: {t}' for t in sorted(exempt - collected)])
 
 
-def jobs(workflow):
-    """Job ids of a workflow: the keys indented two spaces under `jobs:`."""
-    return re.findall(r'^  ([A-Za-z0-9_-]+):\s*$', workflow.split('\njobs:\n', 1)[1], re.M)
+def workflow_errors(text):
+    """Ways this workflow could report a green `ci-ok` without every job having passed.
+
+    Deliberately stricter than YAML: a line it cannot read is an error, never ignored."""
+    code = re.sub(r'(^|\s)#.*', '', text, flags=re.M)  # a `#` inside a string only makes the check stricter
+    body = code.split('\njobs:', 1)[1]
+    blocks, errors = {}, []
+    for line in body.splitlines():
+        header = re.fullmatch(r'  ([A-Za-z0-9_-]+):\s*', line)
+        if header:
+            block = blocks.setdefault(header[1], [])
+        elif re.match(r' {0,3}\S', line):
+            errors.append(f'cannot read this line under jobs: {line!r}')
+        elif blocks:
+            block.append(line.rstrip())
+    gate_job = blocks.pop('ci-ok', [])
+    # Without always(), a failed job leaves ci-ok skipped, and GitHub accepts a skipped required check.
+    if '    if: always()' not in gate_job:
+        errors.append('ci-ok must run with `if: always()`')
+    if f"    needs: [{', '.join(blocks)}]" not in gate_job:
+        errors.append(f"ci-ok must need every other job, in order: [{', '.join(blocks)}]")
+    if '          RESULTS: ${{ join(needs.*.result, \' \') }}' not in gate_job \
+            or gate_job[-1:] != ['          python3 .github/ci_proof.py gate "${results[@]}"']:
+        errors.append('ci-ok must end by passing every result to the gate')
+    if len(re.findall(r'\bif["\']?\s*:', body)) != 1:
+        errors.append('only ci-ok may have an `if:`: a skipped step does not fail its job')
+    for word in ('continue-on-error', '||', 'set +e', 'macos'):  # macos: a required job must not wait for a runner
+        if word in body:
+            errors.append(f'not allowed in the required workflow: {word}')
+    for name, block in blocks.items():
+        for step in re.split(r'^      - ', '\n'.join(block), flags=re.M)[1:]:
+            # PowerShell, the default on Windows, goes on after a failed command that is not the last one.
+            if re.search(r'\brun: *[|>]', step) and '\n        shell: bash\n' not in step:
+                errors.append(f'{name}: a multi-line run needs `shell: bash`')
+    return errors
+
+
+# (text in tests.yml, replacement): each one could hide a failure, so workflow_errors must reject it.
+MUTANTS = (
+    ('    if: always()\n', ''),
+    ('    if: always()\n', '    if: success()\n'),
+    ('  lint:\n', '  lint:\n    continue-on-error: true\n'),
+    ('  package:\n', '  extra:  # new\n    runs-on: ubuntu-latest\n  package:\n'),
+    ('  package:\n', '  "extra":\n    runs-on: ubuntu-latest\n  package:\n'),
+    ('  package:\n', '  extra: {runs-on: ubuntu-latest}\n  package:\n'),
+    (', package]', ']'),
+    ('needs.*.result', 'needs.lint.result'),
+    ('gate "${results[@]}"', 'gate success'),
+    ('gate "${results[@]}"', 'gate "${results[@]}" || true'),
+    ('      - run: python -m pytest', '      - if: false\n        run: python -m pytest'),
+    ('        shell: bash\n', ''),
+    ('windows-latest', 'macos-latest'),
+)
 
 
 def selftest():
@@ -84,13 +135,13 @@ def selftest():
         _, collected, ran = read_reports(tmp)
     assert collected == {'m::ok', 'm::bad', 'm::x', 'mod'} and ran == {'m::ok', 'm::bad', 'm::x'}
 
-    # The workflow itself: ci-ok needs every other job, and nothing required runs on macOS.
+    # The workflow itself, and every broken version of it.
     workflow = (HERE / 'workflows' / 'tests.yml').read_text(encoding='utf-8')
-    needs = re.search(r'^  ci-ok:\n(?:    .*\n)*?    needs: \[(.*)\]', workflow, re.M)[1]
-    assert sorted(x.strip() for x in needs.split(',')) == sorted(set(jobs(workflow)) - {'ci-ok'}), needs
-    code = '\n'.join(line.split('#')[0] for line in workflow.splitlines())
-    assert 'macos' not in code, 'a required job must not wait for a macOS runner'
-    print('selftest: gate, coverage and workflow invariants hold')
+    assert not workflow_errors(workflow), workflow_errors(workflow)
+    for old, new in MUTANTS:
+        assert old in workflow, f'mutant no longer applies: {old!r}'
+        assert workflow_errors(workflow.replace(old, new, 1)), f'accepted a broken workflow: {old!r} -> {new!r}'
+    print(f'selftest: gate, coverage and workflow invariants hold; {len(MUTANTS)} broken workflows rejected')
 
 
 def main(argv):
