@@ -41,7 +41,8 @@ the repeats; `output_tokens` is a running value that only grows while streaming 
 group where it differed, the last line held the maximum). TokenScope keeps the first timestamp and the **largest**
 `output_tokens`. Lines with neither id are skipped (`no_response_id`). The same response appearing in two files counts
 once per run. The same response in two files is merged first (first timestamp, largest `output_tokens`, missing input parts filled
-from later lines). A file modified in the last 120 s may still be streaming: its newest response is left out
+from a copy that agrees on the parts both have). Input counts of copies that disagree are never mixed: the first copy is
+kept, unless only the other one has all of them. A file modified in the last 120 s may still be streaming: its newest response is left out
 (`skipped.in_progress`) and picked up by the next run. A single content block that takes longer than 120 s to
 generate (a long thinking block, a large Write) can still be stored with a partial `output_tokens`; since v0.8.2 a later
 run completes that row in place (`upgraded` in the JSON output): `output_tokens` is raised to the larger value, and a

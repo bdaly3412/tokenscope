@@ -8,7 +8,8 @@ tokenscope counterfactual [--to MODEL ...] [--from MODEL] [--results FILE ...] [
 
 Takes the outcome-tagged tasks you already recorded (`tokenscope outcome record|run`, or `--results`) and, for each target
 model, re-prices them offline and puts the quality evidence beside the cost. Read-only. Nothing is sent to any model.
-Exit 3 on bad input (no outcome store, bad `--token-ratio`, `--resamples` above 100,000, names that are not plain identifiers, `--from` and `--to` naming the same model).
+Exit 3 on bad input (no outcome store, bad `--token-ratio`, `--resamples` above 100,000, names that are not plain identifiers, `--from` and `--to` naming the same model). A `[1m]` suffix on a model name is accepted
+and ignored when models are compared: `claude-opus-5-5` and `claude-opus-5-5[1m]` are one model.
 
 The output is an **ESTIMATE in weighted proxy units** (not money), reported as a bounded range, never a promise.
 

@@ -20,7 +20,7 @@ import time
 from collections import defaultdict
 
 from . import outcomes, sources
-from .core import identifier
+from .core import base_model, identifier, model_id
 from .counterfactual import DEFAULT_BAND, InputError, _in, _p, _rate, _wilson, parse_band, price_factor, units
 from .diagnose import usage_known
 
@@ -48,6 +48,12 @@ class PolicyError(InputError):
 def _ident(v, what):
     if not isinstance(v, str) or not identifier(v):
         raise PolicyError(f'{what} must be a plain identifier string')
+    return v
+
+
+def _model(v, what):
+    if not model_id(v):
+        raise PolicyError(f'{what} must be a model name: a plain identifier, optionally ending in one suffix such as [1m]')
     return v
 
 
@@ -99,10 +105,10 @@ def parse_policy(data):
         if rid in seen or rid == 'default':
             raise PolicyError(f'{where}: duplicate or reserved id {rid!r}')
         seen.add(rid)
-        out.append(dict(id=rid, when=_when(r['when'], where), route_to=_ident(r['route_to'], f'{where}: route_to')))
+        out.append(dict(id=rid, when=_when(r['when'], where), route_to=_model(r['route_to'], f'{where}: route_to')))
     default = data.get('default')
     return dict(name=_ident(data.get('name', 'policy'), 'name'), rules=out,
-                default=None if default is None else _ident(default, 'default'))
+                default=None if default is None else _model(default, 'default'))
 
 
 def _no_duplicates(pairs):
@@ -152,7 +158,7 @@ def _matches(when, row, model, index):
 
 
 def _same(a, b):
-    a, b = (re.sub(r'\[1m\]\Z', '', m or '') for m in (a, b))  # the 1M-context variant is the same model
+    a, b = base_model(a or ''), base_model(b or '')
     return bool(a and b and (a in b or b in a))
 
 
@@ -247,7 +253,7 @@ def quality_evidence(tasks, rows, meta, multipliers, targets, quality_target=Non
     """What recorded outcomes say about each target model (tasks it carried >= 80% of): observed, never simulated."""
     joined = [t for t in outcomes.join(tasks, rows, meta, multipliers, window_profiles) if t['cost'] is not None]
     for t in joined:
-        t['_model'] = outcomes._dominant(t, 0)
+        t['_model'] = outcomes._dominant(t, 0, base_model)
     out = {}
     for m in targets:
         ts = [t for t in joined if _in(t['_model'], m)]

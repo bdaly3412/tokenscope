@@ -455,11 +455,16 @@ def report(tasks, seed=0, resamples=2000):
                 pass_rate_wilson95=None if not tasks else [round(x, 4) for x in wilson(passed, len(tasks))])
 
 
-def _dominant(t, i):
-    """Model (i=0) or profile (i=1) carrying the largest share of the task's known weighted units, else 'mixed'."""
-    by = defaultdict(float)
+def _dominant(t, i, same=None):
+    """Model (i=0) or profile (i=1) carrying the largest share of the task's known weighted units, else 'mixed'.
+    Names for which ``same`` returns one value count as one, under the first of them in sort order."""
+    by, names = defaultdict(float), {}
+    if same:
+        for name in sorted({t['rowmeta'][k][i] for k in t['rowweights']}, reverse=True):
+            names[same(name)] = name
     for k, w in t['rowweights'].items():
-        by[t['rowmeta'][k][i]] += w
+        name = t['rowmeta'][k][i]
+        by[names[same(name)] if same else name] += w
     if not by:
         return 'unknown'
     total = sum(by.values())
