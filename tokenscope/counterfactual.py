@@ -23,7 +23,7 @@ LABEL = 'ESTIMATE, bounded by stated assumptions; weighted proxy units, not mone
 DEFAULT_BAND = (0.75, 1.25)  # sensitivity band on token volume: an assumption, not a measurement
 MAX_RESAMPLES = 100_000
 MIN_STRATUM = QUALITY_MIN_TASKS  # target tasks needed in a stratum before it can be standardised against
-MIXED = ('mixed', 'unknown')
+MIXED = ('mixed', 'unknown', outcomes.UNDECIDED)
 CONFOUNDS = (
     'task difficulty: people pick a model per task, so the target\'s tasks are not the base tasks (--strata adjusts for the labelled part only)',
     'context drift: a different model reaches a different context size, cache state and number of turns than the recorded one',
@@ -83,6 +83,27 @@ def _pct(vals, q):
     return outcomes._percentile(vals, q)
 
 
+def by_model(tasks, rows, meta, multipliers, window_profiles=None):
+    """(joined tasks that have calls, each with its '_model'; the loose ones). A loose task's model is not established: it has
+    no calls in the ledger, is tied to them only by time, or which model dominates it depends on calls without usage or without a
+    model. It may have run on any model, so it counts against every claim about one."""
+    joined = outcomes.join(tasks, rows, meta, multipliers, window_profiles)
+    for t in joined:
+        t['_model'] = outcomes._dominant(t, 0, base_model)
+    return [t for t in joined if t['link']], [t for t in joined if t['link'] != 'session' or t['_model'] in ('unknown', outcomes.UNDECIDED)]
+
+
+def rate_ends(tasks, loose):
+    """Wilson 95% interval for the pass rate of a model's tasks, or None without tasks. Its lower end holds if every rejected
+    loose task ran on that model as well, its upper end if every accepted one did."""
+    if not tasks:
+        return None
+    firm = [t for t in tasks if t['link'] == 'session']
+    k, n = sum(bool(t['passed']) for t in firm), len(firm)
+    more = sum(bool(t['passed']) for t in loose)
+    return [(_wilson(k, n + len(loose) - more) or [0.0])[0], (_wilson(k + more, n + more) or [1.0])[-1]]
+
+
 def _standardise(base, to, key, min_n):
     """Target pass rate re-weighted to the base tasks' mix over the `key` label (direct standardisation). A stratum
     where the target has fewer than `min_n` tasks is dropped together with its base tasks; the base rate is taken over
@@ -114,13 +135,14 @@ def _std_interval(base, to, key, min_n, seed, resamples):
     return [_pct(ps, 0.025), _pct(ps, 0.975)], [_pct(ds, 0.025), _pct(ds, 0.975)]
 
 
-def _quality(base, to, strata, min_stratum, seed, resamples):
+def _quality(base, to, loose, strata, min_stratum, seed, resamples):
     """Observed quality of the target on its own tasks, and what it is compared with. Returns the block plus the
-    (low, point, high) pass rate the counterfactual cost per success is divided by (None when unknown)."""
+    (low, point, high) pass rate the counterfactual cost per success is divided by (None when unknown). The rates describe the
+    tasks that could be placed, their intervals the `loose` ones too, and with any of those no difference is given."""
     k, n = sum(bool(t['passed']) for t in to), len(to)
     kb, nb = sum(bool(t['passed']) for t in base), len(base)
-    q = dict(target_tasks=n, target_passed=k, target_pass_rate=_rate(k, n), target_wilson95=_wilson(k, n),
-             base_tasks=nb, base_passed=kb, base_pass_rate=_rate(kb, nb), base_wilson95=_wilson(kb, nb),
+    q = dict(target_tasks=n, target_passed=k, target_pass_rate=_rate(k, n), target_wilson95=rate_ends(to, loose),
+             base_tasks=nb, base_passed=kb, base_pass_rate=_rate(kb, nb), base_wilson95=rate_ends(base, loose),
              small_sample=min(n, nb) < outcomes.MIN_RELIABLE_N, adjustment=None, difference=None, difference_ci95=None)
     if not n:
         q['verdict'] = 'no recorded tasks on the target: quality unknown'
@@ -148,7 +170,10 @@ def _quality(base, to, strata, min_stratum, seed, resamples):
             else:
                 rates = (pci[0], s['p_to'], pci[1])
                 diff = (s['p_to'] - s['p_base'], dci[0], dci[1]) if min(n, nb) >= QUALITY_MIN_TASKS else None
-    if diff:
+    if loose:  # a standardised rate cannot be bounded with them, so it gets no bound
+        rates = (0.0, rates[1], 1.0) if strata else est(rates[1], q['target_wilson95'])
+        q['verdict'] = f'no comparison: {len(loose)} tasks could have run on either model'
+    elif diff:
         q['difference'], q['difference_ci95'] = round(diff[0], 4), [round(diff[1], 4), round(diff[2], 4)]
         q['verdict'] = ('pass rate lower than the base tasks\'' if diff[2] < 0 else
                         'pass rate higher than the base tasks\'' if diff[1] > 0 else 'no detectable difference in pass rate')
@@ -161,7 +186,7 @@ def _per_success(cost, p):
     return None if not p else cost / p
 
 
-def _target_block(key, joined, by_key, meta, multipliers, base_key, band, strata, min_stratum, quality_target, seed, resamples):
+def _target_block(key, joined, loose, by_key, meta, multipliers, base_key, band, strata, min_stratum, quality_target, seed, resamples):
     to = [t for t in joined if _in(t['_model'], key)]
     base = [t for t in joined if (_in(t['_model'], base_key) if base_key else not _in(t['_model'], key))]
     if base_key and (_same_name(key, base_key) or {id(t) for t in to} & {id(t) for t in base}):
@@ -172,29 +197,32 @@ def _target_block(key, joined, by_key, meta, multipliers, base_key, band, strata
     rep = outcomes.report(base, seed, resamples)
     rows = {}
     for t in base:
-        rows.update(t['rowweights'])
-    n, cps = len(base), rep['weighted_per_success']
+        rows.update(t.get('rowweights') or {})
+    n, cps, lower = len(base), rep['weighted_per_success'], rep['lower_bound']
     assumed = sum(price_factor(by_key[k].get('model') or (meta.get(by_key[k].get('session_id')) or {}).get('model'), multipliers) is None for k in rows)
-    actual = dict(total=rep['total_weighted'], per_task=round(rep['total_weighted'] / n, 2), successes=rep['joined_successes'],
+    actual = dict(total=rep['total_weighted'], per_task=rep['weighted_per_attempted_task'], successes=rep['accepted_with_calls'],
                   rows_with_assumed_multiplier=assumed,
                   per_success=cps, per_success_ci95=rep['weighted_per_success_ci95'],
-                  partially_unknown_tasks=rep['partially_unknown'], overlapping_tasks=rep['overlapping_tasks'])
+                  partially_unknown_tasks=rep['partially_unknown'] + rep['unknown_usage'], overlapping_tasks=rep['overlapping_tasks'])
     f = out['multiplier']
     if f is None or f <= 0:
         cost, cf = None, {}
         out['price_note'] = (f'no multiplier configured for {key!r}: its cost is unknown, not 1.0 '
                              f'(pass --multipliers {shlex.quote("{" + json.dumps(key) + ": <factor>}")} or set it in limits.json)')
+    elif rep['total_weighted'] is None:
+        cost, cf = None, {}
+        out['price_note'] = 'no call of the base tasks reported its usage: their cost is unknown on any model'
     else:
         known = [k for k in rows if usage_known(by_key[k])]  # rowweights holds known rows only; the guard keeps it that way
         cf = {r: sum(units(by_key[k], f, r) for k in known) / n for r in (band[0], 1.0, band[1])}
+        # a change is given only when every call is in it: the ones that reported may differ from the ones that did not
         cost = dict(per_task_low=round(cf[band[0]], 2), per_task=round(cf[1.0], 2), per_task_high=round(cf[band[1]], 2),
-                    change_vs_actual_pct=[round((cf[r] * n / rep['total_weighted'] - 1) * 100, 1) if rep['total_weighted'] else None
+                    change_vs_actual_pct=[round((cf[r] * n / rep['total_weighted'] - 1) * 100, 1) if rep['total_weighted'] and not lower else None
                                           for r in (band[0], 1.0, band[1])],
-                    band=list(band), rows_repriced=len(known),
-                    lower_bound=bool(actual['partially_unknown_tasks']))
+                    band=list(band), rows_repriced=len(known), lower_bound=lower)
         if cps is not None:  # per_task x n / successes: the pass rate the target needs for the same cost per success
-            cost['break_even_pass_rate'] = [None if not actual['per_task'] else round(cf[r] / cps, 4) for r in (band[0], 1.0, band[1])]
-    q, rates = _quality(base, to, strata, min_stratum, seed, resamples)
+            cost['break_even_pass_rate'] = [None if not actual['per_task'] or lower else round(cf[r] / cps, 4) for r in (band[0], 1.0, band[1])]
+    q, rates = _quality(base, to, loose, strata, min_stratum, seed, resamples)
     if q.get('target_wilson95') and quality_target is not None:
         lo, hi = (rates[0], rates[2]) if rates else (None, None)
         q['target'] = quality_target
@@ -203,20 +231,24 @@ def _target_block(key, joined, by_key, meta, multipliers, base_key, band, strata
         q['target'], q['meets_target'] = quality_target, 'no evidence'
     out.update(actual=actual, cost=cost, quality=q)
     note = ' (baseline partly assumed: some recorded models have no multiplier)' if assumed else ''
+    ref = rep['weighted_per_success_ci95']
     if cost is None:
-        out['verdict'] = 'unknown: target has no price'
+        out['verdict'] = 'unknown: target has no price' if f is None or f <= 0 else 'unknown: no recorded call reported its usage'
     elif cps is None:
         out['verdict'] = outcomes.UNDEFINED.replace('joined', 'base') + '; no cost per success to compare'
-    elif actual['partially_unknown_tasks']:
-        out['verdict'] = 'inconclusive: some recorded calls reported no usage, so both costs are lower bounds'
+    elif lower:
+        out['verdict'] = 'inconclusive: some recorded calls reported no usage or are not in the ledger, so both costs are lower bounds'
     elif rates is None:
         out['verdict'] = 'cost only: quality on the target is unknown, so no cost-per-success claim'
+    elif loose:
+        out['verdict'] = f'inconclusive: the model of {len(loose)} tasks is not established (no calls in the ledger, or tied by time only), and they may belong to either side'
+    elif ref is None:
+        out['verdict'] = 'inconclusive: no interval for the recorded cost per success (' + ('tasks share calls)' if rep['overlapping_tasks'] else 'fewer than 2 base tasks)')
     else:
         lo_c, hi_c = _per_success(cf[band[0]], rates[2]), _per_success(cf[band[1]], rates[0])
         out['per_success'] = dict(point=None if not rates[1] else round(cf[1.0] / rates[1], 2),
                                   low=None if lo_c is None else round(lo_c, 2), high=None if hi_c is None else round(hi_c, 2),
                                   pass_rate_used=list(rates))
-        ref = rep['weighted_per_success_ci95'] or [cps, cps]
         out['verdict'] = ('cheaper per verified success (bounded)' if hi_c is not None and hi_c < ref[0] else
                           'more expensive per verified success (bounded)' if lo_c is not None and lo_c > ref[1] else
                           'inconclusive: the ranges overlap')
@@ -227,10 +259,7 @@ def _target_block(key, joined, by_key, meta, multipliers, base_key, band, strata
 def compare(tasks, rows, meta, multipliers, targets=None, base=None, band=DEFAULT_BAND, strata=None,
             min_stratum=MIN_STRATUM, quality_target=None, seed=0, resamples=2000, window_profiles=None):
     """tasks: parsed outcome tasks (outcomes.load_tasks / load_store). One block per target model."""
-    cur = outcomes.join(tasks, rows, meta, multipliers, window_profiles)
-    joined = [t for t in cur if t['cost'] is not None]
-    for t in joined:
-        t['_model'] = outcomes._dominant(t, 0, base_model)
+    joined, loose = by_model(tasks, rows, meta, multipliers, window_profiles)
     by_key = {(r['profile'], r['event_id']): r for r in rows}
     seen = sorted({t['_model'] for t in joined} - set(MIXED))
     chosen, skipped = list(targets or ()), []
@@ -240,18 +269,19 @@ def compare(tasks, rows, meta, multipliers, targets=None, base=None, band=DEFAUL
             once.setdefault(base_model(m), m)
         chosen = sorted(m for m in once.values() if not base or not _same_name(m, base))
         skipped = [m for m in seen if base and base_model(m) != base_model(base) and _same_name(m, base)]
-    blocks = [_target_block(k, joined, by_key, meta, multipliers, base, band, strata, min_stratum, quality_target, seed, resamples)
+    blocks = [_target_block(k, joined, loose, by_key, meta, multipliers, base, band, strata, min_stratum, quality_target, seed, resamples)
               for k in chosen]
     meeting = [b for b in blocks if (b.get('quality') or {}).get('meets_target') == 'meets' and b.get('cost')]
-    best = min(meeting, key=lambda b: b['cost']['per_task'], default=None)
-    return dict(schema=SCHEMA, label=LABEL, tasks=len(cur), joined=len(joined), unjoined=len(cur) - len(joined),
-                base=base or 'every recorded task not dominated by the target', strata=strata, min_stratum=min_stratum,
+    whole = not loose and not any(b['cost']['lower_bound'] for b in blocks if b.get('cost'))  # else a dropped target could be the cheapest
+    best = min(meeting, key=lambda b: b['cost']['per_task'], default=None) if whole else None
+    return dict(schema=SCHEMA, label=LABEL, tasks=len(tasks), joined=len(joined), unjoined=len(tasks) - len(joined),
+                tasks_without_a_known_model=len(loose), base=base or 'every recorded task not dominated by the target', strata=strata, min_stratum=min_stratum,
                 quality_target=quality_target, models_seen=seen, skipped_name_overlaps_base=skipped, mixed_tasks=sum(t['_model'] == 'mixed' for t in joined),
                 assumptions=[f'token volume band {band[0]:g}-{band[1]:g}x applied to every token part (a sensitivity range, not a measurement)',
                              'the target\'s multiplier is applied to the recorded tokens of each row; cache read/write shares are kept',
                              'recorded cost uses the same multipliers as `outcomes` (a recorded model with no multiplier counts 1.0, as elsewhere in tokenscope)',
                              'the counterfactual pass rate is the target\'s observed pass rate on its own tasks, never an assumed one',
-                             'a task is attributed to a model only when that model carries 80% of its known weighted units'],
+                             'a task is attributed to a model only when that model carries 80% of its weighted units whatever its unreported calls used'],
                 confounds=list(CONFOUNDS), targets=blocks,
                 cheapest_meeting_target=None if best is None else best['target'])
 
@@ -276,6 +306,8 @@ def render(d):
     lines = [f"tokenscope counterfactual ({d['label']})",
              f"tasks {d['tasks']} (joined {d['joined']}, unjoined {d['unjoined']}, mixed-model {d['mixed_tasks']}); models seen: "
              f"{_s(', '.join(d['models_seen'])) or 'none'}; base: {_s(d['base'])}"]
+    if d['tasks_without_a_known_model']:
+        lines.append(f"{d['tasks_without_a_known_model']} tasks count against every claim: no calls in the ledger, tied by time only, or their model depends on calls without usage")
     if d['skipped_name_overlaps_base']:
         lines.append(f"skipped as default targets because the name overlaps the base (pass --to to force): {_s(', '.join(d['skipped_name_overlaps_base']))}")
     if d['strata']:
@@ -297,7 +329,7 @@ def render(d):
         if c:
             ch = c['change_vs_actual_pct']
             lines.append(f"  cost on target: {_n(c['per_task'])} units/task (band {_n(c['per_task_low'])}-{_n(c['per_task_high'])}); "
-                         f"change {ch[1]:+.1f}% (band {ch[0]:+.1f}% to {ch[2]:+.1f}%)" if ch[1] is not None else '  cost on target: unknown')
+                         + ('change not known' if ch[1] is None else f"change {ch[1]:+.1f}% (band {ch[0]:+.1f}% to {ch[2]:+.1f}%)"))
             if c.get('break_even_pass_rate') and c['break_even_pass_rate'][1] is not None:
                 be = c['break_even_pass_rate'][1]
                 lines.append(f"  break-even: the target must pass {_p(be) if be <= 1 else 'more than 100% (unreachable)'} of these tasks to cost no more per success")

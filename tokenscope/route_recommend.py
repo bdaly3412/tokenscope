@@ -14,6 +14,7 @@ from pathlib import Path
 from . import outcomes, routing, sources
 from .core import identifier
 from .counterfactual import InputError, parse_band, price_factor
+from .measure import answered
 
 SCHEMA = 'tokenscope.route.recommend.v1'
 LABEL = ('RECOMMENDATION from an offline simulation; weighted proxy units, not money; quality evidence comes from '
@@ -61,17 +62,16 @@ def _relevant(rows, since):
 
 def _split_tasks(tasks, all_rows, meta, mult, profile, cut):
     """(training tasks, holdout tasks). A task is judged by every ledger call it joins to (its session, delegated sessions,
-    or its time window): training keeps it only if all of them are before the cut, holdout only if all are at or after it.
-    A task straddling the cut, or one that joins to nothing, is in neither."""
+    or its time window), whether they reported usage or not: training keeps it only if all of them are before the cut, holdout
+    only if all are at or after it. A task straddling the cut is in neither. One that joins to nothing is placed by the time its
+    result was recorded, or in both without one: it may have run on any model, and the gates must know that."""
     when = {(r['profile'], r['event_id']): r['started_at'] or 0 for r in all_rows}
     train, hold = [], []
     for t, j in zip(tasks, outcomes.join(tasks, all_rows, meta, mult, profile)):
-        ts = [when[k] for k in j.get('rowweights') or ()]
-        if j['cost'] is None or not ts:
-            continue
-        if max(ts) < cut:
+        ts = [when[k] for k in j['rowbounds']] or ([] if t.get('recorded_at') is None else [t['recorded_at']])
+        if not ts or max(ts) < cut:
             train.append(t)
-        elif min(ts) >= cut:
+        if not ts or min(ts) >= cut:
             hold.append(t)
     return train, hold
 
@@ -86,7 +86,7 @@ def _eval(rows, meta, mult, rules, since, band, penalty):
 
 def search(rows, meta, mult, targets, since, band, penalty, max_candidates):
     """-> (single-rule results [(rule, sim)], composed rules, sim of composed, candidates before the cap). Deterministic."""
-    window = [r for r in rows if (r['started_at'] or 0) >= since]
+    window = [r for r in rows if (r['started_at'] or 0) >= since and answered(r)]
     cands, total = candidates(window, targets, max_candidates)
     singles = [(c, _eval(rows, meta, mult, [c], since, band, penalty)) for c in cands]
     point = lambda d: d['simulated_units'][1]
@@ -118,7 +118,7 @@ def _inadmissible(t, ev, P):
 
 
 def recommend(all_rows, meta, mult, tasks, args, now):
-    """all_rows: every successful ledger row of every profile, loaded once; filtered in memory."""
+    """all_rows: every attempt in the ledger of every profile, loaded once; filtered in memory."""
     band = parse_band(args.token_ratio)
     penalty = not args.no_switch_penalty
     P = args.quality_target
@@ -134,10 +134,10 @@ def recommend(all_rows, meta, mult, tasks, args, now):
         train_rows, train_all = [r for r in rows if at(r) < cut], [r for r in all_rows if at(r) < cut]
     train_tasks, hold_tasks = (tasks, []) if cut is None else _split_tasks(tasks, all_rows, meta, mult, args.profile, cut)
     train_rows = _relevant(train_rows, since)
-    window = [r for r in train_rows if at(r) >= since]
+    window = [r for r in train_rows if at(r) >= since and answered(r)]
     if not window:
         raise InputError('no recorded calls in the' + (' training' if cut else '') + ' window')
-    if cut is not None and not any(at(r) >= cut for r in rows):
+    if cut is not None and not any(at(r) >= cut and answered(r) for r in rows):
         raise InputError('no recorded calls in the holdout window')
     recorded = [price_factor(r.get('model'), mult) for r in window]
     top = max((f for f in recorded if f is not None), default=None)
@@ -188,10 +188,10 @@ def recommend(all_rows, meta, mult, tasks, args, now):
             raise InputError('no priced calls in the holdout window')
         out_robust = _eval(hold, meta, mult, chosen, cut, band, True)
     d.update(policy=policy, in_sample=in_sample, out_of_sample=out)
-    ok = robust['simulated_units'][2] < robust['actual_units'] and gate['gate'] == 'verified'
-    if cut is not None:
-        ok = ok and out_robust['simulated_units'][2] < out_robust['actual_units']
+    checks = [robust] + ([] if cut is None else [out_robust])
+    ok = all(c['saving_established'] for c in checks) and gate['gate'] == 'verified'
     robust_ok = ok
+    d['reasons'] += [routing.unseen_text(c) for c in checks if c['unknown_moved']['calls']]
     if cut is not None and contradicted:
         ok = False
         d['reasons'].append(f"holdout outcomes contradict the quality target: {', '.join(contradicted)} (upper bound < {P:g} on the holdout window)")
@@ -289,7 +289,7 @@ def run(args):
         if args.write and os.path.lexists(args.write) and not args.force:
             raise InputError(f'{args.write} exists; pass --force to overwrite')
         sources.require_readable(home)
-        all_rows, meta = sources.load_requests(home), sources.load_sessions(home)  # one load; profiles filter in memory
+        all_rows, meta = sources.load_attempts(home), sources.load_sessions(home)  # one load; profiles filter in memory
         try:
             tasks = outcomes.load_tasks(args.results, args.format) if args.results else outcomes.load_store(home, args.since)[0]
         except outcomes.NoOutcomes:
