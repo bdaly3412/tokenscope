@@ -12,11 +12,11 @@ updates:
       prefix: ci
 
   # Test-only dependencies and the CI/release toolchains: `uv pip compile` lock files with hashes
-  # (tests/requirements.txt, .github/requirements/*.txt). TokenScope itself has no runtime dependencies.
+  # (tests/requirements.txt, ci/requirements/*.txt). TokenScope itself has no runtime dependencies.
   # `uv`, not `pip`: the uv updater keeps the lock files' --universal. A pip update dropped the Windows-only
-  # colorama pin, which broke every Windows job.
+  # colorama pin, which broke every Windows job. None may be under .github/: GitHub refuses uv updates there.
   - package-ecosystem: uv
-    directories: [/tests, /.github/requirements]
+    directories: [/tests, /ci/requirements]
     schedule:
       interval: weekly
     groups:

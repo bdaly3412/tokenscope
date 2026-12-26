@@ -27,7 +27,7 @@ These keep TokenScope safe to install. Pull requests that break them will be ask
 git clone https://github.com/bdaly3412/tokenscope && cd tokenscope
 python -m pip install --require-hashes -r tests/requirements.txt
 python -m pytest -q -n auto   # parallel; drop -n auto to debug one test at a time
-python -m pip install --require-hashes -r .github/requirements/lint.txt && ruff check .
+python -m pip install --require-hashes -r ci/requirements/lint.txt && ruff check .
 ```
 
 To check against a real Hermes install (Hermes v1.0+), set `TOKENSCOPE_HERMES_SOURCE` to the Hermes source folder and `TOKENSCOPE_HERMES_PYTHON` to its Python before running pytest; otherwise those tests skip. Also run:

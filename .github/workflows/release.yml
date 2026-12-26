@@ -63,7 +63,7 @@ jobs:
           git merge-base --is-ancestor "refs/tags/$TAG" origin/main \
             || { echo "::error::$TAG is not on main"; exit 1; }
           mkdir -p tooling
-          for file in scripts/release_check.py tests/requirements.txt .github/requirements/release-build.txt; do
+          for file in scripts/release_check.py tests/requirements.txt ci/requirements/release-build.txt; do
             git show "origin/main:$file" > "tooling/$(basename "$file")"
           done
           # main's checker, reading the tag's own files.

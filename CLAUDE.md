@@ -25,7 +25,7 @@ Read `CONTRIBUTING.md` before changing code. Its ground rules (observe only, unk
 ```bash
 python -m pip install --require-hashes -r tests/requirements.txt
 python -m pytest -q
-python -m pip install --require-hashes -r .github/requirements/lint.txt
+python -m pip install --require-hashes -r ci/requirements/lint.txt
 ruff check .
 actionlint
 zizmor --offline .github/workflows

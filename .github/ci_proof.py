@@ -13,7 +13,7 @@ What a green `ci-ok` claims, and nothing more:
    ci-exempt.txt. A listed test that starts running, or disappears, fails too, so the list cannot go stale.
 3. Every required cell delivered its report.
 
-A pull request can edit this file and the workflows, so changes under .github/ still need a reviewer.
+A pull request can edit this file and the workflows, so changes under .github/ and ci/ still need a reviewer.
 It does not claim that the code is correct, that exempted tests pass, or anything about macOS (macos.yml).
 """
 import itertools
@@ -89,8 +89,10 @@ def workflow_errors(text):
         elif found := re.search(r'[;&|]|\bset \+|\bexit\b|\btrap\b|continue-on-error', line):
             errors.append(f'{found[0]!r} could hide a failure: {line!r}')
         # `set -e` ignores a negated command, and a command substituted into another command's arguments.
-        if re.match(r'\s*!', line) or ('$(' in line and not re.fullmatch(r'\s*\w+=\$\([^()]*\)', line)):
+        if re.match(r'\s*!', line) or re.search(r'`|[<>]\(', line) or ('$(' in line and not re.fullmatch(r'\s*\w+=\$\([^()]*\)', line)):
             errors.append(f'its failure would be ignored: {line!r}')
+        if 'PYTEST_ADDOPTS' in line:
+            errors.append(f'pytest options can deselect tests: {line!r}')
         if re.search(r'\buses["\']?\s*:\s*["\']?\.', line):
             errors.append(f'steps in a local action are not checked here: {line!r}')
         if re.search(r'\bshell["\']?\s*:', line) and line != '        shell: bash':
@@ -150,6 +152,9 @@ MUTANTS = (
     (WHEEL, 'exit 0\n          ' + WHEEL),
     (WHEEL, WHEEL + ' &'),
     (WHEEL, '! ' + WHEEL),
+    (WHEEL, WHEEL + '\n          echo "checked `python scripts/summary.py`"'),
+    (WHEEL, WHEEL + '\n          cat <(python scripts/summary.py)'),
+    ('  pytest:\n', '  pytest:\n    env:\n      PYTEST_ADDOPTS: -k core\n'),
     (WHEEL, WHEEL + '\n          echo "checked $(python scripts/summary.py)"'),
     (RUFF, 'uses: ./.github/actions/lint'),
     ('${{ matrix.python }}.xml\n        timeout', '${{ matrix.python }}.xml -m "not slow"\n        timeout'),
@@ -185,10 +190,15 @@ def selftest():
     assert collected == {'m::ok', 'm::bad', 'm::x', 'm::n', 'mod'} and ran == {'m::ok', 'm::bad', 'm::x'}
 
     # Tests left out by pytest's own configuration would be missing from the reports too.
-    assert 'addopts' not in (HERE.parent / 'pyproject.toml').read_text(encoding='utf-8'), 'addopts can deselect tests'
+    for name in ('pyproject.toml', 'pytest.toml', '.pytest.toml', 'pytest.ini', '.pytest.ini', 'tox.ini', 'setup.cfg'):
+        config = HERE.parent / name
+        assert not config.exists() or 'addopts' not in config.read_text(encoding='utf-8'), f'{name}: addopts can deselect tests'
+    # Dependabot may change files under .github/ only for github-actions; for others GitHub refuses the pull request.
+    assert '/.github' not in (HERE / 'dependabot.yml').read_text(encoding='utf-8'), 'Dependabot cannot update files there'
 
     # The workflow itself, and every broken version of it.
     workflow = (HERE / 'workflows' / 'tests.yml').read_text(encoding='utf-8')
+    assert 'PYTEST_ADDOPTS' not in workflow, 'pytest options can deselect tests'
     assert not workflow_errors(workflow), workflow_errors(workflow)
     others = [p.name for p in (HERE / 'workflows').glob('*.y*ml') if p.name != 'tests.yml'
               and re.search(r'^\s*(name:\s*)?["\']?ci-ok\b', p.read_text(encoding='utf-8'), re.M)]
