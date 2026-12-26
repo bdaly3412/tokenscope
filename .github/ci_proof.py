@@ -86,9 +86,10 @@ def workflow_errors(text):
             errors.append(f'not allowed in the required workflow: {word}')
     for name, block in blocks.items():
         for step in re.split(r'^      - ', '\n'.join(block), flags=re.M)[1:]:
-            # PowerShell, the default on Windows, goes on after a failed command that is not the last one.
-            if re.search(r'\brun: *[|>]', step) and '\n        shell: bash\n' not in step:
-                errors.append(f'{name}: a multi-line run needs `shell: bash`')
+            # PowerShell, the default on Windows, goes on after a failed command that is not the last one, and the
+            # default Linux shell ignores a failure before a pipe. `shell: bash` does neither.
+            if re.search(r'\brun:.*\|', step) and '\n        shell: bash\n' not in step:
+                errors.append(f'{name}: a multi-line or piped run needs `shell: bash`')
     return errors
 
 
@@ -106,6 +107,7 @@ MUTANTS = (
     ('gate "${results[@]}"', 'gate "${results[@]}" || true'),
     ('      - run: python -m pytest', '      - if: false\n        run: python -m pytest'),
     ('        shell: bash\n', ''),
+    ('--junitxml=', '| tee log --junitxml='),
     ('windows-latest', 'macos-latest'),
 )
 
@@ -138,6 +140,9 @@ def selftest():
     # The workflow itself, and every broken version of it.
     workflow = (HERE / 'workflows' / 'tests.yml').read_text(encoding='utf-8')
     assert not workflow_errors(workflow), workflow_errors(workflow)
+    others = [p.name for p in (HERE / 'workflows').glob('*.y*ml') if p.name != 'tests.yml'
+              and re.search(r'^\s*(name:\s*)?["\']?ci-ok\b', p.read_text(encoding='utf-8'), re.M)]
+    assert not others, f'only tests.yml may report a check called ci-ok: {others}'
     for old, new in MUTANTS:
         assert old in workflow, f'mutant no longer applies: {old!r}'
         assert workflow_errors(workflow.replace(old, new, 1)), f'accepted a broken workflow: {old!r} -> {new!r}'
