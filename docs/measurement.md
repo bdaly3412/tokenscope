@@ -87,7 +87,7 @@ The interval formula follows from linearity, as described above; there is no mac
 - **Calls TokenScope never saw** (a hook that did not run, a ledger that was full, rows past retention) are in no report. `tokenscope doctor` shows dropped events.
 - **Older ledger rows** keep what was recorded at the time. Nothing is rewritten.
 - **One request, two sources.** Claude Code transcripts and its OTLP export are matched on the request id. Transcript rows stored before that check existed cannot be matched.
-- **Codex files that mix both formats.** An old `token_count` line after the first usable `token_usage_record` is taken to describe the same calls and skipped.
+- **Codex files that mix both formats.** A `token_count` line is taken to describe the `token_usage_record` just before it. A build that wrote them in the other order would be counted wrongly.
 - **Forked Codex sessions from old builds** may replay the parent's `token_count` lines, which would count them again. Builds that write `token_usage_record` are not affected.
 - **Codex builds that do not report cache writes** give an interval, not a number.
 - **Codex and Claude Code transcripts** record responses, not failed requests, so failures from those sources are not visible.

@@ -423,5 +423,9 @@ def run(args):
     else:
         report, note = _load_outcomes(home, args, rows, meta, mult)
         d = build(rows, meta, results, report, days=args.days, multipliers=mult, top=args.top, outcome_note=note)
+    lost = sources.unreadable(home, only)
+    if lost:
+        d = dict(d, unreadable_ledgers=lost)
+        print(f"tokenscope profile: the ledger of {', '.join(lost)} could not be read; totals are lower bounds", file=sys.stderr)
     print(json.dumps(d, indent=2) if args.json else (render_session(d) if session else render(d)))
     return 0

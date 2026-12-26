@@ -147,6 +147,7 @@ class Snapshot:
         self.latency_rows = [_sane(r) for r in sources.load_latency_rows(self.home, self.only, self.since)]  # one read: failed calls and R13 timing
         self.failed = [r for r in self.latency_rows if r['outcome'] != 'success']
         self.start = sources.ledger_start(self.home, self.only)
+        self.unreadable = sources.unreadable(self.home, self.only)
         self.limits = summary.limits(self.home)
         self.caps = modelcaps.load(self.home)
         self.hcfg = hermesconfig.Reader(self.home)  # allowlisted Hermes settings, read lazily and only when a finding needs one
@@ -1958,6 +1959,8 @@ def build(home, only=None, days=7, now=None, source='hermes', claude_dir=None, m
                notes=['impacts are not additive: findings can describe the same calls (see overlaps_with and groups)',
                       'weighted units are a proxy, not billing; subscription plan, quota and remaining capacity are not visible',
                       'nothing is changed or run automatically'])
+    if getattr(full, 'unreadable', None):
+        doc['notes'].insert(0, f"INCOMPLETE: the ledger of {', '.join(full.unreadable)} could not be read; findings and totals leave it out")
     if proj is not None:
         doc['project'] = proj
     _finite(doc)

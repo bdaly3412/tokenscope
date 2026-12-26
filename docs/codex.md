@@ -31,7 +31,7 @@ Prompts, replies, tool calls and their output, reasoning, instructions, `cwd`, g
 | `session_meta.model_provider` (else `openai`) | `provider` |
 | line timestamp | `started_at` |
 
-`event_id` is `cx-` + a hash of thread id and response id, so re-ingesting counts a response once. Files from older builds have no `token_usage_record`; for those only, `token_count` events (`info.last_token_usage`) are used, repeated emissions with an unchanged cumulative total are dropped, and the id is a hash of the session and the cumulative total. A file is never counted from both sources. Values that break the ledger rules (for example cached above input) are skipped as `rejected_invalid`.
+`event_id` is `cx-` + a hash of thread id and response id, so re-ingesting counts a response once. Files from older builds have no `token_usage_record`; `token_count` events (`info.last_token_usage`) are used there, and where the record just before one has no usable usage; repeated emissions with an unchanged cumulative total are dropped, and the id is a hash of the session and the cumulative total. A response is never counted from both sources: a `token_count` line is taken to describe the record just before it (true of all 1,146 such lines in the 41 real files checked). Values that break the ledger rules (for example cached above input) are skipped as `rejected_invalid`.
 
 Subagent threads (`session_meta.source` is an object) are recorded as `main` under their own thread id and counted as `subagent_threads`. Turns that ended in an error carry no usage; they are counted as `failed_turns` (and `usage_limit_turns` for `usage_limit_exceeded`) and never recorded as zero rows.
 

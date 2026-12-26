@@ -118,9 +118,10 @@ def waste(home, only=None, days=7, now=None):
     since = now - days * 86400
     d = attrib.waste_report(sources.load_requests(home, _only(only), since, columns=attrib.WASTE_COLUMNS),
                             sources.load_tool_results(home, _only(only), since))
-    return dict(days=days, heuristic_note=d['heuristic_note'], estimate_note='tokens are chars/4 or ledger counts: estimates',
+    out = dict(days=days, heuristic_note=d['heuristic_note'], unknown_cache_write_calls=d['unknown_cache_write_calls'], estimate_note='tokens are chars/4 or ledger counts: estimates',
                 findings=[dict(what=f['kind'].replace('_', ' '), kind=f['kind'], count=f['count'], tokens=f['tokens'],
                                worst=f['worst'], heuristic=bool(f.get('heuristic')), fix=f['fix']) for f in d['findings']])
+    return incomplete(out, sources.unreadable(home, _only(only)))
 
 
 def context(home, only=None, now=None):

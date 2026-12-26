@@ -72,10 +72,11 @@ def _usage(u):
 
 
 def _file_events(path, skipped, stats):
-    """Events of one session file (before ``since`` and validation). token_usage_record lines count; token_count
-    (older builds) only covers the span before the file's first usable token_usage_record, so no response counts twice."""
+    """Events of one session file (before ``since`` and validation). token_usage_record lines count. A token_count
+    line describes the response of the record just before it, so it counts only when that record is absent (older builds)
+    or unusable. File order decides, not timestamps: they can be equal, out of order or missing."""
     state = {'provider': 'openai', 'model': None, 'turn': None, 'session': None}
-    records, counts, last_total = [], [], None
+    records, counts, last_total, covered = [], [], None, False
     try:
         for obj in _lines(path, skipped, KEEP, _opener(path)):
             kind, p = obj.get('type'), obj.get('payload')
@@ -98,12 +99,14 @@ def _file_events(path, skipped, stats):
                     stats['usage_limit_turns'] += err == 'usage_limit_exceeded'
             elif kind == 'token_usage_record':
                 u = _usage(p.get('usage'))
-                records.append((_epoch(obj.get('timestamp')), u, _s(p.get('thread_id')) or _s(p.get('session_id')),
-                                _s(p.get('response_id')), _s(p.get('model')), _s(p.get('turn_id')), dict(state)))
+                ts, rid = _epoch(obj.get('timestamp')), _s(p.get('response_id'))
+                thread = _s(p.get('thread_id')) or _s(p.get('session_id')) or state['session']
+                covered = None not in (u, ts) and bool(rid and thread)  # becomes an event below
+                records.append((ts, u, thread, rid, _s(p.get('model')), _s(p.get('turn_id')), dict(state)))
             elif kind == 'event_msg' and p.get('type') == 'token_count':
                 info = p.get('info')
                 total = info.get('total_token_usage') if type(info) is dict else None
-                if type(info) is dict and type(info.get('last_token_usage')) is dict and total != last_total:
+                if type(info) is dict and type(info.get('last_token_usage')) is dict and total != last_total and not covered:
                     tot = total.get('total_tokens') if type(total) is dict else None
                     counts.append((_epoch(obj.get('timestamp')), _usage(info['last_token_usage']), _int(tot),
                                    dict(state)))
@@ -112,18 +115,13 @@ def _file_events(path, skipped, stats):
         skipped['unreadable_file'] += 1
     events = []
     for ts, use, thread, rid, model, turn, st in records:
-        thread = thread or st['session']
         if use is None or not rid or not thread:
             skipped['no_usage'] += 1
             continue
         digest = hashlib.sha256(f'{thread}\n{rid}'.encode()).hexdigest()[:32]
         events.append(_event(ts, f'cx-{digest}', use, model or st['model'], thread, turn or st['turn'],
                              st['provider'], skipped))
-    stamps = [r[0] for r in records if r[0] is not None and r[1] is not None and r[3]]  # records that were counted above
-    first = min(stamps) if stamps else None
     for ts, use, total, st in counts:
-        if stamps and (ts is None or ts >= first):
-            continue
         if use is None or total is None or not st['session']:
             skipped['no_usage'] += 1
             continue

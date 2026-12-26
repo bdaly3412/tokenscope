@@ -164,9 +164,12 @@ def context_waste(home, a, now):
     if a['agent'] in ('all', 'hermes'):
         c = dd.context(home, only if a['agent'] == 'hermes' else None, now)
         ctx = {k: c[k] for k in ('status', 'context_tokens', 'cap', 'pct', 'handoff_soon', 'handoff_now')}
-    out = dict(days=a['days'], agent=a['agent'], note=d['estimate_note'], heuristic_note=d['heuristic_note'], findings=found, context=ctx)
+    out = dict(days=a['days'], agent=a['agent'], note=d['estimate_note'], heuristic_note=d['heuristic_note'],
+               unknown_cache_write_calls=d['unknown_cache_write_calls'], findings=found, context=ctx)
     text = (f"Last {a['days']} days ({a['agent']}): " + ('; '.join(f"{f['what']}: {f['count']} (~{_num(f['tokens'])} tokens)" for f in found)
-                                                           or 'no waste findings') + '. Token figures are estimates.')
+                                                           or 'no waste findings')
+            + (f". {d['unknown_cache_write_calls']} calls did not report cache writes, so rebuilds may be missing" if d['unknown_cache_write_calls'] else '')
+            + '. Token figures are estimates.')
     return text, out
 
 
@@ -183,7 +186,7 @@ def recommendations(home, a, now):
 
 def cache_efficiency(home, a, now):
     only = _only(home, a['agent'])
-    keep = ('calls', 'input_tokens', 'cached_input_tokens', 'cache_write_tokens', 'unknown_rows', 'cache_read_share')
+    keep = ('calls', 'input_tokens', 'cached_input_tokens', 'cache_write_tokens', 'unknown_rows', 'unknown_usage_calls', 'cache_read_share')
     total = {k: v for k, v in _agg(home, only, a['days'], now).items() if k in keep}
     models = [{k: m[k] for k in ('model', 'calls', 'cache_read_share', 'cached_input_tokens', 'cache_write_tokens')}
               for m in dd.models(home, only, a['days'], now)['models'][:10]]
@@ -191,9 +194,12 @@ def cache_efficiency(home, a, now):
     _, found = _waste(home, only, a['days'], now)
     rebuilds = next((f for f in found if f['kind'] == 'idle_gap_cache_rebuilds'), None)
     out = dict(days=a['days'], agent=a['agent'], note=NOTE, totals=total, by_model=models, by_day=byday, idle_rebuilds=rebuilds)
-    text = (f"Cache-read share {_pct(total['cache_read_share'])}, cache-write tokens {_num(total['cache_write_tokens'])} "
+    text = (f"Cache-read share {_pct(total['cache_read_share'])}{' of calls that reported it' if total['unknown_rows']['cached_input_tokens'] else ''}, "
+            f"cache-write tokens {figure(total['cache_write_tokens'], total['unknown_rows']['cache_write_tokens'])} "
             f"(last {a['days']} days, {a['agent']}). " + (f"{rebuilds['count']} idle-gap rebuilds, ~{_num(rebuilds['tokens'])} tokens."
-                                                          if rebuilds else 'No idle-gap rebuilds found.'))
+                                                          if rebuilds else 'No idle-gap rebuilds found.')
+            + (f" {total['unknown_rows']['cache_write_tokens']} calls did not report cache writes, so rebuilds may be missing."
+               if total['unknown_rows']['cache_write_tokens'] else ''))
     return text, out
 
 
@@ -300,6 +306,10 @@ def call_tool(home, name, arguments, now=None):
         saved, sources.SCAN_TTL = sources.SCAN_TTL, 30  # the loads inside one call share a ledger scan
         try:
             text, data = RUN[name](home, args, now)
+            lost = sources.unreadable(home, _only(home, args.get('agent', 'all')))
+            if lost:  # here, so that no tool can leave it out
+                text = f"INCOMPLETE: the ledger of {', '.join(map(_label, lost))} could not be read; totals are lower bounds. {text}"
+                data = incomplete(data, [_label(x) for x in lost])
             data = _scrub(data)
             blob = json.dumps(data, separators=(',', ':'))
         except Exception as e:  # noqa: BLE001 - a broken ledger must not kill the server

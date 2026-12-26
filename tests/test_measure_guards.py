@@ -489,3 +489,41 @@ def test_partial_reports_match_their_schemas(one_corrupt_ledger, capsys, name, e
     report = cli(capsys, name, *extra, '--home', one_corrupt_ledger, '--json')
     schema = json.loads((SCHEMAS / f'{name}.json').read_text(encoding='utf-8'))
     assert errors(report, schema, schema) == [] and unnamed(report, schema, schema) == []
+
+
+# --- counterexamples from the third review -----------------------------------------------------------------------
+
+def codex_inputs(tmp_path, lines):
+    from test_codex import ctx, meta, write
+    write(tmp_path / 'c', [meta(), ctx(), *lines])
+    codex.ingest(tmp_path / 'c', tmp_path / 'h')
+    return sorted(r['input_tokens'] for r in sources.load_attempts(tmp_path / 'h'))
+
+
+def test_codex_count_belongs_to_the_record_before_it(tmp_path):
+    from test_codex import count
+    from test_codex import use as record
+    no_id = record(3, 'r2', inp=200)
+    no_id['payload']['response_id'] = None
+    lines = [record(2, 'r1', inp=100), count(1, 110, (100, 60, 10, 4)),  # stamped before its record: still the same call
+             no_id, count(4, 320, (200, 60, 10, 4)),  # its record cannot be stored: the count stands in
+             record(5, 'r3', inp=300), count(5, 630, (300, 60, 10, 4))]
+    assert codex_inputs(tmp_path, lines) == [100, 200, 300]
+
+
+def test_every_mcp_tool_says_when_a_ledger_is_missing(one_corrupt_ledger):
+    from tokenscope import mcpserver
+    led = Ledger(one_corrupt_ledger, 'third')
+    led.ok('u', time.time() - 60, None)
+    led.write()
+    for name in mcpserver.RUN:
+        out = mcpserver.call_tool(one_corrupt_ledger, name, {})
+        assert out['content'][0]['text'].startswith('INCOMPLETE'), name
+        assert out['structuredContent']['unreadable_ledgers'] == ['hermes'], name
+    text = mcpserver.call_tool(one_corrupt_ledger, 'cache_efficiency', {})['content'][0]['text']
+    assert 'of calls that reported it' in text and 'cache-write tokens at least 0' in text and 'rebuilds may be missing' in text
+
+
+def test_optimise_and_profile_name_the_missing_ledger(one_corrupt_ledger, capsys):
+    assert cli(capsys, 'optimise', '--home', one_corrupt_ledger, '--json')['notes'][0].startswith('INCOMPLETE: the ledger of coder')
+    assert cli(capsys, 'profile', '--home', one_corrupt_ledger, '--json')['unreadable_ledgers'] == ['coder']
