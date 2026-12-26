@@ -19,14 +19,14 @@ One formula and one usage rule, so reports agree. Weighted units are a proxy, no
 
 ## Shape
 
-- `diagnose.py`: the formula and the `diagnose` command: `tokenscope/diagnose.py:weighted`, `tokenscope/diagnose.py:usage_known`, `tokenscope/diagnose.py:diagnose`.
+- `diagnose.py`: the formula and the `diagnose` command: `tokenscope/diagnose.py:weighted`, `tokenscope/diagnose.py:diagnose`. When a row counts as known: [measurement](measurement.md).
 - `attrib.py`: tools, projects and delegation trees, waste, 5h/week windows: `tokenscope/attrib.py:tools_report`, `tokenscope/attrib.py:projects_report`, `tokenscope/attrib.py:waste_report`, `tokenscope/attrib.py:windows_report`.
 - `breakdown.py`: models, sessions, daily trend: `tokenscope/breakdown.py:models_report`, `tokenscope/breakdown.py:sessions_report`, `tokenscope/breakdown.py:trend_report`.
 - `summary.py`: today/week, context meter, digest metrics: `tokenscope/summary.py:build`, `tokenscope/summary.py:context_meter`, `tokenscope/summary.py:digest_metrics`.
 - `report.py`: one self-contained HTML file (the only writer here, at `--out`), escaped, no JavaScript; session ids and project names are opt-in: `tokenscope/report.py:build`.
 - Days before the ledger's first row are not covered (None), not zero: `tokenscope/breakdown.py:trend_report`.
 - `--json` shapes: `schemas/today.json:unknown_usage_calls`, `schemas/week.json:change_pct`, `schemas/models.json:weighted_unknown_rows`, `schemas/sessions.json:total_sessions`, `schemas/tools.json:terminal_families`, `schemas/waste.json:heuristic_note`.
-- Two exceptions to unknown-is-not-zero: `tokenscope/diagnose.py:diagnose` sums unknown-usage rows as 0 and does not count them; `tokenscope/summary.py:prompt_size` turns unknown input into 0 (the meter then says `ok`).
+- Totals cover every attempt (`tokenscope/sources.py:load_attempts`); latency and prompt sizes cover answered calls only (`tokenscope/measure.py:answered`).
 
 ## Connected to
 
@@ -37,7 +37,7 @@ One formula and one usage rule, so reports agree. Weighted units are a proxy, no
 
 ## If you change this
 
-- **Hits:** `weighted` / `usage_known`: nearly every report card ([gates](gates-outcomes.md), [what-if](cost-what-if.md), [profiler](profiler.md), [export](export-share.md), [experiments](../experiments/eval-and-experiments.md), [cache](cache-analysis.md)). `attrib` (weighted totals, windows, waste): also `check`, budgets, outcomes, anomalies, latency, experiment, eval, whatif, round trips, profile, optimise, breakdown, summary, CLI and the dashboard. `breakdown`: `report`, profiler, recommendations, MCP, dashboard. `summary`: alerts, `check`, `optimise`, `profile`, dashboard, `scripts/tokenscope_digest.py`.
+- **Hits:** `weighted`: nearly every report card ([gates](gates-outcomes.md), [what-if](cost-what-if.md), [profiler](profiler.md), [export](export-share.md), [experiments](../experiments/eval-and-experiments.md), [cache](cache-analysis.md)). `attrib` (weighted totals, windows, waste): also `check`, budgets, outcomes, anomalies, latency, experiment, eval, whatif, round trips, profile, optimise, breakdown, summary, CLI and the dashboard. `breakdown`: `report`, profiler, recommendations, MCP, dashboard. `summary`: alerts, `check`, `optimise`, `profile`, dashboard, `scripts/tokenscope_digest.py`.
 - **Does not hit:** the text renderers `tokenscope/summary.py:render` and `tokenscope/breakdown.py:render_models` do not reach the HTML of `tokenscope/report.py:build`. `tokenscope/prices.py:reprice_row` (USD) does not use these weights.
 
 ## Surfaces

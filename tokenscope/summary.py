@@ -7,7 +7,7 @@ from collections import defaultdict
 from .attrib import _weighted_total, pct_text, projects_report, tools_report, used_text, waste_report, weighted_bounds, windows_report
 from .diagnose import DEFAULT_WEIGHTS, LABEL, usage_known
 from .diagnose import weighted as _weighted
-from .measure import add, public
+from .measure import add, answered, public
 from .sources import (latest_main, latest_main_by_profile, ledger_start, load_attempts, load_config, load_sessions,
                       load_tool_results, sid8)
 
@@ -62,7 +62,7 @@ def build(home, only=None, days=1, now=None, home_dir=None, calendar=False, mult
     total = sum(by['model'].values())
     ptotal = sum(_weighted_total(r, DEFAULT_WEIGHTS, mult, meta) for r in prev if usage_known(r))
     unknown, punknown = sum(not usage_known(r) for r in cur), sum(not usage_known(r) for r in prev)
-    sizes = [prompt_size(r) for r in cur if r['kind'] == 'main' and r['outcome'] != 'failed']
+    sizes = [prompt_size(r) for r in cur if r['kind'] == 'main' and answered(r)]
     unweighed = {r['profile'] for r in cur} - set(by['profile'])
     return dict(label=LABEL, days=days, calendar=calendar, calls=len(cur),
                 failed_calls=sum(r['outcome'] == 'failed' for r in cur),

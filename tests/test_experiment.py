@@ -109,7 +109,7 @@ def test_compress_audit_table():
     rows = pair('p', 'a', 100_000, 0) + pair('p', 'b', 120_000, 50_000) + pair('p', 'c', 140_000, 50_000)
     rows.append(row('q', 'z', T, 10, 0, 10, kind='auxiliary', aux='compression'))  # no main call around it
     d = compress.audit(rows)['profiles']
-    assert d['p'] == dict(n=3, n_with_after=3, median_before=120_000, median_after=50_000,
+    assert d['p'] == dict(n=3, n_with_after=3, n_unobserved=0, median_before=120_000, median_after=50_000,
                           median_cache_write_after=0, rebuild_share=round(1 / 3, 3))
     assert d['q']['n'] == 1 and d['q']['n_with_after'] == 0 and d['q']['rebuild_share'] is None
     assert 'p ' in compress.render(compress.audit(rows)) and 'a' not in d  # profiles only, no session ids

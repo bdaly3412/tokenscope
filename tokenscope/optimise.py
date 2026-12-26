@@ -23,6 +23,7 @@ from pathlib import Path
 
 from . import anomalies, attrib, breakdown, hermesconfig, latency, modelcaps, outcomes, profile, roundtrip, sources, summary
 from .diagnose import DEFAULT_WEIGHTS, LABEL, tokens_known, usage_known
+from .measure import separate_sessions
 
 SCHEMA = 'tokenscope.recommendations.v1'
 # Evidence levels, strongest first. 'experimentally_verified' needs a completed paired experiment with a predeclared
@@ -190,6 +191,9 @@ class Snapshot:
         attempts = self.rows + [r for r in self.failed if r.get('event_id') and r['started_at'] >= self.since]
         self.joined_all = outcomes.join(self.tasks, attempts, self.meta, self.mult) if self.tasks else []  # R16 counts unjoined too
         self.joined = [t for t in self.joined_all if t['cost'] is not None]
+        # the join above needs the ids as recorded; the rules below group by session and must not mix two profiles
+        self.recorded = self.rows, self.results
+        self.rows, self.results = separate_sessions(self.rows, self.results)
         self.w = {id(r): attrib.weighted_or_none(r, DEFAULT_WEIGHTS, self.mult, self.meta) for r in self.rows}
         known = [r for r in self.rows if tokens_known(r)]  # raw tokens; weighted units (self.w) also need the cache split
         self.input_total = sum(r['input_tokens'] for r in known)
@@ -240,9 +244,10 @@ class Snapshot:
             label, attr = self.project_of(sid)
             return attr != 'unavailable' and label.lower() == want
         v = copy.copy(self)
-        v.rows = [r for r in self.rows if mine(r['session_id'])]
+        rows, results = self.recorded
+        v.rows = [r for r in rows if mine(r['session_id'])]
         v.all_rows = [r for r in self.all_rows if mine(r['session_id'])]
-        v.results = [r for r in self.results if mine(r.get('session'))]
+        v.results = [r for r in results if mine(r.get('session'))]
         v.failed = [r for r in self.failed if mine(r.get('session_id'))]
         v.latency_rows = [r for r in self.latency_rows if mine(r.get('session_id'))]
         v._derive()

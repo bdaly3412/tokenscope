@@ -8,7 +8,7 @@ from pathlib import Path
 
 from . import attrib, sources, summary
 from .diagnose import DEFAULT_WEIGHTS, LABEL
-from .measure import UNBOUNDED, add, compliance
+from .measure import UNBOUNDED, add, answered, compliance
 
 CONTEXT_MAX_AGE_H = 24
 
@@ -155,7 +155,7 @@ def evaluate(home, only, budgets, now, multipliers=None, context_max_age_h=CONTE
         for key in sorted(lim):
             weighted_rule(key, route, has)
     day = [r for r, _ in w if now - SPANS['day'] < r['started_at']]
-    waste_day = [r for r in day if r.get('outcome') != 'failed']
+    waste_day = [r for r in day if answered(r)]
     if 'max_context_pct' in budgets:
         last = sources.latest_main(home, only)
         age = None if last is None else now - last['started_at']

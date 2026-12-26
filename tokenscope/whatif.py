@@ -51,14 +51,20 @@ def _session(calls, events, cap=None, idle=False, summary=4000, rewrite_base=Fal
     return out
 
 
+def _results_of(results, key):
+    """Tool results of one (profile, session id): a result that names another profile belongs to another session."""
+    return [r for r in results.get(key[1], ()) if r.get('profile') in (None, key[0])]
+
+
 def _delta(sessions, results, weights, mult, meta, refetch, summary, **policy):
     """{profile: weighted-unit change vs actual} (negative = saving), refetch penalty included."""
     clip, mask, only = policy.pop('clip', None), policy.pop('mask', None), policy.pop('only', None)
     by = defaultdict(float)
-    for sid, calls in sessions.items():
+    for key, calls in sessions.items():
+        sid = key[1]
         starts = [c['started_at'] or 0 for c in calls]
         events, pen = [], []
-        for r in results.get(sid, ()):
+        for r in _results_of(results, key):
             t = (r['chars'] or 0) // 4
             j = next((i for i, s in enumerate(starts) if s > (r['ts'] or 0)), None)
             if j is None or (only and r['tool'] != only):
@@ -114,13 +120,13 @@ def whatif(rows, results, meta, days, weights=None, multipliers=None, summary=40
         out.append(dict(policy=name, by_profile={p: round(d.get(p, 0)) if p in base else None for p in sorted(profiles)},
                         total=round(sum(d.values())) if base else None))
     one_m = defaultdict(float)
-    for sid, calls in mains.items():
+    for (_, sid), calls in mains.items():
         model = (meta.get(sid) or {}).get('model') or calls[0]['model'] or ''
         if '[1m]' in model.lower() and max(_n(c, 'input_tokens') for c in calls) < ONE_M_CAP:
             for c in calls:
                 one_m[c['profile']] += _weighted_total(c, weights, multipliers, meta)
     bases, cut = defaultdict(list), defaultdict(lambda: defaultdict(float))
-    for sid, calls in mains.items():
+    for (_, sid), calls in mains.items():
         p = calls[0]['profile']
         bases[p].append(min(_n(c, 'cached_input_tokens') + _n(c, 'cache_write_tokens') for c in calls[:5]))
         for c in calls:

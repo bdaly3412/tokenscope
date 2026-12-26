@@ -22,6 +22,11 @@ def tokens_known(row):
     return row.get('input_tokens') is not None and row.get('output_tokens') is not None
 
 
+def answered(row):
+    """The attempt returned a response that was observed: not a failure, nor a stream handed off before it finished."""
+    return row.get('outcome', 'success') == 'success'
+
+
 def bounds(row, weights, mult=1.0):
     """(lo, hi) weighted units consistent with the counters the row did report.
 
@@ -64,10 +69,41 @@ def public(pair):
     return [math.floor(lo + 1e-6), None if hi == UNBOUNDED else math.ceil(hi - 1e-6)]
 
 
+def span_text(pair):
+    """A public() interval for text output: 'N', 'between N and M', 'at least N' or 'unknown'."""
+    lo, hi = pair
+    if hi is None and not lo:
+        return 'unknown'
+    return f'at least {lo:,}' if hi is None else f'{lo:,}' if lo == hi else f'between {lo:,} and {hi:,}'
+
+
 def compliance(pair, limit):
     """'ok' only if the whole interval is within the limit, 'breach' only if the whole interval is above it."""
     lo, hi = pair
     return 'breach' if lo > limit else 'ok' if hi <= limit else 'unknown'
+
+
+def _named(result):
+    return isinstance(result, dict) and isinstance(result.get('session'), str) and isinstance(result.get('profile'), str)
+
+
+def separate_sessions(rows, results=()):
+    """(rows, results) in which a session id used by several profiles is made distinct ('id@profile'), so code that groups
+    by the bare id cannot mix them. Results carry 'session' and, when known, 'profile'. Unshared ids are untouched."""
+    rows, results = list(rows), list(results)  # read twice below; malformed results pass through for the caller to count
+    owners = {}
+    for r in rows:
+        if r.get('session_id') and r.get('profile') is not None:
+            owners.setdefault(r['session_id'], set()).add(r.get('profile'))
+    for r in results:
+        if _named(r):
+            owners.setdefault(r['session'], set()).add(r['profile'])
+    shared = {sid for sid, p in owners.items() if len(p) > 1}
+    if not shared:
+        return rows, results
+    return ([dict(r, session_id=f"{r['session_id']}@{r.get('profile')}") if r.get('session_id') in shared and r.get('profile') is not None
+             else r for r in rows],
+            [dict(r, session=f"{r['session']}@{r['profile']}") if _named(r) and r['session'] in shared else r for r in results])
 
 
 def session_key(row):

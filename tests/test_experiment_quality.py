@@ -19,8 +19,8 @@ def tasks(prefix, n, passed):
     return [outcomes._task(f'{prefix}-t{i}', i < passed, sid=f'{prefix}{i}') for i in range(n)]
 
 
-def rep(rows, ts, **kw):
-    return ex.report(EXP, rows, {}, {}, '.', now=T + 12 * DAY, tasks=ts, **kw)
+def rep(rows, ts, meta=None, **kw):
+    return ex.report(EXP, rows, meta or {}, {}, '.', now=T + 12 * DAY, tasks=ts, **kw)
 
 
 S = T + 10 * DAY  # EXP['started_at']
@@ -135,14 +135,15 @@ def test_task_spanning_the_start_is_skipped_so_cost_never_crosses():
 
 def test_unknown_usage_affected_call_still_makes_the_task_eligible():
     rows = rows_with_ids(build(*CHEAPER))
-    for r in rows:  # session b0 runs on the control profile (known usage) plus one affected call with unknown usage
+    for r in rows:  # session b0 runs on the control profile (known usage) and delegates one call of unknown usage to p
         if r['session_id'] == 'b0':
             r['profile'] = 'c'
-    rows.append(dict(rows[0], profile='p', session_id='b0', input_tokens=None, output_tokens=None, event_id='unk',
+    meta = dict(meta={'b0-child': dict(model=None, cwd=None, root=None, parent='b0', started=None)})
+    rows.append(dict(rows[0], profile='p', session_id='b0-child', input_tokens=None, output_tokens=None, event_id='unk',
                      started_at=rows[0]['started_at'] + 5))
-    q = rep(rows, tasks('b', 30, 30) + tasks('a', 30, 30))['quality']
+    q = rep(rows, tasks('b', 30, 30) + tasks('a', 30, 30), **meta)['quality']
     assert 'other profiles only' not in q['skipped'] and q['before']['outcomes'] == 30 and q['before']['partially_unknown'] == 1
-    assert 'unknown usage: a lower bound' in ex.render(rep(rows, tasks('b', 30, 30) + tasks('a', 30, 30)))
+    assert 'unknown usage: a lower bound' in ex.render(rep(rows, tasks('b', 30, 30) + tasks('a', 30, 30), **meta))
 
 
 def test_all_fail_is_not_held_and_never_says_keep():

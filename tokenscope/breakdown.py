@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .attrib import project_key, tree_ids, weighted_bounds, weighted_or_none
 from .diagnose import DEFAULT_WEIGHTS, LABEL
-from .measure import add, change, public, session_key
+from .measure import add, answered, change, public, session_key, span_text
 from .sources import sid8
 
 REBUILD_MIN = 30_000  # cache-write tokens that count as a rebuild (diagnose's rebuild_min)
@@ -71,8 +71,8 @@ def models_report(rows, meta, multipliers=None):
         w, w_unknown = _wsum(rs, meta, multipliers)
         sums, unknown = _sums(rs)
         inputs = [r['input_tokens'] for r in rs if r['input_tokens'] is not None]
-        lat = [r['ended_at'] - r['started_at'] for r in rs  # response time: a failed attempt has no response
-               if r.get('outcome') != 'failed' and r['ended_at'] is not None and r['started_at'] is not None and r['ended_at'] >= r['started_at']]
+        lat = [r['ended_at'] - r['started_at'] for r in rs  # response time: other attempts have none
+               if answered(r) and r['ended_at'] is not None and r['started_at'] is not None and r['ended_at'] >= r['started_at']]
         out.append(dict(model=name, calls=len(rs), failed_calls=_failed(rs), weighted_bounds=public(_span(rs, meta, multipliers)), **sums, unknown_rows=unknown, cache_read_share=_cache_share(rs),
                         weighted=None if w is None else round(w), weighted_unknown_rows=w_unknown,
                         share_pct=round(100 * w / total, 1) if w is not None and total else None,
@@ -220,6 +220,9 @@ def _share(v):
 
 
 def _wt(m):
+    """A point only when the interval is one: otherwise 'at least N' or 'between N and M'."""
+    if m.get('weighted_bounds') and m.get('weighted_unknown_rows'):
+        return span_text(m['weighted_bounds'])
     return 'unknown' if m['weighted'] is None else f"{m['weighted']:,}"
 
 
@@ -240,7 +243,8 @@ def render_sessions(d):
         f"{s['session']} {s['profile']}/{s['model']} {s['project']}  calls {s['calls']:,}  weighted {_wt(s)}  "
         f"peak {_n(s['peak_prompt_tokens'])}  {s['first_call']}..{s['last_call']} ({s['duration_s']:g}s)  "
         f"rebuilds {_n(s['cache_rebuilds'])}" + (f"  tree of {s['sessions']}" if tree else '  delegated' * s['delegated'])
-        for s in d['sessions']])
+        for s in d['sessions']] + ([f"no session id: {d['unattributed']['calls']:,} calls, weighted {_wt(d['unattributed'])}"]
+                                   if d['unattributed']['calls'] else []))
 
 
 def _printable(text):
@@ -254,6 +258,9 @@ def _printable(text):
 
 def render_trend(d):
     chg = '' if d['change_pct'] is None else f"; last 7d vs previous 7d {d['change_pct']:+d}%"
+    if not chg and d.get('change_pct_bounds'):
+        lo, hi = d['change_pct_bounds']
+        chg = f"; last 7d vs previous 7d: some usage unknown, change is {f'at least {lo:+d}%' if hi is None else f'between {lo:+d}% and {hi:+d}%'}"
     return '\n'.join([f"trend ({d['label']}), {d['days']} days ({d['timezone']}){chg}", _printable(d['sparkline'])] + [
         f"{b['day']}  not covered by the ledger (unknown)" if not b['covered'] else
         f"{b['day']}  calls {b['calls']:>5,}  weighted {_wt(b):>10}  in {_n(b['input_tokens'])}  "

@@ -22,6 +22,7 @@ from collections import defaultdict, deque
 from . import sources
 from .counterfactual import InputError, _p, price_factor, units
 from .diagnose import usage_known
+from .measure import separate_sessions
 
 SCHEMA = 'tokenscope.cachesim.v1'
 LABEL = ('SIMULATION: no cache was built or consulted; weighted proxy units, not money; '
@@ -200,6 +201,7 @@ def _cache_pass(items, th, ttl):
 
 def simulate(turns, rows, meta, mult, thresholds, ttl_hours=168.0, answer_agree=0.5, followups=False, tool_turns=False):
     stats = dict(unknown_usage_rows=0, assumed_multiplier_rows=0)
+    rows, turns = separate_sessions(rows, turns)
     by_session = defaultdict(list)
     for r in rows:
         if r.get('session_id'):

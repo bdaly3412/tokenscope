@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 from . import breakdown, dashboard_data as dd, sources
-from .measure import public
+from .measure import answered, public
 from .optimise import clean
 
 SUPPORTED = ('2025-06-18', '2024-11-05')  # 2025-03-26 allowed JSON-RPC batches, which this server does not answer
@@ -94,7 +94,7 @@ def _agg(home, only, days, now):
     mult = sources.load_config(home).get('multipliers')
     w, w_unknown = breakdown._wsum(rows, meta, mult)
     sums, unknown = breakdown._sums(rows)
-    lat = [r['ended_at'] - r['started_at'] for r in rows if r['outcome'] != 'failed' and r['ended_at'] is not None and r['ended_at'] >= r['started_at']]
+    lat = [r['ended_at'] - r['started_at'] for r in rows if answered(r) and r['ended_at'] is not None and r['ended_at'] >= r['started_at']]
     return dict(calls=len(rows), failed_calls=breakdown._failed(rows), weighted=None if w is None else round(w),
                 weighted_bounds=public(breakdown._span(rows, meta, mult)), unknown_usage_calls=w_unknown, **sums,
                 unknown_rows=unknown, cache_read_share=breakdown._cache_share(rows), latency_p50_s=breakdown._pct(lat, 0.5))

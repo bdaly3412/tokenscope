@@ -160,8 +160,8 @@ def waste_report(rows, results, threshold_tokens=20_000, rebuild_min=30_000):
     reads = defaultdict(list)
     for r in results:
         if r['tool'] in READ_TOOLS and r['path']:
-            reads[(r['session'], r['path'])].append(r['chars'] // 4)
-    rep = [(Path(p).name, len(v), sum(v[1:])) for (_, p), v in reads.items() if len(v) > 1]
+            reads[(r.get('profile'), r['session'], r['path'])].append(r['chars'] // 4)
+    rep = [(Path(p).name, len(v), sum(v[1:])) for (*_, p), v in reads.items() if len(v) > 1]
     if rep:
         worst = max(rep, key=lambda x: x[2])
         findings.append(dict(kind='repeated_file_reads', count=len(rep), tokens=sum(x[2] for x in rep),

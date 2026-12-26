@@ -12,6 +12,7 @@ from collections import defaultdict
 
 from . import anomalies, attrib, breakdown, sources, summary
 from .diagnose import DEFAULT_WEIGHTS, LABEL, tokens_known, usage_known
+from .measure import separate_sessions
 
 SCHEMA = 'tokenscope.profile.v1'
 REBUILD_MIN = breakdown.REBUILD_MIN  # cache-write tokens that count as a rebuild
@@ -134,6 +135,7 @@ def build(rows, meta, results, outcomes=None, *, days=7, session=None, multiplie
     if session is not None:
         return _build_session(rows, meta, results, session, days, multipliers, top)
     mult = multipliers or {}
+    rows, results = separate_sessions(rows, results)
     sess = _flag(_sessions(rows, meta, mult))
     flagged = sorted((s for s in sess if s['flags']), key=lambda s: -(s['_w'] or 0))
     tools = attrib.tools_report(results, top)
@@ -365,6 +367,9 @@ def resolve_session(rows, arg):
     a = arg.lower()
     hits = sorted(s for s in ids if s == arg or sources.sid8(s).startswith(a))
     if len(hits) == 1:
+        owners = sorted({str(r.get('profile')) for r in rows if r['session_id'] == hits[0]})
+        if len(owners) > 1:
+            return None, f'session {arg!r} exists in {len(owners)} profiles ({", ".join(owners)}); add --profile'
         return hits[0], None
     return None, (f'session {arg!r} not found in this window (try a longer --days)' if not hits
                   else f'session {arg!r} is ambiguous ({len(hits)} matches); give more characters')

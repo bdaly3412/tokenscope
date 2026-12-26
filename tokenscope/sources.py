@@ -408,7 +408,7 @@ def _load_tool_results(home, only=None, since=None, big_tokens=20_000):
     (heuristic, results >= big_tokens only: no later assistant text/tool args shares a distinctive identifier).
     Content is measured/compared in-process, never returned."""
     out = []
-    for _, db in _each_state(home, only):
+    for profile, db in _each_state(home, only):
         try:
             cols = {r[1] for r in db.execute('PRAGMA table_info(messages)')}
             flag = '_compressed_summary' if '_compressed_summary' in cols else '0'
@@ -465,7 +465,7 @@ def _load_tool_results(home, only=None, since=None, big_tokens=20_000):
                         later |= atext.get(mid, set())
                         seen = True
                     elif role == 'tool' and name and not (since is not None and (ts or 0) < since):
-                        row = dict(session=sid, tool=name, chars=n, ts=ts, later_calls=later_n, bounded=cut, path=None)
+                        row = dict(session=sid, profile=profile, tool=name, chars=n, ts=ts, later_calls=later_n, bounded=cut, path=None)
                         if name == 'terminal':
                             row['family'] = 'other'
                         fix.append((row, cid))

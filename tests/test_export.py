@@ -145,7 +145,9 @@ def blank(**kw):
 def test_weighted_needs_input_and_output():
     assert export.record(blank(input_tokens=100))['weighted'] is None  # output unknown: not a smaller number
     assert export.record(blank(output_tokens=7))['weighted'] is None
-    assert export.record(blank(input_tokens=100, output_tokens=7))['weighted'] == 100 + 35  # cache fields default to none
+    # the cache split is missing: 100 prompt tokens cost anything from 10 (all read) to 125 (all written), so no figure
+    assert export.record(blank(input_tokens=100, output_tokens=7))['weighted'] is None
+    assert export.record(blank(input_tokens=100, output_tokens=7, cached_input_tokens=0, cache_write_tokens=0))['weighted'] == 100 + 35
 
 
 def test_csv_formula_cells_are_neutralised_but_json_is_verbatim():
