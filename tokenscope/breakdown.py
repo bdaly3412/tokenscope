@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .attrib import project_key, tree_ids, weighted_bounds, weighted_or_none
 from .diagnose import DEFAULT_WEIGHTS, LABEL
-from .measure import add, answered, change, figure, model_of, public, session_key, session_meta, shared_ids, span_text
+from .measure import add, answered, change, figure, model_of, public, session_key, session_meta, shared_ids, span_text, usage_known
 from .sources import sid8
 
 REBUILD_MIN = 30_000  # cache-write tokens that count as a rebuild (diagnose's rebuild_min)
@@ -29,10 +29,16 @@ def _w(row, meta, mult):
     return weighted_or_none(row, DEFAULT_WEIGHTS, mult, meta)
 
 
+def _price(rows, meta, mult):
+    """Each row priced once: (_wsum's total, its count of unknown rows, _span's interval)."""
+    spans = [weighted_bounds(r, DEFAULT_WEIGHTS, mult, meta) for r in rows]
+    ws = [s[0] for r, s in zip(rows, spans, strict=True) if usage_known(r)]  # a known row's interval is one point
+    return (sum(ws) if ws else None), len(rows) - len(ws), add(spans)
+
+
 def _wsum(rows, meta, mult):
     """(sum over rows with known usage or None when none is known, count of unknown rows)."""
-    ws = [w for w in (_w(r, meta, mult) for r in rows) if w is not None]
-    return (sum(ws) if ws else None), len(rows) - len(ws)
+    return _price(rows, meta, mult)[:2]
 
 
 def _span(rows, meta, mult):
@@ -65,15 +71,15 @@ def models_report(rows, meta, multipliers=None):
     groups = defaultdict(list)
     for r in rows:
         groups[_model(r, meta)].append(r)
-    total, total_unknown = _wsum(rows, meta, multipliers)
+    total, total_unknown, total_span = _price(rows, meta, multipliers)
     out = []
     for name, rs in groups.items():
-        w, w_unknown = _wsum(rs, meta, multipliers)
+        w, w_unknown, span = _price(rs, meta, multipliers)
         sums, unknown = _sums(rs)
         inputs = [r['input_tokens'] for r in rs if r['input_tokens'] is not None]
         lat = [r['ended_at'] - r['started_at'] for r in rs  # response time: other attempts have none
                if answered(r) and r['ended_at'] is not None and r['started_at'] is not None and r['ended_at'] >= r['started_at']]
-        out.append(dict(model=name, calls=len(rs), failed_calls=_failed(rs), weighted_bounds=public(_span(rs, meta, multipliers)), **sums, unknown_rows=unknown, cache_read_share=_cache_share(rs),
+        out.append(dict(model=name, calls=len(rs), failed_calls=_failed(rs), weighted_bounds=public(span), **sums, unknown_rows=unknown, cache_read_share=_cache_share(rs),
                         weighted=None if w is None else round(w), weighted_unknown_rows=w_unknown,
                         share_pct=round(100 * w / total, 1) if w is not None and total else None,
                         avg_prompt_tokens=round(sum(inputs) / len(inputs)) if inputs else None,
@@ -81,7 +87,7 @@ def models_report(rows, meta, multipliers=None):
                         kinds={k: sum(r['kind'] == k for r in rs) for k in ('main', 'auxiliary')}))
     out.sort(key=lambda m: -(m['weighted'] or 0))
     return {'label': LABEL, 'calls': len(rows), 'failed_calls': _failed(rows),
-            'weighted_bounds': public(_span(rows, meta, multipliers)), 'weighted': None if total is None else round(total),
+            'weighted_bounds': public(total_span), 'weighted': None if total is None else round(total),
             'weighted_unknown_rows': total_unknown, 'share_basis': 'known usage' if total_unknown else 'total', 'models': out}
 
 
@@ -93,13 +99,13 @@ def _session(key, rs, meta, mult, home_dir, shared):
     sid, m = key[1], session_meta(meta, key, shared)
     last = max(r['ended_at'] or r['started_at'] for r in rs)
     first = min(r['started_at'] for r in rs)
-    w, w_unknown = _wsum(rs, meta, mult)
+    w, w_unknown, span = _price(rs, meta, mult)
     peaks = [r['input_tokens'] for r in rs if r['input_tokens'] is not None]
     writes = [r['cache_write_tokens'] for r in rs if r['cache_write_tokens'] is not None]
     return dict(session=sid8(sid), profile=rs[0]['profile'], model=next((r['model'] for r in rs if r['model']), None)
                 or (m or {}).get('model') or 'unknown',
                 project=project_key(m, home_dir) if m else 'unmatched', calls=len(rs), failed_calls=_failed(rs),
-                weighted_bounds=public(_span(rs, meta, mult)),
+                weighted_bounds=public(span),
                 weighted=None if w is None else round(w), weighted_unknown_rows=w_unknown,
                 peak_prompt_tokens=max(peaks, default=None),
                 first_call=_iso(first), last_call=_iso(last), duration_s=round(max(last - first, 0), 1),
@@ -184,7 +190,7 @@ def trend_report(rows, meta, days=14, now=0, multipliers=None, local=False, *, c
     for r in rows:
         if r['started_at'] is not None and _day(r['started_at'], local) in by:
             by[_day(r['started_at'], local)].append(r)
-    out = []
+    out, priced = [], {}
     for d in dates:
         rs = by[d]
         if not rs and (first is None or d < first):
@@ -192,20 +198,20 @@ def trend_report(rows, meta, days=14, now=0, multipliers=None, local=False, *, c
                             input_tokens=None, output_tokens=None, cache_read_share=None))
             continue
         sums, _ = _sums(rs)
-        w, w_unknown = _wsum(rs, meta, multipliers) if rs else (0, 0)
+        w, w_unknown, span = priced[d] = _price(rs, meta, multipliers) if rs else (0, 0, (0, 0))
         out.append(dict(day=d.isoformat(), covered=True, calls=len(rs), failed_calls=_failed(rs),
-                        weighted_bounds=public(_span(rs, meta, multipliers)),
+                        weighted_bounds=public(span),
                         weighted=None if w is None else round(w), weighted_unknown_rows=w_unknown,
                         input_tokens=sums['input_tokens'] if rs else 0, output_tokens=sums['output_tokens'] if rs else 0,
                         cache_read_share=_cache_share(rs)))
     pct, pct_bounds = None, None
     # a change figure compares full sums only: every one of the 14 days covered, and no call with unknown usage
     if days >= 14 and all(b['weighted'] is not None and not b['weighted_unknown_rows'] for b in out[-14:]):
-        last, prev = (sum(_wsum(by[d], meta, multipliers)[0] or 0 for d in dates[a:b]) for a, b in
+        last, prev = (sum(priced[d][0] or 0 for d in dates[a:b]) for a, b in
                       ((-7, days), (-14, -7)))
         pct = round(100 * (last - prev) / prev) if prev else None
     if days >= 14 and all(b['covered'] for b in out[-14:]):  # with usage missing, only what every possible value agrees on
-        last, prev = (_span([r for d in dates[a:b] for r in by[d]], meta, multipliers) for a, b in ((-7, days), (-14, -7)))
+        last, prev = (add(priced[d][2] for d in dates[a:b]) for a, b in ((-7, days), (-14, -7)))
         both = change(prev, last)
         pct_bounds = both and [math.floor(100 * both[0] + 1e-9), None if both[1] == math.inf else math.ceil(100 * both[1] - 1e-9)]
     return {'label': LABEL, 'days': days, 'timezone': 'local' if local else 'UTC', 'change_pct': pct, 'change_pct_bounds': pct_bounds,
