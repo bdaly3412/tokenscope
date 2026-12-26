@@ -74,7 +74,7 @@ def _usage(u):
 def _file_events(path, skipped, stats):
     """Events of one session file (before ``since`` and validation). token_usage_record lines count. A token_count
     line describes the response of the record just before it, so it counts only when that record is absent (older builds)
-    or unusable. File order decides, not timestamps: they can be equal, out of order or missing."""
+    or the ledger would not take it. File order decides, not timestamps: they can be equal, out of order or missing."""
     state = {'provider': 'openai', 'model': None, 'turn': None, 'session': None}
     records, counts, last_total, covered = [], [], None, False
     try:
@@ -101,15 +101,19 @@ def _file_events(path, skipped, stats):
                 u = _usage(p.get('usage'))
                 ts, rid = _epoch(obj.get('timestamp')), _s(p.get('response_id'))
                 thread = _s(p.get('thread_id')) or _s(p.get('session_id')) or state['session']
-                covered = None not in (u, ts) and bool(rid and thread)  # becomes an event below
-                records.append((ts, u, thread, rid, _s(p.get('model')), _s(p.get('turn_id')), dict(state)))
+                model, turn = _s(p.get('model')), _s(p.get('turn_id'))
+                covered = u is not None and bool(rid and thread) and _accepted(_event(
+                    ts, 'cx-probe', u, model or state['model'], thread, turn or state['turn'], state['provider'], Counter()))
+                records.append((ts, u, thread, rid, model, turn, dict(state)))
             elif kind == 'event_msg' and p.get('type') == 'token_count':
                 info = p.get('info')
                 total = info.get('total_token_usage') if type(info) is dict else None
-                if type(info) is dict and type(info.get('last_token_usage')) is dict and total != last_total and not covered:
-                    tot = total.get('total_tokens') if type(total) is dict else None
-                    counts.append((_epoch(obj.get('timestamp')), _usage(info['last_token_usage']), _int(tot),
-                                   dict(state)))
+                if type(info) is dict and type(info.get('last_token_usage')) is dict and total != last_total:
+                    if not covered:
+                        tot = total.get('total_tokens') if type(total) is dict else None
+                        counts.append((_epoch(obj.get('timestamp')), _usage(info['last_token_usage']), _int(tot),
+                                       dict(state)))
+                    covered = False  # one record stands for one response
                 last_total = total if total is not None else last_total
     except Exception:  # noqa: BLE001 - a corrupt .zst stream or similar: skip the rest of this file, never echo it
         skipped['unreadable_file'] += 1
@@ -128,6 +132,14 @@ def _file_events(path, skipped, stats):
         digest = hashlib.sha256(f"{st['session']}\ntc\n{total}".encode()).hexdigest()[:32]
         events.append(_event(ts, f'cx-{digest}', use, st['model'], st['session'], st['turn'], st['provider'], skipped))
     return [e for e in events if e]
+
+
+def _accepted(event):
+    """Whether the ledger would take this event."""
+    try:
+        return event is not None and bool(sdk.validate(event))
+    except ValueError:
+        return False
 
 
 def _event(ts, event_id, use, model, session, turn, provider, skipped):

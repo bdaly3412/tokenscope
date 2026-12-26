@@ -512,6 +512,20 @@ def test_codex_count_belongs_to_the_record_before_it(tmp_path):
     assert codex_inputs(tmp_path, lines) == [100, 200, 300]
 
 
+def test_codex_record_covers_one_count_only(tmp_path):
+    from test_codex import count
+    from test_codex import use as record
+    lines = [record(1, 'r1', inp=100), count(1, 110, (100, 60, 10, 4)), count(1, 110, (100, 60, 10, 4)),  # repeated
+             count(2, 320, (200, 60, 10, 4))]  # a later call that has no record
+    assert codex_inputs(tmp_path, lines) == [100, 200]
+
+
+def test_codex_count_stands_in_for_a_record_the_ledger_rejects(tmp_path):
+    from test_codex import count
+    from test_codex import use as record
+    assert codex_inputs(tmp_path, [record(1, 'r1', inp=5, cached=9), count(1, 110, (100, 60, 10, 4))]) == [100]
+
+
 def test_every_mcp_tool_says_when_a_ledger_is_missing(one_corrupt_ledger):
     from tokenscope import mcpserver
     led = Ledger(one_corrupt_ledger, 'third')
