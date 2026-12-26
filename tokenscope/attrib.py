@@ -53,8 +53,9 @@ def _weighted_total(row, weights, multipliers=None, meta=None):
 
 
 def weighted_or_none(row, weights, multipliers=None, meta=None):
-    """_weighted_total, or None when diagnose.usage_known says the row's usage is unknown."""
-    return _weighted_total(row, weights, multipliers, meta) if usage_known(row) else None
+    """The row's weighted units, or None when measure.usage_known says its usage is unknown. A known row's interval is one
+    point, so either end is the figure."""
+    return weighted_bounds(row, weights, multipliers, meta)[0] if usage_known(row) else None
 
 
 def weighted_bounds(row, weights, multipliers=None, meta=None):
@@ -100,12 +101,12 @@ def projects_report(rows, meta, weights=None, home_dir=None, top=8, multipliers=
     new_sum = lambda: [0, 0.0, 0, 0, (0.0, 0.0)]  # raw, weighted, known rows, unknown rows, weighted interval
     per_session, loose, everything = defaultdict(new_sum), new_sum(), new_sum()
     for r in rows:
-        span = weighted_bounds(r, weights, multipliers, meta)
+        span, known = weighted_bounds(r, weights, multipliers, meta), usage_known(r)
         for s in (per_session[session_key(r)] if r['session_id'] else loose, everything):
-            s[4] = add((s[4], span))
-            if usage_known(r):
+            s[4] = s[4][0] + span[0], s[4][1] + span[1]
+            if known:
                 s[0] += r['input_tokens'] + r['output_tokens']
-                s[1] += _weighted_total(r, weights, multipliers, meta)
+                s[1] += span[0]  # a known row's interval is one point
                 s[2] += 1
             else:
                 s[3] += 1

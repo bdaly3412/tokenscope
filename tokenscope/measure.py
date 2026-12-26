@@ -13,8 +13,9 @@ COUNTERS = ('input_tokens', 'output_tokens', 'cached_input_tokens', 'cache_write
 
 def usage_known(row):
     """All four counters reported and consistent (cache read + write fit inside the input total)."""
-    i, o, r, w = (row.get(k) for k in COUNTERS)
-    return None not in (i, o, r, w) and r + w <= i
+    get = row.get  # spelled out, not a loop over COUNTERS: this runs several times per ledger row
+    i, r, w = get('input_tokens'), get('cached_input_tokens'), get('cache_write_tokens')
+    return i is not None and r is not None and w is not None and get('output_tokens') is not None and r + w <= i
 
 
 def tokens_known(row):
@@ -33,7 +34,12 @@ def bounds(row, weights, mult=1.0):
     With input I known, the I - (known cache parts) tokens left over were each uncached or in a cache bucket whose
     counter is missing. The cost is linear in that split, so its extremes put all of them in the cheapest or dearest
     allowed bucket. Contradictory counters (cache parts above the total) support no statement: [0, inf)."""
-    i, o, r, w = (row.get(k) for k in COUNTERS)
+    get = row.get
+    i, o, r, w = get('input_tokens'), get('output_tokens'), get('cached_input_tokens'), get('cache_write_tokens')
+    if i is not None and o is not None and r is not None and w is not None and r + w <= i:  # nearly every row: a point
+        lo = ((i - r - w) * weights['uncached'] + r * weights['cache_read'] + w * weights['cache_write']
+              + o * weights['output']) * mult
+        return lo, lo
     lo = (r or 0) * weights['cache_read'] + (w or 0) * weights['cache_write'] + (o or 0) * weights['output']
     if i is None:
         return lo * mult, UNBOUNDED
