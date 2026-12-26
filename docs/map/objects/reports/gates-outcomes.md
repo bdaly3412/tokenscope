@@ -6,7 +6,7 @@ verified: 2026-12-26 514bcda
 title: gates-outcomes
 description: Budget gate for CI, budget suggestions, and pass/fail outcomes joined to cost.
 files: [tokenscope/gate.py, tokenscope/budgets.py, tokenscope/outcomes.py]
-tests: [tests/test_gate.py, tests/test_budgets.py, tests/test_outcomes.py, tests/test_outcomes_quality.py, tests/test_v05_review.py, tests/test_json_schemas.py]
+tests: [tests/test_gate.py, tests/test_budgets.py, tests/test_outcomes.py, tests/test_outcomes_quality.py, tests/test_outcome_integrity.py, tests/test_outcome_properties.py, tests/test_attribution_audit.py, tests/test_v05_review.py, tests/test_json_schemas.py]
 ---
 
 # gates-outcomes
@@ -22,7 +22,8 @@ A gate must not pass or fail on missing data, so a rule is `ok`, `breach` or `un
 - `gate.py`: the `check` command over `budgets.json` and flags: `tokenscope/gate.py:load_budgets`, `tokenscope/gate.py:evaluate`, `tokenscope/gate.py:exit_code` (0 ok, 1 breach, 3 config error, 4 unknown under `--strict`; 2 stays argparse's).
 - `budgets.py`: proposes budgets from your own history; writes only with `suggest --write`: `tokenscope/budgets.py:suggest`, `tokenscope/budgets.py:observe`. It shares `tokenscope/gate.py:rebuild_count` and `tokenscope/gate.py:waste_tokens` with `check`, but not `tokenscope/gate.py:window_used` (its docstring says it does): a period with any unknown-usage row is excluded here, while `check` sums the known rows.
 - `outcomes.py`: the outcome store, runner-result parsers, the join to ledger rows: `tokenscope/outcomes.py:record_outcome`, `tokenscope/outcomes.py:load_store`, `tokenscope/outcomes.py:join`, `tokenscope/outcomes.py:report`.
-- A task with no known usage is unjoined, never cost 0: `tokenscope/outcomes.py:join`.
+- A task with no known usage has no cost, never 0, and stays in the group: `tokenscope/outcomes.py:join`, `tokenscope/outcomes.py:claim_units`.
+- A direction between two sets of tasks comes only from `tokenscope/outcomes.py:cheaper`; all use = tied to a task + tied to none: `tokenscope/outcomes.py:use_split`.
 - Writes: `<home>/tokenscope/outcomes.jsonl` plus a lock, via `tokenscope/outcomes.py:run_outcome`. `outcome run` executes your command without the approval-bypass variables (`tokenscope/outcomes.py:child_env`).
 - JSON: `schemas/check.json:exit_code`, `schemas/outcomes.json:weighted_per_success`.
 - Join is association, not proof.
