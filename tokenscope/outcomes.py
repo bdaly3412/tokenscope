@@ -15,20 +15,25 @@ import subprocess
 import sys
 import time
 import xml.etree.ElementTree as ET
+from bisect import bisect_left, bisect_right
+from operator import itemgetter
 from xml.parsers import expat
 from collections import defaultdict
 
-from . import attrib, export, sources
+from . import attrib, claims, export, sources
 from .core import identifier
 from .diagnose import DEFAULT_WEIGHTS, LABEL
-from .measure import UNBOUNDED, model_of
+from .measure import UNBOUNDED, answered, figure, model_of, public, span_text, usage_known
 
 Z95 = 1.959963984540054
 UNDEFINED = 'undefined: 0 joined successes'
 MIN_RELIABLE_N = 30  # rule of thumb for "enough joined tasks", not a statistical test
-MIXED_SHARE = 0.8  # a task belongs to a model/profile only if it carries at least this share of its known weighted units
+MIXED_SHARE = 0.8  # a task belongs to a model/profile only if it carries at least this share of its weighted units
+UNDECIDED = 'unknown usage'  # which model/profile that is depends on calls that did not report their usage
+TRANSCRIPTS = ('cc-', 'cx-')  # event ids from Claude Code and Codex transcripts, which never show a failed call
 KINDS = ('test', 'exit', 'review', 'user', 'eval')
 MAX_LABELS = 16
+MAX_LISTED = 10  # tasks without a known cost named in the text output
 MAX_BYTES = 64 * 1024 * 1024  # larger store / result files are refused
 CLOCK_SLACK = 300  # seconds a recorded_at may lie in the future before --since refuses it
 LOCK_WAIT = 10.0
@@ -330,11 +335,11 @@ def shared_ids(rows):
     return {sid for sid, p in owners.items() if len(p) > 1}
 
 
-def subtree_rows(rows, meta, multipliers=None):
+def subtree_rows(rows, meta, multipliers=None, shared=None):
     """session -> [(row key, weighted units or None when usage is unknown)] of that session plus every delegated
     descendant (attrib._root logic, inverted). Only sessions with at least one ledger row below them appear. Rows under an
     id shared by several profiles have an unknown weight here: they may belong to someone else's work."""
-    own, shared = defaultdict(list), shared_ids(rows)
+    own, shared = defaultdict(list), shared_ids(rows) if shared is None else shared
     for r in rows:
         if r['session_id']:
             own[r['session_id']].append((_key(r), None if r['session_id'] in shared else
@@ -350,7 +355,8 @@ def subtree_rows(rows, meta, multipliers=None):
 
 
 def _attach(t, items):
-    """Cost of a task from its rows: unknown rows are never 0. No known row -> unjoined ('usage not reported')."""
+    """Cost of a task from its rows: unknown rows are never 0. No known row -> no cost ('usage not reported'), but the task
+    keeps its link and stays in every report."""
     known = {k: w for k, w in items if w is not None}
     if not known:
         t['unjoined'] = 'usage not reported'
@@ -359,39 +365,82 @@ def _attach(t, items):
     t.update(cost=sum(known.values()), rowweights=known, unknown_rows=len(items) - len(known))
 
 
+def _missing_calls(meta, owners):
+    """Recorded sessions without a ledger row, and every session above one: what they used is missing from the ledger."""
+    out = set()
+    for sid in meta:
+        if isinstance(sid, tuple) or sid in owners:
+            continue
+        while sid is not None and sid not in out:
+            out.add(sid)
+            sid = (meta.get(sid) or {}).get('parent')
+    return out
+
+
+def _covered(sessions, meta, first):
+    """Did all these (profile, session id) start after their profile's first row? None when a start is not recorded."""
+    out = True
+    for key in sessions:
+        start = (meta.get(key) or meta.get(key[1]) or {}).get('started')
+        if start is None:
+            out = None
+        elif start < first[key[0]]:
+            return False
+    return out
+
+
 def join(tasks, rows, meta, multipliers=None, window_profiles=None):
     """Copy of tasks with 'cost' (weighted units) or None plus 'unjoined' reason. Never assigns a cost it cannot tie.
     Session joins follow delegation across every profile; `window_profiles` only limits time-window joins.
 
     'link' says how the calls were tied: 'session' (recorded id, delegated children included), 'window' (ran at the same
-    time: inferred) or None. 'rowbounds' has every tied call, reported or not: {row key: attrib.task_bounds}."""
-    tree, shared = subtree_rows(rows, meta, multipliers), shared_ids(rows)
-    by_key = {_key(r): r for r in rows}
-    wrows = [(r['started_at'], _key(r), attrib.weighted_or_none(r, DEFAULT_WEIGHTS, multipliers, meta)) for r in rows
-             if not window_profiles or r['profile'] in window_profiles]
+    time: inferred) or None. 'rowbounds' has every tied call, reported or not: {row key: attrib.task_bounds}; 'rowmeta' has
+    (model, profile, answered) of each, except calls under an id several profiles use: those may be someone else's.
+    'covered' is False when part of the task ran before its profile's first row, or in a recorded session without rows, and
+    None when the start of a session is not recorded. 'after_result': its calls made after the result was recorded."""
+    by_key, first, owners = {}, {}, defaultdict(set)
+    for r in rows:
+        by_key[_key(r)], at = r, r['started_at']
+        if at is not None and at < first.get(r['profile'], UNBOUNDED):
+            first[r['profile']] = at
+        if r['session_id']:
+            owners[r['session_id']].add(r['profile'])
+    shared = {sid for sid, p in owners.items() if len(p) > 1}
+    tree = missing = timed = None  # built when the first task needs them
     out = []
     for t in tasks:
-        t, tied = dict(t, cost=None, unjoined=None, usage_unknown=False, link=None), ()
+        t, tied = dict(t, cost=None, unjoined=None, usage_unknown=False, link=None, covered=True), ()
         if t['session_id']:
+            if tree is None:
+                tree, missing = subtree_rows(rows, meta, multipliers, shared), _missing_calls(meta, owners)
             if t['session_id'] in shared:
                 t['unjoined'] = 'session id used by more than one profile'
             elif t['session_id'] in tree:
                 tied, t['link'] = tree[t['session_id']], 'session'
+                t['covered'] = (t['session_id'] in owners and t['session_id'] not in missing
+                                and _covered({(k[0], by_key[k]['session_id']) for k, _ in tied}, meta, first))
                 _attach(t, tied)
             else:
                 t['unjoined'] = 'session has no ledger rows'
         elif t['start'] is not None:
-            hit = [(k, w) for s, k, w in wrows if t['start'] <= s <= t['end']]
+            if timed is None:
+                timed = sorted(((r['started_at'], k) for k, r in by_key.items() if not window_profiles or k[0] in window_profiles),
+                               key=itemgetter(0))
+            hit = timed[bisect_left(timed, t['start'], key=itemgetter(0)):bisect_right(timed, t['end'], key=itemgetter(0))]
             if hit:
-                tied, t['link'] = hit, 'window'
-                _attach(t, hit)
+                tied = [(k, attrib.weighted_or_none(by_key[k], DEFAULT_WEIGHTS, multipliers, meta)) for _, k in hit]
+                t['link'], t['covered'] = 'window', all(first[k[0]] <= t['start'] for k, _ in tied)
+                _attach(t, tied)
             else:
                 t['unjoined'] = 'no ledger calls in the time window'
         else:
             t['unjoined'] = 'no session id or time window'
-        t['rowmeta'] = {k: (model_of(by_key[k], meta) or 'unknown', by_key[k]['profile']) for k in t.get('rowweights') or ()}
-        t['rowbounds'] = {k: (0.0, UNBOUNDED, UNBOUNDED) if by_key[k]['session_id'] in shared
+        unsure = {k for k, _ in tied if t['link'] == 'session' and by_key[k]['session_id'] in shared}
+        t['rowmeta'] = {k: (model_of(by_key[k], meta) or 'unknown', k[0], answered(by_key[k])) for k, _ in tied if k not in unsure}
+        t['rowbounds'] = {k: (0.0, UNBOUNDED, UNBOUNDED) if k in unsure
                           else attrib.task_bounds(by_key[k], DEFAULT_WEIGHTS, multipliers, meta) for k, _ in tied}
+        done = t.get('recorded_at')
+        t['after_result'] = [k for k, _ in tied if done is not None and t['link'] == 'session' and by_key[k]['started_at'] > done]
         out.append(t)
     return out
 
@@ -401,7 +450,7 @@ def claim_units(tasks):
 
     Tasks that share calls are not independent, so they become one unit in which each call counts once. A task with no
     calls in the ledger, or tied to them only by time, costs anything from 0 up: it stays in, because leaving it out would
-    let a lost link look like a saving."""
+    let a lost link look like a saving. A task the ledger covers only in part has no upper end either."""
     group = list(range(len(tasks)))
 
     def find(i):
@@ -419,10 +468,19 @@ def claim_units(tasks):
         u['accepted'] += bool(t['passed'])
         if t['link'] == 'session':
             u['rows'].update(t['rowbounds'])
-        else:
+        if t['link'] != 'session' or t.get('covered') is False:
             u['open'] = True
     return [(sum(b[0] for b in u['rows'].values()), UNBOUNDED if u['open'] else sum(b[2] for b in u['rows'].values()), u['accepted'])
             for u in units.values()]
+
+
+def cheaper(dear, cheap):
+    """True only if the joined tasks `cheap` cost less per accepted task than `dear` whatever the missing numbers were
+    (claims.cheaper), and all were recorded the same way: a source that never shows failed calls looks cheaper than it is."""
+    ways = {k[1].startswith(TRANSCRIPTS) for t in (*dear, *cheap) for k in t['rowbounds']}
+    if not all(t['rowbounds'] for t in (*dear, *cheap)):
+        ways.add(None)  # a task without calls: how they would have been recorded is not known
+    return len(ways) == 1 and claims.cheaper(claim_units(dear), claim_units(cheap))
 
 
 def wilson(k, n):
@@ -463,68 +521,130 @@ def _interval(stat, tasks, seed, resamples):
     return ([_percentile(vals, 0.025), _percentile(vals, 0.975)] if vals else None), resamples - len(vals)
 
 
-def report(tasks, seed=0, resamples=2000):
-    """tasks: output of join()."""
-    joined = [t for t in tasks if t['cost'] is not None]
-    passed = sum(t['passed'] for t in tasks)
-    succ = sum(t['passed'] for t in joined)
-    rw, uses = {}, defaultdict(int)  # each ledger row counts once in the total, however many tasks cover it
-    for t in joined:
-        rw.update(t.get('rowweights') or {})
-        for k in t.get('rowweights') or ():
-            uses[k] += 1
-    total = sum(rw.values()) if rw else sum(t['cost'] for t in joined)
-    overlap = sum(any(uses[k] > 1 for k in t.get('rowweights') or ()) for t in joined)
-    cps = total / succ if succ else None
-    partial = sum(bool(t.get('unknown_rows')) for t in joined)  # above 0, costs below are at least this much
-    scored = [t for t in joined if t.get('score') is not None]
-    ssum = sum(t['score'] for t in scored)
-    qtotal = sum({k: w for t in scored for k, w in (t.get('rowweights') or {}).items()}.values()) if any(
-        t.get('rowweights') for t in scored) else sum(t['cost'] for t in scored)
-    qpp = qtotal / ssum if scored and ssum > 0 else None
-    qci = _interval(_qratio, scored, seed, resamples)[0] if qpp is not None and not _overlap(scored) else None
-    # The bootstrap resamples tasks with their own costs; when tasks share calls those costs double count, so an interval
-    # would not describe the deduplicated point estimate. Withhold it rather than print one that need not contain it.
-    ci, skipped = (_interval(_ratio, joined, seed, resamples) if cps is not None and not overlap else (None, 0))
+def _whole(t):
+    """A task given as a bare cost, not through join(), is one call of that size tied by session."""
+    if 'rowbounds' in t:
+        return t
+    known = t.get('rowweights') or {('', t['id']): t['cost']}
+    return dict(t, link='session', covered=True, rowweights=known, rowbounds={k: (w, w, w) for k, w in known.items()},
+                rowmeta={k: ('unknown', k[0], True) for k in known})
+
+
+def _used(tasks):
+    """What the tasks used, each call once: (units of the calls that could be weighed or None, least, most). A task without
+    calls, tied only by time, or covered in part has no known upper end; a link by time adds nothing to the least."""
+    known, own = {}, {}
+    for t in tasks:
+        known.update(t.get('rowweights') or {})
+        if t['link'] == 'session':
+            own.update(t['rowbounds'])
+    whole = all(t['link'] == 'session' and t['covered'] is not False for t in tasks)
+    return (sum(known.values()) if known or not any(t['rowbounds'] for t in tasks) else None,
+            sum(b[0] for b in own.values()), sum(b[1] for b in own.values()) if whole else UNBOUNDED)
+
+
+def _basis(n, links, silent, partly):
+    """What a reader must know beside a cost: which tasks it does not cover, or covers only in part."""
+    return ([f"{n - links['none']} of {n} tasks; {links['none']} have no calls in the ledger"] if links['none'] else []) + [
+        f'{k} {what}' for k, what in ((links['time'], 'tied by time only'), (silent, 'with unreported usage'), (partly, 'only partly recorded')) if k]
+
+
+def _ratio_text(value, lower, basis=()):
+    if value is None:
+        return 'unknown: no call reported its usage'
+    return f"{'at least ' if lower else ''}{value:,.1f}" + (f" ({'; '.join(basis)})" if basis else '')
+
+
+def report(tasks, seed=0, resamples=2000, also=()):
+    """tasks: output of join(). A single number describes the tasks that have calls in the ledger; its `_bounds` describe
+    all of them. `also`: tasks that may belong to this group but could not be placed; they only widen the intervals."""
+    tasks = [_whole(t) for t in tasks]
+    n, joined, tied = len(tasks), [t for t in tasks if t['cost'] is not None], [t for t in tasks if t['link']]
+    links = dict(session=sum(t['link'] == 'session' for t in tasks), time=sum(t['link'] == 'window' for t in tasks), none=n - len(tied))
+    passed, accepted, maybe = (sum(t['passed'] for t in ts) for ts in (tasks, tied, also))
+    known = {k: w for t in joined for k, w in t['rowweights'].items()}  # each ledger row counts once, however many tasks cover it
+    calls = {k: m for t in tasks for k, m in t['rowmeta'].items()}
+    answers = sum(m[2] for m in calls.values())
+    total, lo, hi = _used(tasks)
+    partial, unknown = sum(bool(t.get('unknown_rows')) for t in joined), sum(bool(t.get('usage_unknown')) for t in tasks)
+    partly, overlap = sum(t['covered'] is False for t in tied), _overlap(joined)
+    lower = bool(partial or unknown or partly)
+    basis = _basis(n, links, partial + unknown, partly)
+    whole = not (links['none'] or links['time'] or partly or also or  # every call of every task is known to be in the ledger
+                 any(len(t['rowmeta']) < len(t['rowbounds']) for t in tasks))
+    # The bootstrap resamples tasks with their own costs. It is withheld when a cost is not known (it would describe only the
+    # tasks that reported) and when tasks share calls (their costs double count, so it need not contain the point estimate).
+    ci, skipped = _interval(_ratio, joined, seed, resamples) if accepted and whole and not lower and not overlap else (None, 0)
+    scored = [t for t in tied if t.get('score') is not None]
+    points = [sum(t['score'] for t in ts if t.get('score') is not None) for ts in (tied, [*tasks, *also])]
+    qtotal, qlo, qhi = _used([t for t in tasks if t.get('score') is not None])
+    qpp = qtotal / points[0] if points[0] > 0 and qtotal is not None else None
+    qci = _interval(_qratio, scored, seed, resamples)[0] if qpp is not None and whole and not lower and not _overlap(scored) else None
+    later = {k for t in tasks for k in t.get('after_result') or ()}
+
+    def per(count):
+        return round(total / count, 2) if count and total is not None else None
+
+    def span(count, lo=lo, hi=hi):
+        return public((lo / count, UNBOUNDED if also else hi / count)) if count else None
     return dict(label=LABEL, note='weighted proxy units, not money; association, not proof of cause',
-                tasks=len(tasks), passed=passed, failed=len(tasks) - passed, unjoined=len(tasks) - len(joined),
-                unknown_usage=sum(bool(t.get('usage_unknown')) for t in tasks),
-                ignored_fields={n: sum(n in t.get('ignored', ()) for t in tasks) for n in IGNORABLE},
+                tasks=n, passed=passed, failed=n - passed, unjoined=n - len(joined), unknown_usage=unknown,
+                links=links, partly_recorded_tasks=partly, start_not_recorded_tasks=sum(t['covered'] is None for t in tied),
+                ignored_fields={f: sum(f in t.get('ignored', ()) for t in tasks) for f in IGNORABLE},
                 unjoined_tasks=[dict(id=t['id'], reason=t['unjoined']) for t in tasks if t['cost'] is None],
-                joined=len(joined), joined_successes=succ, total_weighted=round(total, 2),
-                partially_unknown=partial, overlapping_tasks=overlap, lower_bound=bool(partial),
-                # every passed task, joined or not, against all the use that was seen: true whatever went unreported
-                weighted_per_passed_at_least=round(total / passed, 2) if passed else None,
-                mean_weighted_per_task=round(sum(t['cost'] for t in joined) / len(joined), 2) if joined else None,
-                weighted_per_success=None if cps is None else round(cps, 2),
-                weighted_per_success_text=UNDEFINED if cps is None else f"{'at least ' if partial else ''}{cps:,.1f}",
+                joined=len(joined), joined_successes=sum(t['passed'] for t in joined), accepted_with_calls=accepted,
+                partially_unknown=partial, overlapping_tasks=overlap, lower_bound=lower,
+                # From here in the order of docs/measurement.md: the whole, per accepted task, per attempted task, per call.
+                total_weighted=None if total is None else round(total, 2), total_weighted_bounds=span(1),
+                weighted_per_success=per(accepted),
+                weighted_per_success_text=_ratio_text(per(accepted), lower, basis) if accepted else UNDEFINED,
+                weighted_per_success_bounds=span(passed + maybe),
                 weighted_per_success_ci95=None if ci is None else [round(x, 2) for x in ci],
                 bootstrap=dict(method='percentile', seed=seed, resamples=resamples, undefined_resamples=skipped),
+                # every passed task, joined or not, against all the use that was seen: true whatever went unreported
+                weighted_per_passed_at_least=per(passed),
+                weighted_per_attempted_task=per(len(tied)), weighted_per_attempted_task_bounds=span(n + len(also)),
+                mean_weighted_per_task=round(sum(t['cost'] for t in joined) / len(tied), 2) if joined else None,
+                pass_rate=round(passed / n, 4) if n else None,
+                pass_rate_wilson95=[round(wilson(passed, n + len(also) - maybe)[0], 4), round(wilson(passed + maybe, n + maybe)[1], 4)] if n else None,
+                # a task without calls made an unknown number of them, so per-call intervals need every call of every task
+                answered_responses=answers, weighted_per_answered_response=per(answers),
+                weighted_per_answered_response_bounds=span(answers) if whole else None,
+                attempts=len(calls), weighted_per_attempt=per(len(calls)), weighted_per_attempt_bounds=span(len(calls)) if whole else None,
+                diagnostic=['weighted_per_answered_response', 'weighted_per_attempt'],
+                not_recorded=['whether a rejected task was completed', 'human correction time'],
+                after_result=dict(tasks=sum(bool(t.get('after_result')) for t in tasks), calls=len(later),
+                                  weighted=round(sum(known.get(k, 0) for k in later), 2) if not later or later & known.keys() else None),
                 scored_tasks=len(scored), score_out_of_range=sum(bool(t.get('score_out_of_range')) for t in tasks),
                 weighted_per_quality_point=None if qpp is None else round(qpp, 2),
-                weighted_per_quality_point_text=('undefined: no scored tasks' if not scored else 'undefined: scores sum to 0')
-                if qpp is None else f'{qpp:,.1f}',
+                weighted_per_quality_point_text='undefined: no scored tasks' if not scored else 'undefined: scores sum to 0' if not points[0]
+                else _ratio_text(qpp, lower), weighted_per_quality_point_bounds=span(points[1], qlo, qhi),
                 weighted_per_quality_point_ci95=None if qci is None else [round(x, 2) for x in qci],
-                small_sample=len(joined) < MIN_RELIABLE_N, min_reliable_n=MIN_RELIABLE_N,
-                pass_rate=round(passed / len(tasks), 4) if tasks else None,
-                pass_rate_wilson95=None if not tasks else [round(x, 4) for x in wilson(passed, len(tasks))])
+                small_sample=len(joined) < MIN_RELIABLE_N, min_reliable_n=MIN_RELIABLE_N)
 
 
 def _dominant(t, i, same=None):
-    """Model (i=0) or profile (i=1) carrying the largest share of the task's known weighted units, else 'mixed'.
-    Names for which ``same`` returns one value count as one, under the first of them in sort order."""
-    by, names = defaultdict(float), {}
+    """Model (i=0) or profile (i=1) that carries MIXED_SHARE of the task's weighted units whatever its unreported calls used;
+    'mixed' when none can, UNDECIDED when that depends on them, 'unknown' without calls. Names for which ``same`` returns one
+    value count as one, under the first of them in sort order."""
+    ends, names = {}, {}
     if same:
-        for name in sorted({t['rowmeta'][k][i] for k in t['rowweights']}, reverse=True):
+        for name in sorted({m[i] for m in t['rowmeta'].values()}, reverse=True):
             names[same(name)] = name
-    for k, w in t['rowweights'].items():
-        name = t['rowmeta'][k][i]
-        by[names[same(name)] if same else name] += w
-    if not by:
-        return 'unknown'
-    total = sum(by.values())
-    name = max(sorted(by), key=by.get)
-    return name if (by[name] / total if total > 0 else 1 / len(by)) >= MIXED_SHARE else 'mixed'
+    for k, b in (t.get('rowbounds') or {}).items():
+        name = t['rowmeta'][k][i] if k in t['rowmeta'] else None  # None: a call that may be someone else's
+        name = names[same(name)] if same and name else name
+        lo, hi = ends.get(name, (0.0, 0.0))
+        ends[name] = lo + b[0], hi + b[1]
+    if len(ends) < 2:
+        return next(iter(ends), 'unknown') or UNDECIDED
+    possible = False
+    for name, (lo, hi) in ends.items():
+        rest = [v for other, v in ends.items() if other != name]
+        if name and lo > 0 and lo >= MIXED_SHARE * (lo + sum(v[1] for v in rest)):
+            return name
+        possible |= hi > 0 and hi >= MIXED_SHARE * (hi + sum(v[0] for v in rest))
+    return UNDECIDED if possible else 'mixed'
 
 
 def group_of(t, by):
@@ -532,53 +652,67 @@ def group_of(t, by):
         return t.get('kind') or 'unspecified'  # by kind/label every task counts, joined or not
     if by.startswith('label:'):
         return (t.get('labels') or {}).get(by[6:]) or '(none)'
-    if t['cost'] is None:
-        return 'unknown usage' if t.get('usage_unknown') else 'unjoined'
-    return _dominant(t, by == 'profile')
+    return _dominant(t, by == 'profile') if t['link'] else 'unjoined'
 
 
 def grouped(tasks, by, seed=0, resamples=2000):
-    """Per-group report blocks. Pass rate covers every task of the group; cost metrics only its joined tasks (with
-    their n). Each group counts joined / unjoined (no calls) / unknown-usage tasks."""
+    """Per-group report blocks. By model/profile, a task without calls, or whose usage does not say where it belongs, forms a
+    group of its own and widens every other group's intervals: it may belong there."""
     gs = defaultdict(list)
     for t in tasks:
         gs[group_of(t, by)].append(t)
-    keys = ('tasks', 'passed', 'joined', 'unknown_usage', 'joined_successes', 'weighted_per_success', 'weighted_per_success_text',
+    unplaced = ('unjoined', UNDECIDED) if by in ('model', 'profile') else ()
+    also = [t for g in unplaced for t in gs.get(g, ())]
+    keys = ('tasks', 'passed', 'joined', 'unknown_usage', 'links', 'joined_successes', 'accepted_with_calls', 'total_weighted', 'total_weighted_bounds',
+            'weighted_per_success', 'weighted_per_success_text', 'weighted_per_success_bounds',
             'weighted_per_success_ci95', 'scored_tasks', 'weighted_per_quality_point', 'weighted_per_quality_point_text',
             'weighted_per_quality_point_ci95', 'overlapping_tasks', 'partially_unknown', 'lower_bound', 'small_sample', 'pass_rate', 'pass_rate_wilson95')
     out = []
-    for g in sorted(gs, key=lambda g: (g in ('unjoined', 'unknown usage', 'mixed', 'unspecified', '(none)'), -len(gs[g]), g)):
-        r = report(gs[g], seed, resamples)
-        out.append(dict(group=g, successes=r['passed'], unjoined=r['unjoined'] - r['unknown_usage'], **{k: r[k] for k in keys}))
-    return dict(by=by, groups=out, mixed_share_threshold=MIXED_SHARE if by in ('model', 'profile') else None,
-                note='model/profile: a task goes to the model/profile carrying >= the threshold share of its known weighted units, else mixed; '
-                     'no calls joined = group unjoined, joined but no call with known usage = group unknown usage (counted, no cost). '
-                     'kind/label: every task is grouped by its kind/label; pass rate covers all of them, cost only the joined ones')
+    for g in sorted(gs, key=lambda g: (g in ('unjoined', UNDECIDED, 'mixed', 'unspecified', '(none)'), -len(gs[g]), g)):
+        r = report(gs[g], seed, resamples, () if g in unplaced else also)
+        out.append(dict(group=g, successes=r['passed'], unjoined=r['links']['none'], **{k: r[k] for k in keys}))
+    return dict(by=by, groups=out, unplaced_tasks=len(also), mixed_share_threshold=MIXED_SHARE if unplaced else None,
+                note='model/profile: a task goes to the model/profile carrying >= the threshold share of its weighted units, else mixed; '
+                     'no calls in the ledger = group unjoined, share depends on calls without usage = group unknown usage; both may belong '
+                     'to any other group and widen its intervals. '
+                     'kind/label: every task is grouped by its kind/label; pass rate covers all of them, cost only those with calls')
 
 
 def paired(base, cur, seed=0, resamples=2000):
-    """Difference in weighted-per-success (current - baseline) over joined task ids present in both sets."""
-    b = {t['id']: t for t in base if t['cost'] is not None}
-    pairs = [(b[t['id']], t) for t in cur if t['cost'] is not None and t['id'] in b]
-    bs, cs = _ratio([p[0] for p in pairs]), _ratio([p[1] for p in pairs])
+    """Difference in weighted-per-success (current - baseline) over the task ids in both sets, whatever their calls reported.
+    `direction` is 'lower' or 'higher' only if cheaper() holds that way; the bootstrap needs every cost to be known."""
+    b, ids = {t['id']: _whole(t) for t in base}, {t['id'] for t in cur}
+    pairs = [(b[t['id']], _whole(t)) for t in cur if t['id'] in b]
+    sides = [p[0] for p in pairs], [p[1] for p in pairs]
+    rb, rc = (report(s, seed, 0) for s in sides)
+    bs, cs = rb['weighted_per_success'], rc['weighted_per_success']
     out = dict(note='association, not proof: tasks differ only by what you changed if you changed one thing',
-               paired_tasks=len(pairs), baseline_weighted_per_success=None if bs is None else round(bs, 2),
-               current_weighted_per_success=None if cs is None else round(cs, 2), difference=None, ci95=None)
-    if bs is None or cs is None:
+               paired_tasks=len(pairs), unpaired_tasks=[len(b) - len(pairs), len(ids) - len(pairs)],
+               baseline_weighted_per_success=bs, current_weighted_per_success=cs, difference=None, difference_bounds=None, ci95=None, direction=None)
+    if not all(any(t['passed'] for t in s) for s in sides):
         out['difference_text'] = ('no paired tasks' if not pairs
-                                  else UNDEFINED + ' in ' + ('baseline' if bs is None else 'current') + ' pairs')
+                                  else UNDEFINED + ' in ' + ('baseline' if not any(t['passed'] for t in sides[0]) else 'current') + ' pairs')
         return out
-    out['difference'] = round(cs - bs, 2)
-    out['difference_text'] = f'{cs - bs:+,.1f}'
-    out['partially_unknown'] = [sum(bool(p[i].get('unknown_rows')) for p in pairs) for i in (0, 1)]
-    if any(out['partially_unknown']):  # both sides are "at least": their difference has no sign that can be trusted
-        out['ci_note'] = 'no interval: some calls (failed attempts included) reported no usage, so the difference is not established'
+    (bl, bh), (cl, ch) = rb['weighted_per_success_bounds'], rc['weighted_per_success_bounds']
+    out['difference_bounds'] = [None if bh is None else cl - bh, None if ch is None else ch - bl]
+    out['direction'] = 'lower' if cheaper(*sides) else 'higher' if cheaper(*sides[::-1]) else None
+    out['partially_unknown'] = [rb['partially_unknown'], rc['partially_unknown']]
+    out['overlapping_tasks'] = rb['overlapping_tasks'] + rc['overlapping_tasks']
+    silent = sum(r['partially_unknown'] + r['unknown_usage'] for r in (rb, rc))
+    partly, none, timed = (rb[k][j] + rc[k][j] if j else rb[k] + rc[k] for k, j in (
+        ('partly_recorded_tasks', None), ('links', 'none'), ('links', 'time')))
+    if silent or partly or none:  # a side is "at least": the difference has no sign that can be trusted
+        out['difference_text'] = 'not known'
+        out['ci_note'] = 'no interval: ' + ', '.join(f'{k} tasks {what}' for k, what in (
+            (silent, 'with calls (failed attempts included) that reported no usage'), (none, 'without calls in the ledger'),
+            (partly, 'only partly recorded')) if k) + ', so the difference is not established'
         return out
-    out['overlapping_tasks'] = _overlap([p[0] for p in pairs]) + _overlap([p[1] for p in pairs])
-    if out['overlapping_tasks']:  # per-task costs double count shared calls; see report()
-        out['ci_note'] = 'no interval: tasks share calls'
+    diff = rc['total_weighted'] / rc['accepted_with_calls'] - rb['total_weighted'] / rb['accepted_with_calls']
+    out['difference'], out['difference_text'] = round(diff, 2), f'{diff:+,.1f}'
+    if timed or out['overlapping_tasks']:  # per-task costs double count shared calls; see report()
+        out['ci_note'] = f'no interval: {timed} tasks tied by time only' if timed else 'no interval: tasks share calls'
         return out
-    ci, skipped = _interval(lambda ps: _diff(ps), pairs, seed, resamples)
+    ci, skipped = _interval(_diff, pairs, seed, resamples)
     out['ci95'] = None if ci is None else [round(x, 2) for x in ci]
     out['undefined_resamples'] = skipped
     return out
@@ -588,9 +722,9 @@ def _overlap(tasks):
     """Number of tasks that share at least one ledger row with another task in the same set."""
     uses = defaultdict(int)
     for t in tasks:
-        for k in t.get('rowweights') or ():
+        for k in t['rowbounds']:
             uses[k] += 1
-    return sum(any(uses[k] > 1 for k in t.get('rowweights') or ()) for t in tasks)
+    return sum(any(uses[k] > 1 for k in t['rowbounds']) for t in tasks)
 
 
 def _diff(ps):
@@ -598,20 +732,81 @@ def _diff(ps):
     return None if b is None or c is None else c - b
 
 
-def render(r, base=None):
-    lines = [f"tokenscope outcomes: weighted proxy units, not money ({r['label']}); association, not proof",
-             f"tasks {r['tasks']} (passed {r['passed']}, failed {r['failed']}, unjoined {r['unjoined']}); "
-             f"pass rate {r['pass_rate']:.1%}, Wilson 95% {r['pass_rate_wilson95'][0]:.1%}-{r['pass_rate_wilson95'][1]:.1%}",
-             f"joined tasks {r['joined']}: total {r['total_weighted']:,} weighted, mean per task "
-             f"{'n/a' if r['mean_weighted_per_task'] is None else format(r['mean_weighted_per_task'], ',')}",
-             f"weighted per verified success: {r['weighted_per_success_text']}" + (
-                 f" (bootstrap 95% {r['weighted_per_success_ci95'][0]:,}-{r['weighted_per_success_ci95'][1]:,}, "
-                 f"seed {r['bootstrap']['seed']}, {r['bootstrap']['resamples']} resamples)" if r['weighted_per_success_ci95']
-                 else ' (no interval: tasks share calls)' if r['weighted_per_success'] is not None and r['overlapping_tasks']
-                 else ' (no interval: fewer than 2 joined tasks or undefined)' if r['weighted_per_success'] is not None else '')]
+def use_split(tasks, rows, meta, multipliers=None, since=None):
+    """All use of the calls started at or after `since` (default: every recorded call, all profiles) = use tied to one of the
+    joined `tasks`, each call once, + use tied to none. `weighted_bounds` say what each part can really be: a task without a
+    link, or with one by time only, may own calls of the other part."""
+    own, timed = set(), set()
+    for t in tasks:
+        (own if t['link'] == 'session' else timed).update(t['rowmeta'])
+    sure = all(t['link'] == 'session' and len(t['rowmeta']) == len(t['rowbounds']) for t in tasks)
+    sums = [[0, 0, 0.0, 0.0, 0.0] for _ in range(3)]  # tied by session, by time only, not: calls, unknown, units, least, most
+    for r in rows:
+        if since is None or (r['started_at'] or 0) >= since:
+            k = _key(r)
+            s, (lo, hi) = sums[0 if k in own else 1 if k in timed else 2], attrib.weighted_bounds(r, DEFAULT_WEIGHTS, multipliers, meta)
+            s[0] += 1
+            if usage_known(r):
+                s[2] += lo
+            else:
+                s[1] += 1
+            s[3] += lo
+            s[4] += hi
+
+    def part(i, lo=None, hi=None):
+        calls, unknown, units, least, most = (sum(sums[j][n] for j in i) for n in range(5))
+        return dict(calls=calls, unknown_usage_calls=unknown, weighted=None if calls and calls == unknown else round(units, 2),
+                    weighted_bounds=public((least if lo is None else lo, most if hi is None else hi)))
+    return dict(since=since, total=part((0, 1, 2)), tied=part((0, 1)) if sure else part((0, 1), sums[0][3], sum(s[4] for s in sums)),
+                tied_by_time_only=part((1,)), not_tied=part((2,)) if sure else part((2,), 0.0, sums[1][4] + sums[2][4]))
+
+
+def _all(r, key):
+    """What the whole group can have cost, unless the number beside it says as much: exact, or "at least" for every task."""
+    lo, hi = r[key + '_bounds'] or (0, 0)
+    told = r['lower_bound'] and not r['links']['none'] and not r['links']['time'] if hi is None else hi - lo <= 1  # rounding
+    return '' if told else f'; all tasks: {span_text((lo, hi))}'
+
+
+def _efficiency(r):
+    """The figures in the order of docs/measurement.md, "Order of a report about efficiency"."""
+    links, low, ci = r['links'], r['lower_bound'], r['weighted_per_success_ci95']
+    calls = [f"per {name} {_ratio_text(r[key], low)} ({r[n]:,})" for name, key, n in (
+        ('answered response', 'weighted_per_answered_response', 'answered_responses'), ('attempt', 'weighted_per_attempt', 'attempts')) if r[n]]
+    wide = r['pass_rate_wilson95']
+    return [f"tasks {r['tasks']}: {links['session']} tied to their calls by session id" + (f", {links['time']} by time only (may include other work)" if links['time'] else '')
+            + (f", {links['none']} with no calls in the ledger" if links['none'] else ''),
+            f"total {_ratio_text(r['total_weighted'], low)}{_all(r, 'total_weighted')}",
+            f"per accepted task: {r['weighted_per_success_text']}" + (
+                f" (bootstrap 95% {ci[0]:,}-{ci[1]:,}, seed {r['bootstrap']['seed']}, {r['bootstrap']['resamples']} resamples)" if ci
+                else ' (no interval: tasks share calls)' if r['weighted_per_success'] is not None and r['overlapping_tasks']
+                else ' (no interval: one task)' if r['weighted_per_success'] is not None and r['tasks'] == 1 else '')
+            + _all(r, 'weighted_per_success'),
+            f"per attempted task: {_ratio_text(r['weighted_per_attempted_task'], low)}{_all(r, 'weighted_per_attempted_task')}",
+            f"accepted {r['passed']} of {r['tasks']} ({r['pass_rate']:.1%}, Wilson 95% {wide[0]:.1%}-{wide[1]:.1%})"] + (
+                [f"per call (diagnostic, not a measure of efficiency): {', '.join(calls)}"] if calls else []) + [
+            f"not recorded: {', '.join(r['not_recorded'])}"]
+
+
+def _use_line(u, days):
+    text = {k: figure(None if u[k]['weighted'] is None else round(u[k]['weighted']), u[k]['unknown_usage_calls']) for k in ('total', 'tied', 'tied_by_time_only', 'not_tied')}
+    return (f"all recorded use{f' in the last {days:g} days' if days else ''}, every profile: {text['total']} = tied to these tasks {text['tied']}"
+            + (f" ({text['tied_by_time_only']} by time only)" if u['tied_by_time_only']['calls'] else '') + f" + tied to no task {text['not_tied']}")
+
+
+def render(r, base=None, days=None):
+    lines = [f"tokenscope outcomes: weighted proxy units, not money ({r['label']}); association, not proof", *_efficiency(r)]
+    if r.get('use'):
+        lines.append(_use_line(r['use'], days))
+    if r['start_not_recorded_tasks']:
+        lines.append(f"{r['start_not_recorded_tasks']} tasks: when their session started is not recorded, so earlier calls may be missing")
+    if r['after_result']['tasks']:
+        a = r['after_result']
+        lines.append(f"{a['tasks']} tasks went on after their result was recorded: {a['calls']:,} later calls are counted, "
+                     f"{'usage unknown' if a['weighted'] is None else format(round(a['weighted']), ',') + ' units'}")
     lines.append(f"weighted per quality point: {r['weighted_per_quality_point_text']}" + (
-        f" over {r['scored_tasks']} scored tasks of {r['joined']} joined" if r['weighted_per_quality_point'] is not None
-        else f" ({r['scored_tasks']} scored of {r['joined']} joined)") + (
+        f" over {r['scored_tasks']} scored tasks of {r['tasks']}" if r['weighted_per_quality_point'] is not None
+        else f" ({r['scored_tasks']} scored of {r['tasks']})") + (
         f" (bootstrap 95% {r['weighted_per_quality_point_ci95'][0]:,}-{r['weighted_per_quality_point_ci95'][1]:,})"
         if r['weighted_per_quality_point_ci95'] else ''))
     if r['score_out_of_range']:
@@ -626,28 +821,33 @@ def render(r, base=None):
     if r['small_sample']:
         lines.append(f"WARNING small sample: {r['joined']} joined tasks < {r['min_reliable_n']} (rule of thumb, not a test); "
                      'read intervals and ratios as indicative')
-    if r['partially_unknown'] or r['overlapping_tasks']:
-        lines.append(f"{r['partially_unknown']} joined tasks include calls with unknown usage (left out, so costs are lower bounds); "
-                     f"{r['overlapping_tasks']} tasks share calls with another task (each call counted once in the total)")
-    lines += [f"unjoined: {u['id']} ({u['reason']})" for u in r['unjoined_tasks']]
+    if r['partially_unknown'] or r['unknown_usage']:
+        lines.append(f"{r['partially_unknown']} joined tasks include calls with unknown usage and {r['unknown_usage']} have no other calls, so costs are lower bounds")
+    if r['overlapping_tasks']:
+        lines.append(f"{r['overlapping_tasks']} tasks share calls with another task (each call counted once in the total)")
+    lines += [f"no known cost: {u['id']} ({u['reason']})" for u in r['unjoined_tasks'][:MAX_LISTED]]
+    if len(r['unjoined_tasks']) > MAX_LISTED:
+        lines.append(f"no known cost: {len(r['unjoined_tasks']) - MAX_LISTED} more (--json lists them)")
     if r.get('group_by'):
         g = r['group_by']
-        lines.append(f"grouped by {g['by']}" + (f" (task goes to 'mixed' if no {g['by']} has >= {g['mixed_share_threshold']:.0%} of its known weighted units)"
-                                              if g['mixed_share_threshold'] else ''))
+        lines.append(f"grouped by {g['by']}" + (f" (task goes to 'mixed' if no {g['by']} has >= {g['mixed_share_threshold']:.0%} of its weighted units)"
+                                              if g['mixed_share_threshold'] else '')
+                     + (f"; {g['unplaced_tasks']} tasks could not be placed and may belong to any group" if g['unplaced_tasks'] else ''))
         for b in g['groups']:
             ci, qci = b['weighted_per_success_ci95'], b['weighted_per_quality_point_ci95']
             lines.append(f"  {b['group']}: tasks {b['tasks']}, joined {b['joined']}, unjoined {b['unjoined']}, unknown usage {b['unknown_usage']}, successes {b['successes']}"
-                         f" (joined {b['joined_successes']}), pass {b['pass_rate']:.1%} "
+                         f" (with calls {b['accepted_with_calls']}), pass {b['pass_rate']:.1%} "
                          f"(Wilson {b['pass_rate_wilson95'][0]:.1%}-{b['pass_rate_wilson95'][1]:.1%}); "
-                         f"per success {b['weighted_per_success_text']} (n={b['joined_successes']}"
+                         f"per success {b['weighted_per_success_text']} (n={b['accepted_with_calls']}"
                          + (f', 95% {ci[0]:,}-{ci[1]:,}' if ci else '') + f"); per quality point {b['weighted_per_quality_point_text']}"
                          f" (n={b['scored_tasks']} scored" + (f', 95% {qci[0]:,}-{qci[1]:,}' if qci else '') + ')'
                          + (' [small sample]' if b['small_sample'] and b['group'] not in ('unjoined', 'unknown usage') else ''))
     if base:
-        ci = base['ci95']
-        lines.append(f"vs baseline over {base['paired_tasks']} paired tasks: {base['difference_text']} weighted per success"
-                     + (f' (bootstrap 95% {ci[0]:,}-{ci[1]:,})' if ci else f" ({base['ci_note']})" if base.get('ci_note')
-                        else '') + '; ' + base['note'])
+        ci, alone = base['ci95'], sum(base['unpaired_tasks'])
+        lines.append(f"vs baseline over {base['paired_tasks']} paired tasks: {base['difference_text']} weighted per accepted task"
+                     + (f' (bootstrap 95% {ci[0]:,} to {ci[1]:,})' if ci else f" ({base['ci_note']})" if base.get('ci_note') else '')
+                     + (f"; direction: {base['direction'] or 'not established'}" if base['difference_bounds'] else '')
+                     + (f'; {alone} tasks are in one set only and left out' if alone else '') + '; ' + base['note'])
     return '\n'.join(lines)
 
 
@@ -866,11 +1066,12 @@ def run(args):
         return 3
     mult = sources.load_config(home).get('multipliers') or {}
     rows, meta = sources.load_attempts(home), sources.load_sessions(home)  # all profiles: delegation crosses them
-    cur = join(tasks, rows, meta, mult, args.profile)
-    data = dict(report(cur, args.seed, args.resamples), **stats)
+    cur, base = (join(ts, rows, meta, mult, args.profile) if ts else [] for ts in (tasks, base_tasks))
+    since = None if args.since is None else time.time() - args.since * 86400
+    data = dict(report(cur, args.seed, args.resamples), use=use_split([*cur, *base], rows, meta, mult, since), **stats)
     if base_tasks:
-        data['baseline'] = paired(join(base_tasks, rows, meta, mult, args.profile), cur, args.seed, args.resamples)
+        data['baseline'] = paired(base, cur, args.seed, args.resamples)
     if args.group_by:
         data['group_by'] = grouped(cur, args.group_by, args.seed, args.resamples)
-    print(json.dumps(data, indent=2) if args.json else render(data, data.get('baseline')))
+    print(json.dumps(data, indent=2) if args.json else render(data, data.get('baseline'), args.since))
     return 0
