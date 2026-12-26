@@ -1,0 +1,46 @@
+name: macos
+
+# Advisory: not part of `ci-ok`, so a macOS runner that never arrives cannot block a merge. A GitHub account runs at
+# most 5 macOS jobs at once and unpicked jobs are dropped after 15 minutes, hence two jobs, not five.
+# The daily run covers commits whose own run was dropped. release.yml still requires macOS.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '43 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.11', '3.14']
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: tests/requirements.txt
+      - run: python -m pip install --require-hashes -r tests/requirements.txt
+      - run: python -m pytest -q -p no:cacheprovider -rs
+        timeout-minutes: 20
+      - name: wheel and sdist in fresh virtual environments
+        run: |
+          python -m pip install --require-hashes --only-binary :all: -r .github/requirements/release-build.txt
+          python -m build --no-isolation --outdir dist .
+          python scripts/check_dist.py dist/*.whl
+          python scripts/check_dist.py dist/*.tar.gz
