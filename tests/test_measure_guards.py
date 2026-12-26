@@ -584,7 +584,10 @@ def test_steady_use_never_reads_as_growth(tmp_path, capsys, age_days, change):
     led.write()
     d = cli(capsys, 'week', '--home', home, '--json')
     assert (d['weighted'], d['change_pct'], d['covered'], d['prev_covered']) == (7000, change, True, change is not None)
-    assert d['change_pct_bounds'][0] <= 0 <= d['change_pct_bounds'][1]
+    if change is None:  # a partly recorded earlier period gives no change figure at all
+        assert d['change_pct_bounds'] is None and d['uncovered_profiles'] == ['default']
+    else:
+        assert d['change_pct_bounds'][0] <= 0 <= d['change_pct_bounds'][1]
     assert main(['week', '--home', str(home)]) == 0
     assert ('does not cover all of the previous period' in capsys.readouterr().out) == (change is None)
 

@@ -278,7 +278,10 @@ function renderHead(models, overview) {
   const input = t.input_tokens, output = t.output_tokens, read = t.cached_input_tokens;
   const complete = !input.unknown_rows && !output.unknown_rows && input.value != null && output.value != null;
   const split = !input.unknown_rows && !read.unknown_rows && read.value != null && input.value >= read.value && input.value != null;
-  const change = wk && wk.change_pct != null ? el('div', 'd', (wk.change_pct > 0 ? '+' : '') + Math.round(wk.change_pct) + '% vs previous ' + state.days + ' days') : null;
+  const who = (k) => ((wk && wk[k]) || []).join(', ');
+  const change = el('div', 'd', ...[wk && wk.change_pct != null ? (wk.change_pct > 0 ? '+' : '') + Math.round(wk.change_pct) + '% vs previous ' + state.days + ' days' : null,
+    who('uncovered_profiles') ? `No change figure: ${who('uncovered_profiles')} not recorded for all of the previous period` : null,
+    who('silent_profiles') ? `No calls from ${who('silent_profiles')} in this period` : null].filter(Boolean).join('. '));
   SECTIONS.head.replaceChildren(
     stat('Total tokens', 'm', atLeast(input.value != null && output.value != null ? input.value + output.value : null, !complete),
       complete ? el('span', '', num(input.value), ' in / ', num(output.value), ' out') : t.calls ? 'Some calls did not report usage' : 'No calls',
@@ -353,6 +356,9 @@ function renderUsage(models, overview) {
 }
 
 const niceMax = (v) => { const p = 10 ** Math.floor(Math.log10(v)); return [1, 2, 4, 5, 10].map((m) => m * p).find((m) => m >= v); };
+// A day before a profile's record began: what was recorded is a lower bound.
+const notYet = (b) => (b.unrecorded_profiles && b.unrecorded_profiles.length ? b.unrecorded_profiles.join(', ') + ' not recorded yet' : '');
+const partly = (b) => b.weighted_unknown_rows || notYet(b);
 // Daily trend: bars per UTC day. Days before the ledger starts are gaps (dashed), never zero-height bars.
 function renderTrend(d) {
   const sec = SECTIONS.trend;
@@ -365,8 +371,8 @@ function renderTrend(d) {
   function inspect(i) {
     picker.selectedIndex = i;
     const b = bs[i];
-    values.replaceChildren(...(b.covered ? [num(b.calls), ' calls · ', atLeast(b.weighted, b.weighted_unknown_rows), ' units · ',
-      num(b.input_tokens), ' in · ', num(b.output_tokens), ' out · ', num(b.cache_read_share, { pct: true }), ' cache reads'] : ['Before ledger coverage']));
+    values.replaceChildren(...(b.covered ? [num(b.calls), ' calls · ', atLeast(b.weighted, partly(b)), ' units · ',
+      num(b.input_tokens), ' in · ', num(b.output_tokens), ' out · ', num(b.cache_read_share, { pct: true }), ' cache reads', notYet(b) ? ' · ' + notYet(b) : ''] : [notYet(b) || 'Before ledger coverage']));
     wrap.querySelectorAll('.selected').forEach(n => n.classList.remove('selected'));
     wrap.querySelectorAll('[data-day="' + i + '"]').forEach(n => n.classList.add('selected'));
   }
@@ -403,7 +409,7 @@ function renderTrend(d) {
   settle(sec, el('div', 'probe', el('label', '', 'Inspect UTC day ', picker), values), wrap, el('div', 'key', el('span', '', 'weighted units (relative usage)'), el('span', 'k-part', 'usage unknown'), el('span', 'k-gap', 'before ledger starts (unknown, not 0)')));
   draw();
   const body = bodyOf(sec);
-  const rows = bs.map((b) => el('tr', '', el('td', '', b.day), el('td', '', b.covered ? num(b.calls) : 'no ledger'), el('td', '', b.covered ? atLeast(b.weighted, b.weighted_unknown_rows) : num(null)), el('td', '', b.covered ? num(b.cache_read_share, { pct: true }) : num(null))));
+  const rows = bs.map((b) => el('tr', '', el('td', '', b.day), el('td', '', b.covered ? num(b.calls) : notYet(b) || 'no ledger'), el('td', '', b.covered ? atLeast(b.weighted, partly(b)) : num(null)), el('td', '', b.covered ? num(b.cache_read_share, { pct: true }) : num(null))));
   const tbl = el('table', 'tbl', el('thead', '', el('tr', '', ...['UTC day', 'Calls', 'Weighted units', 'Cache read'].map((h, i) => Object.assign(el('th', ''), { textContent: h, scope: 'col' })))), el('tbody', '', ...rows));
   body.append(el('details', '', el('summary', '', 'Show exact values'), el('div', 'tablewrap', tbl)));
   observe('trend', wrap, draw);

@@ -11,7 +11,7 @@ from pathlib import Path
 from . import attrib, breakdown, outcomes
 from .diagnose import LABEL
 from .gate import ConfigError, _num
-from .sources import sid8
+from .sources import left_out_text, sid8, split_answered
 from .measure import session_key, session_meta, shared_ids
 
 METHOD = 'modified z (median/MAD); sessions on a log1p scale'
@@ -148,8 +148,11 @@ def _validate(path, data):
     return out
 
 
-def _days(bs, days, start_day, seasonal, threshold, min_baseline, metrics, sparse=False):
-    """Score the last `days` buckets of `bs` (today already dropped). -> days, uncovered, unknown, partial, baseline days."""
+def _days(bs, days, start_day, seasonal, threshold, min_baseline, metrics, sparse=False, *, seen=None, begins=None):
+    """Score the last `days` buckets of `bs` (today already dropped). -> days, uncovered, unknown, partial, baseline days.
+    `seen` = {day: profiles with calls}, `begins` = {profile: day of its first row}: a day is compared only with days
+    that every profile with calls on it was already recorded for (docs/measurement.md, "Coverage is per profile")."""
+    seen, begins = seen or {}, begins or {}
     out_days, uncovered, unknown_days, partial, priors = [], [], [], [], {}
     for i in range(len(bs) - days, len(bs)):
         b = bs[i]
@@ -162,6 +165,12 @@ def _days(bs, days, start_day, seasonal, threshold, min_baseline, metrics, spars
         cand = ([bs[i - 7 * k] for k in range(1, SEASONAL_WEEKS + 1) if i - 7 * k >= 0] if seasonal
                 else bs[max(i - BASELINE_DAYS, 0):i])
         prior = [p for p in cand if p['covered'] and p['day'] != start_day]
+        active = seen.get(b['day'], set())
+        need = max((begins[p] for p in active if p in begins), default='')  # that day itself is only partly recorded
+        dropped = [p['day'] for p in prior if p['day'] <= need]
+        prior = [p for p in prior if p['day'] > need]
+        short = sorted(p for p in active if dropped and begins.get(p, '') >= min(dropped))
+        silent = sorted(set().union(*(seen.get(p['day'], set()) for p in prior)) - active)
         priors[b['day']] = [p['day'] for p in prior]
         ms = {}
         for name, key in metrics:
@@ -186,8 +195,10 @@ def _days(bs, days, start_day, seasonal, threshold, min_baseline, metrics, spars
             if pm and m.get('state') == 'unexpected_deviation' and m['direction'] == 'high' and pm.get('flagged') \
                     and pm.get('direction') == 'high':
                 m['state'] = 'repeated_deviation'
-        out_days.append(dict(day=b['day'], metrics=ms))
+        out_days.append(dict(day=b['day'], metrics=ms, **({'uncovered_profiles': short} if short else {}),
+                             **({'silent_profiles': silent} if silent else {})))
     return out_days, uncovered, unknown_days, partial, priors
+
 
 
 def _prev(day):
@@ -232,7 +243,7 @@ def _project_of(r, meta, home_dir, shared):
 
 
 def _projects(rows, meta, now, days, mult, local, covered_from, seasonal, threshold, min_baseline, cfg, home_dir, names,
-              span):
+              span, begins):
     by, unmatched = {}, []
     shared = shared_ids(session_key(r) for r in rows if r['session_id'])
     for r in rows:
@@ -247,9 +258,11 @@ def _projects(rows, meta, now, days, mult, local, covered_from, seasonal, thresh
         th, mb = c.get('threshold', threshold), c.get('min_baseline', min_baseline)
         rs = by[name]
         first = min((r['started_at'] for r in rs if r['started_at'] is not None), default=covered_from)
-        t = breakdown.trend_report(rs, meta, span, now, mult, local, covered_from=first)
+        seen = {}
+        t = breakdown.trend_report(rs, meta, span, now, mult, local, covered_from=first, seen=seen)
         start_day = None if first is None else breakdown._day(first, local).isoformat()
-        d, unc, unk, part, _ = _days(t['buckets'][:-1], days, start_day, seasonal, th, mb, PROJECT_METRICS, sparse=True)
+        d, unc, unk, part, _ = _days(t['buckets'][:-1], days, start_day, seasonal, th, mb, PROJECT_METRICS, sparse=True,
+                                     seen=seen, begins=begins)
         wm = [x['metrics']['weighted_units'] for x in d if 'baseline_days' in x['metrics']['weighted_units']]
         out.append(dict(project=name if names else sid8(name), threshold=th, min_baseline=mb,
                         active_baseline_days=next((m['baseline_days'] for m in reversed(wm) if m['reason'] != 'idle'),
@@ -276,25 +289,32 @@ def report(rows, meta, now, days=BASELINE_DAYS, multipliers=None, local=False, *
            min_baseline=None, recent_days=7, seasonal=False, by_project=False, project_cfg=None, tasks=None,
            include_projects=False, home_dir=None):
     """`rows` must reach back days + 29 days (days + 58 with seasonal). Today is partial and is neither scored nor baseline.
-    min_baseline None: 7 (rolling) or 4 (seasonal). tasks: outcomes.load_tasks result, for the quality view."""
+    min_baseline None: 7 (rolling) or 4 (seasonal). tasks: outcomes.load_tasks result, for the quality view.
+    `covered_from` is as in breakdown.trend_report. Answered calls are scored; other attempts in `rows` are counted."""
+    every, (rows, _, _) = rows, split_answered(rows)
+    starts = covered_from if isinstance(covered_from, dict) else {}
+    if isinstance(covered_from, dict):
+        covered_from = min(covered_from.values(), default=None)
+    begins = {p: breakdown._day(t, local).isoformat() for p, t in starts.items()}
     reach = SEASONAL_WEEKS * 7 if seasonal else BASELINE_DAYS
     min_baseline = min_baseline or (MIN_BASELINE_SEASONAL if seasonal else MIN_BASELINE)
     days = max(1, min(int(days), breakdown.MAX_DAYS - reach - 1))
-    t = breakdown.trend_report(rows, meta, days + reach + 1, now, multipliers, local, covered_from=covered_from)
+    seen = {}
+    t = breakdown.trend_report(rows, meta, days + reach + 1, now, multipliers, local, covered_from=covered_from, seen=seen)
     bs = t['buckets'][:-1]
     start_day = None if covered_from is None else breakdown._day(covered_from, local).isoformat()  # partial: no baseline
     out_days, uncovered, unknown_days, partial, priors = _days(bs, days, start_day, seasonal, threshold, min_baseline,
-                                                               DAY_METRICS)
+                                                               DAY_METRICS, seen=seen, begins=begins)
     quality = None
     if tasks is not None:
         joined = outcomes.join(tasks, rows, meta, multipliers)
         at = {outcomes._key(r): r['started_at'] for r in rows}
         by_day = {}
-        for j in joined:
-            ts = [at[k] for k in j.get('rowweights', ()) if at.get(k) is not None]
+        for j in joined:  # a task is on a day because of its calls, whether or not they reported usage
+            ts = [at[k] for k in j['rowbounds'] if at.get(k) is not None]
             if ts:
                 by_day.setdefault(breakdown._day(min(ts), local).isoformat(), []).append(j)
-        quality = dict(tasks=len(joined), joined=sum(bool(j.get('rowweights')) for j in joined))
+        quality = dict(tasks=len(joined), joined=sum(bool(j['rowbounds']) for j in joined))
         quality['unjoined'] = quality['tasks'] - quality['joined']
         for x in out_days:
             if any(m['flagged'] and m['direction'] == 'high' for m in x['metrics'].values()):
@@ -337,6 +357,8 @@ def report(rows, meta, now, days=BASELINE_DAYS, multipliers=None, local=False, *
     for m in scored:
         if m['reason']:
             reasons[m['reason']] = reasons.get(m['reason'], 0) + 1
+    days_flagged = sum(any(m['flagged'] for m in d['metrics'].values()) for d in out_days)
+    scored_count = sum(m['score'] is not None for m in scored)
     out = {'label': LABEL, 'method': SEASONAL_METHOD if seasonal else METHOD, 'threshold': threshold,
            'min_baseline': min_baseline,
             'window': {'days': days, 'from': out_days[0]['day'] if out_days else None,
@@ -347,11 +369,12 @@ def report(rows, meta, now, days=BASELINE_DAYS, multipliers=None, local=False, *
             'excluded': {'uncovered': uncovered, 'partial_start_day': partial[0] if partial else None,
                          'unknown_usage': {'days': sorted(set(unknown_days)),
                                            'sessions': sum(bool(s['weighted_unknown_rows']) for s in recent)}},
-            'summary': {'metrics_scored': sum(m['score'] is not None for m in scored),
-                        'metrics_not_scored': reasons, 'days_flagged': sum(any(m['flagged'] for m in d['metrics'].values())
-                                                                           for d in out_days),
+            # nothing scored because usage is unknown: how many are unusual is unknown too, not 0
+            'summary': {'metrics_scored': scored_count, 'metrics_not_scored': reasons,
+                        'days_flagged': None if not (days_flagged or scored_count) and reasons.get('unknown usage') else days_flagged,
                         'sessions_considered': len(recent), 'sessions_unscored': unscored,
-                        'sessions_flagged': len(out_sessions),
+                        'sessions_flagged': None if not out_sessions and recent and unscored == len(recent)
+                        and any(s['weighted_unknown_rows'] for s in recent) else len(out_sessions),
                         'states': {k: sum(m['state'] == k for m in scored if 'state' in m)
                                    for k in sorted({m['state'] for m in scored if 'state' in m})}},
             'notes': ['unusual compared with your recent baseline; descriptive, not a cause',
@@ -363,8 +386,11 @@ def report(rows, meta, now, days=BASELINE_DAYS, multipliers=None, local=False, *
     if by_project:
         out['projects'], out['unmatched'] = _projects(rows, meta, now, days, multipliers, local, covered_from, seasonal,
                                                       threshold, min_baseline, project_cfg, home_dir or Path.home(),
-                                                      include_projects, days + reach + 1)
+                                                      include_projects, days + reach + 1, begins)
         out['notes'].append('projects: each scored against its own baseline; unmatched rows (session not in state.db) are counted, not scored')
+    since = now - (days + 1) * 86400
+    _, failed, other = split_answered(r for r in every if r.get('outcome', 'success') != 'success' and (r['started_at'] or 0) >= since)
+    out.update(failed_calls_left_out=failed, other_attempts_left_out=other)
     out['alerts'] = _alerts(out)
     return out
 
@@ -412,6 +438,8 @@ def render(d):
     flags = []
     for x in d['days']:
         flags += [_line(x['day'], n, m) for n, m in x['metrics'].items() if m['flagged']]
+        if x.get('silent_profiles') and any(m['flagged'] for m in x['metrics'].values()):
+            flags.append(f"  no calls from {', '.join(x['silent_profiles'])} that day (stopped, or not recording)")
         if 'quality' in x and any(m['flagged'] and m['direction'] == 'high' for m in x['metrics'].values()):
             flags.append('  ' + _qline(x['day'], x['quality']))
     flags += [_line(f"session {s['session']}", n, m) for s in d['sessions'] for n, m in s['metrics'].items()]
@@ -433,6 +461,11 @@ def render(d):
         lines.append(f"not covered by the ledger (ignored): {len(ex['uncovered'])} days, {ex['uncovered'][0]}..{ex['uncovered'][-1]}")
     if ex.get('partial_start_day'):
         lines.append(f"ledger started part-way through {ex['partial_start_day']}: that day is not scored")
+    short = sorted({p for x in d['days'] for p in x.get('uncovered_profiles', ())})
+    if short:
+        lines.append(f"{', '.join(short)} not recorded for part of the baseline: those days are not compared with")
+    if d.get('failed_calls_left_out') or d.get('other_attempts_left_out'):
+        lines.append(left_out_text(d['failed_calls_left_out'], d['other_attempts_left_out']))
     if ex['unknown_usage']['days'] or ex['unknown_usage']['sessions']:
         lines.append(f"left out of weighted scores (some calls lack usage): days {', '.join(ex['unknown_usage']['days']) or 'none'}; "
                      f"{ex['unknown_usage']['sessions']} sessions")

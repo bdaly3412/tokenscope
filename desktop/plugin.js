@@ -497,7 +497,8 @@ function Usage({ res, period }) {
         h("div", null, h("dd", null, full(p.calls)), h("dt", null, "model calls")),
         h("div", null, h("dd", null, p.weighted == null ? "unknown" : compact(p.weighted)), h("dt", null, "weighted units ", h("span", { className: "ts-tag" }, "proxy, not billing"))),
         h("div", null, h("dd", { className: "ts-change" }, change),
-          h("dt", null, isNum(p.prev_weighted) && isNum(p.weighted) ? "change: " + compact(p.weighted) + " vs " + compact(p.prev_weighted) + " in " + before : isNum(p.prev_weighted) ? "no change figure: usage unknown" : "no earlier data to compare"))),
+          h("dt", null, isNum(p.prev_weighted) && isNum(p.weighted) ? "change: " + compact(p.weighted) + " vs " + compact(p.prev_weighted) + " in " + before : isNum(p.prev_weighted) ? p.prev_covered === false ? "no change figure: " + (p.uncovered_profiles && p.uncovered_profiles.length ? p.uncovered_profiles.join(", ") + " not recorded for all of the earlier period" : "the earlier period is only partly recorded") : "no change figure: usage unknown" : "no earlier data to compare"))),
+      p.silent_profiles && p.silent_profiles.length ? h("p", { className: "ts-fine" }, "No calls from " + p.silent_profiles.join(", ") + " in this period (stopped, or not recording).") : null,
       h("div", { className: "ts-bars-grid" },
         h(Bars, { title: "By model", rows: p.by_model || [], fmt: pctText }),
         h(Bars, { title: "By profile", rows: p.by_profile || [], fmt: pctText }),
@@ -541,7 +542,9 @@ function Waste({ res, skip }) {
   return h(Async, { res, label: "waste findings" }, (d) => {
     const all = d.findings || [];
     const fs = all.filter((f) => !skip.has(f.kind));
-    if (!all.length) return h(Note, { kind: "ok" }, "No waste patterns found in the last " + d.days + " days.");
+    if (!all.length) return d.idle_gap_rebuilds === null && d.unknown_cache_write_calls
+      ? h(Note, { kind: "empty" }, "Idle cache rebuilds are unknown: " + d.unknown_cache_write_calls + " calls did not report cache writes. No other waste pattern was found.")
+      : h(Note, { kind: "ok" }, "No waste patterns found in the last " + d.days + " days.");
     return h(Fragment, null,
       fs.length ? h("ul", { className: "ts-waste" }, fs.map((f, i) => h("li", { key: i },
         h("div", { className: "ts-waste-top" }, h("h3", { className: "ts-waste-what" }, cap1(safe(f.what))),

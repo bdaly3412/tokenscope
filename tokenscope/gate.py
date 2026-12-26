@@ -180,12 +180,19 @@ def evaluate(home, only, budgets, now, multipliers=None, context_max_age_h=CONTE
         out.append(_rule('waste_tokens_per_day', limit, tokens if seen else None,
                          f'cache_write_tokens not recorded for {blind} of {len(waste_day)} calls in the last day' if blind
                          else 'no ledger rows or tool results to measure'))
-    first = sources.ledger_start(home, only)
+    starts = sources.profile_starts(home, only)
     for r in out:  # a limit applies to recorded use, so `ok` stands, but the reader must see what it was measured on
         span = next((s for k, s in SPANS.items() if r['rule'].endswith(f'_{k}')), None)
-        if span and r['observed'] is not None and first is not None and first > now - span:
-            r['covered_hours'] = round((now - first) / 3600, 1)
-            r['reason'] += f"; the ledger covers only the last {r['covered_hours']:g} of {span / 3600:g} hours"
+        if not span or r['observed'] is None or not starts:
+            continue
+        short = sources.unrecorded(starts, starts, now - span)  # recorded for only part of the window
+        if not short:
+            continue
+        whole = min(starts.values()) > now - span  # nothing was recorded at the start of the window
+        since = min(starts.values()) if whole else max(starts[p] for p in short)
+        r.update(covered_hours=round((now - since) / 3600, 1), partly_recorded_profiles=short)
+        who = 'the ledger covers' if whole else f"{', '.join(short)} recorded for"
+        r['reason'] += f"; {who} only the last {r['covered_hours']:g} of {span / 3600:g} hours"
     lost = sources.unreadable(home, only)
     for r in out:
         if lost and r['status'] == 'ok':  # more usage can only push a rule towards breach: a breach stands, an ok does not

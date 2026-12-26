@@ -118,12 +118,13 @@ def _partial(start, buckets):
 
 
 def _partials(buckets, start, now):
-    """{index: 'partial: ...'} for covered days that are not covered for all 24h: the ledger-start day (from HH:MM)
-    and the day still running at generation time (to HH:MM)."""
-    parts = {}
+    """{index: 'partial: ...'} for covered days that are not covered for all 24h: the ledger-start day (from HH:MM),
+    days before some profile's record began, and the day still running at generation time (to HH:MM)."""
+    parts = {i: [f"{', '.join(b['unrecorded_profiles'])} not recorded"]
+             for i, b in enumerate(buckets) if b['covered'] and b.get('unrecorded_profiles')}
     si, _ = _partial(start, buckets)
     if si is not None:
-        parts[si] = [f'from {_hhmm(start)}']
+        parts.setdefault(si, []).insert(0, f'from {_hhmm(start)}')
     if now is not None and buckets and buckets[-1]['covered'] and int(now) % 86400:
         if buckets[-1]['day'] == datetime.datetime.fromtimestamp(now, UTC).date().isoformat():
             parts.setdefault(len(buckets) - 1, []).append(f'to {_hhmm(now)}')
@@ -286,8 +287,9 @@ def build(home, only=None, days=14, now=None, multipliers=None, include_session_
     mult = {**(cfg.get('multipliers') if isinstance(cfg.get('multipliers'), dict) else {}), **(multipliers or {})}
     days = max(1, min(int(days), bd.MAX_DAYS))
     rows, meta = sources.load_attempts(home, only, now - (days + 1) * 86400), sources.load_sessions(home)
-    start = sources.ledger_start(home, only)
-    trend = bd.trend_report(rows, meta, days, now, mult, covered_from=start)
+    starts = sources.profile_starts(home, only)
+    start = min(starts.values(), default=None)
+    trend = bd.trend_report(rows, meta, days, now, mult, covered_from=starts)
     # the KPIs, models and sessions cover the same calendar span as the chart: from UTC midnight of its first day
     first_day = datetime.datetime.fromisoformat(trend['buckets'][0]['day']).replace(tzinfo=UTC).timestamp()
     recent = [r for r in rows if r['started_at'] >= first_day]

@@ -16,6 +16,7 @@ from pathlib import Path
 
 from . import attrib, export, gate, sources
 from .diagnose import DEFAULT_WEIGHTS, LABEL
+from .measure import answered
 
 MIN_PERIODS = {'max_weighted_5h': 7, 'max_weighted_day': 7, 'max_weighted_week': 2,
                'max_cache_rebuilds_per_day': 7, 'max_waste_tokens_per_day': 7}
@@ -39,17 +40,23 @@ def percentile(values, p):
     return xs[max(math.ceil(Fraction(str(p)) * len(xs) / 100), 1) - 1]
 
 
-def observe(home, only, now, days, multipliers=None):
+def observe(home, only, now, days, multipliers=None, notes=None):
     """{key: (values of covered known periods, excluded_uncovered, excluded_unknown)}, from answered calls only. `check`
     also counts failed attempts, but leaving out every period with one would drop the busiest periods and bias the
-    suggested limit down."""
-    start = sources.ledger_start(home, only)
-    rows = sources.load_requests(home, only, since=now - days * 86400)
+    suggested limit down. A period with unanswered attempts only is unknown, not 0. `notes` receives the profiles not
+    recorded for some period and how many attempts were left out."""
+    starts = sources.profile_starts(home, only)
+    every = [r for r in sources.load_attempts(home, only, since=now - days * 86400) if r['started_at'] <= now]
+    rows, failed, other = sources.split_answered(every)
+    used = {r['profile'] for r in every}
+    # a period must be recorded for everyone with calls in this history; with no calls at all, for the ledger
+    start = max((starts[p] for p in used if p in starts), default=min(starts.values(), default=None))
     meta = sources.load_sessions(home)
-    w = sorted(((r, attrib.weighted_or_none(r, DEFAULT_WEIGHTS, multipliers, meta)) for r in rows if r['started_at'] <= now),
+    w = sorted(((r, attrib.weighted_or_none(r, DEFAULT_WEIGHTS, multipliers, meta)) for r in rows),
                key=lambda x: x[0]['started_at'])
     times = [r['started_at'] for r, _ in w]
-    results = None
+    lost = sorted(r['started_at'] for r in every if not answered(r))
+    results, short = None, set()
     out = {}
     for key, span in SPAN.items():
         vals, uncovered, unknown = [], 0, 0
@@ -57,8 +64,12 @@ def observe(home, only, now, days, multipliers=None):
             end = now - k * span
             if start is None or end - span < start:
                 uncovered += 1
+                short.update(sources.unrecorded(starts, used, end - span))
                 continue
             part = w[bisect.bisect_right(times, end - span):bisect.bisect_right(times, end)]  # (end - span, end]
+            if not part and bisect.bisect_right(lost, end) > bisect.bisect_right(lost, end - span):
+                unknown += 1
+                continue
             if key.startswith('max_weighted'):
                 # unlike `check` (which evaluates a mixed window on its known rows), a period with any unknown row is
                 # excluded: a partial sum would bias the percentile down. An empty covered period is a genuine 0.
@@ -78,20 +89,26 @@ def observe(home, only, now, days, multipliers=None):
             else:
                 vals.append(v)
         out[key] = (vals, uncovered, unknown)
+    if notes is not None:
+        notes.update(not_recorded_profiles=sorted(short), failed_calls_left_out=failed, other_attempts_left_out=other)
     return out
 
 
-def suggest(home, only, now, days, pct, headroom, multipliers=None):
+def suggest(home, only, now, days, pct, headroom, multipliers=None, notes=None):
     """(budgets dict in load_budgets' schema, per-rule detail list)."""
-    budgets, detail = {}, []
-    for key, (vals, uncovered, unknown) in observe(home, only, now, days, multipliers).items():
+    budgets, detail, notes = {}, [], {} if notes is None else notes
+    for key, (vals, uncovered, unknown) in observe(home, only, now, days, multipliers, notes).items():
         d = dict(key=key, periods_used=len(vals), excluded_not_covered=uncovered, excluded_unknown=unknown,
-                 percentile_value=None, limit=None, reason=None)
+                 percentile_value=None, limit=None, reason=None, not_recorded_profiles=notes['not_recorded_profiles'])
         unit = UNIT.get(key, 'days')
         if len(vals) < MIN_PERIODS[key]:
             d['reason'] = f'not enough history: {len(vals)} covered {unit} (need {MIN_PERIODS[key]})'
         else:
             pv = percentile(vals, pct)
+            if pv <= 0 and unknown:  # only the quiet periods could be measured: that is not a 0 of use
+                d['reason'] = f'unknown: {unknown} {unit} have unknown usage and the measured ones show 0'
+                detail.append(d)
+                continue
             d['percentile_value'] = round(pv, 2)
             limit = round_up_2sf(pv * headroom, key in COUNTS)
             if limit <= 0:
@@ -111,8 +128,9 @@ def _target(home):
 
 def _suggest(args):
     home, now = sources.hermes_home(args.home), time.time()
-    cfg = sources.load_config(home)
-    budgets, detail = suggest(home, args.profile, now, args.days, args.percentile, args.headroom, cfg.get('multipliers') or {})
+    cfg, notes = sources.load_config(home), {}
+    budgets, detail = suggest(home, args.profile, now, args.days, args.percentile, args.headroom, cfg.get('multipliers') or {},
+                              notes)
     path, written = _target(home), None
     code = 0 if budgets else gate.CONFIG
     if args.write and budgets:
@@ -130,7 +148,7 @@ def _suggest(args):
         print('tokenscope budgets: nothing to write: no rule has enough history', file=sys.stderr)
     if args.json:
         print(json.dumps(dict(label=LABEL, days=args.days, percentile=args.percentile, headroom=args.headroom,
-                              budgets=budgets, rules=detail, written=written), indent=2))
+                              budgets=budgets, rules=detail, written=written, **notes), indent=2))
         return code
     print(f'tokenscope budgets suggest: weighted units are a proxy, not billing ({LABEL})')
     print(f'history: last {args.days} days, p{args.percentile:g} of each rolling period x {args.headroom:g} headroom, '
@@ -143,6 +161,9 @@ def _suggest(args):
             print(f'  {d["key"]}: {d["limit"]:,} (p{args.percentile:g} {d["percentile_value"]:,} x {args.headroom:g}; '
                   f'{d["periods_used"]} periods used, {d["excluded_not_covered"]} not covered by the ledger, '
                   f'{d["excluded_unknown"]} unknown excluded)')
+    if notes['not_recorded_profiles']:
+        print(f'  periods before a record began are not used: {", ".join(notes["not_recorded_profiles"])}')
+    print(f'  {sources.left_out_text(notes["failed_calls_left_out"], notes["other_attempts_left_out"])}')
     if budgets:
         print(json.dumps(budgets, indent=2))
     print(f'wrote {written}' if written else f'not written (use --write to create {path}; the only file this command writes)')
