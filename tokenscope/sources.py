@@ -136,7 +136,8 @@ def ledger_start(home, only=None):
 
 
 def latest_main_by_profile(home, only=None):
-    """[row]: the most recent successful main-call row of each profile (SQL ORDER BY/LIMIT), tagged with 'profile'."""
+    """[row]: the most recent successful main-call row of each profile (SQL ORDER BY/LIMIT), tagged with 'profile'.
+    input_tokens is None when that call reported none: the size is then unknown, never an older call's reading."""
     out = []
     for name, d in profile_dirs(home, only, agents=False):
         try:
@@ -153,7 +154,7 @@ def latest_main_by_profile(home, only=None):
 
 
 def latest_main(home, only=None):
-    """Most recent successful main-call row across profiles (or only those named), or None."""
+    """Most recent main-call row across profiles (or only those named), or None."""
     return max(latest_main_by_profile(home, only), key=lambda r: r['started_at'], default=None)
 
 

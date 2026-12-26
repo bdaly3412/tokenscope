@@ -213,7 +213,9 @@ def _v2(args):
         text = summary.render(data, args.command)
     elif args.command == 'context':
         data = summary.context_meter(home, only)
-        text = ('context: unknown (no ledger rows)' if data['pct'] is None else
+        why = data['pct'] is None and ('no main call recorded' if summary.latest_main(home, only) is None
+                                       else 'latest main call reported no prompt size')
+        text = (f'context: unknown ({why})' if why else
                 f"context {data['context_tokens']:,} / {data['cap']:,} ({data['pct']}%) {data['status']} "
                 f"(profile {data['profile']}, session {data['session']})")
     elif args.command == 'tools':

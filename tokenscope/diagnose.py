@@ -109,13 +109,14 @@ def diagnose(db_path, state_db=None, weights=None, multipliers=None, cap=200_000
     by_model, total = defaultdict(lambda: defaultdict(float)), defaultdict(float)
     writers = [r for r in rows if r['cache_write_tokens']]  # rows where the 5m/1h split matters
     known = sum(r['cache_write_5m_tokens'] is not None and r['cache_write_1h_tokens'] is not None for r in writers)
-    for r in rows:
+    measured = [r for r in rows if usage_known(r)]  # unknown is not zero: the rest are counted, not summed
+    for r in measured:
         name = r['model'] or 'unknown'
         for k, v in weighted(r, weights, _multiplier(r['model'], multipliers), ttl_split).items():
             by_model[name][k] += v
             total[k] += v
-        by_model[name]['raw_input_tokens'] += r['input_tokens'] or 0
-        by_model[name]['raw_output_tokens'] += r['output_tokens'] or 0
+        by_model[name]['raw_input_tokens'] += r['input_tokens']
+        by_model[name]['raw_output_tokens'] += r['output_tokens']
     grand = sum(total.values()) or 1
     for r in rows:
         r['session_id'] = _root(r['session_id'], parents) if r['session_id'] else None
@@ -132,8 +133,8 @@ def diagnose(db_path, state_db=None, weights=None, multipliers=None, cap=200_000
     rebuilds = {name: {'calls': 0, 'write_tokens': 0} for name in [b[0] for b in GAP_BUCKETS] + ['unknown']}
     calls_over = dict.fromkeys(THRESHOLDS, 0)
     for sid, calls in sessions.items():
-        ctx = [c['input_tokens'] or 0 for c in calls]
-        peak = max(ctx)
+        ctx = [c['input_tokens'] for c in calls if c['input_tokens'] is not None]
+        first, peak = calls[0]['input_tokens'], max(ctx, default=None)
         over = {t: sum(x > t for x in ctx) for t in THRESHOLDS}
         for t in THRESHOLDS:
             calls_over[t] += over[t]
@@ -147,18 +148,19 @@ def diagnose(db_path, state_db=None, weights=None, multipliers=None, cap=200_000
                 bucket['calls'] += 1
                 bucket['write_tokens'] += b['cache_write_tokens']
         report_sessions.append({
-            'session': _sid(sid), 'calls': len(calls), 'first_context': ctx[0], 'peak_context': peak,
-            'growth_factor': round(peak / ctx[0], 2) if ctx[0] else None,
+            'session': _sid(sid), 'calls': len(calls), 'first_context': first, 'peak_context': peak,
+            'growth_factor': round(peak / first, 2) if first else None,
             **{f'calls_over_{t // 1000}k': n for t, n in over.items()},
             'compression_events': compressions[sid],
-            'flag_no_compression_over_cap': peak > cap and not compressions[sid]})
-    report_sessions.sort(key=lambda s: -s['peak_context'])
+            'flag_no_compression_over_cap': peak is not None and peak > cap and not compressions[sid]})
+    report_sessions.sort(key=lambda s: -(s['peak_context'] or 0))
     return {
         'weighted_units': {'label': LABEL, 'weights': weights, 'model_multipliers': multipliers or {},
                            **({'cache_write_ttl_split': {
                                '1h_weight': weights['cache_write_1h'], 'rows_with_cache_writes': len(writers),
                                'rows_split_known': known, 'rows_flat': len(writers) - known}} if ttl_split else {}),
-                           'total': round(sum(total.values())),
+                           'total': None if rows and not measured else round(sum(total.values())),
+                           'unknown_usage_calls': len(rows) - len(measured),
                            'share': {k: round(v / grand, 3) for k, v in total.items()},
                            'by_model': {m: {k: round(v) for k, v in d.items()} for m, d in by_model.items()}},
         'model_resolved_from_state_db': resolved,

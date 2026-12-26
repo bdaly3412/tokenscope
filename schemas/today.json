@@ -29,7 +29,7 @@
     },
     "tools": { "type": "array", "items": { "$ref": "#/$defs/tool" } },
     "waste": { "type": "array", "items": { "$ref": "#/$defs/waste" } },
-    "top_context": { "type": "number", "minimum": 0 },
+    "top_context": { "type": ["number", "null"], "minimum": 0 },
     "windows": {
       "type": "object",
       "additionalProperties": {

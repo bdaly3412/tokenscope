@@ -33,11 +33,14 @@ last part (`compression.threshold_tokens` -> `threshold_tokens`); `=VALUE` is wh
   *sessions*, not calls, on each side; the 90% interval is the 5th-95th percentile of mean(after) - mean(before),
   reported relative to the before mean.
 - **Verdict.** `too little data` unless >=30 sessions each side, or >=10 sessions and >=3 active days each side.
+  Active days are days with at least one call that reported usage.
   `improved` needs the interval entirely below 0, a >=10% reduction, and no rise in the share of compressions followed by
-  a rebuild. `worse` = interval entirely above 0. Otherwise `no detectable change` (a note says if it was only below the
+  a rebuild. It becomes `inconclusive (some usage unknown)` when either side has a call with unknown usage, or a call
+  after a compression with no usage, because what went unreported could be the cost. Failed calls never report usage, so
+  they are noted beside the verdict and do not block it. `worse` = interval entirely above 0. Otherwise `no detectable change` (a note says if it was only below the
   10% threshold). The same comparison is made against the 14-day baseline.
 - **Neutral control.** The same windows and comparison on a profile the lever does not touch (busiest other profile,
-  or `--control`). Its change is shown as "control profile change"; if it moved the same way (or its interval overlaps), `improved` is downgraded to `inconclusive (control moved similarly)`, and a model-mix shift above 15 points gives `inconclusive (model mix shifted)`.
+  or `--control`). Its change is shown as "control profile change"; a control with unknown usage cannot clear a result (`improved (control not checked)`); if it moved the same way (or its interval overlaps), `improved` is downgraded to `inconclusive (control moved similarly)`, and a model-mix shift above 15 points gives `inconclusive (model mix shifted)`.
 - **Quality guard.** Outcomes (the outcome store written by `tokenscope outcome record|run`, or `--results` files) are
   joined to the ledger as in `tokenscope outcomes`. An outcome counts only if it covers at least one call of an affected
   profile (known usage or not) and ALL its calls fall inside BEFORE or inside AFTER, so its cost never crosses the start;

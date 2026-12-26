@@ -139,9 +139,9 @@ def evaluate(home, only, budgets, now, multipliers=None, context_max_age_h=CONTE
         age = None if last is None else now - last['started_at']
         stale = age is not None and age > context_max_age_h * 3600
         m = summary.context_meter(home, only)
-        out.append(_rule('context_pct', budgets['max_context_pct'], None if stale else m['pct'],
-                         f'latest main call is older than {context_max_age_h:g}h (context unknown)' if stale
-                         else 'no ledger rows (context unknown)'))
+        why = ('latest main call reported no prompt size' if last is not None and last['input_tokens'] is None
+               else f'latest main call is older than {context_max_age_h:g}h' if stale else 'no main call recorded')
+        out.append(_rule('context_pct', budgets['max_context_pct'], None if stale else m['pct'], f'{why} (context unknown)'))
     if 'max_cache_rebuilds_per_day' in budgets:
         rebuilds, known = rebuild_count(day)
         # a quiet day is 0; any row without the field could be a rebuild, so it is unknown unless known rows already breach

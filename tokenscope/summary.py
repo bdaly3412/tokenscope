@@ -61,6 +61,7 @@ def build(home, only=None, days=1, now=None, home_dir=None, calendar=False, mult
     total = sum(by['model'].values())
     ptotal = sum(_weighted_total(r, DEFAULT_WEIGHTS, mult, meta) for r in prev if usage_known(r))
     unknown, punknown = sum(not usage_known(r) for r in cur), sum(not usage_known(r) for r in prev)
+    sizes = [prompt_size(r) for r in cur if r['kind'] == 'main']
     return dict(label=LABEL, days=days, calendar=calendar, calls=len(cur),
                 weighted=None if cur and unknown == len(cur) else round(total),  # all calls unknown: unknown, not 0
                 unknown_usage_calls=unknown, prev_unknown_usage_calls=punknown,
@@ -71,7 +72,8 @@ def build(home, only=None, days=1, now=None, home_dir=None, calendar=False, mult
                 by_project=[(p['project'], p['weighted']) for p in proj['projects'][:3] if p['weighted'] is not None],
                 truncated=dict(by_model=len(by['model']) > 3, by_profile=len(by['profile']) > 3, by_project=len(proj['projects']) > 3),
                 tools=tools['tools'], waste=waste['findings'],
-                top_context=max((prompt_size(r) for r in cur if r['kind'] == 'main'), default=0),
+                # no main call is 0; main calls that all reported nothing are unknown
+                top_context=max((n for n in sizes if n is not None), default=None if sizes else 0),
                 windows=[] if light else windows_report(load_requests(home, only, since=now - 7 * 86400), now,
                                                         multipliers=mult, meta=meta, route_limits=cfg.get('routes'))['routes'])
 
@@ -122,8 +124,9 @@ def render(d, name):
 
 def prompt_size(row):
     """Total prompt tokens of one call. The ledger's input_tokens is already uncached + cache_read + cache_write
-    (core._usage), so this is NOT the uncached part; adding the cache columns again would double-count."""
-    return row['input_tokens'] or 0
+    (core._usage), so this is NOT the uncached part; adding the cache columns again would double-count.
+    None when the call reported none: unknown, not 0."""
+    return row['input_tokens']
 
 
 def limits(home):
@@ -157,7 +160,7 @@ def _chat(row, now=None, lim=None):
 def context_meter(home, only=None):
     """Latest main call across profiles (or only those named), newest by started_at."""
     last, lim = latest_main(home, only), limits(home)
-    if not last:
+    if not last or prompt_size(last) is None:
         return dict(status='unknown', context_tokens=None, cap=lim['cap'], pct=None, session=None)
     return _chat(last, lim=lim)
 
@@ -165,10 +168,11 @@ def context_meter(home, only=None):
 def context_chats(home, only=None, now=None, limit=3):
     """Most recent main chat of each profile, at most `limit`. Fresh chats come first (the `default` profile, the hub
     chat, pinned first and flagged main=True, then by recency); idle chats (last call > STALE_S ago, status 'idle')
-    follow, so an old chat never leads. Session ids are sid8 only."""
+    follow, so an old chat never leads. A profile whose newest call reported no prompt size is left out.
+    Session ids are sid8 only."""
     now = now or time.time()
     lim = limits(home)
-    chats = [dict(_chat(r, now, lim), main=r['profile'] == 'default') for r in latest_main_by_profile(home, only)]
+    chats = [dict(_chat(r, now, lim), main=r['profile'] == 'default') for r in latest_main_by_profile(home, only) if prompt_size(r) is not None]
     chats.sort(key=lambda c: (c['status'] == 'idle', not c['main'], -c['started_at']))
     return chats[:limit]
 

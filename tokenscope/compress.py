@@ -10,17 +10,14 @@ from statistics import median
 REBUILD_READ_SHARE = 0.10  # next call reads < 10% of its prompt from cache => prefix lost, a full rebuild
 
 
-def _n(r, k):
-    return r.get(k) or 0
-
-
 def events(rows):
     """[{profile, session, ts, before, after, cw_after, rebuild}]; before/after = prompt tokens of the last main call
-    before / first main call after (None if absent); cw_after = cache_write tokens summed over the next two main calls;
-    rebuild = True/False/None (None = no call after)."""
+    before / first main call after (None if absent or unreported); cw_after = cache_write tokens summed over the next two
+    main calls (None if either is unreported); rebuild = True/False/None (None = no call after, or its usage is unreported)."""
     mains = defaultdict(list)
     for r in rows:
-        if r['kind'] == 'main' and r['session_id']:
+        # a failed call with no usage got no response: it is neither the size before nor the call that reads the new cache
+        if r['kind'] == 'main' and r['session_id'] and not (r.get('outcome') == 'failed' and r.get('input_tokens') is None):
             mains[r['session_id']].append(r)
     for calls in mains.values():  # prev/next below assume time order; rows may arrive in any order
         calls.sort(key=lambda c: c['started_at'] or 0)
@@ -32,11 +29,14 @@ def events(rows):
         prev = [c for c in calls if c['started_at'] < t]
         nxt = [c for c in calls if c['started_at'] >= t][:2]
         a = nxt[0] if nxt else None
+        written = [c.get('cache_write_tokens') for c in nxt]
+        read, size = (a.get('cached_input_tokens'), a.get('input_tokens')) if a else (None, None)
         out.append(dict(profile=r['profile'], session=r['session_id'], ts=t,
-                        before=_n(prev[-1], 'input_tokens') if prev else None,
-                        after=_n(a, 'input_tokens') if a else None,
-                        cw_after=sum(_n(c, 'cache_write_tokens') for c in nxt) if a else None,
-                        rebuild=(_n(a, 'cached_input_tokens') < REBUILD_READ_SHARE * _n(a, 'input_tokens')) if a else None))
+                        before=prev[-1].get('input_tokens') if prev else None,
+                        after=size,
+                        cw_after=sum(written) if written and None not in written else None,  # unknown is not zero
+                        rebuild=None if read is None or size is None else read < REBUILD_READ_SHARE * size,
+                        unreported=a is not None and (read is None or size is None)))  # a later call, but no usage
     return out
 
 
