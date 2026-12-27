@@ -11,6 +11,14 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
   - `route recommend` no longer recommends when holdout tasks that may contradict the target lose their calls' session ids, or when tasks that ran past the holdout cut lose their late ones;
   - calls tied to a task by time only no longer raise any `at least` figure (`lower_bound` is false for a figure that holds them).
 - `anomalies --outcomes` gives `record incomplete` instead of a quality verdict when a ledger cannot be read.
+- Losing early calls, session ids or a task's link no longer moves a task, call or session to another side, day or group and so creates or reverses a claim (#122); [the rule](docs/measurement.md#claims). Expect fewer verdicts:
+  - `experiment report` could turn `rejected (quality regressed)` into `improved`, or the reverse, when tasks that ran across the change lost their early calls; they are now counted in `quality.unplaced`;
+  - `route recommend` could recommend a model when its rejected tasks lost their link and were recorded after the holdout cut;
+  - `anomalies --outcomes` could report a lower pass rate when accepted tasks lost their link; session and project-day flags could appear when other calls lost their session id (`unplaced_tasks`, `calls_without_a_session`);
+  - `route simulate` took a call without a session id for the first of its session, which could establish a saving (`calls_of_unknown_position`);
+  - `optimise` compared tasks although a ledger could not be read, if `--profile` left that ledger out.
+- `profile` costs a task by all its calls, not only those inside the window, gives no cost per task with a damaged store or an unreadable ledger, and no longer counts a call that did not report its cache read as a rebuild (`rebuild_unknown_calls`).
+- Profile names with control characters are escaped in reports, so a directory name cannot send terminal escapes.
 - `optimise` R10/R16 and `experiment report` no longer go silent on complete data when a profile's earlier rows are older than the days they load: with recorded outcomes they read the whole ledger.
 - `compress-audit` reads each session's attempts once, so report time no longer grows with compressions times calls; output is unchanged.
 - `anomalies` scores sessions that share a baseline once (12,000 sessions: minutes to under a second), and `profile` no longer drops sessions with unknown usage from the baseline it compares against.

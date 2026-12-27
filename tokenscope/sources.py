@@ -51,15 +51,20 @@ def agent_dir(home, agent):
     return Path(home).joinpath(*AGENTS_DIR, agent)
 
 
+def shown(name):
+    """A directory name as reports use it: what a terminal would act on or cannot print is escaped."""
+    return ''.join(c if c.isprintable() else c.encode('unicode_escape', 'surrogatepass').decode('ascii') for c in name)
+
+
 def profile_dirs(home, only=None, agents=True):
     """[(profile name, dir)]: 'default' is the home itself; others live in home/profiles/<name>. With `agents`,
     SDK agents follow as 'agent:<name>' (a colon cannot occur in a Hermes profile name). Hermes-specific callers
     (state.db, config, chat context) pass agents=False."""
-    out = [('default', home)] + [(p.name, p) for p in sorted((home / 'profiles').glob('*')) if p.is_dir()]
+    out = [('default', home)] + [(shown(p.name), p) for p in sorted((home / 'profiles').glob('*')) if p.is_dir()]
     if agents:
         out += [(f'agent:{p.name}', p) for p in sorted(home.joinpath(*AGENTS_DIR).glob('*'))
                 if p.is_dir() and valid_agent(p.name)]
-    return [(n, d) for n, d in out if not (d / 'tokenscope' / EXCLUDE_MARKER).exists() and (not only or n in only)]
+    return [(n, d) for n, d in out if not (d / 'tokenscope' / EXCLUDE_MARKER).exists() and (not only or n in only or d.name in only and n == shown(d.name))]
 
 
 OK_ROWS = "outcome = 'success' AND "

@@ -38,6 +38,7 @@ FLOORS = {'weighted_units': 5000, 'calls': 10, 'peak_prompt_tokens': 20000, 'cac
 NEAR_ZERO, ABS_FRAC, REL_MIN = 0.1, 0.25, 0.5
 RATE_MIN_CALLS = 10  # a rebuild rate over fewer calls is too noisy to score or to be baseline
 UNCERTAIN = 'too uncertain: unknown usage'
+UNPLACED = 'too uncertain: calls without a session or project'
 
 
 def _ends(v):
@@ -150,6 +151,44 @@ def _metric(value, own, base, threshold, min_baseline, floor=None, log=False, se
     return out
 
 
+def loose_calls(rows, mult, meta):
+    """What the calls without a session id could add to sessions: {metric: (least of one call, all of them)}, and per profile
+    how many there are. None without any."""
+    loose = [r for r in rows if not r['session_id']]
+    if not loose:
+        return None
+    up = lambda hi: UNBOUNDED if hi is None else hi
+    spans = [attrib.weighted_bounds(r, attrib.DEFAULT_WEIGHTS, mult, meta) for r in loose]
+    prompts = [UNBOUNDED if r['input_tokens'] is None else r['input_tokens'] for r in loose]
+    by = {}
+    for r in loose:
+        by[r['profile']] = by.get(r['profile'], 0) + 1
+    return dict(calls=len(loose), by_profile=by, weighted=(min(lo for lo, _ in spans), sum(up(hi) for _, hi in spans)),
+                peak_prompt_tokens=(min(prompts), max(prompts)), count=(1, len(loose)), cache_rebuild_rate=(0.0, 1.0))
+
+
+def with_loose(items, loose, key):
+    """The baselines a session is compared with. items: [(profile, (lo, hi))]. The first is as recorded. With loose calls two
+    more follow: they were sessions of their own, or belong to the lowest of the sessions of their profile. A flag must hold
+    against each, so losing session ids cannot make a session unusual."""
+    out = [[v for _, v in items]]
+    if not loose:
+        return out
+    least, most = loose['count' if key == 'calls' else key]
+    out.append(out[0] + [(least, most)] * loose['calls'])
+    left, raised = dict(loose['by_profile']), []
+    for p, (lo, hi) in sorted(items, key=lambda x: x[1][1]):
+        if left.get(p):
+            left[p] -= 1
+            hi = max(hi, most) if key in ('peak_prompt_tokens', 'cache_rebuild_rate') else hi + most
+        raised.append((lo, hi))
+    return out + [raised]
+
+
+def _withdraw(m):
+    m.update(flagged=False, score=None, direction=None, reason=UNPLACED, state='expected_variability')
+
+
 def _dayval(b, key):
     """The interval of a day bucket's metric, None when the day has no such figure."""
     if key == 'weighted':  # a point only when no row of the day lacks usage
@@ -237,11 +276,12 @@ def _validate(path, data):
     return out
 
 
-def _days(bs, days, start_day, seasonal, threshold, min_baseline, metrics, sparse=False, *, seen=None, begins=None):
+def _days(bs, days, start_day, seasonal, threshold, min_baseline, metrics, sparse=False, *, seen=None, begins=None, more=None):
     """Score the last `days` buckets of `bs` (today already dropped). -> days, uncovered, unknown, partial, baseline days.
     `seen` = {day: profiles with calls}, `begins` = {profile: day of its first row}: a day is compared only with days
-    that every profile with calls on it was already recorded for (docs/measurement.md, "Coverage is per profile")."""
-    seen, begins = seen or {}, begins or {}
+    that every profile with calls on it was already recorded for (docs/measurement.md, "Coverage is per profile").
+    `more` = {day: units that may belong here as well}: a flag must hold with and without them."""
+    seen, begins, more = seen or {}, begins or {}, more or {}
     out_days, uncovered, unknown_days, partial, priors = [], [], [], [], {}
     for i in range(len(bs) - days, len(bs)):
         b = bs[i]
@@ -279,6 +319,12 @@ def _days(bs, days, start_day, seasonal, threshold, min_baseline, metrics, spars
                     continue
                 base = [v for v in base if v[1] > 0]  # a day of unknown size was not idle
             ms[name] = _metric(x, own, base, threshold, min_baseline, FLOORS.get(name))
+            if ms[name]['flagged'] and more and key == 'weighted':
+                wide = [(lo, hi + more.get(p['day'], 0)) for p in prior if (v := _dayval(p, key)) is not None for lo, hi in [v]]
+                wide = [v for v in wide if v[1] > 0 or not sparse]
+                again = _metric(x, (own[0], own[1] + more.get(b['day'], 0)), wide, threshold, min_baseline, FLOORS.get(name))
+                if not again['flagged'] or again['direction'] != ms[name]['direction']:
+                    _withdraw(ms[name])
             if sparse and ms[name]['reason'] == 'not enough history':
                 ms[name]['reason'] = 'not enough active history'
         for name, m in ms.items():  # same metric high on the previous scored day too: repeated, not a one-off
@@ -311,21 +357,62 @@ def newcombe(k1, n1, k2, n2):
     return d - math.hypot(p1 - l1, u2 - p2), d + math.hypot(u1 - p1, p2 - l2)
 
 
-def _quality(day, prior, by_day):
-    """Quality of the tasks of a flagged day against its baseline days pooled. Descriptive; never 'quality held'."""
-    q = _stats(by_day.get(day, []))
-    base = _stats([t for d in prior for t in by_day.get(d, [])])
-    if not q['tasks']:
-        v = 'no quality data'
-    elif min(q['tasks'], base['tasks']) < QUALITY_MIN_TASKS:
-        v = 'too few tasks'
-    else:
-        lo, hi = newcombe(q['passed'], q['tasks'], base['passed'], base['tasks'])
-        v = ('pass rate lower than baseline' if hi < 0 else 'pass rate higher than baseline' if lo > 0
-             else 'no detectable change')
-        return dict(q, baseline=base, verdict=v, difference=round(q['pass_rate'] - base['pass_rate'], 4),
-                    difference_ci95=[round(lo, 4), round(hi, 4)])
-    return dict(q, baseline=base, verdict=v)
+def _task_days(t, at, loose, local):
+    """(first day, last day, day shown, stray) a task may have begun on, as ISO dates; '' and '~' when open on that side. The day
+    shown is that of its first call; None without calls. Earlier calls may be lost, so the calls that survive only say it
+    began no later: its session's recorded start or its own times say how much earlier it can be. `stray`: only a call
+    without a session id can make it earlier."""
+    day = lambda x: breakdown._day(x, local).isoformat()
+    ts = [at[k] for k in t['rowbounds'] if at.get(k) is not None]
+    began = t['start'] if t['link'] == 'window' or not ts and t['start'] is not None else t['began']
+    if ts:
+        first = min(ts)
+        sure = t['link'] == 'session' and not t['lost_session'] and t['covered'] not in (False, outcomes.MAYBE)
+        stray = began is None and sure and bool(loose) and loose[0] < first
+        lo = day(min(began, first)) if began is not None else '' if not sure else day(loose[0] if stray else first)
+        return lo, day(first), day(first), stray
+    end = t['end'] if t['end'] is not None else t.get('recorded_at')
+    return '' if began is None else day(began), '~' if end is None else day(end), None, False
+
+
+def _quality(day, prior, placed, strays=0):
+    """Quality of the tasks of a flagged day against its baseline days pooled. Descriptive; never 'quality held'.
+    placed: [(task, _task_days)]. A task that may have begun on another day is put, by turns, where it speaks most against
+    each answer; what does not hold then is not said. `strays` calls without a session id doubt at most as many tasks."""
+    prior, on, off, doubt, soft = set(prior), [], [], [], []
+    first = min(prior | {day})
+    for t, (lo, hi, at, stray) in placed:
+        side = 'on' if at == day else 'off' if at in prior else 'out'
+        {'on': on, 'off': off}.get(side, []).append(t)
+        may = {side for side, ok in (('on', lo <= day <= hi), ('off', any(lo <= d <= hi for d in prior)), ('out', lo < first or hi > day)) if ok}
+        if len(may) > 1:
+            (soft if stray else doubt).append((t, may, side))
+    smaller = 'on' if len(on) <= len(off) else 'off'
+    soft.sort(key=lambda x: x[2] != smaller)  # with few strays, the side where one task weighs most
+    q, base, free = _stats(on), _stats(off), min(strays, len(soft))
+    out = dict(q, baseline=base, unplaced_tasks=len(doubt) + free)
+
+    def ends(good):
+        """The interval with every doubtful task where it helps the day most (good) or least."""
+        moved, left = {}, free
+        for i, (t, may, side) in enumerate(doubt + soft):
+            best, limited = next(x for x in (('on', 'out', 'off') if bool(t['passed']) == good else ('off', 'out', 'on')) if x in may), i >= len(doubt)
+            if best != side and (left or not limited):
+                left -= limited
+                moved[id(t)] = best
+        everyone = [(t, moved.get(id(t), 'on' if at == day else 'off' if at in prior else 'out')) for t, (_, _, at, _) in placed]
+        a, b = (_stats([t for t, x in everyone if x == side]) for side in ('on', 'off'))
+        return newcombe(a['passed'], a['tasks'], b['passed'], b['tasks'])
+
+    unsure = lambda side: sum(x[2] == side for x in doubt) + min(free, sum(x[2] == side for x in soft))
+    if min(len(on) - unsure('on'), len(off) - unsure('off')) < QUALITY_MIN_TASKS:
+        return dict(out, verdict='record incomplete' if out['unplaced_tasks'] else 'too few tasks' if on else 'no quality data')
+    (worst, _), (_, best) = ends(False), ends(True)
+    v = ('pass rate lower than baseline' if best < 0 else 'pass rate higher than baseline' if worst > 0 else
+         'record incomplete' if out['unplaced_tasks'] else 'no detectable change')
+    if out['unplaced_tasks']:
+        return dict(out, verdict=v)
+    return dict(out, verdict=v, difference=round(q['pass_rate'] - base['pass_rate'], 4), difference_ci95=[round(worst, 4), round(best, 4)])
 
 
 def _project_of(r, meta, home_dir, shared):
@@ -343,6 +430,11 @@ def _projects(rows, meta, now, days, mult, local, covered_from, seasonal, thresh
             unmatched.append(r)
         else:
             by.setdefault(p, []).append(r)
+    more = {}  # day -> the most its unmatched calls used: any of them may be any project's
+    for r in unmatched:
+        if r['started_at'] is not None:
+            d, hi = breakdown._day(r['started_at'], local).isoformat(), attrib.weighted_bounds(r, attrib.DEFAULT_WEIGHTS, mult, meta)[1]
+            more[d] = more.get(d, 0) + (UNBOUNDED if hi is None else hi)
     out = []
     for name in sorted(by):
         c = (cfg or {}).get('projects', {}).get(name, {})
@@ -353,7 +445,7 @@ def _projects(rows, meta, now, days, mult, local, covered_from, seasonal, thresh
         t = breakdown.trend_report(rs, meta, span, now, mult, local, covered_from=first, seen=seen)
         start_day = None if first is None else breakdown._day(first, local).isoformat()
         d, unc, unk, part, _ = _days(t['buckets'][:-1], days, start_day, seasonal, th, mb, PROJECT_METRICS, sparse=True,
-                                     seen=seen, begins=begins)
+                                     seen=seen, begins=begins, more=more)
         wm = [x['metrics']['weighted_units'] for x in d if 'baseline_days' in x['metrics']['weighted_units']]
         out.append(dict(project=name if names else sid8(name), threshold=th, min_baseline=mb,
                         active_baseline_days=next((m['baseline_days'] for m in reversed(wm) if m['reason'] != 'idle'),
@@ -378,9 +470,10 @@ def _alerts(d):
 
 def report(rows, meta, now, days=BASELINE_DAYS, multipliers=None, local=False, *, covered_from, threshold=3.5,
            min_baseline=None, recent_days=7, seasonal=False, by_project=False, project_cfg=None, tasks=None,
-           include_projects=False, home_dir=None):
+           include_projects=False, home_dir=None, task_rows=None):
     """`rows` must reach back days + 29 days (days + 58 with seasonal). Today is partial and is neither scored nor baseline.
     min_baseline None: 7 (rolling) or 4 (seasonal). tasks: outcomes.load_tasks result, for the quality view.
+    task_rows: every attempt of every profile, to place the tasks by (default: `rows`).
     `covered_from` is as in breakdown.trend_report. Answered calls are scored; other attempts in `rows` are counted."""
     every, (rows, _, _) = rows, split_answered(rows)
     starts = covered_from if isinstance(covered_from, dict) else {}
@@ -402,22 +495,24 @@ def report(rows, meta, now, days=BASELINE_DAYS, multipliers=None, local=False, *
                                                                DAY_METRICS, seen=seen, begins=begins)
     quality = None
     if tasks is not None:
-        joined = outcomes.join(tasks, every, meta, multipliers)  # a task whose calls all failed is still a task of that day
-        at = {outcomes._key(r): r['started_at'] for r in every}
-        by_day = {}
-        for j in joined:  # a task is on a day because of its calls, whether or not they reported usage
-            ts = [at[k] for k in j['rowbounds'] if at.get(k) is not None]
-            if ts:
-                by_day.setdefault(breakdown._day(min(ts), local).isoformat(), []).append(j)
+        task_rows, mine = every if task_rows is None else task_rows, {r['profile'] for r in every}
+        joined = outcomes.join(tasks, task_rows, meta, multipliers)  # a task whose calls all failed is still a task of that day
+        at = {outcomes._key(r): r['started_at'] for r in task_rows}
+        whose = {outcomes._key(r): r['profile'] for r in task_rows}
+        loose_at = sorted(r['started_at'] for r in task_rows if outcomes.sessionless(r))
+        # a task is on a day because of its calls, whether or not they reported usage; one of other profiles only is on none
+        placed = [(j, _task_days(j, at, loose_at, local)) for j in joined
+                  if not j['rowbounds'] or any(whose.get(k) in mine for k in j['rowbounds'])]
         quality = dict(tasks=len(joined), joined=sum(bool(j['rowbounds']) for j in joined))
         quality['unjoined'] = quality['tasks'] - quality['joined']
         for x in out_days:
             if any(m['flagged'] and m['direction'] == 'high' for m in x['metrics'].values()):
-                x['quality'] = _quality(x['day'], priors[x['day']], by_day)
+                x['quality'] = _quality(x['day'], priors[x['day']], placed, len(loose_at))
     # sessions: everything started in the window; the recent ones are scored against all of them
     start = now - (days + 1) * 86400
-    srep = breakdown.sessions_report([r for r in rows if r['started_at'] is not None and r['started_at'] >= start],
-                                     meta, multipliers, top=10**9)['sessions']
+    lately = [r for r in rows if r['started_at'] is not None and r['started_at'] >= start]
+    loose = loose_calls(lately, multipliers, meta)
+    srep = breakdown.sessions_report(lately, meta, multipliers, top=10**9)['sessions']
     # sessions with a call of unknown prompt size: their peak has no upper end
     open_peak = {(r['profile'], sid8(r['session_id'])) for r in rows if r['session_id'] and r['input_tokens'] is None}
     for s in srep:
@@ -438,14 +533,14 @@ def report(rows, meta, now, days=BASELINE_DAYS, multipliers=None, local=False, *
                                                round((rebuilds + s['cache_write_unknown_calls']) / s['calls'], 4))
     recent = [s for s in srep if s['last_call'] >= _iso(now - recent_days * 86400)]
     out_sessions, unscored = [], 0
-    bases = {key: Baseline(o['ends'][key] for o in srep if key in o['ends'])
+    bases = {key: [Baseline(b) for b in with_loose([(o['profile'], o['ends'][key]) for o in srep if key in o['ends']], loose, key)]
              for _, key in SESSION_METRICS if any(key in o['ends'] for o in srep)}
     for s in recent:
         metrics = {}
         for name, key in SESSION_METRICS:
             if s[key] is None:
                 continue
-            own, base = s['ends'][key], bases[key]
+            own, (base, *others) = s['ends'][key], bases[key]
             if key == 'cache_rebuild_rate':  # bounded 0..1: raw scale; flag only with STORM_MIN rebuilds or more
                 m = _metric(s[key], own, base, threshold, min_baseline, FLOORS.get(name), self_in_base=True)
                 m['flagged'] = m['flagged'] and s['cache_rebuilds'] >= STORM_MIN
@@ -456,6 +551,13 @@ def report(rows, meta, now, days=BASELINE_DAYS, multipliers=None, local=False, *
                 m['cache_rebuilds'] = s['cache_rebuilds']
             else:
                 m = _metric(s[key], own, base, threshold, min_baseline, FLOORS.get(name), log=True, self_in_base=True)
+            if m['flagged'] and others:  # wherever the calls without a session id belong, this one included
+                if key == 'cache_rebuild_rate':
+                    own = round(s['cache_rebuilds'] / (s['calls'] + loose['by_profile'].get(s['profile'], 0)), 4), own[1]
+                same = [_metric(s[key], own, b, threshold, min_baseline, FLOORS.get(name), log=key != 'cache_rebuild_rate', self_in_base=True)
+                        for b in others]
+                if m['direction'] != 'high' or not all(x['flagged'] and x['direction'] == 'high' for x in same):
+                    _withdraw(m)
             metrics[name] = m
         unscored += not any(m['score'] is not None for m in metrics.values())
         if any(m['flagged'] and m['direction'] == 'high' for m in metrics.values()):
@@ -474,7 +576,7 @@ def report(rows, meta, now, days=BASELINE_DAYS, multipliers=None, local=False, *
                        'to': out_days[-1]['day'] if out_days else None, 'timezone': 'local' if local else 'UTC',
                        'baseline_days': reach, 'baseline': 'seasonal' if seasonal else 'rolling',
                        'recent_days': recent_days},
-            'days': out_days, 'sessions': out_sessions,
+            'days': out_days, 'sessions': out_sessions, 'calls_without_a_session': loose['calls'] if loose else 0,
             'excluded': {'uncovered': uncovered, 'partial_start_day': partial[0] if partial else None,
                          'unknown_usage': {'days': sorted(set(unknown_days)),
                                            'sessions': sum(bool(s['weighted_unknown_rows']) for s in recent)}},
@@ -531,6 +633,9 @@ def _qline(day, q):
     b = q['baseline']
     side = lambda v: f"{v['passed']}/{v['tasks']} passed" + (f" ({v['pass_rate']:.0%}, 95% CI {v['wilson95'][0]:.0%}-{v['wilson95'][1]:.0%})"
                                                               if v['tasks'] else '')
+    if q['verdict'] == 'record incomplete' and q.get('unplaced_tasks'):
+        n = q['unplaced_tasks']
+        return f"quality {day}: {side(q)} vs baseline {side(b)}: record incomplete: {n} task{'s' * (n > 1)} cannot be placed on a day"
     if q['verdict'] == 'no quality data':
         return f'quality {day}: no quality data (0 tasks that day)'
     diff = (f" (difference {q['difference']:+.0%}, 95% CI {q['difference_ci95'][0]:+.0%} to {q['difference_ci95'][1]:+.0%})"
@@ -560,6 +665,8 @@ def render(d):
     lines.append(f"scored {s['metrics_scored']} day values; not scored: "
                  + (', '.join(f'{v} {k}' for k, v in sorted(s['metrics_not_scored'].items())) or 'none')
                  + f"; sessions considered {s['sessions_considered']} (unscored {s['sessions_unscored']})")
+    if d.get('calls_without_a_session'):
+        lines.append(f"{d['calls_without_a_session']:,} calls without a session id: a session is flagged only if it stays unusual wherever they belong")
     if 'projects' in d:
         u = d['unmatched']
         lines.append(f"projects scored: {len(d['projects'])}; unmatched (not scored): {u['rows']} calls in {u['sessions']} sessions "

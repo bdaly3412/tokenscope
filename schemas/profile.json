@@ -160,6 +160,7 @@
         "peak_prompt_tokens": { "$ref": "#/$defs/nullableCount" },
         "cache_rebuilds": { "$ref": "#/$defs/nullableCount" },
         "idle_rebuilds": { "$ref": "#/$defs/nullableCount" },
+        "rebuild_unknown_calls": { "type": "integer", "minimum": 0 },
         "flags": { "type": "array", "items": { "type": "string" } }
       }
     }

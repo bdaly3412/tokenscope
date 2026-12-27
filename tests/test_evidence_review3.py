@@ -56,7 +56,9 @@ def holdout(passed, lost):
 def test_a_contradicting_holdout_still_refuses_when_its_calls_lose_their_session(lost):
     d = holdout(0, lost)
     assert not d['recommended']
-    assert any(('without a session id' if lost == 'id' else 'holdout outcomes') in r for r in d['reasons'])
+    # without calls or times of their own, those tasks may have run before the cut too: they already count in training
+    why = {None: 'holdout outcomes', 'id': 'without a session id', 'rows': 'lower bound'}[lost]
+    assert any(why in r for r in d['reasons'])
 
 
 def test_a_good_holdout_still_recommends():

@@ -71,7 +71,9 @@ last part (`compression.threshold_tokens` -> `threshold_tokens`); `=VALUE` is wh
   gains `(quality regressed)`. `vs_same_length` keeps the ungated cost verdict. Skipped outcomes are counted by reason.
   A task without calls in the ledger may have cost anything and may belong to either side, so it blocks a fall in cost per
   accepted task and counts against `held` and `regressed`. The report names how many there are, and how little they would have
-  to have used for the claim to hold (`break_even_per_unjoined_task`). Tasks tied to calls only by time block it too.
+  to have used for the claim to hold (`break_even_per_unjoined_task`). Tasks tied to calls only by time block it too. So does a task that may also have run
+  outside its side: its session began earlier, part of it has no calls, or a call without a session id may be its own.
+  `quality.unplaced` counts these per side, and the result must hold with and without them.
 - **Next steps.** The report ends with `NEXT:` lines: keep it running, record outcomes, revert, or keep the change.
 - **Config check.** The lever keys (`threshold_tokens`, `proactive_prune_tokens`, `idle_compact_after_seconds`,
   `target_ratio`, `protect_last_n`) are read at `start`. The report warns if the lever was not set at start, differs from

@@ -186,10 +186,10 @@ def test_timeline_elision(monkeypatch):  # review #10
 def test_outcome_store_absent_is_silent_but_errors_are_not(tmp_path):  # review #9
     import types
     args = types.SimpleNamespace(results=None, days=7)
-    assert profile._load_outcomes(tmp_path, args, [], {}, {}) == (None, None)
+    assert profile._load_outcomes(tmp_path, args) == (None, None)
     (tmp_path / 'tokenscope').mkdir()
     (tmp_path / 'tokenscope' / 'outcomes.jsonl').write_text('{"id": 1, "passed": "maybe"}\n', encoding='utf-8')
-    _, note = profile._load_outcomes(tmp_path, args, [], {}, {})
+    _, note = profile._load_outcomes(tmp_path, args)
     assert note and note.startswith('outcomes unavailable')
 
 

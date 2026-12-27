@@ -83,6 +83,15 @@ A claim is a direction: improved, worse, cheaper, regression. `tokenscope/claims
 
 **Removing evidence cannot create a claim.** Keep the rows, and each row's profile, session, kind, outcome, model and time. Blank any counter or usage block, or remove a task's link to its calls. Then every reported interval still contains the old one, and no claim appears or changes direction. It holds because the resampled units stay the same, and in every resample the difference at the ends is at least the difference at any possible value.
 
+**Where something belongs is evidence too.** Which side of a change, which day, which session or which model a task or call belongs to is not read off the calls that happen to survive. If a recorded session start, a session without calls or a call without a session id shows that it may belong elsewhere, a claim must hold with it there as well:
+
+- **Experiments:** a task that may also have run outside its side is counted in `quality.unplaced` and set against `held`, `regressed` and any claim about cost. One call without a session id can put at most one task in doubt.
+- **`anomalies --outcomes`:** a task that may have begun on another day is counted in `unplaced_tasks` and set against each verdict. If none holds, the verdict is `record incomplete`.
+- **Sessions and project days:** a flag must hold wherever the calls without a session id, or without a project, belong.
+- **`route recommend`:** a task without calls counts in every part (training, holdout) it may have run in. A result recorded after the cut does not show that the task ran after it.
+- **`route simulate`:** a call whose position in its session is uncertain is left out of the prices when that decides its route or its cache, and set against the saving (`calls_of_unknown_position`).
+- **`optimise` and `profile`:** a ledger that cannot be read may hold calls of any task, so no comparison or cost of tasks is given, whichever profiles were asked for.
+
 **Anomaly flags** follow the same rule, for high flags and for flagged days in either direction. Every baseline session, day and project day is kept, as the interval its counters allow (weighted units; peak prompt, with no upper end if a call lacks its input; rebuild rate, up to every call with no cache-write counter; cache-read share). A flag must hold with the nearer end of the value, against the nearer end of the median's range, over the largest spread those intervals allow; where the values could all be equal, or could have a median deviation of 0, it must also survive that case. Otherwise the reason is `too uncertain: unknown usage`. Consequence: a baseline that is mostly unknown flags nothing, and neither does a near-constant or near-zero baseline with a single member of unbounded size. A prompt of 0 tokens is assumed not to happen. `tests/test_anomalies_monotone.py` checks this on random populations.
 
 ## Experiments
@@ -115,6 +124,7 @@ Total use of every joined task, passed or not, divided by the number that passed
 | Failed attempts reach totals | `sources.load_attempts` | failed hook events, through the CLI | tested |
 | A claim holds for every value the missing numbers could have | `claims.worst_case` | 400 random populations against a separate reference, 8 fills each | derived above, tested |
 | Widening an interval never creates a claim | `claims.cheaper` | 400 random populations | derived above, tested |
+| Losing links, session ids, early calls or usage never creates or turns a claim | `experiment._Side`, `anomalies._quality`, `routing.simulate` | random losses through the ledger and the CLI (`tests/test_evidence_placement.py`) | tested, see limits |
 | Missing evidence does not create an improvement | `experiment._worst` | seeded comparisons with after-side usage hidden | tested, see limits |
 
 The interval formula follows from linearity, as described above; there is no machine-checked proof.
@@ -130,6 +140,7 @@ The interval formula follows from linearity, as described above; there is no mac
 - **A profile's first session** starts just before its first ledger row, so it reads as partly recorded. There is no tolerance: one could hide a lost early call. A task on it has no upper end and counts against every model and profile group.
 - **A delegated child that lost its `state.db` entry** cannot be told from unrelated use: its calls drop out of the parent's cost, and a claim can then be wrong.
 - **Lost session ids are found by time only.** When a session's start is not recorded and it lost the ids of calls more than an hour before the first call that kept one, those calls are not seen as possibly its own.
+- **A deleted call of a session without a recorded start** leaves no trace, so a task can look as if it began later than it did.
 - **Coverage has a start, not gaps.** A profile that stopped recording and one that stopped working look the same; it is named, not decided.
 - **`check` on a new ledger** can be `ok` for a week it has only partly recorded. The reason text says so; the status does not change.
 - **Calls TokenScope never saw** (a hook that did not run, a ledger that was full, rows past retention) are in no report. `tokenscope doctor` shows dropped events.

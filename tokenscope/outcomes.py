@@ -499,7 +499,9 @@ def join(tasks, rows, meta, multipliers=None, window_profiles=None):
     time: inferred) or None. 'rowbounds' has every tied call, reported or not: {row key: attrib.task_bounds}; 'rowmeta' has
     (model, profile, answered) of each, except calls under an id several profiles use: those may be someone else's.
     'covered' is False when part of the task ran before its profile's first row, or in a recorded session without rows, and
-    None (or MAYBE, see _covered) when the start of a session is not recorded. 'stray': see _stray. 'after_result': its calls made after the result was recorded."""
+    None (or MAYBE, see _covered) when the start of a session is not recorded. 'stray': see _stray. 'after_result': its calls made after the result was recorded.
+    'began' is the recorded start of a task tied by session (None when not recorded), 'lost_session' whether one of its recorded
+    sessions has no calls: the calls that survive do not say when a task ran."""
     by_key, first, owners = {}, {}, defaultdict(set)
     for r in rows:
         by_key[_key(r)], at = r, r['started_at']
@@ -512,7 +514,7 @@ def join(tasks, rows, meta, multipliers=None, window_profiles=None):
     tree = missing = timed = None  # built when the first task needs them
     out = []
     for t in tasks:
-        t, tied = dict(t, cost=None, unjoined=None, usage_unknown=False, link=None, covered=True), ()
+        t, tied = dict(t, cost=None, unjoined=None, usage_unknown=False, link=None, covered=True, began=None, lost_session=False), ()
         if t['session_id']:
             if tree is None:
                 tree, missing = _tree(rows, meta, multipliers)
@@ -526,6 +528,11 @@ def join(tasks, rows, meta, multipliers=None, window_profiles=None):
                     key, at = (k[0], by_key[k]['session_id']), by_key[k]['started_at']
                     seen[key] = min(at, seen.get(key, at))
                 t['covered'] = t['session_id'] in owners and t['session_id'] not in missing and _covered(seen, meta, first)
+                t['lost_session'] = t['session_id'] not in owners or t['session_id'] in missing
+                home = next(iter(owners.get(t['session_id'], ())), None)
+                named = _started(meta, (home, t['session_id'])) if home else (meta.get(t['session_id']) or {}).get('started')
+                if named is not None:  # a delegated session begins later than the one that delegated it
+                    t['began'] = min([named, *(x for x in (_started(meta, k) for k in seen) if x is not None)])
                 _attach(t, tied)
             else:
                 t['unjoined'] = 'session has no ledger rows'

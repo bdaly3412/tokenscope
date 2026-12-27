@@ -28,6 +28,7 @@ FACTS = {
     'metrics_scored': 'how much could be scored', 'common_profiles': 'how much could be compared',
     'counts.ok': 'rules', 'compression_events': 'auxiliary calls', 'compression_experiments': 'stored experiments',
     'model_resolved_from_state_db': 'calls', 'fingerprint_rows': 'calls', 'offset_s': 'a time',
+    'calls_without_a_session': 'calls by whether they have a session id',
     'children': 'sessions in the tree', 'unjoined': 'tasks tied to no call', 'overlapping_tasks': 'tasks',
     'attribution_sessions.inferred': 'sessions by how their project is known', 'attribution_sessions.explicit': 'sessions',
     'attribution_sessions.unavailable': 'sessions',

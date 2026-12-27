@@ -12,6 +12,7 @@ call that moves, a call that returns to its recorded model after a moved call, a
 model that was already in the recording is not charged. A prompt size the ledger did not record matches no size rule.
 Quality: never simulated. The report shows, beside the cost, what the recorded outcomes say about each target model."""
 
+import bisect
 import json
 import re
 import sqlite3
@@ -37,7 +38,7 @@ HINDSIGHT = re.compile(r'output|reason|duration|latency|elapsed|ended|outcome|er
 CAVEATS = (
     'quality is not simulated: the quality block shows only recorded outcomes on each target model, which ran different tasks',
     'the penalty applies to a call that moves, to a call that returns to its recorded model after a moved one, and to a moved auxiliary call; a cache still warm on the new model is ignored',
-    'call_index counts successful main calls from the start of the recorded session; calls without a session id count as index 0',
+    'call_index counts successful main calls from the start of the recorded session; a call that has no session id, or may follow one that has none, has no certain index: where that decides its route or its cache, no saving is claimed from it',
     'a row whose recorded model is already the routed model is left as recorded',
 )
 
@@ -163,6 +164,11 @@ def _same(a, b):
     return bool(a and b and (a in b or b in a))
 
 
+def _spots(marks, least, most):
+    """The places in its session, from `least` to `most`, that rules with the limits `marks` can tell apart."""
+    return sorted({least} | ({x for m in marks for x in (m - 1, m) if least < x <= most} if most > least else set()))
+
+
 def _possible_targets(policy, row, model, index):
     """Where a call without usage may have been sent. Its prompt size may be missing too, though a router would have known it:
     then a rule that only fails on size might have applied."""
@@ -178,7 +184,9 @@ def _possible_targets(policy, row, model, index):
 def simulate(rows, meta, multipliers, policy, since=None, band=DEFAULT_BAND, switch_penalty=True):
     """rows: every attempt in the ledger (call_index needs each session from its first call); `since` limits which are priced.
     A call without usage is in neither total. `saving_established`: the high end is below the recorded cost even if every such
-    call the policy affects used the least it can have on its own model and the most on the new one."""
+    call the policy affects used the least it can have on its own model and the most on the new one. The same goes for a call
+    whose place in its session is not certain, because it or an earlier call of its profile has no session id, when that
+    decides where it is sent or whether it finds a warm cache."""
     targets = sorted({r['route_to'] for r in policy['rules']} | ({policy['default']} if policy['default'] else set()))
     for t in targets:
         f = price_factor(t, multipliers)
@@ -187,6 +195,10 @@ def simulate(rows, meta, multipliers, policy, since=None, band=DEFAULT_BAND, swi
     factor = {t: price_factor(t, multipliers) for t in targets}
     rows = sorted(rows, key=lambda r: (r['started_at'] or 0, r['event_id']))
     last, count = {}, defaultdict(int)  # session -> (previous simulated model, was it moved, its recorded model) / main calls so far
+    marks = {x['when'][k] for x in policy['rules'] for k in ('call_index_lt', 'call_index_gte') if k in x['when']}
+    mains, loose, strays = defaultdict(int), defaultdict(list), defaultdict(dict)  # per profile; strays: {(model, moved): last time}
+    follows = defaultdict(bool)  # has a call of this profile moved
+    seen, unsure_of, unplaced = {}, set(), 0  # session -> time of its last call / sessions whose last model is uncertain
     per, left_out, assumed, assumed_moved, priced, back = {}, 0, 0, 0, 0, 0
     totals = dict(actual=0.0, sim=[0.0, 0.0, 0.0], penalty=0.0)
     failed, unseen = 0, [0, 0.0, 0.0]  # calls without usage that the policy affects: how many, least recorded, most simulated
@@ -197,17 +209,32 @@ def simulate(rows, meta, multipliers, policy, since=None, band=DEFAULT_BAND, swi
         main, ok = r['kind'] == 'main', answered(r)
         sid = r.get('session_id')
         model = (r.get('model') or (meta.get(sid) or {}).get('model')) if sid else r.get('model')
-        index = None
+        who, at, spots, began = r['profile'], r['started_at'] or 0, [None], float('-inf')
         if main:
-            index = count[sid] if sid else 0
-            if sid and ok:
-                count[sid] += 1
+            began = outcomes._started(meta, (who, sid)) if sid else None
+            began = float('-inf') if began is None else began
+            most = count[sid] + len(loose[who]) - bisect.bisect_left(loose[who], began) if sid else mains[who]
+            spots = _spots(marks, count[sid] if sid else 0, most)
+            if ok:
+                mains[who] += 1
+                if sid:
+                    count[sid] += 1
         # The routing decision uses only what a router knows before sending, so it does not wait for usage to be recorded
-        rule = next((x for x in policy['rules'] if _matches(x['when'], r, model, index)), None)
+        rules = [next((x for x in policy['rules'] if _matches(x['when'], r, model, i)), None) for i in spots]
+        rule = rules[0]
         target = rule['route_to'] if rule else policy['default']
         rid = rule['id'] if rule else 'default'
         moves = target is not None and not _same(target, model)
         effective = target if moves else model
+        sent = {None if t is None or _same(t, model) else t for t in (x['route_to'] if x else policy['default'] for x in rules)}  # None: stays
+        since_last = seen.get(sid, began)
+        unsure = bool(switch_penalty and main and (  # it may follow a call on another model that nothing ties to its session
+            sid in unsure_of or any(t >= since_last and (not _same(e, effective) if moves else m) for (e, m), t in strays[who].items())))
+        if main and ok and sid:
+            seen[sid] = at
+            (unsure_of.add if len(sent) > 1 else unsure_of.discard)(sid)
+        elif main and ok:
+            loose[who].append(at)
         if main and sid:  # state follows every earlier call, in the window or not; None = first call of the session
             prev, prev_moved, prev_rec = last.get(sid, (None, False, None))
             if ok:
@@ -217,12 +244,18 @@ def simulate(rows, meta, multipliers, policy, since=None, band=DEFAULT_BAND, swi
             cold = switch_penalty and ((prev is None and moves) or (prev is not None and not _same(prev, effective) and (moves or (prev_moved and _same(prev_rec, model)))))
         else:  # auxiliary or sessionless: nothing carries over, so a moved call starts cold
             cold = switch_penalty and moves
+        unsure = unsure or bool(switch_penalty and main and not sid and not moves and follows[who])
+        if main and ok:  # after the checks above: a call does not follow itself
+            follows[who] = follows[who] or sent != {None}  # a call without a session id may continue this one
+            if not sid:
+                strays[who].update({(t or model, t is not None): at for t in sent})
         if (r['started_at'] or 0) < since_ts:
             continue
+        unsure = unsure and not cold
         if not usage_known(r):
             left_out, failed = left_out + ok, failed + (not ok)
-            ends = [t for t in _possible_targets(policy, r, model, index) if t is not None and not _same(t, model)]
-            if ends or cold:
+            ends = [t for t in set().union(*(_possible_targets(policy, r, model, i) for i in spots)) if t is not None and not _same(t, model)]
+            if ends or cold or unsure:
                 own = price_factor(model, multipliers)
                 worst = dict(r, cached_input_tokens=None, cache_write_tokens=None)  # on a cold cache any of it may be a write
                 unseen[0] += 1
@@ -233,6 +266,14 @@ def simulate(rows, meta, multipliers, policy, since=None, band=DEFAULT_BAND, swi
         if f_act is None:
             f_act, assumed = 1.0, assumed + 1
         actual = units(r, f_act)
+        if len(sent) > 1 or unsure:
+            worst = max(units(r, factor[t] if t else f_act, 1.0, switch_penalty) * (hi if t else 1.0) for t in sent)
+            now = units(r, factor[target] if moves else f_act, 1.0, cold) * (hi if moves else 1.0)
+            if len(sent) > 1 or worst > now:
+                unplaced += 1
+                unseen[0], unseen[1], unseen[2] = unseen[0] + 1, unseen[1] + actual, unseen[2] + worst
+                assumed_moved += price_factor(model, multipliers) is None
+                continue
         priced += 1
         totals['actual'] += actual
         if not moves:
@@ -263,7 +304,7 @@ def simulate(rows, meta, multipliers, policy, since=None, band=DEFAULT_BAND, swi
     change = lambda s: None if not totals['actual'] or unseen[0] else round((s / totals['actual'] - 1) * 100, 1)
     # simulated_units / change_pct are ordered (token-ratio low, 1.0, token-ratio high)
     return dict(schema=SCHEMA, label=LABEL, policy=policy['name'], token_ratio_band=list(band), switch_penalty=switch_penalty,
-                calls_priced=priced, calls_unknown_usage_left_out=left_out, failed_calls_left_out=failed,
+                calls_priced=priced, calls_of_unknown_position=unplaced, calls_unknown_usage_left_out=left_out, failed_calls_left_out=failed,
                 unknown_moved=dict(calls=unseen[0], recorded_at_least=public((unseen[1], UNBOUNDED))[0], simulated_at_most=public((0, unseen[2]))[1]),
                 saving_established=not assumed_moved and totals['sim'][2] + unseen[2] < totals['actual'] + unseen[1], calls_moved=sum(p['calls'] for p in per.values()),
                 actual_assumed_multiplier_calls=assumed, moved_calls_with_assumed_baseline=assumed_moved, actual_units=round(totals['actual'], 2),
@@ -304,7 +345,8 @@ def unseen_text(d):
     """One line about the calls a policy affects that are in neither total."""
     u = d['unknown_moved']
     most = 'any amount' if u['simulated_at_most'] is None else f"up to {u['simulated_at_most']:,} units"
-    return (f"{u['calls']:,} calls this policy affects did not report their usage and could cost {most} on the new model: "
+    what = 'their usage or cannot be placed in a session' if d['calls_of_unknown_position'] else 'their usage'
+    return (f"{u['calls']:,} calls this policy affects did not report {what} and could cost {most} on the new model: "
             + ('the saving holds even then' if d['saving_established'] else 'no saving is established'))
 
 

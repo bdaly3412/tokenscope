@@ -166,7 +166,9 @@ class Snapshot:
         self.failed = [r for r in self.latency_rows if r['outcome'] == 'failed']
         self.starts = sources.profile_starts(self.home, self.only)
         self.start = min(self.starts.values(), default=None)
-        self.unreadable = sources.unreadable(self.home, self.only)
+        self.unreadable = sources.unreadable(self.home, None if self.tasks else self.only)
+        if self.tasks and self.unreadable:  # its calls may be any task's, whichever profiles were asked for
+            self.damaged = self.damaged or f"the ledger of {', '.join(self.unreadable)} could not be read"
         self.limits = summary.limits(self.home)
         self.caps = modelcaps.load(self.home)
         self.hcfg = hermesconfig.Reader(self.home)  # allowlisted Hermes settings, read lazily and only when a finding needs one
@@ -1710,7 +1712,7 @@ def r16_workload(s):
         many = f'{blocked} task{"" if blocked == 1 else "s"}'
         out.append(finding(
             'R16', 'collect', category='workload', title='Workload-normalised efficiency cannot be compared yet: ' + (
-                'the outcome store is damaged' if s.damaged else f'{many} cannot be placed in a stratum' if blocked else 'too few comparable verified outcomes'),
+                s.damaged if s.damaged else f'{many} cannot be placed in a stratum' if blocked else 'too few comparable verified outcomes'),
             status='collect_evidence', level='insufficient_evidence', scope=dict(source=s.source),
             observation=dict(base, strata_below_minimum=len(short), strata_listed=top, joined_outcomes_in_strata=total_joined, outcome_tasks=len(s.tasks),
                              window_days=s.days),
@@ -2191,7 +2193,8 @@ def render_group(g, doc, full=False):
 def render(doc, top=DEFAULT_TOP, show_all=False):
     c, o = doc['coverage'], doc['observed']
     srcs = ', '.join(doc['capabilities']) or 'no source'
-    lines = ['TOKENSCOPE / OPTIMISE', f"Last {doc['window_days']:g} days · {srcs} · {len(doc['profiles'])} profile(s)", '']
+    lines = ['TOKENSCOPE / OPTIMISE', f"Last {doc['window_days']:g} days · {srcs} · {len(doc['profiles'])} profile(s)",
+             *(n for n in doc['notes'] if n.startswith('INCOMPLETE')), '']
     p = doc.get('project')
     if p:
         a, u = p['attribution_sessions'], p['unallocated']

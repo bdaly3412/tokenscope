@@ -276,14 +276,16 @@ def _v2(args):
             print('tokenscope anomalies: config error: input nested too deeply', file=sys.stderr)
             return gate.CONFIG
         reach = anomalies.SEASONAL_WEEKS * 7 if args.seasonal else anomalies.BASELINE_DAYS
-        rows = sources.load_attempts(home, only, now - (args.days + reach + 2) * 86400)  # the report keeps the answers
+        oldest = now - (args.days + reach + 2) * 86400
+        every = sources.load_attempts(home, None if tasks else only, None if tasks else oldest)  # the report keeps the answers
+        rows = [r for r in every if r['started_at'] >= oldest and (not only or r['profile'] in only)]
         data = anomalies.report(rows, sources.load_sessions(home), now, args.days, mult, args.local,
                                 covered_from=sources.profile_starts(home, only),
                                 threshold=args.threshold or cfg.get('threshold', 3.5),
                                 min_baseline=args.min_baseline or cfg.get('min_baseline'), recent_days=args.recent_days,
-                                seasonal=args.seasonal, by_project=args.by_project, project_cfg=cfg, tasks=tasks,
+                                seasonal=args.seasonal, by_project=args.by_project, project_cfg=cfg, tasks=tasks, task_rows=every,
                                 include_projects=args.include_projects)
-        for q in (x['quality'] for x in data['days'] if lost and 'quality' in x):
+        for q in (x['quality'] for x in data['days'] if (lost or tasks and sources.unreadable(home)) and 'quality' in x):
             q.pop('difference', None), q.pop('difference_ci95', None)  # lost calls move or remove tasks: no comparison
             q['verdict'] = 'record incomplete'
         text = anomalies.render(data)

@@ -63,15 +63,25 @@ def _relevant(rows, since):
 def _split_tasks(tasks, all_rows, meta, mult, profile, cut):
     """(training tasks, holdout tasks). A task is judged by every ledger call it joins to (its session, delegated sessions,
     or its time window), whether they reported usage or not: training keeps it only if all of them are before the cut, holdout
-    only if all are at or after it. A task straddling the cut is in neither. One that joins to nothing is placed by the time its
-    result was recorded, or in both without one: it may have run on any model, and the gates must know that."""
+    only if all are at or after it. A task straddling the cut is in neither. One that joins to nothing may have run on any
+    model, and the gates must know that: it is in every part it may have run in. Its own times say which; a result recorded
+    before the cut says training, one recorded later says nothing. A task whose session began before the cut but whose
+    remaining calls are all after it may straddle it: it counts in the holdout only against a model."""
     when = {(r['profile'], r['event_id']): r['started_at'] or 0 for r in all_rows}
     train, hold = [], []
     for t, j in zip(tasks, outcomes.join(tasks, all_rows, meta, mult, profile)):
-        ts = [when[k] for k in j['rowbounds']] or ([] if t.get('recorded_at') is None else [t['recorded_at']])
-        if not ts or max(ts) < cut:
+        ts, done = [when[k] for k in j['rowbounds']], t.get('recorded_at')
+        if not ts and t['start'] is not None:
+            lo, hi = t['start'], t['end']
+        elif not ts:
+            lo, hi = float('-inf'), float('inf') if done is None else done
+        else:
+            lo, hi = min(ts), max(ts)
+        if hi < cut or not ts and lo < cut:
             train.append(t)
-        if not ts or min(ts) >= cut:
+        if ts and lo >= cut and j['began'] is not None and j['began'] < cut and t['passed']:
+            continue
+        if lo >= cut or not ts and hi >= cut:
             hold.append(t)
     return train, hold
 

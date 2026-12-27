@@ -30,7 +30,9 @@ same model: a call already on either name does not move.
 
 Conditions (all must hold): `kind` (`main`/`auxiliary`), `aux_task`, `profile`, `model` (substring of the recorded model),
 `input_tokens_lt` / `input_tokens_gte` (prompt size), `call_index_lt` / `call_index_gte` (main calls only: position in the
-recorded session, counted from its first call even when `--days` excludes it).
+recorded session, counted from its first call even when `--days` excludes it). A call without a session id, or one that may
+follow such a call, has no certain position. Where that decides its route or its cache, it is counted in
+`calls_of_unknown_position`, left out of the prices and set against the saving.
 
 **Hindsight is refused.** A router knows these only before it sends: kind, task, profile, model, prompt size, position.
 Output size, duration, errors, finish reason, outcome, cost and the like are known only afterwards, so a policy naming them

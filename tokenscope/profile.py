@@ -71,12 +71,13 @@ def _calls(rows):
 
 def _rebuilds(calls):
     """[(call index, gap seconds or None, idle)] for each call after the first that wrote >= REBUILD_MIN cache tokens
-    and did not mostly read them (an incremental append that reads more than it writes is not a rebuild)."""
+    and did not mostly read them (an incremental append that reads more than it writes is not a rebuild). A call that did
+    not report what it read is not in the list: it may be either (_rebuild_counts)."""
     out = []
     for i in range(1, len(calls)):
         a, b = calls[i - 1], calls[i]
         write, read = b['cache_write_tokens'], b['cached_input_tokens']
-        if write is not None and write >= REBUILD_MIN and (read is None or read < write):
+        if write is not None and write >= REBUILD_MIN and read is not None and read < write:
             gap = b['started_at'] - a['ended_at'] if a['ended_at'] and b['started_at'] else None
             out.append((i, gap, gap is not None and gap > IDLE_S))
     return out
@@ -89,10 +90,13 @@ def _waste(rows, results):
 
 
 def _rebuild_counts(main, rb):
-    """(rebuilds, idle rebuilds) of one session's main calls; None when no later call reported its cache write."""
+    """(rebuilds, idle rebuilds, later calls that may be one more) of one session's main calls; the first two are None when
+    no later call reported enough to tell."""
     hit = {i: idle for i, _, idle in rb}
-    said = [None if c['cache_write_tokens'] is None else i in hit for i, c in enumerate(main) if i]
-    return measure.tally(said)[0], measure.tally(None if f is None else hit.get(i, False) for i, f in enumerate(said, 1))[0]
+    dark = lambda c: c['cache_write_tokens'] is None or c['cache_write_tokens'] >= REBUILD_MIN and c['cached_input_tokens'] is None
+    said = [None if dark(c) else i in hit for i, c in enumerate(main) if i]
+    return (measure.tally(said)[0], measure.tally(None if f is None else hit.get(i, False) for i, f in enumerate(said, 1))[0],
+            said.count(None))
 
 
 def _sessions(rows, meta, mult):
@@ -105,22 +109,23 @@ def _sessions(rows, meta, mult):
         calls = _calls(rs)
         ws = [w for w in (attrib.weighted_or_none(r, DEFAULT_WEIGHTS, mult, meta) for r in rs) if w is not None]
         peaks = [r['input_tokens'] for r in calls if r['input_tokens'] is not None]
-        rebuilds, idle = _rebuild_counts(calls, _rebuilds(calls))
+        rebuilds, idle, dark = _rebuild_counts(calls, _rebuilds(calls))
         out.append(dict(session=sources.sid8(sid), profile=rs[0]['profile'], calls=len(rs),
                         weighted=round(sum(ws)) if ws else None, unknown_usage_calls=len(rs) - len(ws),
                         peak_prompt_tokens=max(peaks, default=None),
-                        cache_rebuilds=rebuilds,  # a lower bound when the next count is above 0
+                        cache_rebuilds=rebuilds, rebuild_unknown_calls=dark,  # above 0: the rebuild counts are lower bounds
                         cache_write_unknown_calls=sum(c['cache_write_tokens'] is None for c in calls),
                         idle_rebuilds=idle, _w=sum(ws) if ws else None,
                         _ends=measure.add(attrib.weighted_bounds(r, DEFAULT_WEIGHTS, mult, meta) for r in rs)))
     return out
 
 
-def _flag(sessions):
+def _flag(sessions, loose=None):
     """Reason flags per session. 'anomalous' reuses anomalies.score (modified z on log1p, threshold/min-peers as in
-    `tokenscope anomalies`) against the OTHER sessions of this window, for the heaviest 50 only (cheap)."""
+    `tokenscope anomalies`) against the OTHER sessions of this window, for the heaviest 50 only (cheap). `loose`: the calls
+    without a session id (anomalies.loose_calls); the flag must hold wherever they belong."""
     # every session is in every baseline, as what it can be whatever its calls did not report
-    logs = {s['session']: tuple(map(math.log1p, s['_ends'])) for s in sessions}
+    ends = {(s['profile'], s['session']): s['_ends'] for s in sessions}
     weights = {s['session']: s['_w'] for s in sessions if s['_w'] is not None}
     heavy = sorted(weights, key=weights.get, reverse=True)[:50]
     for s in sessions:
@@ -130,10 +135,12 @@ def _flag(sessions):
         if s['idle_rebuilds']:
             s['flags'].append(f"{s['idle_rebuilds']} idle rebuild{'s' * (s['idle_rebuilds'] > 1)}")
         if s['session'] in heavy:
-            peers = [v for k, v in logs.items() if k != s['session']]
+            own = (s['profile'], s['session'])
+            peers = [(k[0], v) for k, v in ends.items() if k != own]
             if len(peers) >= ANOMALY_MIN_PEERS:
-                z = anomalies.score(logs[s['session']], peers)[1]
-                if z is not None and z >= ANOMALY_THRESHOLD:
+                log = lambda v: tuple(map(math.log1p, v))
+                zs = [anomalies.score(log(ends[own]), [log(v) for v in base])[1] for base in anomalies.with_loose(peers, loose, 'weighted')]
+                if all(z is not None and z >= ANOMALY_THRESHOLD for z in zs):
                     s['flags'].append('anomalous vs other sessions')
     return sessions
 
@@ -159,7 +166,7 @@ def build(rows, meta, results, outcomes=None, *, days=7, session=None, multiplie
     mult = multipliers or {}
     rows, failed, other = sources.split_answered(rows)
     rows, results = separate_sessions(rows, results)
-    sess = _flag(_sessions(rows, meta, mult))
+    sess = _flag(_sessions(rows, meta, mult), anomalies.loose_calls(rows, mult, meta))
     flagged = sorted((s for s in sess if s['flags']), key=lambda s: -(s['_w'] or 0))
     # a session with unreported calls and no flag was not cleared, it could not be judged
     n_flagged, flag_unknown = measure.tally(True if s['flags'] else None if s['unknown_usage_calls'] else False for s in sess)
@@ -199,7 +206,7 @@ def _build_session(rows, meta, results, session, days, multipliers, top):
     main = _calls(mine)
     found = _rebuilds(main)
     rebuilt = {id(main[i]): (gap, idle) for i, gap, idle in found}
-    rebuilds, idle_rebuilds = _rebuild_counts(main, found)
+    rebuilds, idle_rebuilds, dark = _rebuild_counts(main, found)
     starts = [c['started_at'] or 0 for c in calls]
     slots = defaultdict(list)  # tool results land on the next call (they sit in its prompt); None = after the last call
     for r in res:
@@ -224,7 +231,7 @@ def _build_session(rows, meta, results, session, days, multipliers, top):
                 failed_calls_left_out=failed, other_attempts_left_out=other,
                 totals=dict(calls=len(calls), weighted=round(sum(ws)) if ws else None,
                             unknown_usage_calls=len(calls) - len(ws), peak_prompt_tokens=max(peaks, default=None),
-                            cache_rebuilds=rebuilds, idle_rebuilds=idle_rebuilds,
+                            cache_rebuilds=rebuilds, idle_rebuilds=idle_rebuilds, rebuild_unknown_calls=dark,
                             cache_write_unknown_calls=sum(c['cache_write_tokens'] is None for c in main),
                             tool_results=len(res), tool_result_tokens=sum(r['chars'] // 4 for r in res)),
                 prompt_sparkline=_sparkline([t['prompt_tokens'] for t in timeline]),
@@ -328,7 +335,7 @@ def render(d):
     sess = ['', f"INEFFICIENT SESSIONS ({flagged} flagged; by weighted units, proxy)"
             + (f"; {blind:,} could not be judged" if blind else '')]
     sess += [f"  {s['session']} {s['profile']:<10} calls {s['calls']:>4}  peak {_n(s['peak_prompt_tokens']):>8}  "
-             f"weighted {_n(s['weighted']):>11}  rebuilds {_n(s['cache_rebuilds'])}  {', '.join(s['flags'])}"
+             f"weighted {_n(s['weighted']):>11}  rebuilds {measure.figure(s['cache_rebuilds'], s['rebuild_unknown_calls'])}  {', '.join(s['flags'])}"
              for s in d['inefficient_sessions']] or ['  none flagged']
     o = d['outcomes']
     out = ['', 'EFFICIENCY VS OUTCOMES']
@@ -361,7 +368,7 @@ def render_session(d):
     t = d['totals']
     lines = [f"tokenscope profile --session {d['session']} ({d['profile']}): {t['calls']:,} calls, weighted "
              f"{_n(t['weighted'])} ({d['label']})" + (f", {t['unknown_usage_calls']:,} with unknown usage left out" if t['unknown_usage_calls'] else ''),
-             f"peak prompt {_n(t['peak_prompt_tokens'])}; cache rebuilds {_n(t['cache_rebuilds'])} (idle {_n(t['idle_rebuilds'])}); "
+             f"peak prompt {_n(t['peak_prompt_tokens'])}; cache rebuilds {measure.figure(t['cache_rebuilds'], t['rebuild_unknown_calls'])} (idle {measure.figure(t['idle_rebuilds'], t['rebuild_unknown_calls'])}); "
              f"tool results {t['tool_results']:,} (~{t['tool_result_tokens']:,} tokens, est. chars/4)",
              sources.left_out_text(d['failed_calls_left_out'], d['other_attempts_left_out']),
              f"prompt growth: {d['prompt_sparkline']}", '',
@@ -421,16 +428,27 @@ COLUMNS = ('event_id', 'kind', 'outcome', 'session_id', 'model', 'started_at', '
            'cached_input_tokens', 'cache_write_tokens')
 
 
-def _load_outcomes(home, args, rows, meta, mult):
+def _load_outcomes(home, args):
+    """(tasks or None, why there are none)"""
     from . import outcomes
 
     try:
-        tasks = outcomes.load_tasks(args.results) if args.results else outcomes.load_store(home, args.days)[0]
-    except outcomes.NoOutcomes:
-        return None, None
+        tasks, stats = (outcomes.load_tasks(args.results), {}) if args.results else outcomes.load_store(home, args.days)
+    except outcomes.NoOutcomes as e:
+        return None, e.damaged and f'outcomes unavailable: {e.damaged}'
     except outcomes.InputError as e:
         return None, f'outcomes unavailable: {e}'
-    return outcomes.report(outcomes.join(tasks, rows, meta, mult)), None
+    lost = sources.unreadable(home)  # any of its calls may be a task's, whichever profiles were asked for
+    why = stats.get('damaged') or lost and f"the ledger of {', '.join(lost)} could not be read"
+    return (None, f'outcomes unavailable: {why}') if why else (tasks, None)
+
+
+def _outcome_report(tasks, rows, meta, mult, only):
+    """A task costs all its calls, from before the window and other profiles too; `only` chooses which tasks are reported."""
+    from . import outcomes
+
+    joined = outcomes.join(tasks, rows, meta, mult)
+    return outcomes.report([t for t in joined if not only or outcomes._dominant(t, 1) in (*only, 'mixed', 'unknown', outcomes.UNDECIDED)])
 
 
 def run(args):
@@ -449,7 +467,10 @@ def run(args):
     since = time.time() - args.days * 86400
     cfg = sources.load_config(home)
     mult = {**(cfg.get('multipliers') or {}), **(args.multipliers or {})}
-    rows, meta = sources.load_attempts(home, only, since, columns=COLUMNS), sources.load_sessions(home)
+    tasks, note = (None, None) if args.session else _load_outcomes(home, args)
+    meta = sources.load_sessions(home)
+    every = sources.load_attempts(home, None if tasks else only, None if tasks else since, columns=COLUMNS)  # one read serves both
+    rows = [r for r in every if r['started_at'] >= since and (not only or r['profile'] in only)]
     results = collect_results(home, only, since, source, claude_dir)
     session = None
     if args.session:
@@ -461,7 +482,7 @@ def run(args):
         rows, results = sources.load_attempts(home, only, None, columns=COLUMNS), collect_results(home, only, None, source, claude_dir)
         d = build(rows, meta, results, days=args.days, session=session, multipliers=mult, top=args.top)
     else:
-        report, note = _load_outcomes(home, args, rows, meta, mult)
+        report = _outcome_report(tasks, every, meta, mult, only) if tasks else None
         d = build(rows, meta, results, report, days=args.days, multipliers=mult, top=args.top, outcome_note=note)
     lost = sources.unreadable(home, only)
     if lost:
