@@ -181,8 +181,8 @@ def recommend(all_rows, meta, mult, tasks, args, now):
     if cut is not None:
         hold = _relevant(rows, cut)
         out = _eval(hold, meta, mult, chosen, cut, band, penalty)
-        out['quality'] = dict(routing.quality_evidence(hold_tasks, [r for r in all_rows if at(r) >= cut], meta, mult, out['targets'], P, args.profile),
-                              required=False)
+        # the whole ledger: these tasks have no call before the cut, and a cut ledger would pass for the start of the record
+        out['quality'] = dict(routing.quality_evidence(hold_tasks, all_rows, meta, mult, out['targets'], P, args.profile), required=False)
         contradicted = [m for m, v in out['quality']['by_model'].items() if v['wilson95'] and v['wilson95'][1] < P]
         if out['calls_priced'] == 0:
             raise InputError('no priced calls in the holdout window')

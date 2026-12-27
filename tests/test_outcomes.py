@@ -32,7 +32,10 @@ def home(tmp_path):
     with sqlite3.connect(h / 'state.db') as c:
         c.execute('CREATE TABLE sessions (id, model, cwd, git_repo_root, parent_session_id, started_at)')
         c.executemany('INSERT INTO sessions VALUES (?,?,?,?,?,?)', [(i, None, None, None, p, NOW + t) for i, p, t in (
-            ('a', None, 10), ('a-kid', 'a', 30), ('b', None, 110), ('c', None, 210), ('d', None, 310))])
+            ('a', None, 10), ('b', None, 110), ('c', None, 210), ('d', None, 310))])
+    with sqlite3.connect(h / 'profiles' / 'coder' / 'state.db') as c:  # a session's start is its own profile's record
+        c.execute('CREATE TABLE sessions (id, model, cwd, git_repo_root, parent_session_id, started_at)')
+        c.execute("INSERT INTO sessions VALUES ('a-kid', NULL, NULL, NULL, 'a', ?)", (NOW + 30,))
     return h
 
 
@@ -158,7 +161,10 @@ def test_paired_baseline():
     cur = synthetic([50, 50, 50, 50, 70], [True, True, True, False, True])  # t4 only in current
     p = outcomes.paired(base, cur, seed=0, resamples=300)
     assert p['paired_tasks'] == 4 and p['baseline_weighted_per_success'] == 133.33 and p['current_weighted_per_success'] == 66.67
-    assert p['difference'] == -66.67 and p['ci95'][0] <= p['ci95'][1] and 'not proof' in p['note']
+    assert p['difference'] == -66.67 and 'not proof' in p['note']
+    assert p['direction'] is None and p['ci95'] is None and 'one set only' in p['ci_note']  # t4 is missing from the baseline
+    same = outcomes.paired(base, cur[:4], seed=0, resamples=300)
+    assert same['ci95'][0] <= same['ci95'][1]
     none = outcomes.paired(synthetic([1, 1], [False, False]), synthetic([1, 1], [True, True]))
     assert none['difference'] is None and 'undefined: 0 joined successes' in none['difference_text']
     assert outcomes.paired(synthetic([1], [True]), [])['difference_text'] == 'no paired tasks'

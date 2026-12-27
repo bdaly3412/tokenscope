@@ -281,10 +281,10 @@ def test_a_recorded_start_settles_it(tmp_path, capsys):
 
 def test_the_report_goes_from_the_total_to_the_single_attempt(tmp_path, capsys):
     """Task a: 1,000 answered + a failed attempt that reported nothing + a 500-unit auxiliary call. Task b (rejected): 1,500.
-    At least 3,000 units, 2 tasks, 1 accepted, 3 answers, 4 attempts. A call of 700 without a session belongs to no task."""
+    At least 3,000 units, 2 tasks, 1 accepted, 3 answers, 4 attempts. A call of 700 without a session, made long before, belongs to no task."""
     home, t = tmp_path / 'h', time.time() - HOUR
     led = Ledger(home)
-    led.ok('a', t, usage(1000)), led.fail('a', t + 1), led.ok('b', t + 2, usage(1500)), led.ok(None, t + 3, usage(700))
+    led.ok('a', t, usage(1000)), led.fail('a', t + 1), led.ok('b', t + 2, usage(1500)), led.ok(None, t - 3 * HOUR, usage(700))
     led.rows.append(('post_auxiliary_call', dict(api_request_id='x', session_id='a', started_at=t + 4, ended_at=t + 5, provider='p',
                                                  model='m', aux_task='title', usage=usage(500))))
     led.write()

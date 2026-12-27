@@ -102,10 +102,11 @@
         "none": { "type": "integer", "minimum": 0 }
       }
     },
-    "lower_bound": { "type": "boolean", "description": "Additive. True: the single figures are minimums (unreported usage, or a task the ledger covers only in part)." },
+    "lower_bound": { "type": "boolean", "description": "Additive. True: the single figures are minimums, because an upper bound is null (unreported usage, a task without calls, tied by time only or recorded only in part, or a call without a session id)." },
     "partly_recorded_tasks": { "type": "integer", "minimum": 0, "description": "Additive. Tasks that began before their profile's first row, or with a recorded session that has no rows." },
     "start_not_recorded_tasks": { "type": "integer", "minimum": 0, "description": "Additive. Tasks tied by a session whose start was not recorded." },
     "maybe_started_before_record_tasks": { "type": "integer", "minimum": 0, "description": "Additive. Those of them first seen within an hour of their profile's first ledger row: earlier calls may be missing, so costs have no upper end." },
+    "tasks_beside_sessionless_calls": { "type": "integer", "minimum": 0, "description": "Additive. Tasks that ran while a call other than an auxiliary one lacked a session id; it may be theirs, so their costs have no upper end." },
     "accepted_with_calls": { "type": "integer", "minimum": 0, "description": "Additive. The divisor of weighted_per_success." },
     "total_weighted_bounds": { "$ref": "#/$defs/bounds" },
     "weighted_per_success_bounds": { "$ref": "#/$defs/bounds" },

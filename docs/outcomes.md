@@ -96,13 +96,15 @@ a cost. `links` counts the tasks tied by session, by time only, and not at all. 
 calls fit the window too. A call's weighted units are known only when all four token counters are reported; without them
 the call is never added as 0. A task with some such calls is counted in `partially_unknown`, one with no other calls in
 `unknown_usage`. Both stay in the group, `lower_bound` is true, and every cost is then "at least". Failed attempts count as
-calls. A task on a session id that several profiles use is unjoined.
+calls. A task on a session id that several profiles use (in their ledgers or their `state.db` files) is unjoined.
 
 **Coverage.** A task that began before its profile's first ledger row (also because retention removed its first calls), or
 that includes a recorded session without rows, is a lower bound (`partly_recorded_tasks`). Session starts come from
 `state.db`; transcript and SDK sessions have none, so such tasks are counted in `start_not_recorded_tasks`. If such a session
 is first seen within an hour of its profile's first row, it may have begun before it (`maybe_started_before_record_tasks`): its
-cost has no upper end, so it cannot support a claim of being cheaper. Calls made after
+cost has no upper end, so it cannot support a claim of being cheaper. The same holds for every task when a call other than an
+auxiliary one without a session id was made while they ran (`tasks_beside_sessionless_calls`). By model or profile, such tasks
+and partly recorded ones are not placed (`unknown usage`). Calls made after
 a task's result was recorded are counted in its cost and shown in `after_result`: whether they were still that task is not
 recorded. A hand-over to another agent is followed only if a parent session was recorded. Codex names the parent of a
 subagent's thread, but the ledger has no column for it: that use shows up as tied to no task.
@@ -130,7 +132,8 @@ difference in cost per accepted task (current minus baseline; `no paired tasks` 
 has unknown usage, no calls, or is recorded only in part, the difference is `not known`: the pairs that reported are never
 compared alone. `difference_bounds` say what it can be. `direction` is `lower` or `higher` only when that holds whatever the
 missing numbers were (`claims.cheaper`) and both sides were recorded the same way: Claude Code and Codex transcripts never
-show failed calls. It is an association, not proof: nothing else is held fixed.
+show failed calls. There is also no direction with fewer than two independent units on a side, or when a task is in one set
+only (then no interval either). It is an association, not proof: nothing else is held fixed.
 
 Exit 0 on a report, 3 on unreadable or invalid input (stderr has the reason).
 

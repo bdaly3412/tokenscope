@@ -147,6 +147,7 @@ def test_parse_band_validation():
 def write_home(tmp_path, n=6):
     home = tmp_path / 'hermes'
     t = 1_700_000_000.0
+    call(home / 'tokenscope' / 'ledger.sqlite3', 'old', 'old', t - 86400, t - 86400 + 1, 10, out=1, model='big')  # recorded since long before
     lines = []
     for model in ('big', 'small'):
         for j in range(n):

@@ -138,7 +138,7 @@ def test_a_saving_must_survive_the_calls_that_reported_nothing(kind, tmp_path, c
 def test_an_unreported_call_that_would_not_move_does_not_matter(tmp_path, capsys):
     """A policy that moves only auxiliary calls leaves a main call without usage where it was: it costs the same on both sides."""
     w = Models(tmp_path)
-    w.call(None, 'big', None)
+    w.call('nobody', 'big', None)  # a session of its own: without an id it could be any task's
     policy = tmp_path / 'p.json'
     policy.write_text(json.dumps(dict(rules=[dict(when=dict(kind='auxiliary'), route_to='small')])), encoding='utf-8')
     d = cli(capsys, 'route', 'simulate', policy, '--home', w.write(), '--multipliers', MULT, '--quality-target', .7, '--json')
