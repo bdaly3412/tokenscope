@@ -134,8 +134,8 @@ def test_a_profile_that_stopped_is_named_beside_the_change(tmp_path, capsys):
     a, b = Ledger(home), Ledger(home, 'b')
     for k in range(20):
         a.ok(f'a{k}', noon(k) if k else time.time() - 60, usage(1000))
-    for k in range(7, 20):
-        b.ok(f'b{k}', noon(k), usage(1000))
+    for k in range(7, 20):  # before noon, noon(7) is still inside the last 7 days
+        b.ok(f'b{k}', min(noon(k), time.time() - 7 * DAY - 60), usage(1000))
     a.write(), b.write()
     d = cli(capsys, 'trend', '--home', home, '--days', 14, '--json')
     assert d['uncovered_profiles'] == [] and d['silent_profiles'] == ['b'] and d['change_pct'] == -50

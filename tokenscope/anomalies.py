@@ -307,8 +307,8 @@ def report(rows, meta, now, days=BASELINE_DAYS, multipliers=None, local=False, *
                                                                DAY_METRICS, seen=seen, begins=begins)
     quality = None
     if tasks is not None:
-        joined = outcomes.join(tasks, rows, meta, multipliers)
-        at = {outcomes._key(r): r['started_at'] for r in rows}
+        joined = outcomes.join(tasks, every, meta, multipliers)  # a task whose calls all failed is still a task of that day
+        at = {outcomes._key(r): r['started_at'] for r in every}
         by_day = {}
         for j in joined:  # a task is on a day because of its calls, whether or not they reported usage
             ts = [at[k] for k in j['rowbounds'] if at.get(k) is not None]

@@ -2,12 +2,14 @@
 import datetime
 import json
 import sqlite3
+from contextlib import closing
 
 import pytest
 
 from test_anomalies import DAY, NOW, add
 from tokenscope import anomalies, outcomes, sources
 from tokenscope.cli import main
+from tokenscope.core import connect_writer, insert, project, writer_transaction
 
 
 def weekday(k):
@@ -254,3 +256,19 @@ def test_active_baseline_days_ignores_a_trailing_idle_day(tmp_path):
         c.executemany('INSERT INTO sessions VALUES (?,?,?,?,?)', [(s, None, None, 'C:/work/weekly', None) for s in sids])
     p = rep(home, by_project=True)['projects'][0]
     assert p['active_baseline_days'] == 4 and p['idle_days'] > 20
+
+
+def test_a_task_whose_calls_all_failed_counts_on_its_day(tmp_path, capsys):
+    """10 tasks pass on the flagged day and 10 more are rejected because every call failed: 50%, not 100%."""
+    home, f = quality_home(tmp_path, 10, True, lambda i: True)
+    with closing(connect_writer(home / 'tokenscope' / 'ledger.sqlite3', retention_seconds=400 * DAY)) as db, writer_transaction(db):
+        for i in range(10):
+            insert(db, project('api_request_error', dict(api_request_id=f'lost{i}', session_id=f'lost{i}', started_at=NOW - DAY + i, ended_at=NOW - DAY + i + 1,
+                                                         provider='p', model='m', error_type='Timeout')), 400 * DAY)
+    with f.open('a', encoding='utf-8') as out:
+        out.write(''.join('\n' + json.dumps(dict(id=f'lost{i}', passed=False, session_id=f'lost{i}')) for i in range(10)))
+    assert main(['anomalies', '--home', str(home), '--outcomes', str(f), '--json']) == 0
+    d = json.loads(capsys.readouterr().out)
+    q = next(x for x in d['days'] if x['day'] == iso(1))['quality']
+    assert (q['tasks'], q['passed'], q['verdict']) == (20, 10, 'pass rate lower than baseline')
+    assert d['outcomes']['unjoined'] == 0

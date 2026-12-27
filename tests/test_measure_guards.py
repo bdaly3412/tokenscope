@@ -45,10 +45,13 @@ def row(sid, i, start, prompt=1000, read=0, write=0, out=0, prof='a', known=True
                    reasoning_tokens=None), **kw}
 
 
+OLD = row('old', 0, -DAY)  # the profile was recorded long before the calls below: none of their sessions began before that
+
+
 # --- outcomes and counterfactuals --------------------------------------------------------------------------------
 
 def tasks_and_rows(n, prompt, tag, failed=False):
-    rows = [row(f'{tag}{i}', 0, 100 * i, prompt) for i in range(n)]
+    rows = [OLD] + [row(f'{tag}{i}', 0, 100 * i, prompt) for i in range(n)]
     if failed:
         rows.append(row(f'{tag}0', 1, 5, known=False, outcome='failed'))
     ts = [dict(outcomes._task(f't{i}', True, f'{tag}{i}'), id=f't{i}') for i in range(n)]
@@ -84,7 +87,7 @@ def test_unsuccessful_tasks_are_paid_for_by_the_accepted_ones():
 
 @pytest.mark.parametrize('failed', [False, True])
 def test_counterfactual_needs_complete_costs(failed):
-    rows, tasks = [], []
+    rows, tasks = [OLD], []
     for model in ('big', 'small'):
         for j in range(40):
             rows.append(row(f'{model}{j}', 0, 1000 * j, 1000, out=100, model=model))
@@ -308,7 +311,7 @@ def experiment_report(calls_after, passed_after=30):
     """30 one-session tasks a side. Before: 1 call of 1000 each. After: `calls_after` calls of 400 each."""
     s = 1_000_000.0 + 10 * DAY
     exp = dict(EXP, started_at=s, profiles=['a'])
-    rows, tasks = [], []
+    rows, tasks = [OLD], []
     for i in range(30):
         rows.append(row(f'b{i}', 0, s - 5 * DAY + 3600 * 4 * i, 1000))
         rows += [row(f'c{i}', k, s + 60 + 3600 * 4 * i + 10 * k, 400) for k in range(calls_after)]
@@ -434,6 +437,19 @@ def test_dashboard_overview_says_when_usage_is_missing(tmp_path):
         led.write()
     week = dashboard_data.overview(home)['week']
     assert (week['weighted'], week['weighted_bounds'], week['unknown_usage_calls'], week['share_basis']) == (100, [100, None], 1, 'known usage')
+
+
+def test_task_cost_from_a_source_that_hides_failures_is_unclear():
+    """Transcripts never show a failed call, so tasks read from them look cheaper than they were."""
+    def side(tag, prompt, prefix=''):
+        rows = [OLD] + [dict(row(f'{tag}{i}', 0, 100 * i, prompt), event_id=f'{prefix}{tag}{i}') for i in range(20)]
+        return outcomes.join([outcomes._task(f'{tag}{i}', True, f'{tag}{i}') for i in range(20)], rows, {})
+    cost = lambda b, a: experiment._task_cost(b, a)
+    assert cost(side('b', 1000), side('a', 500))['result'] == 'fell'
+    assert cost(side('b', 1000, 'cc-'), side('a', 500, 'cc-'))['result'] == 'fell'
+    hidden = cost(side('b', 1000), side('a', 500, 'cc-'))
+    assert hidden['result'] == 'unclear' and 'transcripts' in hidden['reason']
+    assert cost(side('b', 500, 'cc-'), side('a', 1000))['result'] == 'unclear'
 
 
 def test_task_cost_with_missing_evidence_is_unclear():

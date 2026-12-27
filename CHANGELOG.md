@@ -31,6 +31,12 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 - Dashboard profiler: section navigation, a session explorer that compares two sessions call by call, and on-demand tool exposure in the standalone dashboard; matching section navigation in the Hermes tab and desktop page. See [docs/dashboard-redesign.md](docs/dashboard-redesign.md).
 
 ### Changed
+- **Missing usage can no longer create a claim** (#122). Every "improved", "worse", "regression", "cheaper" and R10/R16 direction now goes through one test (`tokenscope/claims.py`) that sets each missing number against the claim, and tasks or attempts of unknown cost stay in the comparison. Expect fewer verdicts: one task without calls, or whose calls reported nothing, is enough to withhold one, and the reason is given. See [docs/measurement.md](docs/measurement.md#claims).
+- Totals are `null` in JSON and "unknown" in text when there were calls and none reported usage. They read 0.
+- `outcomes` keeps every task in the cost per accepted task, and says how each is tied to its calls (`links`), which are only partly recorded (`partly_recorded_tasks`, `start_not_recorded_tasks`, `maybe_started_before_record_tasks`) and how much use belongs to no task (`use`). `--baseline` gives a `direction` only when it holds whatever the missing numbers were; `difference` is `null` when a side is not fully known.
+- `eval` compares the cost per accepted attempt as well as per attempt, and gives no verdict when an attempt of unknown cost could reverse it.
+- `trend`, `today`, `week`, `anomalies` and `optimise` give no change figure when a profile was first recorded inside the compared period (`uncovered_profiles`), and name profiles that stopped (`silent_profiles`).
+- `experiment report` adds `rebuild not assessed` when no call after a compression shows whether the cache survived.
 - Usage totals, budgets, outcome costs and experiments count **every attempt**. They left failed calls out. Failed calls usually report no usage, so a period with one now has a lower bound instead of an exact total, and `check` answers `unknown` (exit 4 with `--strict`) where it said `ok`. Call counts rise by the number of failed calls.
 - `experiment report` says `improved` only if everything consumed per answered call also fell, with every missing number set against the claim. A run with 1,000 failed calls of unknown size no longer reads as a 90% saving.
 - `experiment report` says plain `improved` only when less was also spent per accepted task. Without that evidence it says `improved per call (...)`; if it rose, `rejected (cost per accepted task rose)`. Scripts that match the old text need updating.
@@ -46,6 +52,8 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 - `optimise` capabilities name `codex` and `opencode` separately instead of folding them into `sdk`.
 
 ### Fixed
+- `anomalies` left tasks whose calls all failed out of a day's pass rate, which made that day look better.
+- `experiment report` could say the cost per accepted task fell when the later tasks were read from transcripts, which never show a failed call.
 - Sessions of two profiles that share an id are no longer mixed in compression events, rebuilds, delegation trees, round trips, cache simulation, `optimise`, `profile` and outcome costs.
 - Percentage changes in `today`, `week`, `trend` and digests are not given when either period has unknown usage; `today`, `week` and `trend` give the possible range (`change_pct_bounds`).
 - The `sessions` schema allows a null `cache_rebuilds`, which the report already returned when no call reported cache writes.

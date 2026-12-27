@@ -21,14 +21,13 @@ from statistics import mean, median
 from . import claims, compress, modelcaps, outcomes, sources
 from .attrib import _weighted
 from .diagnose import DEFAULT_WEIGHTS, _multiplier, usage_known
-from .measure import UNBOUNDED, answered, bounds, claim_bounds, figure, model_of, session_key, tally
+from .measure import UNBOUNDED, answered, bounds, claim_bounds, figure, from_transcript, model_of, session_key, tally
 
 LEVER_KEYS = ('threshold_tokens', 'proactive_prune_tokens', 'idle_compact_after_seconds', 'target_ratio', 'protect_last_n')
 STORE = Path.home() / 'Documents' / 'TokenScope-Reports' / 'experiments.json'
 BASELINE_DAYS, BOOT, SEED, CAP, IDLE_GAP, REBUILD_MIN = 14, 2000, 20260101, 160_000, 3600, 30_000
 MIN_SESSIONS, MIN_SESSIONS_DAYS, MIN_DAYS, THRESHOLD, MIX_FLAG = 30, 10, 3, 0.10, 15.0
 NOTE = 'association, not proof; proxy, not billing'
-TRANSCRIPTS = ('cc-', 'cx-')  # event ids of rows read from Claude Code and Codex transcripts, which never show a failed call
 # Quality guard, declared before looking: >= QUALITY_MIN joined outcomes each side; 'held' when the 90% Newcombe interval
 # of (after - before) pass rate rules out a drop larger than QUALITY_MARGIN, 'regressed' when it lies entirely below 0.
 QUALITY_MIN, QUALITY_MARGIN, Z90, QUALITY_LOAD_MARGIN = 10, 0.10, 1.6449, 2 * 86400
@@ -159,11 +158,6 @@ def _day(ts):
     return datetime.date.fromtimestamp(ts).isoformat()
 
 
-def from_transcript(row):
-    """The row comes from a source that cannot record a failed call."""
-    return str(row.get('event_id') or '').startswith(TRANSCRIPTS)
-
-
 def _unit(row, k):
     """What can be resampled on its own: a session, or one call (the k-th) that does not name its session."""
     return session_key(row) if row['session_id'] else (row['profile'], None, k)
@@ -259,7 +253,7 @@ def _consumption(inw, meta, mult, weights, caps):
         failed, sure = r.get('outcome') == 'failed', answered(r)
         blind = lo != hi and bounds(r, weights, m)[1] == UNBOUNDED
         n['failed'] += failed
-        n['transcript'] += from_transcript(r)
+        n['transcript'] += from_transcript(r.get('event_id'))
         n['blind', 'failed' if failed else 'answer' if sure else 'other'] += blind
         spent += lo if failed and blind else hi
         u[2] += lo
@@ -528,12 +522,15 @@ def _task_cost(before, after, either=()):
     """Did everything spent per accepted task fall? 'fell' | 'rose' | 'unclear', with the 90% interval of the difference.
     Unsuccessful tasks are paid for by the accepted ones. Both answers come from claims.cheaper on outcomes.claim_units, so a
     task without calls in the ledger, or tied to them only by time, may have cost anything. `either`: tasks without calls
-    that may belong to either side; with one of them there is no claim."""
+    that may belong to either side; with one of them there is no claim. Nor is there one when more calls of one side come from
+    transcripts, as for the periods themselves."""
     ub, ua = outcomes.claim_units(before), outcomes.claim_units(after)
     out = dict(result='unclear', diff=None, interval=None, reason=None, break_even_per_unjoined_task=None,
                tasks_without_calls=sum(not t['rowbounds'] for t in [*before, *after, *either]),
                tasks_tied_by_time=sum(t['link'] == 'window' for t in [*before, *after]))
-    fell, rose = (not either and _cheaper(x, y) for x, y in ((ub, ua), (ua, ub)))
+    ways = [{k for t in side for k in t['rowbounds']} for side in (before, after)]
+    differently = recorded_differently(*((sum(from_transcript(k[1]) for k in ks), len(ks)) for ks in ways))
+    fell, rose = (not either and not differently and _cheaper(x, y) for x, y in ((ub, ua), (ua, ub)))
     exact = not either and all(lo == hi for lo, hi, _ in (*ub, *ua))
     if fell or rose or exact:  # `after` against `before` at the ends the claim was tested at
         dear, cheap = (ua, ub) if rose else (ub, ua)
@@ -554,6 +551,8 @@ def _task_cost(before, after, either=()):
                               if spare > 0 else '; no cost of theirs would make it a fall')
     elif out['tasks_tied_by_time']:
         out['reason'] = f"{out['tasks_tied_by_time']} tasks are tied to calls only by time: record outcomes with --session"
+    elif differently:
+        out['reason'] = differently
     elif not exact:
         out['reason'] = 'some calls of these tasks reported no usage'
     return out
