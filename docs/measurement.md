@@ -57,7 +57,7 @@ Decide who belongs to a figure from identity, time, kind and outcome only, **nev
 ## Tasks
 
 - **Tied to a task.** By the recorded session id, or by a recorded parent session: established. By running at the same time: **inferred**, because another agent's calls fit the window too. Reports count tasks by kind of link. An inferred link can be reported, but it cannot support a claim.
-- **Cost of a task** is the sum of the intervals of its calls. A task whose calls reported nothing costs "at least 0", and stays in the group. A task that starts before its profile's first row is a lower bound.
+- **Cost of a task** is the sum of the intervals of its calls. A task whose calls reported nothing costs "at least 0", and stays in the group. A task that starts before its profile's first row is a lower bound. When a session's start is not recorded and it is first seen within an hour of that row, it may have begun earlier: it has no upper end either. The hour is fixed, for the reason given under Claims.
 - **Cost per accepted task** is everything the group's tasks used, accepted or not, each call once, divided by the accepted tasks. The single number describes the tasks that have calls in the ledger, and says how many have none (unjoined). Its bounds describe the whole group: an unjoined task costs from 0, with no upper end.
 - **In a claim**, an unjoined task, or one with an inferred link, also costs from 0 with no upper end. It is not left out: otherwise losing the link of an expensive rejected task would look like a saving. Tasks that share calls count as one unit. `outcomes.claim_units` does all of this.
 - **Nothing disappears.** Use in a period = use tied to a task (each call once) + use tied to none. Both parts are shown.
@@ -114,6 +114,7 @@ The interval formula follows from linearity, as described above; there is no mac
 - **Thresholds.** The 10% minimum change, 30,000-token rebuild and 0.5 read share are working conventions, not established constants.
 - **Model of a shared id.** If a row has no model, its id is shared and only one profile's `state.db` knows the session, that model is used for both.
 - **Rebuilds are inferred.** A large cache write, or a small read after compression, looks like a rebuild. The provider does not confirm it.
+- **Sessions of unrecorded start** (SDK, transcripts) that paused for more than an hour across the start of the record are not recognised as partly recorded.
 - **Coverage has a start, not gaps.** A profile that stopped recording and one that stopped working look the same; it is named, not decided.
 - **`check` on a new ledger** can be `ok` for a week it has only partly recorded. The reason text says so; the status does not change.
 - **Calls TokenScope never saw** (a hook that did not run, a ledger that was full, rows past retention) are in no report. `tokenscope doctor` shows dropped events.

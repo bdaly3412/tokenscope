@@ -30,9 +30,9 @@ def home(tmp_path):
     call(root, 5, 'c', NOW + 210)
     call(root, 6, 'd', NOW + 310)
     with sqlite3.connect(h / 'state.db') as c:
-        c.execute('CREATE TABLE sessions (id, model, cwd, git_repo_root, parent_session_id)')
-        c.executemany('INSERT INTO sessions VALUES (?,?,?,?,?)', [(i, None, None, None, p) for i, p in (
-            ('a', None), ('a-kid', 'a'), ('b', None), ('c', None), ('d', None))])
+        c.execute('CREATE TABLE sessions (id, model, cwd, git_repo_root, parent_session_id, started_at)')
+        c.executemany('INSERT INTO sessions VALUES (?,?,?,?,?,?)', [(i, None, None, None, p, NOW + t) for i, p, t in (
+            ('a', None, 10), ('a-kid', 'a', 30), ('b', None, 110), ('c', None, 210), ('d', None, 310))])
     return h
 
 

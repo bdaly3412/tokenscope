@@ -103,12 +103,15 @@ def call(sid, n, cost, start, outcome='success', profile='a'):
                 input_tokens=cost, output_tokens=0 if known else None, cached_input_tokens=0 if known else None, cache_write_tokens=0 if known else None)
 
 
+OLD = call('old', 0, 0, -86400)  # the profile was recorded long before the calls below: none of their sessions began before that
+
+
 def task(i, passed, sid=None, start=None, end=None):
     return dict(id=i, passed=passed, session_id=sid, start=start, end=end)
 
 
 def test_claim_units_keep_every_task():
-    rows = [call('s1', 0, 100, 1), call('child', 0, 10, 2), call('s2', 0, None, 3), call('s3', 0, None, 4, 'failed'), call('s4', 0, 7, 50)]
+    rows = [OLD, call('s1', 0, 100, 1), call('child', 0, 10, 2), call('s2', 0, None, 3), call('s3', 0, None, 4, 'failed'), call('s4', 0, 7, 50)]
     tasks = [task('known', True, 's1'), task('silent answer', False, 's2'), task('failed call', True, 's3'), task('lost link', False, 'gone'),
              task('by time', True, start=49, end=51)]
     joined = outcomes.join(tasks, rows, {'child': dict(parent='s1')})
@@ -117,7 +120,7 @@ def test_claim_units_keep_every_task():
 
 
 def test_tasks_that_share_calls_are_one_unit_and_each_call_counts_once():
-    rows = [call('p', 0, 100, 1), call('c1', 0, 10, 2), call('c2', 0, 1, 3), call('q', 0, 5, 4)]
+    rows = [OLD, call('p', 0, 100, 1), call('c1', 0, 10, 2), call('c2', 0, 1, 3), call('q', 0, 5, 4)]
     meta = {'c1': dict(parent='p'), 'c2': dict(parent='p')}
     joined = outcomes.join([task('p', True, 'p'), task('c1', True, 'c1'), task('c2', False, 'c2'), task('q', True, 'q')], rows, meta)
     assert sorted(outcomes.claim_units(joined)) == [(5, 5, 1), (111, 111, 2)]
@@ -133,7 +136,7 @@ def test_erasing_task_evidence_never_creates_a_claim():
     """Blank a usage block, or lose a task's link, in a random cohort: no direction is claimed that was not claimed before."""
     rng, claimed, changed = random.Random(5), 0, 0
     for seed in range(300):
-        rows, sides = [], []
+        rows, sides = [OLD], []
         for name, base in (('b', 100), ('a', rng.choice((50, 80, 100, 130)))):
             tasks = []
             for i in range(rng.randint(5, 9)):

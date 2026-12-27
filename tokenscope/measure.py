@@ -9,6 +9,7 @@ import math
 
 UNBOUNDED = math.inf
 COUNTERS = ('input_tokens', 'output_tokens', 'cached_input_tokens', 'cache_write_tokens')
+TRANSCRIPTS = ('cc-', 'cx-')  # how the event ids of claudecode.py and codex.py begin
 CONTEXT_LIMIT, OUTPUT_LIMIT = 1_000_000, 64_000  # largest prompt and answer assumed for a failed call that reported nothing
 
 
@@ -27,6 +28,11 @@ def tokens_known(row):
 def answered(row):
     """The attempt returned a response that was observed: not a failure, nor a stream handed off before it finished."""
     return row.get('outcome', 'success') == 'success'
+
+
+def from_transcript(event_id):
+    """The call was read from a Claude Code or Codex transcript. Those never show a failed call."""
+    return str(event_id or '').startswith(TRANSCRIPTS)
 
 
 def bounds(row, weights, mult=1.0):

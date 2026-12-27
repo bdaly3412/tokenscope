@@ -1621,7 +1621,7 @@ def _r16_tasks(s):
         ends = [r['ended_at'] for r in rows]
         sids = {r['session_id'] for r in rows}
         start = min(r['started_at'] for r in rows)
-        t = dict(t, _ts=start, _sids=sids, _attr=attr, _silent=silent,
+        t = dict(t, _ts=start, _sids=sids, _attr=attr, _silent=silent or outcomes._open(t),
                  _cw=None if any(c is None for c in cw) else sum(cw),
                  _calls=sum(res[x] for x in sids) if s.rs and start >= s.since else None,  # tool results were read from there on
                  _wall=None if any(not _num(e) for e in ends) else max(ends) - min(r['started_at'] for r in rows))

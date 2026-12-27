@@ -18,7 +18,7 @@ def row(i, sid, model, inp=1000, out=100, read=0, write=0):
 
 def world(n_big=40, pass_big=30, n_small=40, pass_small=28, labels=None):
     """n tasks per model, one call each: 1000 prompt + 100 output = 1500 units x multiplier (big 3000, small 750)."""
-    rows, tasks, i = [], [], 0
+    rows, tasks, i = [row(-86400, 'old', 'big')], [], 0  # recorded since the day before: no session below began earlier
     for model, n, ok in (('big', n_big, pass_big), ('small', n_small, pass_small)):
         for j in range(n):
             sid = f'{model}{j}'
@@ -191,7 +191,7 @@ def test_unpriced_recorded_model_is_counted_and_warned():
 
 def test_unknown_usage_rows_are_left_out_and_cost_marked_lower_bound():
     tasks, rows = world(n_big=40, pass_big=30, n_small=40, pass_small=28)
-    rows[0] = dict(rows[0], output_tokens=None)  # the first big task's only call: usage unknown, but the task did run on big
+    rows[1] = dict(rows[1], output_tokens=None)  # the first big task's only call: usage unknown, but the task did run on big
     rows.append(dict(row(999, 'big1', 'big'), output_tokens=None))  # a second, unknown call inside a joined task
     d = cf.compare(tasks, rows, {}, MULT, ['small'], 'big', BAND)
     b = block(d, 'small')

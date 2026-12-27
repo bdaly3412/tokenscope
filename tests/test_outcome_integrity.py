@@ -108,6 +108,7 @@ def test_a_missing_cache_split_gives_both_ends(tmp_path, capsys):
     for s in 'bcd':
         led.ok(s, t + 1, usage(0))
     led.write()
+    state(home, [(s, None, t) for s in 'abcd'])
     f = results(tmp_path / 'r.jsonl', [dict(id=s, passed=s in 'ab', session_id=s) for s in 'abcd'])
     d = cli(capsys, 'outcomes', '--results', f, '--home', home, '--json')
     assert d['total_weighted_bounds'] == [10_000, 125_000] and d['weighted_per_success_bounds'] == [5000, 62_500]
@@ -174,6 +175,7 @@ def compared(tmp_path, capsys, after, n=20):
     """n accepted tasks of 1,000 units, then the same ids again; `after(ledger, i, t)` returns the task's entry."""
     home, t = tmp_path / 'h', time.time() - 5 * HOUR
     led, cur = Ledger(home), []
+    led.ok('old', t - 24 * HOUR, usage(1))  # recorded since the day before: no session below began earlier
     for i in range(n):
         led.ok(f'b{i}', t + i, usage(1000))
     for i in range(n):
@@ -224,12 +226,55 @@ def test_baseline_from_a_source_that_hides_failures_has_no_direction(tmp_path, c
     """Transcripts never show failed calls: fewer units there may only mean fewer calls seen."""
     from tokenscope import sdk
 
-    def after(led, i, t):
+    def seen(i, t):
         sdk.record(dict(agent='claude-code', event_id=f'cc-{i}', outcome='success', started_at=t, session_id=f'c{i}', model='m',
                         input_tokens=500, output_tokens=0, cached_input_tokens=0, cache_write_tokens=0), tmp_path / 'h')
+    seen('old', time.time() - 29 * HOUR)  # claude-code has its own record: it too began the day before
+
+    def after(led, i, t):
+        seen(i, t)
         return dict(id=f't{i}', passed=True, session_id=f'c{i}')
     d, _ = compared(tmp_path, capsys, after)
     assert d['difference'] == -500 and d['direction'] is None
+
+
+def late_record(tmp_path, capsys, first_call, starts=None):
+    """20 tasks before and after, all really 3 calls of 1,000 units, a minute apart. `coder`, which ran the later ones, was first
+    recorded at t: of its tasks only the calls from then on are in the ledger. first_call(i): when task i began, from t."""
+    home, t = tmp_path / 'h', time.time() - 5 * HOUR
+    a, b = Ledger(home), Ledger(home, 'coder')
+    for i in range(20):
+        for k in range(3):
+            a.ok(f'b{i}', t - 20 * HOUR + 200 * i + 60 * k, usage(1000))
+    for i in range(20):
+        for k in range(3):
+            if first_call(i) + 60 * k >= 0:
+                b.ok(f'c{i}', t + first_call(i) + 60 * k, usage(1000))
+    a.write(), b.write()
+    if starts:
+        state(home, [(f'c{i}', None, t + first_call(i)) for i in range(20)], 'coder')
+    sets = [results(tmp_path / f'{s}.jsonl', [dict(id=f't{i}', passed=True, session_id=f'{s}{i}') for i in range(20)]) for s in 'cb']
+    args = ['outcomes', '--results', sets[0], '--baseline', sets[1], '--home', home]
+    return cli(capsys, *args, '--json'), text(capsys, *args)
+
+
+def test_sessions_that_may_have_begun_before_the_record_cannot_look_cheap(tmp_path, capsys):
+    """Every later task began 70 to 109 seconds before the record did, so its first two calls are missing: 1,000 of 3,000 units."""
+    d, out = late_record(tmp_path, capsys, lambda i: -70 - 2 * i if i else -10)  # task 0 lost one call and shows the pause
+    assert d['baseline']['direction'] is None and d['maybe_started_before_record_tasks'] == 20
+    assert d['weighted_per_success_bounds'][1] is None and d['weighted_per_success_ci95'] is None
+    assert 'may have begun before' in out
+
+
+def test_sessions_that_begin_long_after_the_record_did_can_be_compared(tmp_path, capsys):
+    """The same tasks, one after another from an hour after coder's first row: only the task that holds that row is in doubt."""
+    d, _ = late_record(tmp_path, capsys, lambda i: HOUR * bool(i) + 200 * i)
+    assert d['start_not_recorded_tasks'] == 20 and d['maybe_started_before_record_tasks'] == 1
+
+
+def test_a_recorded_start_settles_it(tmp_path, capsys):
+    d, _ = late_record(tmp_path, capsys, lambda i: 200 * i + 1, starts=True)
+    assert d['maybe_started_before_record_tasks'] == 0 and d['weighted_per_success_bounds'] == [3000, 3000]
 
 
 # --- order of the report and conservation ------------------------------------------------------------------------------
@@ -243,6 +288,7 @@ def test_the_report_goes_from_the_total_to_the_single_attempt(tmp_path, capsys):
     led.rows.append(('post_auxiliary_call', dict(api_request_id='x', session_id='a', started_at=t + 4, ended_at=t + 5, provider='p',
                                                  model='m', aux_task='title', usage=usage(500))))
     led.write()
+    state(home, [('a', None, t), ('b', None, t + 2)])
     f = results(tmp_path / 'r.jsonl', [dict(id='a', passed=True, session_id='a'), dict(id='b', passed=False, session_id='b')])
     d = cli(capsys, 'outcomes', '--results', f, '--home', home, '--json')
     order = ['total_weighted', 'weighted_per_success', 'weighted_per_attempted_task', 'pass_rate', 'weighted_per_answered_response', 'weighted_per_attempt']

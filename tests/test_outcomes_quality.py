@@ -27,6 +27,7 @@ def call(db, n, sid, model, start=NOW, out=1000, usage_known=True):
 def home(tmp_path):
     h = tmp_path / 'hermes'
     db = h / 'tokenscope' / 'ledger.sqlite3'
+    call(db, 0, 'old', 'big', NOW - 86400)  # recorded since the day before: no session below began earlier
     call(db, 1, 's1', 'big', NOW + 10)
     call(db, 2, 's2', 'small', NOW + 20)
     call(db, 3, 's3', 'big', NOW + 30)

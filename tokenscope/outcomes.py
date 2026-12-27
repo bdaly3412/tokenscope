@@ -23,14 +23,15 @@ from collections import defaultdict
 from . import attrib, claims, export, sources
 from .core import identifier
 from .diagnose import DEFAULT_WEIGHTS, LABEL
-from .measure import UNBOUNDED, answered, figure, model_of, public, span_text, usage_known
+from .measure import UNBOUNDED, answered, figure, from_transcript, model_of, public, span_text, usage_known
 
 Z95 = 1.959963984540054
 UNDEFINED = 'undefined: 0 joined successes'
 MIN_RELIABLE_N = 30  # rule of thumb for "enough joined tasks", not a statistical test
 MIXED_SHARE = 0.8  # a task belongs to a model/profile only if it carries at least this share of its weighted units
+MAYBE = 'maybe'  # 'covered' of a task that may have begun before its profile's first row
+EARLY_S = 3600  # how close to that row a session of unrecorded start must appear for that; fixed, never read from the data
 UNDECIDED = 'unknown usage'  # which model/profile that is depends on calls that did not report their usage
-TRANSCRIPTS = ('cc-', 'cx-')  # event ids from Claude Code and Codex transcripts, which never show a failed call
 KINDS = ('test', 'exit', 'review', 'user', 'eval')
 MAX_LABELS = 16
 MAX_LISTED = 10  # tasks without a known cost named in the text output
@@ -378,15 +379,21 @@ def _missing_calls(meta, owners):
 
 
 def _covered(sessions, meta, first):
-    """Did all these (profile, session id) start after their profile's first row? None when a start is not recorded."""
+    """Did all these sessions, {(profile, session id): first call seen}, start after their profile's first row? None when a start
+    is not recorded, MAYBE when one of those was first seen within EARLY_S of that row: it may have begun before."""
     out = True
-    for key in sessions:
+    for key, seen in sessions.items():
         start = (meta.get(key) or meta.get(key[1]) or {}).get('started')
         if start is None:
-            out = None
+            out = MAYBE if out == MAYBE or seen - first[key[0]] <= EARLY_S else None
         elif start < first[key[0]]:
             return False
     return out
+
+
+def _open(t):
+    """The ledger covers the task only in part, or may do so: what it used has no upper end."""
+    return t.get('covered') in (False, MAYBE)
 
 
 def join(tasks, rows, meta, multipliers=None, window_profiles=None):
@@ -397,7 +404,7 @@ def join(tasks, rows, meta, multipliers=None, window_profiles=None):
     time: inferred) or None. 'rowbounds' has every tied call, reported or not: {row key: attrib.task_bounds}; 'rowmeta' has
     (model, profile, answered) of each, except calls under an id several profiles use: those may be someone else's.
     'covered' is False when part of the task ran before its profile's first row, or in a recorded session without rows, and
-    None when the start of a session is not recorded. 'after_result': its calls made after the result was recorded."""
+    None (or MAYBE, see _covered) when the start of a session is not recorded. 'after_result': its calls made after the result was recorded."""
     by_key, first, owners = {}, {}, defaultdict(set)
     for r in rows:
         by_key[_key(r)], at = r, r['started_at']
@@ -417,8 +424,11 @@ def join(tasks, rows, meta, multipliers=None, window_profiles=None):
                 t['unjoined'] = 'session id used by more than one profile'
             elif t['session_id'] in tree:
                 tied, t['link'] = tree[t['session_id']], 'session'
-                t['covered'] = (t['session_id'] in owners and t['session_id'] not in missing
-                                and _covered({(k[0], by_key[k]['session_id']) for k, _ in tied}, meta, first))
+                seen = {}
+                for k, _ in tied:
+                    key, at = (k[0], by_key[k]['session_id']), by_key[k]['started_at']
+                    seen[key] = min(at, seen.get(key, at))
+                t['covered'] = t['session_id'] in owners and t['session_id'] not in missing and _covered(seen, meta, first)
                 _attach(t, tied)
             else:
                 t['unjoined'] = 'session has no ledger rows'
@@ -468,7 +478,7 @@ def claim_units(tasks):
         u['accepted'] += bool(t['passed'])
         if t['link'] == 'session':
             u['rows'].update(t['rowbounds'])
-        if t['link'] != 'session' or t.get('covered') is False:
+        if t['link'] != 'session' or _open(t):
             u['open'] = True
     return [(sum(b[0] for b in u['rows'].values()), UNBOUNDED if u['open'] else sum(b[2] for b in u['rows'].values()), u['accepted'])
             for u in units.values()]
@@ -477,7 +487,7 @@ def claim_units(tasks):
 def cheaper(dear, cheap):
     """True only if the joined tasks `cheap` cost less per accepted task than `dear` whatever the missing numbers were
     (claims.cheaper), and all were recorded the same way: a source that never shows failed calls looks cheaper than it is."""
-    ways = {k[1].startswith(TRANSCRIPTS) for t in (*dear, *cheap) for k in t['rowbounds']}
+    ways = {from_transcript(k[1]) for t in (*dear, *cheap) for k in t['rowbounds']}
     if not all(t['rowbounds'] for t in (*dear, *cheap)):
         ways.add(None)  # a task without calls: how they would have been recorded is not known
     return len(ways) == 1 and claims.cheaper(claim_units(dear), claim_units(cheap))
@@ -538,7 +548,7 @@ def _used(tasks):
         known.update(t.get('rowweights') or {})
         if t['link'] == 'session':
             own.update(t['rowbounds'])
-    whole = all(t['link'] == 'session' and t['covered'] is not False for t in tasks)
+    whole = all(t['link'] == 'session' and not _open(t) for t in tasks)
     return (sum(known.values()) if known or not any(t['rowbounds'] for t in tasks) else None,
             sum(b[0] for b in own.values()), sum(b[1] for b in own.values()) if whole else UNBOUNDED)
 
@@ -567,10 +577,10 @@ def report(tasks, seed=0, resamples=2000, also=()):
     answers = sum(m[2] for m in calls.values())
     total, lo, hi = _used(tasks)
     partial, unknown = sum(bool(t.get('unknown_rows')) for t in joined), sum(bool(t.get('usage_unknown')) for t in tasks)
-    partly, overlap = sum(t['covered'] is False for t in tied), _overlap(joined)
+    partly, early, overlap = sum(t['covered'] is False for t in tied), sum(t['covered'] == MAYBE for t in tied), _overlap(joined)
     lower = bool(partial or unknown or partly)
     basis = _basis(n, links, partial + unknown, partly)
-    whole = not (links['none'] or links['time'] or partly or also or  # every call of every task is known to be in the ledger
+    whole = not (links['none'] or links['time'] or partly or early or also or  # every call of every task is known to be in the ledger
                  any(len(t['rowmeta']) < len(t['rowbounds']) for t in tasks))
     # The bootstrap resamples tasks with their own costs. It is withheld when a cost is not known (it would describe only the
     # tasks that reported) and when tasks share calls (their costs double count, so it need not contain the point estimate).
@@ -589,7 +599,8 @@ def report(tasks, seed=0, resamples=2000, also=()):
         return public((lo / count, UNBOUNDED if also else hi / count)) if count else None
     return dict(label=LABEL, note='weighted proxy units, not money; association, not proof of cause',
                 tasks=n, passed=passed, failed=n - passed, unjoined=n - len(joined), unknown_usage=unknown,
-                links=links, partly_recorded_tasks=partly, start_not_recorded_tasks=sum(t['covered'] is None for t in tied),
+                links=links, partly_recorded_tasks=partly, start_not_recorded_tasks=sum(t['covered'] in (None, MAYBE) for t in tied),
+                maybe_started_before_record_tasks=early,
                 ignored_fields={f: sum(f in t.get('ignored', ()) for t in tasks) for f in IGNORABLE},
                 unjoined_tasks=[dict(id=t['id'], reason=t['unjoined']) for t in tasks if t['cost'] is None],
                 joined=len(joined), joined_successes=sum(t['passed'] for t in joined), accepted_with_calls=accepted,
@@ -699,13 +710,13 @@ def paired(base, cur, seed=0, resamples=2000):
     out['partially_unknown'] = [rb['partially_unknown'], rc['partially_unknown']]
     out['overlapping_tasks'] = rb['overlapping_tasks'] + rc['overlapping_tasks']
     silent = sum(r['partially_unknown'] + r['unknown_usage'] for r in (rb, rc))
-    partly, none, timed = (rb[k][j] + rc[k][j] if j else rb[k] + rc[k] for k, j in (
-        ('partly_recorded_tasks', None), ('links', 'none'), ('links', 'time')))
-    if silent or partly or none:  # a side is "at least": the difference has no sign that can be trusted
+    partly, early, none, timed = (rb[k][j] + rc[k][j] if j else rb[k] + rc[k] for k, j in (
+        ('partly_recorded_tasks', None), ('maybe_started_before_record_tasks', None), ('links', 'none'), ('links', 'time')))
+    if silent or partly or early or none:  # a side is "at least": the difference has no sign that can be trusted
         out['difference_text'] = 'not known'
         out['ci_note'] = 'no interval: ' + ', '.join(f'{k} tasks {what}' for k, what in (
             (silent, 'with calls (failed attempts included) that reported no usage'), (none, 'without calls in the ledger'),
-            (partly, 'only partly recorded')) if k) + ', so the difference is not established'
+            (partly, 'only partly recorded'), (early, 'that may have begun before the record')) if k) + ', so the difference is not established'
         return out
     diff = rc['total_weighted'] / rc['accepted_with_calls'] - rb['total_weighted'] / rb['accepted_with_calls']
     out['difference'], out['difference_text'] = round(diff, 2), f'{diff:+,.1f}'
@@ -799,7 +810,9 @@ def render(r, base=None, days=None):
     if r.get('use'):
         lines.append(_use_line(r['use'], days))
     if r['start_not_recorded_tasks']:
-        lines.append(f"{r['start_not_recorded_tasks']} tasks: when their session started is not recorded, so earlier calls may be missing")
+        lines.append(f"{r['start_not_recorded_tasks']} tasks: when their session started is not recorded"
+                     + (f"; {r['maybe_started_before_record_tasks']} of them may have begun before the record did, so earlier calls may be missing"
+                        if r['maybe_started_before_record_tasks'] else ''))
     if r['after_result']['tasks']:
         a = r['after_result']
         lines.append(f"{a['tasks']} tasks went on after their result was recorded: {a['calls']:,} later calls are counted, "

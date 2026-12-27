@@ -100,7 +100,9 @@ calls. A task on a session id that several profiles use is unjoined.
 
 **Coverage.** A task that began before its profile's first ledger row (also because retention removed its first calls), or
 that includes a recorded session without rows, is a lower bound (`partly_recorded_tasks`). Session starts come from
-`state.db`; transcript and SDK sessions have none, so such tasks are counted in `start_not_recorded_tasks`. Calls made after
+`state.db`; transcript and SDK sessions have none, so such tasks are counted in `start_not_recorded_tasks`. If such a session
+is first seen within an hour of its profile's first row, it may have begun before it (`maybe_started_before_record_tasks`): its
+cost has no upper end, so it cannot support a claim of being cheaper. Calls made after
 a task's result was recorded are counted in its cost and shown in `after_result`: whether they were still that task is not
 recorded. A hand-over to another agent is followed only if a parent session was recorded. Codex names the parent of a
 subagent's thread, but the ledger has no column for it: that use shows up as tied to no task.

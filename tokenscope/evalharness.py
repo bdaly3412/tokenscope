@@ -27,7 +27,7 @@ from . import anomalies, attrib, claims, experiment, latency, modelcaps, outcome
 from .core import identifier, taskkill_tree
 from .diagnose import DEFAULT_WEIGHTS, LABEL, usage_known
 from .export import write_atomic
-from .measure import UNBOUNDED, add, answered, claim_bounds, model_of, pct_range, pct_range_text, public, span_text
+from .measure import UNBOUNDED, add, answered, claim_bounds, from_transcript, model_of, pct_range, pct_range_text, public, span_text
 
 OK, REGRESSION, CONFIG, INCONCLUSIVE = 0, 1, 3, 4
 MIN_N = 10  # attempts (or samples) per side before any verdict; below it the metric is inconclusive
@@ -232,7 +232,7 @@ def window_cost(a, rows, failed, meta, mult, llm=True, caps=None):
     inw, out, unscoped = scoped(rows, lo, hi, meta)
     lost = scoped(failed, lo, hi, meta)[0]
     block = dict(calls=len(inw), failed_calls=len(lost), ttfc_s=[], excluded_calls=len(out),
-                 unscoped_calls=unscoped, transcript_calls=sum(map(experiment.from_transcript, inw + lost)))
+                 unscoped_calls=unscoped, transcript_calls=sum(from_transcript(r.get('event_id')) for r in inw + lost))
     if not llm:
         return dict(block, status='known', reason='declared no llm', weighted=0.0, weighted_bounds=[0.0, 0.0], unknown_calls=0,
                     input_tokens=0, output_tokens=0, cache_read_tokens=0, cache_write_tokens=0)

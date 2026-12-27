@@ -41,7 +41,7 @@ def stratum(name, n, prompts, passed=lambda i: True, project='alpha', profile='c
         sid = f'{name}{i}'
         rows.append(dict(row(sid, 0, start + i * 60, prompts(i), profile=profile, model=model, known=known), prompt='SECRET-PROMPT-TEXT'))
         if with_meta:
-            meta[sid] = dict(model=model, cwd=None, root=f'/repos/{project}', parent=None)
+            meta[sid] = dict(model=model, cwd=None, root=f'/repos/{project}', parent=None, started=start + i * 60)
         tasks.append(outcomes._task(f't-{sid}', passed(i), sid=sid, labels=labels))
     return rows, meta, tasks
 
@@ -116,7 +116,7 @@ def test_f5_unknown_usage_is_counted_and_stops_the_comparison():
     for i in range(3):  # one task = two calls, one of which has unknown usage: a lower bound, so the task is left out
         sid = f'p{i}'
         partial_rows += [row(sid, 0, T0 + i, 10_000), row(sid, 1, T0 + i + 1, 0, known=False)]
-        partial_meta[sid] = dict(model='m', cwd=None, root='/repos/alpha', parent=None)
+        partial_meta[sid] = dict(model='m', cwd=None, root='/repos/alpha', parent=None, started=T0 + i)
         partial_tasks.append(outcomes._task(f't-{sid}', True, sid=sid))
     (f,) = r16(combine(*base, unknown, (partial_rows, partial_meta, partial_tasks)))
     (g,) = r16(combine(*base))
@@ -131,8 +131,8 @@ def test_f6_mixed_profiles_never_pooled_or_compared():
     for i in range(12):  # one task whose calls are split between two profiles: a session and the child it delegated to
         sid = f'm{i}'
         mixed_rows += [row(sid, 0, T0 + i, 10_000, profile='coder'), row(f'{sid}-child', 1, T0 + i + 1, 10_000, profile='research')]
-        mixed_meta[f'{sid}-child'] = dict(model='m', cwd=None, root='/repos/alpha', parent=sid)
-        mixed_meta[sid] = dict(model='m', cwd=None, root='/repos/alpha', parent=None)
+        mixed_meta[f'{sid}-child'] = dict(model='m', cwd=None, root='/repos/alpha', parent=sid, started=T0 + i + 1)
+        mixed_meta[sid] = dict(model='m', cwd=None, root='/repos/alpha', parent=None, started=T0 + i)
         mixed_tasks.append(outcomes._task(f't-{sid}', True, sid=sid))
     research = stratum('r', 40, lambda i: 500_000 + (i % 5) * 1_000, profile='research')
     fs = r16(combine(*drift(), (mixed_rows, mixed_meta, mixed_tasks), research))
