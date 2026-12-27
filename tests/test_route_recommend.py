@@ -31,7 +31,7 @@ def build(tmp_path, n_small_pass=40, n_small=40, days_ago=3600):
     store.mkdir(parents=True, exist_ok=True)
     with open(store / 'outcomes.jsonl', 'w', encoding='utf-8') as f:
         for j in range(n_small):
-            f.write(json.dumps(dict(id=f'sm{j}', passed=j < n_small_pass, session_id=f'sm{j}', kind='test')) + '\n')
+            f.write(json.dumps(dict(id=f'sm{j}', passed=j < n_small_pass, session_id=f'sm{j}', kind='test', recorded_at=t + 60)) + '\n')
     return home
 
 

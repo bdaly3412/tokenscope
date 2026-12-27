@@ -101,7 +101,8 @@ the only file written is the one you name with `--write`.
   neither, so later passing tasks cannot make a target admissible. A task that joins to no call is placed by the time its result was recorded (in both without one); it can only
   widen the intervals. The holdout gate is reported, not required to verify (it
   is usually too thin), but if its Wilson upper bound for a target is below P the result is not recommended, with the reason
-  `holdout outcomes contradict the quality target`.
+  `holdout outcomes contradict the quality target`. It also refuses (`may contradict`) when rejected holdout tasks whose model
+  is not established could put the target's upper bound below it, and from a [damaged outcome store](measurement.md#claims).
 - **No recommendation** (exit 0): no admissible target or no rule that helps; the reasons are printed (for example
   `haiku: 3 recorded tasks, lower bound 0.44 < 0.80`).
 - **`--write FILE`** writes the recommended policy only when there is one, as JSON `route simulate` accepts. It refuses an

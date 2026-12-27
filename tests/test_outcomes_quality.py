@@ -339,13 +339,14 @@ def test_replace_keeps_private_mode(home, capsys):
     assert out_file(home).stat().st_mode & 0o777 == 0o600
 
 
-def test_torn_store_line_is_skipped_counted_and_dropped_on_replace(home, capsys):
+def test_torn_store_line_is_skipped_counted_and_kept_on_replace(home, capsys):
     out_file(home).write_text('{"id":"torn","pas')
     assert rec(capsys, home, '--id', 'n', '--passed')[0] == 0
     code, d, _ = report(capsys, '--home', home)
     assert code == 0 and d['unreadable_lines'] == 1
     assert rec(capsys, home, '--id', 'n', '--failed', '--replace')[0] == 0
-    assert [json.loads(x)['id'] for x in out_file(home).read_text().splitlines()] == ['n']
+    torn, kept = out_file(home).read_text().splitlines()  # the torn line is evidence of damage: it survives
+    assert torn == '{"id":"torn","pas' and json.loads(kept)['id'] == 'n' and not json.loads(kept)['passed']
 
 
 def test_run_child_never_sees_yolo_mode(home, monkeypatch):

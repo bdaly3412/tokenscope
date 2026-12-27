@@ -125,6 +125,12 @@ def test_a_task_that_began_before_the_record_is_a_lower_bound(tmp_path, capsys):
     led.write()
     f = results(tmp_path / 'r.jsonl', [dict(id='w', passed=True, started_at=t - 10 * HOUR, ended_at=t + HOUR)])
     d = cli(capsys, 'outcomes', '--results', f, '--home', home, '--json')
+    # tied by time only, so the 1,000 units may be another agent's: shown, but never "at least"
+    assert d['lower_bound'] is False and d['weighted_per_success_bounds'] == [0, None] and d['partly_recorded_tasks'] == 1
+    assert d['weighted_per_success'] == 1000 and 'at least' not in d['weighted_per_success_text']
+    state(home, [('x', None, t - 10 * HOUR)])  # the same task tied by session: its call is its own
+    f = results(tmp_path / 's.jsonl', [dict(id='w', passed=True, session_id='x')])
+    d = cli(capsys, 'outcomes', '--results', f, '--home', home, '--json')
     assert d['lower_bound'] is True and d['weighted_per_success_text'].startswith('at least 1,000') and d['partly_recorded_tasks'] == 1
 
 

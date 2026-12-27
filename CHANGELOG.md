@@ -5,6 +5,14 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 ## [Unreleased]
 
 ### Fixed
+- Claims withstand more missing or damaged evidence (#122); [docs/measurement.md](docs/measurement.md#claims) has the rules. Expect fewer verdicts:
+  - a torn line or a result without `recorded_at` in the outcome store withholds every claim read from it, with the reason (`damaged` in `outcomes`, `counterfactual` and `route simulate` JSON); `outcome record --replace` no longer drops torn lines;
+  - a call without a session id (auxiliary aside) made at any time after the compared tasks began, not only within an hour of them, leaves their costs without an upper end, so one SDK call without a session id can withhold R10, R16, the counterfactual and an `outcomes --baseline` direction;
+  - `route recommend` no longer recommends when holdout tasks that may contradict the target lose their calls' session ids, or when tasks that ran past the holdout cut lose their late ones;
+  - calls tied to a task by time only no longer raise any `at least` figure (`lower_bound` is false for a figure that holds them).
+- `optimise` R10/R16 and `experiment report` no longer go silent on complete data when a profile's earlier rows are older than the days they load: with recorded outcomes they read the whole ledger.
+- `compress-audit` reads each session's attempts once, so report time no longer grows with compressions times calls; output is unchanged.
+- `anomalies` scores sessions that share a baseline once (12,000 sessions: minutes to under a second), and `profile` no longer drops sessions with unknown usage from the baseline it compares against.
 - `anomalies` could flag a session or day because usage was missing from its baseline (#122): rebuild rates counted unreported cache writes as none, and baseline sessions and days with an unreported call were dropped, which lowered the median. Both now stay in the baseline as ranges, and a flag must hold for every value in them. Output on complete usage is unchanged; with unknown usage, `baseline_days` counts those members and a value can read `too uncertain: unknown usage` ([rule](docs/measurement.md#claims)).
 
 ### Added

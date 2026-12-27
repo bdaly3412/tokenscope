@@ -154,17 +154,18 @@ class Snapshot:
         self.limits = summary.limits(self.home)
         self.caps = modelcaps.load(self.home)
         self.hcfg = hermesconfig.Reader(self.home)  # allowlisted Hermes settings, read lazily and only when a finding needs one
-        self.tasks, self.experiments, self.outcome_note = [], [], None
+        self.tasks, self.experiments, self.outcome_note, self.damaged = [], [], None, None
         self.shared_evidence = include_shared_evidence  # False: shared outcome/experiment stores deliberately not read
         if include_shared_evidence:
             try:
-                self.tasks = outcomes.load_store(self.home, days, self.now)[0]
-            except outcomes.NoOutcomes:
-                pass
+                self.tasks, stats = outcomes.load_store(self.home, days, self.now)
+                self.damaged = self.outcome_note = stats.get('damaged')
+            except outcomes.NoOutcomes as e:
+                self.damaged = self.outcome_note = e.damaged
             except (outcomes.InputError, OSError, ValueError) as e:
                 self.outcome_note = f'outcome store unreadable ({type(e).__name__})'
-            if self.tasks and self.only:
-                self.attempts = [_sane(r) for r in sources.load_attempts(self.home, None, base_since)]  # delegation crosses profiles
+            if self.tasks:  # all of the ledger: a task's early calls, and where each profile's record starts; delegation crosses profiles
+                self.attempts = [_sane(r) for r in sources.load_attempts(self.home, None)]
             self.experiments = _experiments(self.home)
         self._derive()
 
@@ -190,7 +191,7 @@ class Snapshot:
         s.mult, s.route_limits = mult or {}, route_limits or {}
         s.caps = caps or dict(explicit={}, recorded={})
         s.hcfg = hcfg or hermesconfig.Reader(None)  # tests pass hermesconfig.Reader(<dir>)
-        s.tasks, s.outcome_note, s.experiments = list(tasks), None, list(experiments)
+        s.tasks, s.outcome_note, s.damaged, s.experiments = list(tasks), None, None, list(experiments)
         s._derive()
         return s
 
@@ -1115,7 +1116,7 @@ def r05_model_allocation(s):
                         limitations=['Usage share is not evidence of inefficiency', 'Weighted units are a proxy, not billing'], **common)]
     from . import counterfactual
     try:
-        cf = counterfactual.compare(s.joined_all, s.attempts, s.meta, s.mult, quality_target=None, resamples=500)
+        cf = counterfactual.compare(s.joined_all, s.attempts, s.meta, s.mult, quality_target=None, resamples=500, damaged=s.damaged)
     except Exception:  # noqa: BLE001 - counterfactual input errors leave the finding at 'collect evidence'
         cf = None
     cheaper = [b for b in (cf or {}).get('targets', []) if str(b.get('verdict', '')).startswith('cheaper per verified success')]
@@ -1125,7 +1126,7 @@ def r05_model_allocation(s):
                         impact=dict(metric='weighted_units', value=round(w), qualifier='observed', share_of_window_weighted=round(share, 4),
                                     basis='usage share; counterfactual ranges overlap or quality is unknown'),
                         action='Keep the current allocation; a controlled experiment is needed before any change.',
-                        reason='No target model is cheaper per verified success with bounded intervals',
+                        reason=s.damaged or 'No target model is cheaper per verified success with bounded intervals',
                         tradeoffs=['Keeping the allocation forgoes a possible saving that is not yet measurable'], verification=verify,
                         limitations=['Historical tasks per model differ in kind and difficulty'], **common)]
     best = cheaper[0]
@@ -1275,7 +1276,7 @@ def r09_budgets(s):
 
 
 def r10_quality(s):
-    if len(s.joined) < MIN_TASKS:
+    if len(s.joined) < MIN_TASKS or s.damaged:
         return [finding(
             'R10', 'quality', category='quality_adjusted', title='Quality-adjusted efficiency cannot be established yet',
             status='collect_evidence', level='insufficient_evidence', scope=dict(source=s.source),
@@ -1284,7 +1285,7 @@ def r10_quality(s):
             impact=dict(metric='joined_tasks', value=len(s.tied), qualifier='observed', share_of_window_input=None,
                         basis='tasks with a recorded pass/fail joined to their calls'),
             action='Record outcomes for real tasks (tests, checks) so cost per verified success can be compared.',
-            reason='Without outcomes, fewer tokens cannot be told apart from worse work',
+            reason=s.damaged or 'Without outcomes, fewer tokens cannot be told apart from worse work',
             tradeoffs=['Recording outcomes costs test runs and discipline before it pays back'],
             verification=dict(method='evidence_collection',
                                             commands=['tokenscope outcome run --id <task-id> -- <test-command>', 'tokenscope outcomes'],
@@ -1650,7 +1651,9 @@ def r16_workload(s):
         a, b = tasks[:half], tasks[half:]
         label = f'{clean(key[0])} / {clean(key[1])} / {clean(key[2])}'
         reason = None
-        if min(len(a), len(b)) < R16_MIN_N:
+        if s.damaged:
+            reason = s.damaged
+        elif min(len(a), len(b)) < R16_MIN_N:
             reason = f'{len(a)} of {R16_MIN_N} joined outcomes in the earlier period, {len(b)} of {R16_MIN_N} in the later'
         elif loose:
             reason = f'{loose} tasks that cannot be placed may belong to this stratum'
@@ -1704,7 +1707,7 @@ def r16_workload(s):
         many = f'{blocked} task{"" if blocked == 1 else "s"}'
         out.append(finding(
             'R16', 'collect', category='workload', title='Workload-normalised efficiency cannot be compared yet: ' + (
-                f'{many} cannot be placed in a stratum' if blocked else 'too few comparable verified outcomes'),
+                'the outcome store is damaged' if s.damaged else f'{many} cannot be placed in a stratum' if blocked else 'too few comparable verified outcomes'),
             status='collect_evidence', level='insufficient_evidence', scope=dict(source=s.source),
             observation=dict(base, strata_below_minimum=len(short), strata_listed=top, joined_outcomes_in_strata=total_joined, outcome_tasks=len(s.tasks),
                              window_days=s.days),
@@ -1714,9 +1717,9 @@ def r16_workload(s):
                     if blocked else
                     'Record outcomes with a stable project, profile and model, and explicit labels for task type or difficulty, until a stratum has '
                     f'{R16_MIN_N} joined outcomes in each of two periods.'),
-            reason=(f'{many} may belong to any stratum: no calls in the ledger, tied by time only, a record that may be incomplete, '
+            reason=s.damaged or ((f'{many} may belong to any stratum: no calls in the ledger, tied by time only, a record that may be incomplete, '
                     'or a profile or model that depends on unreported usage') if blocked else
-                   (top[0]['stratum'] + ': ' + top[0]['missing']) if top else 'no outcome qualified for any stratum (see excluded counts)',
+                   (top[0]['stratum'] + ': ' + top[0]['missing']) if top else 'no outcome qualified for any stratum (see excluded counts)'),
             tradeoffs=['Recording outcomes costs test runs and discipline before it pays back'],
             verification=dict(method='evidence_collection', automatic=False, commands=['tokenscope outcomes --group-by profile --json']),
             limitations=['Outcomes must be recorded by a check, never inferred from model output', 'Prompt text is never read to infer task difficulty',
@@ -2221,7 +2224,8 @@ def render(doc, top=DEFAULT_TOP, show_all=False):
                          + (f"; largest project {k['top_project']}: {_pct(k['top_project_share_of_weighted'])}" if k['top_project'] else ''))
         v = u['verified']
         lines.append(f"  Per verified success: {'at least ' if v['lower_bound'] else ''}{_n(v['weighted_per_verified_success'])} weighted units"
-                     + (f" ({v['unjoined_tasks']} tasks without calls in the ledger are not in it)" if v['unjoined_tasks'] else '') if v['weighted_per_verified_success'] is not None
+                     + (f" ({v['unjoined_tasks']} tasks without calls in the ledger are not in it)" if v['unjoined_tasks'] else '')
+                     + (f" ({v['inferred_tasks']} tasks tied by time only: may include other work)" if v['inferred_tasks'] else '') if v['weighted_per_verified_success'] is not None
                      else f"  Per verified success: not stated ({v['joined_tasks']} of {v['min_tasks']} joined tasks needed)")
         lines.append('  Subscription quota: not observable here. ' + u['note'])
         lines.append('')

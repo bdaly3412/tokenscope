@@ -515,7 +515,7 @@ def _summary(tasks):
     r = outcomes.report(tasks)
     return dict(outcomes=r['tasks'], passed=r['passed'], pass_rate=r['pass_rate'], weighted_per_success=r['weighted_per_success'],
                 weighted_per_success_ci95=r['weighted_per_success_ci95'], partially_unknown=r['partially_unknown'],
-                cost_unknown=r['unjoined'])
+                cost_unknown=r['unjoined'], tied_by_time=r['links']['time'])
 
 
 def _task_cost(before, after, either=()):
@@ -553,6 +553,8 @@ def _task_cost(before, after, either=()):
         out['reason'] = f"{out['tasks_tied_by_time']} tasks are tied to calls only by time: record outcomes with --session"
     elif differently:
         out['reason'] = differently
+    elif any(t.get('stray') for t in [*before, *after]):
+        out['reason'] = 'calls without a session id may belong to these tasks'
     elif not exact:
         out['reason'] = 'some calls of these tasks reported no usage'
     return out
@@ -636,15 +638,27 @@ def quality(tasks, rows, meta, mult, profiles, windows, reason=None):
     return out
 
 
-def load_outcomes(home, results=None):
+def window_start(exp, now):
+    """Where the same-length before window begins: the earliest time report() reads outcomes for."""
+    s = exp['started_at']
+    return s - max(min(exp['stopped_at'] or now, now) - s, 0)
+
+
+def load_outcomes(home, results=None, window_start=None):
     """(tasks or None, reason) for the quality guard: --results files, else the outcome store. Never raises on input:
     a missing store means 'no outcomes recorded'; an unreadable one is named by error class only (its message can
     carry paths or task ids, and the reason lands in --json)."""
     try:
-        return (outcomes.load_tasks(results) if results else outcomes.load_store(Path(home))[0]), None
-    except outcomes.NoOutcomes:
-        return None, 'no outcomes recorded'
+        if results:
+            return outcomes.load_tasks(results), None
+        tasks, stats = outcomes.load_store(Path(home), window_start=window_start)
+        damaged = stats.get('damaged')
+        return (None, damaged) if damaged else (tasks, None)
+    except outcomes.NoOutcomes as e:
+        return None, e.damaged or 'no outcomes recorded'
     except outcomes.InputError as e:
+        if not results:
+            return None, f'{outcomes.DAMAGED}: unreadable ({type(e).__name__}); `tokenscope outcomes` shows why'
         return None, f'outcomes unreadable ({type(e).__name__}); `tokenscope outcomes` shows why'
 
 
@@ -653,6 +667,8 @@ def gated(verdict, q):
     them is no improvement. So plain 'improved' needs quality 'held' AND less spent per accepted task; without that
     evidence it reads 'improved per call (...)'. A quality regression is always surfaced."""
     s, cost = q['status'], (q.get('cost_per_accepted') or {}).get('result')
+    if verdict.startswith('improved') and str(q.get('reason')).startswith(outcomes.DAMAGED):
+        return 'inconclusive (outcome store damaged)'  # an unread task may be the regression that rejects it
     if s == 'regressed':
         return 'rejected (quality regressed)' if verdict.startswith('improved') else f'{verdict} (quality regressed)'
     if not verdict.startswith('improved'):
@@ -692,6 +708,8 @@ def next_steps(r):
         out.append(f"keep the change: cheaper per call and per accepted task, with quality held; `tokenscope experiment stop {name}` to freeze the result")
     elif v.startswith('inconclusive (some usage unknown)'):  # a control cannot recover what was never reported
         out.append('some usage is unknown: find the provider or route that reports none, then compare windows without it')
+    elif v == 'inconclusive (outcome store damaged)':
+        out.append('repair the outcome store (`tokenscope outcomes` says what is wrong), then re-run the report')
     elif v.startswith('inconclusive (total use disagrees)'):
         out.append('compare failed and auxiliary calls before and after: they cancel what each answered call saved')
     elif v.startswith('inconclusive (periods recorded differently)'):  # neither a longer run nor a control can fix that
@@ -781,7 +799,9 @@ def render(r):
         if s_['outcomes']:
             L.append(f"  {side}: {s_['passed']}/{s_['outcomes']} passed ({pc1(s_['pass_rate'])}), weighted per verified success "
                      + ('undefined' if s_['weighted_per_success'] is None else f"{s_['weighted_per_success']:,.1f}")
-                     + (f" ({s_['partially_unknown']} with some unknown usage: a lower bound)" if s_['partially_unknown'] else '')
+                     + (f" ({s_['partially_unknown']} with some unknown usage: " + ('not known in full)' if s_['tied_by_time'] else 'a lower bound)')
+                        if s_['partially_unknown'] else '')
+                     + (f" ({s_['tied_by_time']} tied by time only, which may include other work)" if s_['tied_by_time'] else '')
                      + (f"; {s_['cost_unknown']} with no usage reported count for pass rate only" if s_['cost_unknown'] else ''))
     if q['cost_per_accepted']:
         t = q['cost_per_accepted']

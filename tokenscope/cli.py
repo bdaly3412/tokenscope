@@ -395,9 +395,9 @@ def _experiment(args, parser):
             now = time.time()
             lo = ex.lower_bound(e, now)
             cfg = sources.load_config(home)
-            tasks, why = ex.load_outcomes(home, args.results)
+            tasks, why = ex.load_outcomes(home, args.results, ex.window_start(e, now))
             sources.require_readable(home)
-            r = ex.report(e, sources.load_attempts(home, None, lo), sources.load_sessions(home),
+            r = ex.report(e, sources.load_attempts(home, None, None if tasks else lo), sources.load_sessions(home),
                           cfg.get('multipliers') or {}, home, control=args.control, now=now, tasks=tasks, outcomes_reason=why)
             print(json.dumps(r, indent=2) if args.json else ex.render(r))
     except (ValueError, sqlite3.DatabaseError) as error:

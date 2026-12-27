@@ -31,6 +31,7 @@ MIN_RELIABLE_N = 30  # rule of thumb for "enough joined tasks", not a statistica
 MIXED_SHARE = 0.8  # a task belongs to a model/profile only if it carries at least this share of its weighted units
 MAYBE = 'maybe'  # 'covered' of a task that may have begun before its profile's first row
 EARLY_S = 3600  # how close to that row a session of unrecorded start must appear for that; fixed, never read from the data
+DAMAGED = 'the outcome store is damaged'
 UNDECIDED = 'unknown usage'  # which model/profile that is depends on calls that did not report their usage
 KINDS = ('test', 'exit', 'review', 'user', 'eval')
 MAX_LABELS = 16
@@ -61,7 +62,8 @@ class InputError(ValueError):
 
 
 class NoOutcomes(InputError):
-    """No outcome store, or no outcomes in the window: nothing recorded yet, not a malformed input."""
+    """No outcome store, or no outcomes in the window: nothing recorded yet, not a malformed input. `damaged`: see load_store."""
+    damaged = None
 
 
 class StoreError(OSError):
@@ -297,8 +299,31 @@ def store_path(home):
     return home.joinpath(*STORE)
 
 
-def load_store(home, since_days=None, now=None):
-    """(tasks, stats). Duplicate ids (a crash or an older tool) keep the LAST line and are counted."""
+def _damage(lines, kept, parsed, cut, now):
+    """Why the store cannot support a claim, or None. A torn line, or a result without recorded_at, could be any task, an
+    expensive rejected one included; so could a result dated in the future that a window leaves out. The store is
+    append-only, so a torn line before a result recorded before the window (`cut`) is older than the window."""
+    results, torn, undated, future = iter(parsed), 0, 0, 0
+    for line, keep in zip(lines, kept):
+        if line != keep:
+            torn += 1
+        elif keep.strip():
+            at = next(results)['recorded_at']
+            if at is None:
+                undated += 1
+            elif cut is not None:
+                if at < cut:
+                    torn = 0
+                future += now is not None and at > now + CLOCK_SLACK  # only a --since window drops it
+    what = [f'{n} {text}' for n, text in ((torn, 'unreadable (torn) lines'), (undated, 'results without recorded_at'),
+                                         (future, 'results recorded in the future')) if n]
+    return f"{DAMAGED} ({', '.join(what)}): each could be any task, so no claim is made from it" if what else None
+
+
+def load_store(home, since_days=None, now=None, window_start=None):
+    """(tasks, stats). Duplicate ids (a crash or an older tool) keep the LAST line and are counted. stats['damaged'] (also on
+    NoOutcomes) says why no claim may be made from the store; the window it is judged for starts at `window_start`, else
+    `since_days` ago."""
     path = store_path(home)
     if not path.is_file():
         raise NoOutcomes(f'no outcome store at {path}; record outcomes with `tokenscope outcome record|run` or pass --results')
@@ -312,13 +337,19 @@ def load_store(home, since_days=None, now=None):
     parsed = parse_jsonl('\n'.join(kept), strict=True)
     tasks = list({t['id']: t for t in parsed}.values())
     stats = dict(duplicates_ignored=len(parsed) - len(tasks), unreadable_lines=sum(1 for a, b in zip(lines, kept) if a != b))
+    now = time.time() if now is None else now
+    cut = None if since_days is None else now - since_days * 86400
+    damaged = _damage(lines, kept, parsed, cut if window_start is None else window_start, None if since_days is None else now)
+    if damaged:
+        stats['damaged'] = damaged
     if since_days is not None:
-        now = time.time() if now is None else now
-        cut = now - since_days * 86400
         stats['future_recorded_at'] = sum(t['recorded_at'] is not None and t['recorded_at'] > now + CLOCK_SLACK for t in tasks)
         tasks = [t for t in tasks if t['recorded_at'] is not None and cut <= t['recorded_at'] <= now + CLOCK_SLACK]
     if not tasks:
-        raise NoOutcomes(f'no outcomes in {path}' + (f' recorded in the last {since_days:g} days' if since_days is not None else ''))
+        e = NoOutcomes(f'no outcomes in {path}' + (f' recorded in the last {since_days:g} days' if since_days is not None else '')
+                       + (f'; {damaged}' if damaged else ''))
+        e.damaged = damaged
+        raise e
     return tasks, stats
 
 
@@ -433,26 +464,29 @@ def _open(t):
     return t.get('covered') in (False, MAYBE) or bool(t.get('stray'))
 
 
+def sessionless(r):
+    """A call that may belong to any session-named task (see _stray)."""
+    return not r['session_id'] and r.get('kind') != 'auxiliary' and r['started_at'] is not None
+
+
 def _stray(tasks, rows, meta):
-    """A call without a session id can be anyone's. When one other than an auxiliary call was made while these tasks ran,
-    mark every task named by session 'stray': each may have made it. Auxiliary calls (titles, compression) routinely have no
-    id, so they are not counted. The period starts EARLY_S before the first task and ends EARLY_S after the last call or
-    result, so that a lost first or last call is inside it."""
+    """A call without a session id can be anyone's. When one other than an auxiliary call was made after these tasks began,
+    mark every task named by session 'stray': each may have made it, as a session can go on at any later time. Auxiliary
+    calls (titles, compression) routinely have no id, so they are not counted. The period starts EARLY_S before the first
+    task, so that a lost first call is inside it."""
     named = [t for t in tasks if t['session_id']]
     if not named:
         return
     calls = {_key(r): r for r in rows}
-    starts, ends = [], []
+    starts = []
     for t in named:
         mine = [calls[k] for k in t['rowbounds']]
-        times = [r['started_at'] for r in mine]
-        starts += times + [x for x in (_started(meta, (r['profile'], r['session_id'])) for r in mine) if x is not None]
-        ends += times + ([t['recorded_at']] if t.get('recorded_at') is not None else [])
+        starts += [r['started_at'] for r in mine]
+        starts += [x for x in (_started(meta, (r['profile'], r['session_id'])) for r in mine) if x is not None]
     if not starts:  # no task has a call: none has an upper end anyway
         return
-    lo, hi = min(starts) - EARLY_S, max(ends) + EARLY_S
-    if any(not r['session_id'] and r.get('kind') != 'auxiliary' and r['started_at'] is not None and lo <= r['started_at'] <= hi
-           for r in rows):
+    lo = min(starts) - EARLY_S
+    if any(sessionless(r) and r['started_at'] >= lo for r in rows):
         for t in named:
             t['stray'] = True
 
@@ -644,7 +678,10 @@ def report(tasks, seed=0, resamples=2000, also=()):
     partial, unknown = sum(bool(t.get('unknown_rows')) for t in joined), sum(bool(t.get('usage_unknown')) for t in tasks)
     partly, early, overlap = sum(t['covered'] is False for t in tied), sum(t['covered'] == MAYBE for t in tied), _overlap(joined)
     stray = sum(bool(t.get('stray')) for t in tasks)
-    lower = bool(partial or unknown or partly or also or hi == UNBOUNDED)  # no upper end: the single figures are minimums
+    lower = bool(partial or unknown or partly or also or hi == UNBOUNDED)  # no upper end
+    own = {k for t in tasks if t['link'] == 'session' for k in t['rowbounds']}
+    timed = bool(known.keys() - own)  # the single figures hold calls tied by time only, which may be another agent's
+    minimum = lower and not timed  # so only without those are they minimums
     basis = _basis(n, links, partial + unknown, partly, stray)
     whole = not (links['none'] or links['time'] or partly or early or stray or also or  # every call of every task is known to be in the ledger
                  any(len(t['rowmeta']) < len(t['rowbounds']) for t in tasks))
@@ -670,16 +707,16 @@ def report(tasks, seed=0, resamples=2000, also=()):
                 ignored_fields={f: sum(f in t.get('ignored', ()) for t in tasks) for f in IGNORABLE},
                 unjoined_tasks=[dict(id=t['id'], reason=t['unjoined']) for t in tasks if t['cost'] is None],
                 joined=len(joined), joined_successes=sum(t['passed'] for t in joined), accepted_with_calls=accepted,
-                partially_unknown=partial, overlapping_tasks=overlap, lower_bound=lower,
+                partially_unknown=partial, overlapping_tasks=overlap, lower_bound=minimum,
                 # From here in the order of docs/measurement.md: the whole, per accepted task, per attempted task, per call.
                 total_weighted=None if total is None else round(total, 2), total_weighted_bounds=span(1),
                 weighted_per_success=per(accepted),
-                weighted_per_success_text=_ratio_text(per(accepted), lower, basis) if accepted else UNDEFINED,
+                weighted_per_success_text=_ratio_text(per(accepted), minimum, basis) if accepted else UNDEFINED,
                 weighted_per_success_bounds=span(passed + maybe),
                 weighted_per_success_ci95=None if ci is None else [round(x, 2) for x in ci],
                 bootstrap=dict(method='percentile', seed=seed, resamples=resamples, undefined_resamples=skipped),
-                # every passed task, joined or not, against all the use that was seen: true whatever went unreported
-                weighted_per_passed_at_least=per(passed),
+                # every passed task, joined or not, against the use seen under their session ids: true whatever went unreported
+                weighted_per_passed_at_least=round(sum(w for k, w in known.items() if k in own) / passed, 2) if passed else None,
                 weighted_per_attempted_task=per(len(tied)), weighted_per_attempted_task_bounds=span(n + len(also)),
                 mean_weighted_per_task=round(sum(t['cost'] for t in joined) / len(tied), 2) if joined else None,
                 pass_rate=round(passed / n, 4) if n else None,
@@ -695,7 +732,7 @@ def report(tasks, seed=0, resamples=2000, also=()):
                 scored_tasks=len(scored), score_out_of_range=sum(bool(t.get('score_out_of_range')) for t in tasks),
                 weighted_per_quality_point=None if qpp is None else round(qpp, 2),
                 weighted_per_quality_point_text='undefined: no scored tasks' if not scored else 'undefined: scores sum to 0' if not points[0]
-                else _ratio_text(qpp, lower), weighted_per_quality_point_bounds=span(points[1], qlo, qhi),
+                else _ratio_text(qpp, minimum), weighted_per_quality_point_bounds=span(points[1], qlo, qhi),
                 weighted_per_quality_point_ci95=None if qci is None else [round(x, 2) for x in qci],
                 small_sample=len(joined) < MIN_RELIABLE_N, min_reliable_n=MIN_RELIABLE_N)
 
@@ -757,9 +794,10 @@ def grouped(tasks, by, seed=0, resamples=2000):
                      'kind/label: every task is grouped by its kind/label; pass rate covers all of them, cost only those with calls')
 
 
-def paired(base, cur, seed=0, resamples=2000):
+def paired(base, cur, seed=0, resamples=2000, damaged=None):
     """Difference in weighted-per-success (current - baseline) over the task ids in both sets, whatever their calls reported.
-    `direction` is 'lower' or 'higher' only if cheaper() holds that way; the bootstrap needs every cost to be known."""
+    `direction` is 'lower' or 'higher' only if cheaper() holds that way; the bootstrap needs every cost to be known. `damaged`
+    (load_store): the current side may lack any task, so nothing is compared."""
     b, ids = {t['id']: _whole(t) for t in base}, {t['id'] for t in cur}
     pairs = [(b[t['id']], _whole(t)) for t in cur if t['id'] in b]
     alone = len(b) + len(ids) - 2 * len(pairs)  # tasks in one set only: the other set proves they exist
@@ -769,6 +807,9 @@ def paired(base, cur, seed=0, resamples=2000):
     out = dict(note='association, not proof: tasks differ only by what you changed if you changed one thing',
                paired_tasks=len(pairs), unpaired_tasks=[len(b) - len(pairs), len(ids) - len(pairs)],
                baseline_weighted_per_success=bs, current_weighted_per_success=cs, difference=None, difference_bounds=None, ci95=None, direction=None)
+    if damaged:
+        out['difference_text'], out['ci_note'] = 'not known', f'no interval: {damaged}'
+        return out
     if not all(any(t['passed'] for t in s) for s in sides):
         out['difference_text'] = ('no paired tasks' if not pairs
                                   else UNDEFINED + ' in ' + ('baseline' if not any(t['passed'] for t in sides[0]) else 'current') + ' pairs')
@@ -857,7 +898,7 @@ def _all(r, key):
 def _efficiency(r):
     """The figures in the order of docs/measurement.md, "Order of a report about efficiency"."""
     links, low, ci = r['links'], r['lower_bound'], r['weighted_per_success_ci95']
-    calls = [f"per {name} {_ratio_text(r[key], low)} ({r[n]:,})" for name, key, n in (
+    calls = [f"per {name} {_ratio_text(r[key], low)} ({r[n]:,}{', time-tied calls included' if links['time'] else ''})" for name, key, n in (
         ('answered response', 'weighted_per_answered_response', 'answered_responses'), ('attempt', 'weighted_per_attempt', 'attempts')) if r[n]]
     wide = r['pass_rate_wilson95']
     return [f"tasks {r['tasks']}: {links['session']} tied to their calls by session id" + (f", {links['time']} by time only (may include other work)" if links['time'] else '')
@@ -876,6 +917,10 @@ def _efficiency(r):
 
 def _use_line(u, days):
     text = {k: figure(None if u[k]['weighted'] is None else round(u[k]['weighted']), u[k]['unknown_usage_calls']) for k in ('total', 'tied', 'tied_by_time_only', 'not_tied')}
+    if u['tied_by_time_only']['calls']:  # those may be another agent's: they raise no "at least"
+        for k in ('tied', 'tied_by_time_only'):
+            if u[k]['unknown_usage_calls'] and u[k]['weighted'] is not None:
+                text[k] = f"{round(u[k]['weighted']):,} in the calls that reported"
     return (f"all recorded use{f' in the last {days:g} days' if days else ''}, every profile: {text['total']} = tied to these tasks {text['tied']}"
             + (f" ({text['tied_by_time_only']} by time only)" if u['tied_by_time_only']['calls'] else '') + f" + tied to no task {text['not_tied']}")
 
@@ -902,6 +947,8 @@ def render(r, base=None, days=None):
         lines.append(f"{r['score_out_of_range']} promptfoo scores outside [0, 1] left out (not clamped)")
     if any(r['ignored_fields'].values()):
         lines.append('invalid optional fields ignored (left unset): ' + ', '.join(f'{k} {v}' for k, v in r['ignored_fields'].items() if v))
+    if r.get('damaged'):
+        lines.append(r['damaged'])
     for k, what in (('duplicates_ignored', 'duplicate ids in the store (last line kept)'),
                     ('unreadable_lines', 'unreadable store lines skipped (torn writes)'),
                     ('future_recorded_at', 'rows recorded in the future (left out of --since)')):
@@ -911,7 +958,8 @@ def render(r, base=None, days=None):
         lines.append(f"WARNING small sample: {r['joined']} joined tasks < {r['min_reliable_n']} (rule of thumb, not a test); "
                      'read intervals and ratios as indicative')
     if r['partially_unknown'] or r['unknown_usage']:
-        lines.append(f"{r['partially_unknown']} joined tasks include calls with unknown usage and {r['unknown_usage']} have no other calls, so costs are lower bounds")
+        lines.append(f"{r['partially_unknown']} joined tasks include calls with unknown usage and {r['unknown_usage']} have no other calls, so costs are "
+                     + ('not known in full' if r['links']['time'] else 'lower bounds'))
     if r['overlapping_tasks']:
         lines.append(f"{r['overlapping_tasks']} tasks share calls with another task (each call counted once in the total)")
     lines += [f"no known cost: {u['id']} ({u['reason']})" for u in r['unjoined_tasks'][:MAX_LISTED]]
@@ -1052,8 +1100,8 @@ def record_outcome(home, id_, passed, score=None, kind=None, labels=None, sessio
         if any(_line_id(x) == id_ for x in keep):
             if not replace:
                 raise FileExistsError(id_)
-            export.write_atomic(path, '\n'.join([x for x in keep if x.strip() and _is_json(x) and _line_id(x) != id_]
-                                                 + [line]) + '\n', force=True)  # torn lines dropped
+            export.write_atomic(path, '\n'.join([x for x in keep if x.strip() and _line_id(x) != id_]
+                                                 + [line]) + '\n', force=True)  # torn lines stay: see _damage
             return o
         fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0), 0o600)
         try:
@@ -1159,7 +1207,7 @@ def run(args):
     since = None if args.since is None else time.time() - args.since * 86400
     data = dict(report(cur, args.seed, args.resamples), use=use_split([*cur, *base], rows, meta, mult, since), **stats)
     if base_tasks:
-        data['baseline'] = paired(base, cur, args.seed, args.resamples)
+        data['baseline'] = paired(base, cur, args.seed, args.resamples, stats.get('damaged'))
     if args.group_by:
         data['group_by'] = grouped(cur, args.group_by, args.seed, args.resamples)
     print(json.dumps(data, indent=2) if args.json else render(data, data.get('baseline'), args.since))

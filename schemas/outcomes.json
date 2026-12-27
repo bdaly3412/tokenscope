@@ -38,6 +38,7 @@
   ],
   "properties": {
     "label": { "type": "string" },
+    "damaged": { "type": "string" },
     "note": { "type": "string" },
     "tasks": { "type": "integer", "minimum": 0 },
     "passed": { "type": "integer", "minimum": 0 },

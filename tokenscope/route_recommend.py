@@ -117,7 +117,7 @@ def _inadmissible(t, ev, P):
     return f"{t}: {v['tasks']} recorded tasks, lower bound {v['wilson95'][0]:.2f} < {P:.2f}"
 
 
-def recommend(all_rows, meta, mult, tasks, args, now):
+def recommend(all_rows, meta, mult, tasks, args, now, damaged=None):
     """all_rows: every attempt in the ledger of every profile, loaded once; filtered in memory."""
     band = parse_band(args.token_ratio)
     penalty = not args.no_switch_penalty
@@ -131,7 +131,9 @@ def recommend(all_rows, meta, mult, tasks, args, now):
     if cut is None:
         train_rows, train_all = rows, all_rows
     else:  # nothing at or after the cut may influence the choice: rows, outcome joins, admissibility
-        train_rows, train_all = [r for r in rows if at(r) < cut], [r for r in all_rows if at(r) < cut]
+        train_rows = [r for r in rows if at(r) < cut]
+        # later sessionless calls too, for the joins only: a task that may own one may go past the cut, so it is not evidence
+        train_all = [r for r in all_rows if at(r) < cut or outcomes.sessionless(r)]
     train_tasks, hold_tasks = (tasks, []) if cut is None else _split_tasks(tasks, all_rows, meta, mult, args.profile, cut)
     train_rows = _relevant(train_rows, since)
     window = [r for r in train_rows if at(r) >= since and answered(r)]
@@ -146,7 +148,7 @@ def recommend(all_rows, meta, mult, tasks, args, now):
         f = price_factor(t, mult)
         if f is None or f <= 0:
             raise routing.PolicyError(f'no multiplier configured for {t!r}: cannot price it (pass --multipliers \'{{"{t}": <factor>}}\' or set it in limits.json)')
-    ev = {t: routing.quality_evidence(train_tasks, train_all, meta, mult, [t], P, args.profile) for t in targets}
+    ev = {t: routing.quality_evidence(train_tasks, train_all, meta, mult, [t], P, args.profile, damaged) for t in targets}
     admissible = [t for t in targets if ev[t]['gate'] == 'verified']
     rejected = [dict(model=t, tasks=ev[t]['by_model'][t]['tasks'], wilson_lower=(ev[t]['by_model'][t]['wilson95'] or [None])[0],
                      reason=_inadmissible(t, ev[t], P)) for t in targets if t not in admissible]
@@ -159,8 +161,14 @@ def recommend(all_rows, meta, mult, tasks, args, now):
         FOLLOW_UP]
     if not targets:
         d['reasons'].append('no target model: none has a multiplier lower than the highest recorded model')
+    if damaged:
+        d['reasons'].append(damaged)
     if not admissible:
         d['reasons'] += [r['reason'] for r in rejected]
+        late = 0 if cut is None else sum(at(r) >= cut and outcomes.sessionless(r) for r in all_rows)
+        if late:
+            d['reasons'].append(f'{late:,} calls without a session id after the holdout cut may belong to training tasks, '
+                                'so those are not evidence about any model')
         d['reasons'].append('no admissible target model: no recommendation')
         return d
     ranked, chosen, best, total = search(train_rows, meta, mult, admissible, since, band, penalty, args.max_candidates)
@@ -175,15 +183,16 @@ def recommend(all_rows, meta, mult, tasks, args, now):
     policy = dict(name='recommended', rules=chosen, default=None)
     robust = _eval(train_rows, meta, mult, chosen, since, band, True)  # the robustness decision always charges the switch penalty
     in_sample = best
-    gate = routing.quality_evidence(train_tasks, train_all, meta, mult, in_sample['targets'], P, args.profile)
+    gate = routing.quality_evidence(train_tasks, train_all, meta, mult, in_sample['targets'], P, args.profile, damaged)
     in_sample['quality'] = gate
     out = None
     if cut is not None:
         hold = _relevant(rows, cut)
         out = _eval(hold, meta, mult, chosen, cut, band, penalty)
         # the whole ledger: these tasks have no call before the cut, and a cut ledger would pass for the start of the record
-        out['quality'] = dict(routing.quality_evidence(hold_tasks, all_rows, meta, mult, out['targets'], P, args.profile), required=False)
+        out['quality'] = dict(routing.quality_evidence(hold_tasks, all_rows, meta, mult, out['targets'], P, args.profile, damaged), required=False)
         contradicted = [m for m, v in out['quality']['by_model'].items() if v['wilson95'] and v['wilson95'][1] < P]
+        unsure = [m for m, v in out['quality']['by_model'].items() if m not in contradicted and v.get('may_contradict')]
         if out['calls_priced'] == 0:
             raise InputError('no priced calls in the holdout window')
         out_robust = _eval(hold, meta, mult, chosen, cut, band, True)
@@ -195,10 +204,14 @@ def recommend(all_rows, meta, mult, tasks, args, now):
     if cut is not None and contradicted:
         ok = False
         d['reasons'].append(f"holdout outcomes contradict the quality target: {', '.join(contradicted)} (upper bound < {P:g} on the holdout window)")
+    if cut is not None and unsure:
+        ok = False
+        d['reasons'].append(f"holdout outcomes may contradict the quality target: {', '.join(unsure)} (rejected tasks whose model is not "
+                            f"established could put the upper bound below {P:g})")
     d['recommended'] = ok
     d['robust_high_units'] = robust['simulated_units'][2]
     d['robust_actual_units'] = robust['actual_units']
-    if not ok and not (cut is not None and contradicted and robust_ok):
+    if not ok and not (cut is not None and (contradicted or unsure) and robust_ok):
         d['reasons'].append('no robust saving: the high end of the token-ratio band with the switch penalty on is not below actual units'
                             + (' (in-sample or holdout)' if cut else '') + '; best candidate shown as NOT RECOMMENDED')
     return d
@@ -291,9 +304,9 @@ def run(args):
         sources.require_readable(home)
         all_rows, meta = sources.load_attempts(home), sources.load_sessions(home)  # one load; profiles filter in memory
         try:
-            tasks = outcomes.load_tasks(args.results, args.format) if args.results else outcomes.load_store(home, args.since)[0]
-        except outcomes.NoOutcomes:
-            tasks = []
+            tasks, stats = (outcomes.load_tasks(args.results, args.format), {}) if args.results else outcomes.load_store(home, args.since)
+        except outcomes.NoOutcomes as e:
+            tasks, stats = [], dict(damaged=e.damaged)
     except (InputError, outcomes.InputError) as e:
         print(f'tokenscope route: {e}', file=sys.stderr)
         return 3
@@ -301,7 +314,7 @@ def run(args):
         print(f'tokenscope route: could not read the ledger or state ({type(e).__name__})', file=sys.stderr)
         return 3
     try:
-        d = recommend(all_rows, meta, mult, tasks, args, time.time())
+        d = recommend(all_rows, meta, mult, tasks, args, time.time(), stats.get('damaged'))
         if args.write:
             if d['recommended']:
                 _write(args.write, d['policy'], args.force)

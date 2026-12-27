@@ -135,7 +135,7 @@ def _std_interval(base, to, key, min_n, seed, resamples):
     return [_pct(ps, 0.025), _pct(ps, 0.975)], [_pct(ds, 0.025), _pct(ds, 0.975)]
 
 
-def _quality(base, to, loose, strata, min_stratum, seed, resamples):
+def _quality(base, to, loose, strata, min_stratum, seed, resamples, damaged=None):
     """Observed quality of the target on its own tasks, and what it is compared with. Returns the block plus the
     (low, point, high) pass rate the counterfactual cost per success is divided by (None when unknown). The rates describe the
     tasks that could be placed, their intervals the `loose` ones too, and with any of those no difference is given."""
@@ -144,6 +144,9 @@ def _quality(base, to, loose, strata, min_stratum, seed, resamples):
     q = dict(target_tasks=n, target_passed=k, target_pass_rate=_rate(k, n), target_wilson95=rate_ends(to, loose),
              base_tasks=nb, base_passed=kb, base_pass_rate=_rate(kb, nb), base_wilson95=rate_ends(base, loose),
              small_sample=min(n, nb) < outcomes.MIN_RELIABLE_N, adjustment=None, difference=None, difference_ci95=None)
+    if damaged:  # the unread tasks may be any number of passes or failures on either model
+        q.update(target_wilson95=q['target_wilson95'] and [0.0, 1.0], base_wilson95=q['base_wilson95'] and [0.0, 1.0],
+                 verdict=f'no comparison: {damaged}')
     if not n:
         q['verdict'] = 'no recorded tasks on the target: quality unknown'
         return q, None
@@ -153,6 +156,8 @@ def _quality(base, to, loose, strata, min_stratum, seed, resamples):
     if min(n, nb) >= QUALITY_MIN_TASKS:
         lo, hi = newcombe(k, n, kb, nb)
         diff = (k / n - kb / nb, lo, hi)
+    if damaged:
+        return q, (0.0, round(rates[1], 4), 1.0)
     if strata:
         s = _standardise(base, to, strata, min_stratum)
         if s is None:
@@ -186,7 +191,8 @@ def _per_success(cost, p):
     return None if not p else cost / p
 
 
-def _target_block(key, joined, loose, by_key, meta, multipliers, base_key, band, strata, min_stratum, quality_target, seed, resamples):
+def _target_block(key, joined, loose, by_key, meta, multipliers, base_key, band, strata, min_stratum, quality_target, seed, resamples,
+                  damaged=None):
     to = [t for t in joined if _in(t['_model'], key)]
     base = [t for t in joined if (_in(t['_model'], base_key) if base_key else not _in(t['_model'], key))]
     if base_key and (_same_name(key, base_key) or {id(t) for t in to} & {id(t) for t in base}):
@@ -199,6 +205,7 @@ def _target_block(key, joined, loose, by_key, meta, multipliers, base_key, band,
     for t in base:
         rows.update(t.get('rowweights') or {})
     n, cps, lower = len(base), rep['weighted_per_success'], rep['lower_bound']
+    blocked = bool(lower or rep['links']['time'] or damaged)  # no change or break-even figure then
     assumed = sum(price_factor(by_key[k].get('model') or (meta.get(by_key[k].get('session_id')) or {}).get('model'), multipliers) is None for k in rows)
     actual = dict(total=rep['total_weighted'], per_task=rep['weighted_per_attempted_task'], successes=rep['accepted_with_calls'],
                   rows_with_assumed_multiplier=assumed,
@@ -217,12 +224,12 @@ def _target_block(key, joined, loose, by_key, meta, multipliers, base_key, band,
         cf = {r: sum(units(by_key[k], f, r) for k in known) / n for r in (band[0], 1.0, band[1])}
         # a change is given only when every call is in it: the ones that reported may differ from the ones that did not
         cost = dict(per_task_low=round(cf[band[0]], 2), per_task=round(cf[1.0], 2), per_task_high=round(cf[band[1]], 2),
-                    change_vs_actual_pct=[round((cf[r] * n / rep['total_weighted'] - 1) * 100, 1) if rep['total_weighted'] and not lower else None
+                    change_vs_actual_pct=[round((cf[r] * n / rep['total_weighted'] - 1) * 100, 1) if rep['total_weighted'] and not blocked else None
                                           for r in (band[0], 1.0, band[1])],
                     band=list(band), rows_repriced=len(known), lower_bound=lower)
         if cps is not None:  # per_task x n / successes: the pass rate the target needs for the same cost per success
-            cost['break_even_pass_rate'] = [None if not actual['per_task'] or lower else round(cf[r] / cps, 4) for r in (band[0], 1.0, band[1])]
-    q, rates = _quality(base, to, loose, strata, min_stratum, seed, resamples)
+            cost['break_even_pass_rate'] = [None if not actual['per_task'] or blocked else round(cf[r] / cps, 4) for r in (band[0], 1.0, band[1])]
+    q, rates = _quality(base, to, loose, strata, min_stratum, seed, resamples, damaged)
     if q.get('target_wilson95') and quality_target is not None:
         lo, hi = (rates[0], rates[2]) if rates else (None, None)
         q['target'] = quality_target
@@ -232,7 +239,9 @@ def _target_block(key, joined, loose, by_key, meta, multipliers, base_key, band,
     out.update(actual=actual, cost=cost, quality=q)
     note = ' (baseline partly assumed: some recorded models have no multiplier)' if assumed else ''
     ref = rep['weighted_per_success_ci95']
-    if cost is None:
+    if damaged:
+        out['verdict'] = f'inconclusive: {damaged}'
+    elif cost is None:
         out['verdict'] = 'unknown: target has no price' if f is None or f <= 0 else 'unknown: no recorded call reported its usage'
     elif cps is None:
         out['verdict'] = outcomes.UNDEFINED.replace('joined', 'base') + '; no cost per success to compare'
@@ -257,7 +266,7 @@ def _target_block(key, joined, loose, by_key, meta, multipliers, base_key, band,
 
 
 def compare(tasks, rows, meta, multipliers, targets=None, base=None, band=DEFAULT_BAND, strata=None,
-            min_stratum=MIN_STRATUM, quality_target=None, seed=0, resamples=2000, window_profiles=None):
+            min_stratum=MIN_STRATUM, quality_target=None, seed=0, resamples=2000, window_profiles=None, damaged=None):
     """tasks: parsed outcome tasks (outcomes.load_tasks / load_store). One block per target model."""
     joined, loose = by_model(tasks, rows, meta, multipliers, window_profiles)
     by_key = {(r['profile'], r['event_id']): r for r in rows}
@@ -269,12 +278,12 @@ def compare(tasks, rows, meta, multipliers, targets=None, base=None, band=DEFAUL
             once.setdefault(base_model(m), m)
         chosen = sorted(m for m in once.values() if not base or not _same_name(m, base))
         skipped = [m for m in seen if base and base_model(m) != base_model(base) and _same_name(m, base)]
-    blocks = [_target_block(k, joined, loose, by_key, meta, multipliers, base, band, strata, min_stratum, quality_target, seed, resamples)
+    blocks = [_target_block(k, joined, loose, by_key, meta, multipliers, base, band, strata, min_stratum, quality_target, seed, resamples, damaged)
               for k in chosen]
     meeting = [b for b in blocks if (b.get('quality') or {}).get('meets_target') == 'meets' and b.get('cost')]
-    whole = not loose and not any(b['cost']['lower_bound'] for b in blocks if b.get('cost'))  # else a dropped target could be the cheapest
+    whole = not (loose or damaged) and not any(b['cost']['lower_bound'] for b in blocks if b.get('cost'))  # else a dropped target could be the cheapest
     best = min(meeting, key=lambda b: b['cost']['per_task'], default=None) if whole else None
-    return dict(schema=SCHEMA, label=LABEL, tasks=len(tasks), joined=len(joined), unjoined=len(tasks) - len(joined),
+    return dict(schema=SCHEMA, label=LABEL, **({'damaged': damaged} if damaged else {}), tasks=len(tasks), joined=len(joined), unjoined=len(tasks) - len(joined),
                 tasks_without_a_known_model=len(loose), base=base or 'every recorded task not dominated by the target', strata=strata, min_stratum=min_stratum,
                 quality_target=quality_target, models_seen=seen, skipped_name_overlaps_base=skipped, mixed_tasks=sum(t['_model'] == 'mixed' for t in joined),
                 assumptions=[f'token volume band {band[0]:g}-{band[1]:g}x applied to every token part (a sensitivity range, not a measurement)',
@@ -321,7 +330,7 @@ def render(d):
         a, c, q = b['actual'], b['cost'], b['quality']
         lines.append(f"base tasks {b['base_tasks']}: actual {_n(a['per_task'])} units/task, "
                      f"{_n(a['per_success'], 1)}/success{_ci(a['per_success_ci95'], lambda x: _n(x, 1))}"
-                     + (f" ({a['partially_unknown_tasks']} tasks with unknown-usage calls: lower bound)" if a['partially_unknown_tasks'] else ''))
+                     + (f" ({a['partially_unknown_tasks']} tasks with unknown-usage calls: cost not known in full)" if a['partially_unknown_tasks'] else ''))
         if a['rows_with_assumed_multiplier']:
             lines.append(f"  WARNING: {a['rows_with_assumed_multiplier']:,} recorded calls ran on a model with no multiplier and count 1.0 in the actual cost; the change below inherits that")
         if c and c['lower_bound']:
@@ -375,7 +384,7 @@ def run(args):
         band = parse_band(args.token_ratio)
         if args.since is not None and args.results:
             raise InputError('--since filters the outcome store; it cannot be combined with --results')
-        tasks, _ = (outcomes.load_tasks(args.results, args.format), {}) if args.results else outcomes.load_store(home, args.since)
+        tasks, stats = (outcomes.load_tasks(args.results, args.format), {}) if args.results else outcomes.load_store(home, args.since)
         mult = {**(sources.load_config(home).get('multipliers') or {}), **(args.multipliers or {})}
         sources.require_readable(home)
         rows, meta = sources.load_attempts(home), sources.load_sessions(home)
@@ -387,7 +396,7 @@ def run(args):
         return 3
     try:
         d = compare(tasks, rows, meta, mult, args.to, args.from_, band, args.strata, args.min_stratum, args.quality_target,
-                    args.seed, args.resamples, args.profile)
+                    args.seed, args.resamples, args.profile, stats.get('damaged'))
     except InputError as e:
         print(f'tokenscope counterfactual: {e}', file=sys.stderr)
         return 3

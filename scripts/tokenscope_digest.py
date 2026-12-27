@@ -21,7 +21,7 @@ from tokenscope.sources import hermes_home  # noqa: E402
 
 def extra_sections(home, out, profiles, days, now):
     """Experiments + Compression events sections (proxy, not billing). Each fails soft to a one-line note."""
-    from tokenscope import compress, experiment, sources
+    from tokenscope import compress, experiment, outcomes, sources
 
     lines, exps, since = [], [], now - days * 86400
     try:
@@ -31,7 +31,8 @@ def extra_sections(home, out, profiles, days, now):
         lines += ['', '## Experiments', '', f'unavailable ({type(error).__name__})']
         exps = None
     try:
-        rows = sources.load_requests(home, None, since)  # one load for both sections
+        # one load for both sections; with recorded outcomes all of it, or a task's and a profile's first calls look missing
+        rows = sources.load_requests(home, None, None if outcomes.store_path(home).is_file() else since)
     except Exception as error:
         rows = None
         if exps is not None:
@@ -44,8 +45,8 @@ def extra_sections(home, out, profiles, days, now):
             else:
                 cfg, meta = sources.load_config(home), sources.load_sessions(home)
                 pct = lambda v: f'{100 * v:+.1f}%'
-                tasks, why = experiment.load_outcomes(home)
                 for e in exps:
+                    tasks, why = experiment.load_outcomes(home, window_start=experiment.window_start(e, now))
                     st = experiment.status(e, rows, meta, cfg.get('multipliers') or {}, home, now, tasks=tasks, outcomes_reason=why)
                     iv = '' if st['rel'] is None else f" {pct(st['rel'])} (90% interval {pct(st['interval_rel'][0])}..{pct(st['interval_rel'][1])})"
                     c = st['control']

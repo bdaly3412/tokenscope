@@ -275,9 +275,10 @@ def simulate(rows, meta, multipliers, policy, since=None, band=DEFAULT_BAND, swi
                 targets=targets)
 
 
-def quality_evidence(tasks, rows, meta, multipliers, targets, quality_target=None, window_profiles=None):
+def quality_evidence(tasks, rows, meta, multipliers, targets, quality_target=None, window_profiles=None, damaged=None):
     """What recorded outcomes say about each target model (tasks it carried >= 80% of): observed, never simulated. Tasks whose
-    model is not established widen every interval, so they can only take a verdict away."""
+    model is not established widen every interval, so they can only take a verdict away, as does a `damaged` store
+    (outcomes.load_store). 'may_contradict': with those tasks' rejections on the model, it could be below the target."""
     joined, loose = by_model(tasks, rows, meta, multipliers, window_profiles)
     out = {}
     for m in targets:
@@ -287,10 +288,16 @@ def quality_evidence(tasks, rows, meta, multipliers, targets, quality_target=Non
         verdict = ('no recorded tasks on this model' if not n else
                    'no quality target set' if quality_target is None else
                    'meets target' if w[0] >= quality_target else 'below target' if w[1] < quality_target else 'unclear')
+        if damaged:
+            w, verdict = w and [0.0, 1.0], f'no verdict: {damaged}'
         out[m] = dict(tasks=n, passed=k, pass_rate=_rate(k, n), wilson95=w, small_sample=n < outcomes.MIN_RELIABLE_N, verdict=verdict)
+        firm = [t for t in ts if t['link'] == 'session']
+        passes, fails = sum(bool(t['passed']) for t in firm), sum(not t['passed'] for t in loose)
+        if quality_target is not None and fails and outcomes.wilson(passes, len(firm) + fails)[1] < quality_target:
+            out[m]['may_contradict'] = True
     gate = ('no outcome data' if not tasks else 'not verified: no quality target set' if quality_target is None else
             'verified' if out and all(v['verdict'] == 'meets target' for v in out.values()) else 'not verified')
-    return dict(by_model=out, tasks_loaded=len(tasks), tasks_joined=len(joined), tasks_without_a_known_model=len(loose), quality_target=quality_target, gate=gate)
+    return dict(by_model=out, **({'damaged': damaged} if damaged else {}), tasks_loaded=len(tasks), tasks_joined=len(joined), tasks_without_a_known_model=len(loose), quality_target=quality_target, gate=gate)
 
 
 def unseen_text(d):
@@ -321,6 +328,8 @@ def render(d):
         lines.append(f"  {r['rule']:<14} -> {r['route_to']:<22} moved {r['calls_moved']:>6,}  actual {r['actual_units']:>11,.0f}  "
                      f"simulated {r['simulated_units'][1]:>11,.0f}  (penalty {r['switch_penalty_units']:,.0f})")
     lines.append('recorded quality on each target model (different tasks than the ones re-routed):')
+    if q.get('damaged'):
+        lines.append(f"  {q['damaged']}")
     if q['tasks_without_a_known_model']:
         lines.append(f"  {q['tasks_without_a_known_model']} tasks may have run on any model; they widen the ranges below")
     for m, v in q['by_model'].items():
@@ -343,9 +352,9 @@ def run(args):
         all_rows, meta = sources.load_attempts(home), sources.load_sessions(home)  # outcome joins follow delegation across every profile
         rows = [r for r in all_rows if not args.profile or r['profile'] in args.profile]
         try:
-            tasks = (outcomes.load_tasks(args.results, args.format) if args.results else outcomes.load_store(home, args.since)[0])
-        except outcomes.NoOutcomes:
-            tasks = []
+            tasks, stats = (outcomes.load_tasks(args.results, args.format), {}) if args.results else outcomes.load_store(home, args.since)
+        except outcomes.NoOutcomes as e:
+            tasks, stats = [], dict(damaged=e.damaged)
     except (InputError, outcomes.InputError) as e:
         print(f'tokenscope route: {e}', file=sys.stderr)
         return 3
@@ -354,7 +363,8 @@ def run(args):
         return 3
     try:
         sim = simulate(rows, meta, mult, policy, time.time() - args.days * 86400, band, not args.no_switch_penalty)
-        sim['quality'] = quality_evidence(tasks, all_rows, meta, mult, sim['targets'], args.quality_target, args.profile)
+        sim['quality'] = quality_evidence(tasks, all_rows, meta, mult, sim['targets'], args.quality_target, args.profile,
+                                          stats.get('damaged'))
     except (InputError, outcomes.InputError) as e:
         print(f'tokenscope route: {e}', file=sys.stderr)
         return 3
