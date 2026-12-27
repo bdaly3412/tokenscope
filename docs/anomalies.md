@@ -85,6 +85,8 @@ side: `pass rate lower than baseline` if the whole interval is below 0, `pass ra
 intervals not to overlap would be a much stricter, roughly 99%, test, so it is not used.) It never says quality held:
 `no detectable change` is absence of evidence, with the sample sizes shown. JSON `outcomes`: tasks loaded, joined,
 unjoined (unjoined tasks are not counted). Association, not cause.
+If a ledger cannot be read, every verdict is `record incomplete` with no difference: its calls can move a task to
+another day or remove it.
 
 ## Alerting
 

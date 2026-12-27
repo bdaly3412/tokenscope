@@ -81,6 +81,10 @@ chat you open in another window, are counted towards it. Measured on the 2026-12
 
 With time-window attribution, the direction of the result flipped. Use `profiles`, or run on an otherwise idle home.
 
+**Known limit:** a call with no recorded session start (the sources that do not write Hermes' `state.db`, or damaged
+metadata) counts towards the attempt's least cost too, so another agent's calls can support a verdict. Check
+`unscoped_calls` in the manifest before trusting one.
+
 ## Compare
 
 ```

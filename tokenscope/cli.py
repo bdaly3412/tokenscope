@@ -283,6 +283,9 @@ def _v2(args):
                                 min_baseline=args.min_baseline or cfg.get('min_baseline'), recent_days=args.recent_days,
                                 seasonal=args.seasonal, by_project=args.by_project, project_cfg=cfg, tasks=tasks,
                                 include_projects=args.include_projects)
+        for q in (x['quality'] for x in data['days'] if lost and 'quality' in x):
+            q.pop('difference', None), q.pop('difference_ci95', None)  # lost calls move or remove tasks: no comparison
+            q['verdict'] = 'record incomplete'
         text = anomalies.render(data)
         if lost:
             data, text = incomplete(data, lost), f"INCOMPLETE: the ledger of {', '.join(lost)} could not be read and was not assessed\n{text}"

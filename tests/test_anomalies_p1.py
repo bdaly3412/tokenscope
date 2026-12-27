@@ -203,6 +203,21 @@ def test_quality_only_on_high_flagged_days_and_cli(tmp_path, capsys):
     assert 'tokenscope anomalies' in capsys.readouterr().err
 
 
+def test_an_unreadable_ledger_withholds_the_quality_verdict(tmp_path, capsys):
+    """Tasks whose calls are in the lost ledger drop out of a day or move to another: no comparison of pass rates (#122)."""
+    home, f = quality_home(tmp_path, 10, True, lambda i: False)
+    broken = home / 'profiles' / 'other' / 'tokenscope' / 'ledger.sqlite3'
+    broken.parent.mkdir(parents=True)
+    broken.write_bytes(b'not a database' * 100)
+    assert main(['anomalies', '--home', str(home), '--outcomes', str(f), '--json']) == 0
+    d = json.loads(capsys.readouterr().out)
+    q = next(x for x in d['days'] if x['day'] == iso(1))['quality']
+    assert d['unreadable_ledgers'] == ['other'] and q['verdict'] == 'record incomplete' and 'difference' not in q and 'difference_ci95' not in q
+    assert main(['anomalies', '--home', str(home), '--outcomes', str(f)]) == 0
+    out = capsys.readouterr().out
+    assert 'record incomplete' in out and 'lower than baseline' not in out
+
+
 def test_weekly_project_is_not_flagged_every_use_but_a_10x_day_is(tmp_path):
     def build(root, spike):
         home = root / 'hermes'

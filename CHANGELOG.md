@@ -10,6 +10,7 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
   - a call without a session id (auxiliary aside) made at any time after the compared tasks began, not only within an hour of them, leaves their costs without an upper end, so one SDK call without a session id can withhold R10, R16, the counterfactual and an `outcomes --baseline` direction;
   - `route recommend` no longer recommends when holdout tasks that may contradict the target lose their calls' session ids, or when tasks that ran past the holdout cut lose their late ones;
   - calls tied to a task by time only no longer raise any `at least` figure (`lower_bound` is false for a figure that holds them).
+- `anomalies --outcomes` gives `record incomplete` instead of a quality verdict when a ledger cannot be read.
 - `optimise` R10/R16 and `experiment report` no longer go silent on complete data when a profile's earlier rows are older than the days they load: with recorded outcomes they read the whole ledger.
 - `compress-audit` reads each session's attempts once, so report time no longer grows with compressions times calls; output is unchanged.
 - `anomalies` scores sessions that share a baseline once (12,000 sessions: minutes to under a second), and `profile` no longer drops sessions with unknown usage from the baseline it compares against.
