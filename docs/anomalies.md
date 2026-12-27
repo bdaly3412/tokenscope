@@ -85,12 +85,14 @@ side: `pass rate lower than baseline` if the whole interval is below 0, `pass ra
 intervals not to overlap would be a much stricter, roughly 99%, test, so it is not used.) It never says quality held:
 `no detectable change` is absence of evidence, with the sample sizes shown. JSON `outcomes`: tasks loaded, joined,
 unjoined (unjoined tasks are not counted). Association, not cause.
-If a ledger cannot be read, every verdict is `record incomplete` with no difference: its calls can move a task to
-another day or remove it.
+If a ledger cannot be read, no day, session or project is flagged and `days_flagged` and `sessions_flagged` are `null`: its
+calls belong in every baseline. The reason is `a ledger could not be read`. Leave it out with `--profile` to judge the rest alone;
+quality verdicts are then still `record incomplete`, because its calls can move a task to another day or remove it.
 Lost calls, session ids or links can also move a task. `unplaced_tasks` counts the tasks that may have begun on another
 day; a verdict is given only if it holds wherever they belong, without a difference, and is `record incomplete` otherwise.
 
-Sessions work the same way: `calls_without_a_session` counts calls without a session id, and a session is flagged only if
+Sessions work the same way: `calls_without_a_session` counts calls without a session id (auxiliary calls, which routinely
+have none, are left out), and a session is flagged only if
 it stays unusual wherever they belong. With `--by-project`, calls without a project are set against project-day flags.
 The reason is then `too uncertain: calls without a session or project`.
 

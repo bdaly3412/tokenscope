@@ -106,6 +106,14 @@ COVERAGE_FIELDS = ('with_usage', 'failed', 'auxiliary', 'stream_handoffs')
 IDENTIFIER = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.:/@+\-]{0,255}', re.ASCII)
 
 
+def plain(text):
+    """`text` with every character a terminal may act on (escapes, bidi marks) written as \\uXXXX; line breaks and tabs stay."""
+    if text.isprintable():
+        return text
+    return ''.join(c if c.isprintable() or c in '\n\t' else ''.join(
+        f'\\u{int.from_bytes(b, "big"):04x}' for b in (lambda u: (u[:2], u[2:]))(c.encode('utf-16-be', 'surrogatepass')) if b) for c in text)
+
+
 def identifier(value):
     if type(value) is str and len(value) <= 256 and '://' not in value and IDENTIFIER.fullmatch(value):
         return value

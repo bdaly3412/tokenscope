@@ -281,12 +281,12 @@ def _reps(*sides):
     return min(BOOT, max(200, 10_000_000 // sum(map(len, sides))))  # shortcut: fewer resamples above 5,000 units, for speed
 
 
-def _cheaper(dear, cheap, threshold=0.0):
+def _cheaper(dear, cheap, threshold=0.0, maybe=((), ())):
     """claims.cheaper, without the resampling when the totals alone already say no."""
     nd, nc = sum(u[2] for u in dear), sum(u[2] for u in cheap)
     if not nd or not nc or sum(u[1] for u in cheap) / nc >= sum(u[0] for u in dear) / nd:
         return False
-    return claims.cheaper(dear, cheap, threshold, reps=_reps(dear, cheap))
+    return claims.cheaper(dear, cheap, threshold, reps=_reps(dear, cheap, *maybe), maybe=maybe)
 
 
 def _fell(before, after, threshold=0.0):
@@ -518,23 +518,28 @@ def _summary(tasks):
                 cost_unknown=r['unjoined'], tied_by_time=r['links']['time'])
 
 
-def _task_cost(before, after, either=(), unplaced=0):
+def _task_cost(before, after, either=(), doubt=(), strays=0):
     """Did everything spent per accepted task fall? 'fell' | 'rose' | 'unclear', with the 90% interval of the difference.
     Unsuccessful tasks are paid for by the accepted ones. Both answers come from claims.cheaper on outcomes.claim_units, so a
     task without calls in the ledger, or tied to them only by time, may have cost anything. `either`: tasks without calls
-    that may belong to either side; with one of them there is no claim, nor with `unplaced` tasks (see _Side). Nor is there one
-    when more calls of one side come from transcripts, as for the periods themselves."""
-    ub, ua = outcomes.claim_units(before), outcomes.claim_units(after)
+    that may belong to either side; with one of them there is no claim, nor with `strays` (see _Side). Nor is there one
+    when more calls of one side come from transcripts, as for the periods themselves. `doubt`: ids (Python's) of tasks that
+    may not belong to their side; a claim must hold with and without them."""
+    maybe = tuple(outcomes.claim_units([t for t in side if id(t) in doubt]) for side in (before, after))
+    ub, ua = (outcomes.claim_units([t for t in side if id(t) not in doubt]) for side in (before, after))
     out = dict(result='unclear', diff=None, interval=None, reason=None, break_even_per_unjoined_task=None,
                tasks_without_calls=sum(not t['rowbounds'] for t in [*before, *after, *either]),
                tasks_tied_by_time=sum(t['link'] == 'window' for t in [*before, *after]))
-    ways = [{k for t in side for k in t['rowbounds']} for side in (before, after)]
-    differently = recorded_differently(*((sum(from_transcript(k[1]) for k in ks), len(ks)) for ks in ways))
-    fell, rose = (not either and not unplaced and not differently and _cheaper(x, y) for x, y in ((ub, ua), (ua, ub)))
-    exact = not either and not unplaced and all(lo == hi for lo, hi, _ in (*ub, *ua))
+    differently = None
+    for left_out in ((), doubt) if doubt else ((),):
+        ways = [{k for t in side if id(t) not in left_out for k in t['rowbounds']} for side in (before, after)]
+        differently = differently or recorded_differently(*((sum(from_transcript(k[1]) for k in ks), len(ks)) for ks in ways))
+    fell, rose = (not either and not strays and not differently and _cheaper(x, y, maybe=m)
+                  for x, y, m in ((ub, ua, maybe), (ua, ub, maybe[::-1])))
+    exact = not either and not strays and not doubt and all(lo == hi for lo, hi, _ in (*ub, *ua))
     if fell or rose or exact:  # `after` against `before` at the ends the claim was tested at
-        dear, cheap = (ua, ub) if rose else (ub, ua)
-        w = claims.worst_case(dear, cheap, reps=_reps(dear, cheap))
+        dear, cheap, m = (ua, ub, maybe[::-1]) if rose else (ub, ua, maybe)
+        w = claims.worst_case(dear, cheap, reps=_reps(dear, cheap, *m), maybe=m)
         if w and UNBOUNDED not in w:
             _, diff, lo, hi = w if not rose else (w[0], -w[1], -w[3], -w[2])
             out.update(diff=round(diff, 2), interval=(round(lo, 2), round(hi, 2)))
@@ -553,8 +558,8 @@ def _task_cost(before, after, either=(), unplaced=0):
         out['reason'] = f"{out['tasks_tied_by_time']} tasks are tied to calls only by time: record outcomes with --session"
     elif differently:
         out['reason'] = differently
-    elif unplaced:
-        out['reason'] = f'{unplaced} tasks may also have run outside their side of the change'
+    elif doubt or strays:
+        out['reason'] = f'{len(doubt) + strays} tasks may also have run outside their side of the change'
     elif any(t.get('stray') for t in [*before, *after]):
         out['reason'] = 'calls without a session id may belong to these tasks'
     elif not exact:
@@ -571,6 +576,10 @@ def _when(t, windows):
                 else 'after' if a0 <= t['start'] and t['end'] < e else 'either')
     done = t.get('recorded_at')
     return 'either' if done is None or done >= a0 else 'before' if done >= b0 else None
+
+
+def _count(tasks, passed=None):
+    return sum(passed is None or bool(t['passed']) == passed for t in tasks)
 
 
 class _Side:
@@ -596,11 +605,14 @@ class _Side:
             if t['link'] == 'session' and t['began'] is None:
                 self.undated.append(t)
 
+    def strays(self, passed=None):
+        """How many of the sure tasks (accepted, rejected or, with None, all) the calls without a session id put in doubt."""
+        sure = _count((t for t in self.sure if t['link'] == 'session'), passed)
+        return min(sure, min(sure, self.late) + min(_count(self.undated, passed), self.early))
+
     def doubtful(self, passed=None):
-        """How many tasks (accepted, rejected or, with None, all) may not belong here."""
-        count = lambda ts: sum(passed is None or bool(t['passed']) == passed for t in ts)
-        sure = count(t for t in self.sure if t['link'] == 'session')
-        return count(self.tasks) - count(self.sure) + min(sure, min(sure, self.late) + min(count(self.undated), self.early))
+        """How many tasks may not belong here."""
+        return _count(self.tasks, passed) - _count(self.sure, passed) + self.strays(passed)
 
 
 def quality(tasks, rows, meta, mult, profiles, windows, reason=None):
@@ -624,6 +636,10 @@ def quality(tasks, rows, meta, mult, profiles, windows, reason=None):
             placed = {'before': _Side(b0, a0, loose), 'after': _Side(a0, e, loose, True)}
         for t in joined:
             ks = t['rowbounds']  # every call it covers, known usage or not
+            if ks and t['lost_in'] & {*profiles, None} and not {info[k][1] for k in ks} & profiles:
+                # what is left is a child's in another profile; its calls in an affected one are gone, and when they ran with them
+                t = dict(t, rowbounds={}, link=None)
+                ks = t['rowbounds']
             if not ks:
                 skipped['not joined to the ledger'] += 1
                 side = _when(t, windows)
@@ -676,7 +692,9 @@ def quality(tasks, rows, meta, mult, profiles, windows, reason=None):
         worst = pass_rate_diff(kb + eb, nb + eb - yb, ka - xa, na + ra - xa)[1]
         best = pass_rate_diff(kb - xb, nb + rb - xb, ka + ea, na + ea - ya)[2]
         status = 'regressed' if best < 0 else 'held' if worst >= -QUALITY_MARGIN else 'unclear'
-    out['cost_per_accepted'] = _task_cost(paid['before'], paid['after'], lost['either'], unplaced)
+    out['cost_per_accepted'] = _task_cost(paid['before'], paid['after'], lost['either'],
+                                          {id(t) for s in placed.values() for t in s.tasks} - {id(t) for s in placed.values() for t in s.sure},
+                                          sum(s.strays() for s in placed.values()))
     without = len({id(t) for t in early + late})
     because = ' and '.join(x for x in (f'{without} tasks have no calls in the ledger' if without else '',
                                        f'{unplaced} may also have run outside their side of the change' if unplaced else '') if x)

@@ -52,8 +52,9 @@ def agent_dir(home, agent):
 
 
 def shown(name):
-    """A directory name as reports use it: what a terminal would act on or cannot print is escaped."""
-    return ''.join(c if c.isprintable() else c.encode('unicode_escape', 'surrogatepass').decode('ascii') for c in name)
+    """A directory name as reports use it: what a terminal would act on or cannot print is escaped, and so is a backslash, so
+    two directories never share a name."""
+    return ''.join('\\\\' if c == '\\' else c if c.isprintable() else c.encode('unicode_escape', 'surrogatepass').decode('ascii') for c in name)
 
 
 def profile_dirs(home, only=None, agents=True):
@@ -64,7 +65,10 @@ def profile_dirs(home, only=None, agents=True):
     if agents:
         out += [(f'agent:{p.name}', p) for p in sorted(home.joinpath(*AGENTS_DIR).glob('*'))
                 if p.is_dir() and valid_agent(p.name)]
-    return [(n, d) for n, d in out if not (d / 'tokenscope' / EXCLUDE_MARKER).exists() and (not only or n in only or d.name in only and n == shown(d.name))]
+    if only:  # by the name shown; a directory's own name works too when no other is shown by it
+        names = {n for n, _ in out}
+        out = [(n, d) for n, d in out if n in only or n == shown(d.name) and d.name in set(only) - names]
+    return [(n, d) for n, d in out if not (d / 'tokenscope' / EXCLUDE_MARKER).exists()]
 
 
 OK_ROWS = "outcome = 'success' AND "
@@ -243,15 +247,17 @@ def load_sessions(home, only=None):
     """session_id -> dict(profile, model, cwd, root, parent, started) merged over state.db files. Default: all profiles,
     unfiltered (delegation trees cross profiles). With `only` (profile names), just those profiles' state.db files are
     opened: the dashboard uses it so one profile's page never shows another's model or project metadata. `started` is
-    the session's start time (epoch seconds) or None when the state.db has no such column or value."""
+    the session's start time (epoch seconds), `calls` how many answered main calls Hermes itself counted in it; None when
+    the state.db has no such column or value."""
     meta = {}
     for name, db in _each_state(home, only):
-        for q in ('SELECT id, model, cwd, git_repo_root, parent_session_id, started_at FROM sessions',
-                  'SELECT id, model, cwd, git_repo_root, parent_session_id, NULL FROM sessions'):
+        for extra in ('started_at, api_call_count', 'started_at, NULL', 'NULL, NULL'):
             try:
-                for sid, model, cwd, root, parent, started in db.execute(q):
+                for sid, model, cwd, root, parent, started, calls in db.execute(
+                        f'SELECT id, model, cwd, git_repo_root, parent_session_id, {extra} FROM sessions'):
                     new = dict(profile=name, model=model, cwd=cwd, root=root, parent=parent,
-                               started=started if isinstance(started, (int, float)) else None)
+                               started=started if isinstance(started, (int, float)) else None,
+                               calls=calls if isinstance(calls, int) else None)
                     old = meta.setdefault(sid, new)
                     if old != new:  # one id, two profiles: a field they disagree on is unknown, not the first one read
                         if old['profile'] is not None:  # None: the entry already merged from two profiles

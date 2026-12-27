@@ -82,8 +82,9 @@ def trend(home, only=None, days=14, now=None):
 def anomalies_report(home, only=None, days=28, now=None):
     from . import anomalies
     rows, meta, mult, now = _breakdown(home, only, days, now, pad=anomalies.BASELINE_DAYS + 2)
-    out = anomalies.report(rows, meta, now, days, mult, covered_from=sources.profile_starts(home, _only(only)))
-    return incomplete(dict(out, assessment=assessment(out['summary'])), sources.unreadable(home, _only(only)))
+    lost = sources.unreadable(home, _only(only))
+    out = anomalies.report(rows, meta, now, days, mult, covered_from=sources.profile_starts(home, _only(only)), lost=lost)
+    return incomplete(dict(out, assessment=assessment(out['summary'])), lost)
 
 
 def assessment(s):

@@ -90,15 +90,15 @@ def _policy(rules):
     return routing.parse_policy(dict(name='recommended', rules=rules, default=None))
 
 
-def _eval(rows, meta, mult, rules, since, band, penalty):
-    return routing.simulate(rows, meta, mult, _policy(rules), since, band, penalty)
+def _eval(rows, meta, mult, rules, since, band, penalty, record=()):
+    return routing.simulate(rows, meta, mult, _policy(rules), since, band, penalty, *record)
 
 
-def search(rows, meta, mult, targets, since, band, penalty, max_candidates):
+def search(rows, meta, mult, targets, since, band, penalty, max_candidates, record=()):
     """-> (single-rule results [(rule, sim)], composed rules, sim of composed, candidates before the cap). Deterministic."""
     window = [r for r in rows if (r['started_at'] or 0) >= since and answered(r)]
     cands, total = candidates(window, targets, max_candidates)
-    singles = [(c, _eval(rows, meta, mult, [c], since, band, penalty)) for c in cands]
+    singles = [(c, _eval(rows, meta, mult, [c], since, band, penalty, record)) for c in cands]
     point = lambda d: d['simulated_units'][1]
     ranked = sorted(singles, key=lambda cs: (point(cs[1]), cs[0]['id']))
     if not ranked or ranked[0][1]['actual_units'] <= 0:
@@ -110,7 +110,7 @@ def search(rows, meta, mult, targets, since, band, penalty, max_candidates):
     # only rules that help on their own can be worth adding; the rest were already worse than nothing
     pool = [c for c, d in ranked[1:] if point(d) < actual][:MAX_POOL]
     while len(chosen) < MAX_RULES and pool:
-        trials = [(point(d), c['id'], c, d) for c in pool for d in [_eval(rows, meta, mult, chosen + [c], since, band, penalty)]]
+        trials = [(point(d), c['id'], c, d) for c in pool for d in [_eval(rows, meta, mult, chosen + [c], since, band, penalty, record)]]
         p, _, c, d = min(trials, key=lambda x: x[:2])
         if point(best) - p < MIN_GAIN * actual:
             break
@@ -181,7 +181,8 @@ def recommend(all_rows, meta, mult, tasks, args, now, damaged=None):
                                 'so those are not evidence about any model')
         d['reasons'].append('no admissible target model: no recommendation')
         return d
-    ranked, chosen, best, total = search(train_rows, meta, mult, admissible, since, band, penalty, args.max_candidates)
+    record = outcomes.count_main(rows), outcomes.lost_calls(all_rows, meta, args.profile, now)  # whole ledger: calls after the cut are not missing
+    ranked, chosen, best, total = search(train_rows, meta, mult, admissible, since, band, penalty, args.max_candidates, record)
     if total > args.max_candidates:
         d['reasons'].append(f'candidates truncated: {args.max_candidates} of {total} evaluated (round-robin across targets); raise --max-candidates')
     d['candidates'] = [dict(rule=c['id'], route_to=c['route_to'], when=c['when'], calls_moved=s['calls_moved'],
@@ -191,21 +192,21 @@ def recommend(all_rows, meta, mult, tasks, args, now, damaged=None):
                             if ranked else 'no candidate: no rule to try or no priced calls (actual units are 0)')
         return d
     policy = dict(name='recommended', rules=chosen, default=None)
-    robust = _eval(train_rows, meta, mult, chosen, since, band, True)  # the robustness decision always charges the switch penalty
+    robust = _eval(train_rows, meta, mult, chosen, since, band, True, record)  # the robustness decision always charges the switch penalty
     in_sample = best
     gate = routing.quality_evidence(train_tasks, train_all, meta, mult, in_sample['targets'], P, args.profile, damaged)
     in_sample['quality'] = gate
     out = None
     if cut is not None:
         hold = _relevant(rows, cut)
-        out = _eval(hold, meta, mult, chosen, cut, band, penalty)
+        out = _eval(hold, meta, mult, chosen, cut, band, penalty, record)
         # the whole ledger: these tasks have no call before the cut, and a cut ledger would pass for the start of the record
         out['quality'] = dict(routing.quality_evidence(hold_tasks, all_rows, meta, mult, out['targets'], P, args.profile, damaged), required=False)
         contradicted = [m for m, v in out['quality']['by_model'].items() if v['wilson95'] and v['wilson95'][1] < P]
         unsure = [m for m, v in out['quality']['by_model'].items() if m not in contradicted and v.get('may_contradict')]
         if out['calls_priced'] == 0:
             raise InputError('no priced calls in the holdout window')
-        out_robust = _eval(hold, meta, mult, chosen, cut, band, True)
+        out_robust = _eval(hold, meta, mult, chosen, cut, band, True, record)
     d.update(policy=policy, in_sample=in_sample, out_of_sample=out)
     checks = [robust] + ([] if cut is None else [out_robust])
     ok = all(c['saving_established'] for c in checks) and gate['gate'] == 'verified'

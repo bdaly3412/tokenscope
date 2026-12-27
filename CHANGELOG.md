@@ -17,8 +17,15 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
   - `anomalies --outcomes` could report a lower pass rate when accepted tasks lost their link; session and project-day flags could appear when other calls lost their session id (`unplaced_tasks`, `calls_without_a_session`);
   - `route simulate` took a call without a session id for the first of its session, which could establish a saving (`calls_of_unknown_position`);
   - `optimise` compared tasks although a ledger could not be read, if `--profile` left that ledger out.
+- Second audit of the same rule (#122):
+  - a session with fewer calls in the ledger than Hermes counted in `state.db` is treated as incomplete, so deleting its first call can no longer place a task, or establish a saving in `route simulate`; when the count agrees, a session opened just before a day or a change keeps its verdict;
+  - `experiment report` and `anomalies --outcomes --profile` no longer ignore a task whose own calls are gone and whose child ran in another profile;
+  - `anomalies` and `profile` flag nothing when a ledger cannot be read (`days_flagged` and `sessions_flagged` are `null`): flags appeared because its calls were missing from the baseline;
+  - `route simulate` and `route recommend` establish no saving while main calls that Hermes counted are missing from the ledger and the policy could have moved them (`calls_not_in_ledger`);
+  - `route simulate` counts positions per profile, so two profiles that share a session id no longer share a position.
+- No text that a command prints can send terminal escapes: control characters in recorded names (tasks, models, providers, profiles) are written as `\\uXXXX`.
 - `profile` costs a task by all its calls, not only those inside the window, gives no cost per task with a damaged store or an unreadable ledger, and no longer counts a call that did not report its cache read as a rebuild (`rebuild_unknown_calls`).
-- Profile names with control characters are escaped in reports, so a directory name cannot send terminal escapes.
+- Profile names with control characters or a backslash are escaped in reports, so a directory name cannot send terminal escapes and two directories never share a name.
 - `optimise` R10/R16 and `experiment report` no longer go silent on complete data when a profile's earlier rows are older than the days they load: with recorded outcomes they read the whole ledger.
 - `compress-audit` reads each session's attempts once, so report time no longer grows with compressions times calls; output is unchanged.
 - `anomalies` scores sessions that share a baseline once (12,000 sessions: minutes to under a second), and `profile` no longer drops sessions with unknown usage from the baseline it compares against.

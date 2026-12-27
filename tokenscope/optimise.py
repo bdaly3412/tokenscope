@@ -167,6 +167,7 @@ class Snapshot:
         self.starts = sources.profile_starts(self.home, self.only)
         self.start = min(self.starts.values(), default=None)
         self.unreadable = sources.unreadable(self.home, None if self.tasks else self.only)
+        self.blind = [n for n in self.unreadable if not self.only or n in self.only]  # part of what is reported on
         if self.tasks and self.unreadable:  # its calls may be any task's, whichever profiles were asked for
             self.damaged = self.damaged or f"the ledger of {', '.join(self.unreadable)} could not be read"
         self.limits = summary.limits(self.home)
@@ -1010,11 +1011,10 @@ def r04_cache_rebuilds(s):
     for sid, rs in s.by_session.items():
         calls = _main_calls(rs)
         unknown_writes += sum(c['cache_write_tokens'] is None for c in calls[1:])
+        groups['read_unknown'] += [(sid, c['cache_write_tokens']) for c in calls[1:] if profile.read_unknown(c)]  # may be rebuilds
         for i, gap, idle in profile._rebuilds(calls):
             a, b = calls[i - 1], calls[i]
-            if b['cached_input_tokens'] is None and not idle:
-                kind = 'read_unknown'
-            elif a['input_tokens'] and b['cached_input_tokens'] is not None and b['cached_input_tokens'] >= APPEND * a['input_tokens']:
+            if a['input_tokens'] and b['cached_input_tokens'] >= APPEND * a['input_tokens']:
                 kind = 'large_append'  # the whole earlier prefix was read from cache: new content, not a rebuild
             else:
                 kind = ('idle' if idle else 'model_switch' if (a['model'] or '') != (b['model'] or '')
@@ -1220,7 +1220,7 @@ def r07_failures(s):
 def r08_anomalies(s):
     try:
         a = anomalies.report(s.all_rows, s.meta, s.now, s.days, s.mult,
-                             covered_from=s.start if s.starts is None else s.starts)
+                             covered_from=s.start if s.starts is None else s.starts, lost=getattr(s, 'blind', ()))
     except Exception:  # noqa: BLE001 - anomalies with too little data must not break the report
         return []
     alerts = a.get('alerts') or []  # zero/near-zero baselines are already abstained or labelled new_activity centrally

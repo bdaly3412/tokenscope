@@ -69,6 +69,11 @@ def _calls(rows):
     return sorted((r for r in rows if r['kind'] == 'main'), key=lambda r: (r['started_at'] or 0, r['ended_at'] or 0))
 
 
+def read_unknown(c):
+    """A large cache write that did not report what it read: it may be a rebuild or not."""
+    return c['cache_write_tokens'] is not None and c['cache_write_tokens'] >= REBUILD_MIN and c['cached_input_tokens'] is None
+
+
 def _rebuilds(calls):
     """[(call index, gap seconds or None, idle)] for each call after the first that wrote >= REBUILD_MIN cache tokens
     and did not mostly read them (an incremental append that reads more than it writes is not a rebuild). A call that did
@@ -93,7 +98,7 @@ def _rebuild_counts(main, rb):
     """(rebuilds, idle rebuilds, later calls that may be one more) of one session's main calls; the first two are None when
     no later call reported enough to tell."""
     hit = {i: idle for i, _, idle in rb}
-    dark = lambda c: c['cache_write_tokens'] is None or c['cache_write_tokens'] >= REBUILD_MIN and c['cached_input_tokens'] is None
+    dark = lambda c: c['cache_write_tokens'] is None or read_unknown(c)
     said = [None if dark(c) else i in hit for i, c in enumerate(main) if i]
     return (measure.tally(said)[0], measure.tally(None if f is None else hit.get(i, False) for i, f in enumerate(said, 1))[0],
             said.count(None))
@@ -120,10 +125,11 @@ def _sessions(rows, meta, mult):
     return out
 
 
-def _flag(sessions, loose=None):
+def _flag(sessions, loose=None, whole=True):
     """Reason flags per session. 'anomalous' reuses anomalies.score (modified z on log1p, threshold/min-peers as in
     `tokenscope anomalies`) against the OTHER sessions of this window, for the heaviest 50 only (cheap). `loose`: the calls
-    without a session id (anomalies.loose_calls); the flag must hold wherever they belong."""
+    without a session id (anomalies.loose_calls); the flag must hold wherever they belong. `whole`: every ledger was read;
+    otherwise sessions are missing from the comparison and none is called anomalous."""
     # every session is in every baseline, as what it can be whatever its calls did not report
     ends = {(s['profile'], s['session']): s['_ends'] for s in sessions}
     weights = {s['session']: s['_w'] for s in sessions if s['_w'] is not None}
@@ -137,7 +143,7 @@ def _flag(sessions, loose=None):
         if s['session'] in heavy:
             own = (s['profile'], s['session'])
             peers = [(k[0], v) for k, v in ends.items() if k != own]
-            if len(peers) >= ANOMALY_MIN_PEERS:
+            if whole and len(peers) >= ANOMALY_MIN_PEERS:
                 log = lambda v: tuple(map(math.log1p, v))
                 zs = [anomalies.score(log(ends[own]), [log(v) for v in base])[1] for base in anomalies.with_loose(peers, loose, 'weighted')]
                 if all(z is not None and z >= ANOMALY_THRESHOLD for z in zs):
@@ -154,7 +160,7 @@ def _outcome_block(report, note):
     return dict(available=True, **{k: report[k] for k in keys})
 
 
-def build(rows, meta, results, outcomes=None, *, days=7, session=None, multipliers=None, top=5, outcome_note=None):
+def build(rows, meta, results, outcomes=None, *, days=7, session=None, multipliers=None, top=5, outcome_note=None, lost=()):
     """Pure. rows: ledger rows (sources.load_attempts shape, 'profile' set); unanswered ones are counted and left out,
     except by the outcome join the caller made. meta: sources.load_sessions; results:
     list of tool-result dicts (sources.load_tool_results shape; extend with other sources by concatenating);
@@ -166,10 +172,10 @@ def build(rows, meta, results, outcomes=None, *, days=7, session=None, multiplie
     mult = multipliers or {}
     rows, failed, other = sources.split_answered(rows)
     rows, results = separate_sessions(rows, results)
-    sess = _flag(_sessions(rows, meta, mult), anomalies.loose_calls(rows, mult, meta))
+    sess = _flag(_sessions(rows, meta, mult), anomalies.loose_calls(rows, mult, meta), not lost)
     flagged = sorted((s for s in sess if s['flags']), key=lambda s: -(s['_w'] or 0))
     # a session with unreported calls and no flag was not cleared, it could not be judged
-    n_flagged, flag_unknown = measure.tally(True if s['flags'] else None if s['unknown_usage_calls'] else False for s in sess)
+    n_flagged, flag_unknown = measure.tally(True if s['flags'] else None if s['unknown_usage_calls'] or lost else False for s in sess)
     tools = attrib.tools_report(results, top)
     waste = _waste(rows, results)
     by_model = defaultdict(float)
@@ -472,7 +478,7 @@ def run(args):
     every = sources.load_attempts(home, None if tasks else only, None if tasks else since, columns=COLUMNS)  # one read serves both
     rows = [r for r in every if r['started_at'] >= since and (not only or r['profile'] in only)]
     results = collect_results(home, only, since, source, claude_dir)
-    session = None
+    session, lost = None, sources.unreadable(home, only)
     if args.session:
         session, why = resolve_session(rows, args.session)
         if why:
@@ -483,8 +489,7 @@ def run(args):
         d = build(rows, meta, results, days=args.days, session=session, multipliers=mult, top=args.top)
     else:
         report = _outcome_report(tasks, every, meta, mult, only) if tasks else None
-        d = build(rows, meta, results, report, days=args.days, multipliers=mult, top=args.top, outcome_note=note)
-    lost = sources.unreadable(home, only)
+        d = build(rows, meta, results, report, days=args.days, multipliers=mult, top=args.top, outcome_note=note, lost=lost)
     if lost:
         d = dict(d, unreadable_ledgers=lost)
         print(f"tokenscope profile: the ledger of {', '.join(lost)} could not be read; totals are lower bounds", file=sys.stderr)

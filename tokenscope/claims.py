@@ -13,12 +13,23 @@ from .measure import UNBOUNDED
 SEED, REPS = 20260101, 2000
 
 
-def _ratio(costs, counts, empty):
-    n = sum(counts)
-    return sum(costs) / n if n else empty
+def _extreme(units, sign, empty):
+    """The highest (sign 1) or lowest (-1) cost per count of `units`, (cost, count, sure), when each that is not sure may be
+    left out. Taking them from the most extreme inwards while they still move the ratio finds it."""
+    cost, n = sum(c for c, _, sure in units if sure), sum(k for _, k, sure in units if sure)
+    if not n:
+        return empty
+    maybe = [(c, k) for c, k, sure in units if not sure]
+    if sign > 0:
+        cost += sum(c for c, k in maybe if not k)
+    for c, k in sorted((u for u in maybe if u[1]), key=lambda u: -sign * u[0] / u[1]):
+        if sign * (c * n - cost * k) <= 0:
+            break
+        cost, n = cost + c, n + k
+    return cost / n
 
 
-def worst_case(dear, cheap, seed=SEED, reps=REPS):
+def worst_case(dear, cheap, seed=SEED, reps=REPS, maybe=((), ())):
     """(base, diff, lo, hi) for the claim "`cheap` costs less per count than `dear`" with every missing number against it:
     `dear` at its least, `cheap` at its most. diff = cheap - dear, with a seeded 90% interval. None = nothing can be claimed:
     a side has fewer than two units (resampling one shows no spread, so any gap would pass) or no count, `dear` may have cost
@@ -26,24 +37,27 @@ def worst_case(dear, cheap, seed=SEED, reps=REPS):
 
     Why the ends are enough: the resampled units do not depend on what was reported, and counts are not negative. So in
     every resample the difference at these ends is at least the difference at any admissible values, and so is each
-    percentile. If the claim holds here it holds for all of them (at the same seed)."""
-    if min(len(dear), len(cheap)) < 2 or any(u[1] == UNBOUNDED for u in cheap):
+    percentile. If the claim holds here it holds for all of them (at the same seed).
+
+    `maybe`: units of (dear, cheap) that may not belong to the comparison at all. In every resample each is left out where
+    that weakens the claim, so by the same argument it holds with and without any of them."""
+    if min(len(dear), len(cheap)) < 2 or any(u[1] == UNBOUNDED for u in (*cheap, *maybe[1])):
         return None
-    low, high = [(u[0], u[2]) for u in dear], [(u[1], u[2]) for u in cheap]
-    nd, nc = sum(n for _, n in low), sum(n for _, n in high)
-    base = sum(c for c, _ in low) / nd if nd else 0
-    if not nc or base <= 0:
+    low = [(u[0], u[2], True) for u in dear] + [(u[0], u[2], False) for u in maybe[0]]
+    high = [(u[1], u[2], True) for u in cheap] + [(u[1], u[2], False) for u in maybe[1]]
+    base, top = _extreme(low, -1, 0), _extreme(high, 1, UNBOUNDED)
+    if top == UNBOUNDED or base <= 0:
         return None
     rng, diffs = random.Random(seed), []
     for _ in range(reps):  # a resample without any count is set against the claim, not skipped
         c, d = rng.choices(high, k=len(high)), rng.choices(low, k=len(low))
-        diffs.append(_ratio([x for x, _ in c], [n for _, n in c], UNBOUNDED) - _ratio([x for x, _ in d], [n for _, n in d], 0.0))
+        diffs.append(_extreme(c, 1, UNBOUNDED) - _extreme(d, -1, 0.0))
     diffs.sort()
-    return base, sum(c for c, _ in high) / nc - base, diffs[int(0.05 * reps)], diffs[int(0.95 * reps) - 1]
+    return base, top - base, diffs[int(0.05 * reps)], diffs[int(0.95 * reps) - 1]
 
 
-def cheaper(dear, cheap, threshold=0.0, seed=SEED, reps=REPS):
+def cheaper(dear, cheap, threshold=0.0, seed=SEED, reps=REPS, maybe=((), ())):
     """True only if `cheap` costs at least `threshold` (a share) less per count than `dear`, and the 90% interval of the
-    difference is below 0, whatever the missing numbers were."""
-    w = worst_case(dear, cheap, seed, reps)
+    difference is below 0, whatever the missing numbers were (and with or without the units in `maybe`)."""
+    w = worst_case(dear, cheap, seed, reps, maybe)
     return w is not None and w[3] < 0 and -w[1] / w[0] >= threshold - 1e-12

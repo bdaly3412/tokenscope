@@ -215,7 +215,7 @@ def test_an_unreadable_ledger_withholds_the_quality_verdict(tmp_path, capsys):
     assert d['unreadable_ledgers'] == ['other'] and q['verdict'] == 'record incomplete' and 'difference' not in q and 'difference_ci95' not in q
     assert main(['anomalies', '--home', str(home), '--outcomes', str(f)]) == 0
     out = capsys.readouterr().out
-    assert 'record incomplete' in out and 'lower than baseline' not in out
+    assert 'INCOMPLETE' in out and 'whether a day or session is unusual is unknown' in out and 'lower than baseline' not in out
 
 
 def test_weekly_project_is_not_flagged_every_use_but_a_10x_day_is(tmp_path):

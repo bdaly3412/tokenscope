@@ -284,7 +284,7 @@ def _v2(args):
                                 threshold=args.threshold or cfg.get('threshold', 3.5),
                                 min_baseline=args.min_baseline or cfg.get('min_baseline'), recent_days=args.recent_days,
                                 seasonal=args.seasonal, by_project=args.by_project, project_cfg=cfg, tasks=tasks, task_rows=every,
-                                include_projects=args.include_projects)
+                                include_projects=args.include_projects, lost=lost)
         for q in (x['quality'] for x in data['days'] if (lost or tasks and sources.unreadable(home)) and 'quality' in x):
             q.pop('difference', None), q.pop('difference_ci95', None)  # lost calls move or remove tasks: no comparison
             q['verdict'] = 'record incomplete'
@@ -1085,8 +1085,33 @@ def _ingest(args):
     return otel.run_ingest(args)
 
 
+class _Plain:
+    """A text stream for a terminal: recorded names (models, tasks, profiles) can hold characters a terminal would act on, so
+    whatever is not printable is written as \\uXXXX, which JSON reads as the same character. Everything else is the stream's."""
+
+    def __init__(self, stream):
+        self._stream = stream
+
+    def write(self, text):
+        self._stream.write(core.plain(text))
+        return len(text)
+
+    def writelines(self, lines):
+        for line in lines:
+            self.write(line)
+
+    def __getattr__(self, name):
+        return getattr(self._stream, name)
+
+
 def main(argv=None, *, ingest_timeout=10.0):
     """``ingest_timeout``: seconds an ingest waits for a busy ledger. The hook's child passes the short default."""
+    wrap = lambda s: s and _Plain(s)  # None under pythonw
+    with contextlib.redirect_stdout(wrap(sys.stdout)), contextlib.redirect_stderr(wrap(sys.stderr)):
+        return _main(argv, ingest_timeout)
+
+
+def _main(argv, ingest_timeout):
     argv = sys.argv[1:] if argv is None else list(argv)
     if argv[:1] == ['statusline']:  # runs on every Claude Code prompt: skip the ~80 ms full parser build
         from . import statusline
