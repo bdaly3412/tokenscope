@@ -142,7 +142,8 @@ def test_f6_mixed_profiles_never_pooled_or_compared():
 
 
 def test_f7_no_recorded_project_is_excluded_not_assigned():
-    s = combine(stratum('n', 80, lambda i: 10_000 + i, with_meta=False))
+    old = ([row('old', 0, T0 - 86400, 10, profile='coder', model='m')], {}, [])  # the record began long before these sessions
+    s = combine(old, stratum('n', 80, lambda i: 10_000 + i, with_meta=False))
     (f,) = r16(s)
     assert f['status'] == 'collect_evidence' and f['observation']['excluded']['no_project'] == 80
     assert f['observation']['strata'] == 0

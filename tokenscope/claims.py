@@ -21,12 +21,13 @@ def _ratio(costs, counts, empty):
 def worst_case(dear, cheap, seed=SEED, reps=REPS):
     """(base, diff, lo, hi) for the claim "`cheap` costs less per count than `dear`" with every missing number against it:
     `dear` at its least, `cheap` at its most. diff = cheap - dear, with a seeded 90% interval. None = nothing can be claimed:
-    a side is empty, has no count, `dear` may have cost nothing, or `cheap` holds a cost without an upper end.
+    a side has fewer than two units (resampling one shows no spread, so any gap would pass) or no count, `dear` may have cost
+    nothing, or `cheap` holds a cost without an upper end.
 
     Why the ends are enough: the resampled units do not depend on what was reported, and counts are not negative. So in
     every resample the difference at these ends is at least the difference at any admissible values, and so is each
     percentile. If the claim holds here it holds for all of them (at the same seed)."""
-    if not dear or not cheap or any(u[1] == UNBOUNDED for u in cheap):
+    if min(len(dear), len(cheap)) < 2 or any(u[1] == UNBOUNDED for u in cheap):
         return None
     low, high = [(u[0], u[2]) for u in dear], [(u[1], u[2]) for u in cheap]
     nd, nc = sum(n for _, n in low), sum(n for _, n in high)

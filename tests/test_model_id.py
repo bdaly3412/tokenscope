@@ -106,7 +106,8 @@ def ledger_row(i, model, session=None, tokens=1000):
 
 def world(*models):
     """One passed task with one call per model name."""
-    return [outcomes._task(f's{i}', True, f's{i}') for i in range(len(models))], [ledger_row(i, m) for i, m in enumerate(models)]
+    old = dict(ledger_row(-1, PLAIN, session='old'), started_at=0.0)  # recorded long before: no session here began earlier
+    return [outcomes._task(f's{i}', True, f's{i}') for i in range(len(models))], [old] + [ledger_row(i, m) for i, m in enumerate(models)]
 
 
 @pytest.mark.parametrize('recorded, target', [(PLAIN, WIDE), (WIDE, PLAIN), (WIDE, WIDE)])

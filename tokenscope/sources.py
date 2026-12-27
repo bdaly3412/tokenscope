@@ -249,7 +249,8 @@ def load_sessions(home, only=None):
                                started=started if isinstance(started, (int, float)) else None)
                     old = meta.setdefault(sid, new)
                     if old != new:  # one id, two profiles: a field they disagree on is unknown, not the first one read
-                        meta.setdefault((old['profile'], sid), old)  # each owner's own entry: measure.session_meta
+                        if old['profile'] is not None:  # None: the entry already merged from two profiles
+                            meta.setdefault((old['profile'], sid), old)  # each owner's own entry: measure.session_meta
                         meta[name, sid] = new
                         meta[sid] = {k: v if v == new[k] else None for k, v in old.items()}
                 break

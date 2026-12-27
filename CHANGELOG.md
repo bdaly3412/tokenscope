@@ -55,6 +55,7 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 - `optimise` capabilities name `codex` and `opencode` separately instead of folding them into `sdk`.
 
 ### Fixed
+- **Claims between task sets when records are missing** (#122). A partly recorded task no longer places a model or profile group by the calls that survive (it could create R10, R16 and "cheaper" claims). A delegated child whose id another profile's `state.db` also lists stays with its parent. Calls without a session id (auxiliary calls aside) leave the tasks that ran beside them without an upper end. An id listed by two `state.db` files stays shared, and another profile's start time is never used. No direction is given when a task is in one result set only, or with fewer than two independent units on a side (experiments and `eval` too). `lower_bound` is true whenever an upper bound is `null`, also in `--group-by` text. R16 says when unplaced tasks, not too few outcomes, block it. `route recommend` no longer takes its holdout cut for the start of the record. Outcome reports gain `tasks_beside_sessionless_calls`.
 - `anomalies` left tasks whose calls all failed out of a day's pass rate, which made that day look better.
 - `experiment report` could say the cost per accepted task fell when the later tasks were read from transcripts, which never show a failed call.
 - Sessions of two profiles that share an id are no longer mixed in compression events, rebuilds, delegation trees, round trips, cache simulation, `optimise`, `profile` and outcome costs.

@@ -133,7 +133,7 @@ def test_load_policy_errors(tmp_path):
 
 def test_quality_evidence_is_observed_not_simulated_and_gate_says_so():
     from tokenscope import outcomes
-    rows = [row(i, f's{i}', 'small') for i in range(40)]
+    rows = [row(i, f's{i}', 'small') for i in range(40)] + [row(99, 'old', 'small', t=T0 - 86400)]  # recorded since the day before
     tasks = [outcomes._task(f's{i}', i < 36, f's{i}') for i in range(40)]
     q = rt.quality_evidence(tasks, rows, {}, MULT, ['small'], 0.7)
     assert q['by_model']['small']['passed'] == 36 and q['by_model']['small']['verdict'] == 'meets target' and q['gate'] == 'verified'

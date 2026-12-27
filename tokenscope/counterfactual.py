@@ -85,8 +85,8 @@ def _pct(vals, q):
 
 def by_model(tasks, rows, meta, multipliers, window_profiles=None):
     """(joined tasks that have calls, each with its '_model'; the loose ones). A loose task's model is not established: it has
-    no calls in the ledger, is tied to them only by time, or which model dominates it depends on calls without usage or without a
-    model. It may have run on any model, so it counts against every claim about one."""
+    no calls in the ledger, is tied to them only by time, may have calls the record lacks, or which model dominates it depends on
+    calls without usage or without a model. It may have run on any model, so it counts against every claim about one."""
     joined = outcomes.join(tasks, rows, meta, multipliers, window_profiles)
     for t in joined:
         t['_model'] = outcomes._dominant(t, 0, base_model)
@@ -241,7 +241,7 @@ def _target_block(key, joined, loose, by_key, meta, multipliers, base_key, band,
     elif rates is None:
         out['verdict'] = 'cost only: quality on the target is unknown, so no cost-per-success claim'
     elif loose:
-        out['verdict'] = f'inconclusive: the model of {len(loose)} tasks is not established (no calls in the ledger, or tied by time only), and they may belong to either side'
+        out['verdict'] = f'inconclusive: the model of {len(loose)} tasks is not established (no calls in the ledger, tied by time only, or an incomplete record), and they may belong to either side'
     elif ref is None:
         out['verdict'] = 'inconclusive: no interval for the recorded cost per success (' + ('tasks share calls)' if rep['overlapping_tasks'] else 'fewer than 2 base tasks)')
     else:
@@ -307,7 +307,7 @@ def render(d):
              f"tasks {d['tasks']} (joined {d['joined']}, unjoined {d['unjoined']}, mixed-model {d['mixed_tasks']}); models seen: "
              f"{_s(', '.join(d['models_seen'])) or 'none'}; base: {_s(d['base'])}"]
     if d['tasks_without_a_known_model']:
-        lines.append(f"{d['tasks_without_a_known_model']} tasks count against every claim: no calls in the ledger, tied by time only, or their model depends on calls without usage")
+        lines.append(f"{d['tasks_without_a_known_model']} tasks count against every claim: no calls in the ledger, tied by time only, a record that may be incomplete, or a model that depends on calls without usage")
     if d['skipped_name_overlaps_base']:
         lines.append(f"skipped as default targets because the name overlaps the base (pass --to to force): {_s(', '.join(d['skipped_name_overlaps_base']))}")
     if d['strata']:

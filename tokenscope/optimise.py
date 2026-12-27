@@ -1621,7 +1621,7 @@ def _r16_tasks(s):
         ends = [r['ended_at'] for r in rows]
         sids = {r['session_id'] for r in rows}
         start = min(r['started_at'] for r in rows)
-        t = dict(t, _ts=start, _sids=sids, _attr=attr, _silent=silent or outcomes._open(t),
+        t = dict(t, _ts=start, _sids=sids, _attr=attr, _silent=silent,
                  _cw=None if any(c is None for c in cw) else sum(cw),
                  _calls=sum(res[x] for x in sids) if s.rs and start >= s.since else None,  # tool results were read from there on
                  _wall=None if any(not _num(e) for e in ends) else max(ends) - min(r['started_at'] for r in rows))
@@ -1653,7 +1653,7 @@ def r16_workload(s):
         if min(len(a), len(b)) < R16_MIN_N:
             reason = f'{len(a)} of {R16_MIN_N} joined outcomes in the earlier period, {len(b)} of {R16_MIN_N} in the later'
         elif loose:
-            reason = f'{loose} tasks without calls, or tied to them by time only, may belong to this stratum'
+            reason = f'{loose} tasks that cannot be placed may belong to this stratum'
         elif silent := sum(bool(t['_silent']) for t in tasks):
             reason = f'the cost of {silent} tasks is not fully known'
         else:
@@ -1699,16 +1699,24 @@ def r16_workload(s):
     if not compared and not out:
         top = short[:R16_LISTED]
         total_joined = sum(x['joined'] for x in short)
+        # a stratum with enough outcomes that only the unplaced tasks hold back: say so, not "too few outcomes"
+        blocked = loose if any(min(x['earlier'], x['later']) >= R16_MIN_N for x in short) else 0
+        many = f'{blocked} task{"" if blocked == 1 else "s"}'
         out.append(finding(
-            'R16', 'collect', category='workload', title='Workload-normalised efficiency cannot be compared yet: too few comparable verified outcomes',
+            'R16', 'collect', category='workload', title='Workload-normalised efficiency cannot be compared yet: ' + (
+                f'{many} cannot be placed in a stratum' if blocked else 'too few comparable verified outcomes'),
             status='collect_evidence', level='insufficient_evidence', scope=dict(source=s.source),
             observation=dict(base, strata_below_minimum=len(short), strata_listed=top, joined_outcomes_in_strata=total_joined, outcome_tasks=len(s.tasks),
                              window_days=s.days),
             impact=dict(metric='joined_outcomes_in_comparable_strata', value=total_joined, qualifier='observed', share_of_window_input=None,
                         basis='tasks with a recorded pass/fail joined to calls with known usage, one dominant profile and model, and a recorded project'),
-            action='Record outcomes with a stable project, profile and model, and explicit labels for task type or difficulty, until a stratum has '
-                   f'{R16_MIN_N} joined outcomes in each of two periods.',
-            reason=(top[0]['stratum'] + ': ' + top[0]['missing']) if top else 'no outcome qualified for any stratum (see excluded counts)',
+            action=('Record every outcome with --session, for work the ledger covers from its start; an unplaced task may belong to any stratum.'
+                    if blocked else
+                    'Record outcomes with a stable project, profile and model, and explicit labels for task type or difficulty, until a stratum has '
+                    f'{R16_MIN_N} joined outcomes in each of two periods.'),
+            reason=(f'{many} may belong to any stratum: no calls in the ledger, tied by time only, a record that may be incomplete, '
+                    'or a profile or model that depends on unreported usage') if blocked else
+                   (top[0]['stratum'] + ': ' + top[0]['missing']) if top else 'no outcome qualified for any stratum (see excluded counts)',
             tradeoffs=['Recording outcomes costs test runs and discipline before it pays back'],
             verification=dict(method='evidence_collection', automatic=False, commands=['tokenscope outcomes --group-by profile --json']),
             limitations=['Outcomes must be recorded by a check, never inferred from model output', 'Prompt text is never read to infer task difficulty',
