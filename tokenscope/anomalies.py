@@ -44,6 +44,34 @@ def _ends(v):
     return v if isinstance(v, tuple) else (v, v)
 
 
+class Baseline:
+    """What every score against one baseline needs, computed once: sessions share theirs, and there can be thousands."""
+
+    def __init__(self, base):
+        self.items = list(base)
+        self.pairs = [_ends(b) for b in self.items]
+        lows, highs = sorted(p[0] for p in self.pairs), sorted(p[1] for p in self.pairs)
+        self.ml, self.mh = statistics.median(lows), statistics.median(highs)
+        self.flat = len({*self.items}) == 1 and lows[0] == highs[-1]
+        self.top = highs[-1], highs[-2] if len(highs) > 1 else 0
+        self._lows, self._highs, self._logged = lows, highs, None
+
+    def logged(self):
+        if self._logged is None:
+            self._logged = Baseline((math.log1p(lo), math.log1p(hi)) for lo, hi in self.pairs)
+        return self._logged
+
+    def spread(self):
+        """(MAD, mean deviation if the true MAD can be 0 else None, can all be equal), none below what the values allow."""
+        if not hasattr(self, '_spread'):
+            dev = [max(abs(v - m) for v in p for m in (self.ml, self.mh)) for p in self.pairs]
+            # the true MAD can be 0 only if more than half the values can be one and the same
+            same = max(bisect.bisect_right(self._lows, c) - bisect.bisect_left(self._highs, c) for c in self._lows)
+            zero = same > len(dev) // 2
+            self._spread = statistics.median(dev), sum(dev) / len(dev) if zero else None, same == len(dev)
+        return self._spread
+
+
 def score(x, base):
     """(baseline median, modified z of x or None). 0.6745*(x-med)/MAD; MAD 0 -> (x-med)/(1.2533*mean abs dev);
     both 0 -> None (flat baseline).
@@ -51,9 +79,8 @@ def score(x, base):
     x and each base value may be an interval (lo, hi). The z returned is then the weakest one any values inside them give:
     the nearer end of x against the nearer end of the median's range, over a spread no smaller than the true MAD (or mean
     deviation). None when no direction holds for all of them."""
-    pairs = [_ends(b) for b in base]
-    lows, highs = sorted(p[0] for p in pairs), sorted(p[1] for p in pairs)
-    ml, mh = statistics.median(lows), statistics.median(highs)
+    base = base if isinstance(base, Baseline) else Baseline(base)
+    ml, mh = base.ml, base.mh
     xlo, xhi = _ends(x)
     if mh == UNBOUNDED:
         return ml, None
@@ -65,16 +92,12 @@ def score(x, base):
         x = med = ml
     else:
         return ml, None
-    dev = [max(abs(v - m) for v in p for m in (ml, mh)) for p in pairs]
-    mad, zs = statistics.median(dev), []
-    if mad:
-        zs.append(MAD_K * (x - med) / mad)
-    # the true MAD can be 0 only if more than half the values can be one and the same; then the mean deviation decides
-    same = max(bisect.bisect_right(lows, c) - bisect.bisect_left(highs, c) for c in lows)
-    if same > len(pairs) // 2:
-        if same == len(pairs):  # all of them can be equal: possibly a flat baseline
+    mad, mean_dev, all_equal = base.spread()
+    zs = [MAD_K * (x - med) / mad] if mad else []
+    if mean_dev is not None:  # the true MAD can be 0; then the mean deviation decides
+        if all_equal:  # possibly a flat baseline
             return med, None
-        zs.append((x - med) / (MEANAD_K * (sum(dev) / len(dev))))
+        zs.append((x - med) / (MEANAD_K * mean_dev))
     z = min(zs, key=abs)
     return med, None if z == 0 and x != med else z
 
@@ -87,18 +110,19 @@ def _metric(value, own, base, threshold, min_baseline, floor=None, log=False, se
     inside them, so the median shown is the end that was hardest to beat.
     log=True scores log1p(value) against log1p(baseline): per-session usage is heavy-tailed (spans orders of magnitude),
     and a raw-scale MAD flags most of the long tail. Value and baseline median stay in raw units."""
-    out = dict(value=value, baseline_median=None, baseline_days=len(base), score=None, direction=None, flagged=False,
+    size = len(base.pairs if isinstance(base, Baseline) else base)
+    out = dict(value=value, baseline_median=None, baseline_days=size, score=None, direction=None, flagged=False,
                reason=None, state='expected_variability')
-    if len(base) < min_baseline:
+    if size < min_baseline:
         out.update(reason='not enough history', state='insufficient_baseline')
         return out
-    ml, mh = (statistics.median(b[i] for b in base) for i in (0, 1))
+    base = base if isinstance(base, Baseline) else Baseline(base)
+    ml, mh = base.ml, base.mh
     near = lambda m: m <= 0 or bool(floor and m < NEAR_ZERO * floor)  # no ratio or z means anything against it
     if near(ml):  # the baseline is, or may be, about zero
-        rest = list(base)
-        if self_in_base:  # sessions: the value is part of its own baseline; leave it out of the comparison
-            rest.remove(own)
-        new = bool(floor) and own[0] >= floor and own[0] > (1 + REL_MIN) * max((h for _, h in rest), default=0)
+        # sessions: the value is part of its own baseline; the comparison is with the largest of the others
+        others = base.top[1] if self_in_base and own[1] == base.top[0] else base.top[0]
+        new = bool(floor) and own[0] >= floor and own[0] > (1 + REL_MIN) * others
         if near(mh):
             out['baseline_median'] = round(ml, 3)
             if new:  # and not a sparse workload's usual peak
@@ -109,10 +133,9 @@ def _metric(value, own, base, threshold, min_baseline, floor=None, log=False, se
         if not new:  # it may be about zero or not: a flag has to pass both tests
             out['reason'] = UNCERTAIN
             return out
-    scale = (lambda v: (math.log1p(v[0]), math.log1p(v[1]))) if log else (lambda v: v)
-    _, s = score(scale(own), [scale(b) for b in base])
+    _, s = score((math.log1p(own[0]), math.log1p(own[1])), base.logged()) if log else score(own, base)
     if s is None:
-        if len({*base}) == 1 and base[0][0] == base[0][1]:
+        if base.flat:
             out.update(baseline_median=round(ml, 3), reason='flat baseline')
         else:
             out['reason'] = UNCERTAIN
@@ -415,12 +438,14 @@ def report(rows, meta, now, days=BASELINE_DAYS, multipliers=None, local=False, *
                                                round((rebuilds + s['cache_write_unknown_calls']) / s['calls'], 4))
     recent = [s for s in srep if s['last_call'] >= _iso(now - recent_days * 86400)]
     out_sessions, unscored = [], 0
+    bases = {key: Baseline(o['ends'][key] for o in srep if key in o['ends'])
+             for _, key in SESSION_METRICS if any(key in o['ends'] for o in srep)}
     for s in recent:
         metrics = {}
         for name, key in SESSION_METRICS:
             if s[key] is None:
                 continue
-            own, base = s['ends'][key], [o['ends'][key] for o in srep if key in o['ends']]
+            own, base = s['ends'][key], bases[key]
             if key == 'cache_rebuild_rate':  # bounded 0..1: raw scale; flag only with STORM_MIN rebuilds or more
                 m = _metric(s[key], own, base, threshold, min_baseline, FLOORS.get(name), self_in_base=True)
                 m['flagged'] = m['flagged'] and s['cache_rebuilds'] >= STORM_MIN

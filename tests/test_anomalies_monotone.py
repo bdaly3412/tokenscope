@@ -11,6 +11,7 @@ import pytest
 from test_measurement_integrity import DAY, Ledger, cli, usage
 
 from tokenscope import anomalies
+from tokenscope.cli import main
 
 COUNTERS = ('input_tokens', 'output_tokens', 'cached_input_tokens', 'cache_write_tokens', 'reasoning_tokens')
 NOON = time.time() // DAY * DAY + DAY / 2
@@ -179,3 +180,30 @@ def test_a_flag_on_intervals_holds_for_every_value_inside_them():
             t = anomalies._metric(x, (x, x), [(v, v) for v in fill], 1, 1, floor, log=log)
             assert t['flagged'] and t['direction'] == m['direction'], (own, base, floor, log, x, fill, m, t)
     assert claimed > 500
+
+
+def test_profile_keeps_a_session_with_unknown_usage_in_its_baseline(tmp_path, capsys):
+    """`profile` scores sessions too: dropping the silent ones from its baseline made others look anomalous."""
+    sizes = [1642, 1463, 2522, 2921, 2009, 2559, 3227, 1417, 23806, 13170, 10859]
+    flagged = []
+    for erased in (False, True):
+        home = tmp_path / str(erased)
+        led = Ledger(home)
+        for i, size in enumerate(sizes):
+            led.ok(f's{i}', time.time() - 3600 + i, None if erased and i == 0 else usage(size))
+        led.write()
+        main(['profile', '--home', str(home), '--json', '--top', '50'])
+        d = json.loads(capsys.readouterr().out)
+        flagged.append({s['session'] for s in d['inefficient_sessions'] if 'anomalous vs other sessions' in s['flags']})
+    assert flagged[0] and flagged[1] <= flagged[0]
+
+
+def test_anomaly_time_grows_with_the_sessions_not_their_square(tmp_path, capsys):
+    home, t = tmp_path / 'h', time.time() - 3600
+    led = Ledger(home)
+    for i in range(12_000):
+        led.ok(f's{i}', t + i * 0.01, usage(1000 + i % 97))
+    led.write()
+    began = time.perf_counter()
+    main(['anomalies', '--home', str(home), '--json'])
+    assert json.loads(capsys.readouterr().out) and time.perf_counter() - began < 8

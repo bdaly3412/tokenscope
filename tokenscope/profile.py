@@ -111,16 +111,18 @@ def _sessions(rows, meta, mult):
                         peak_prompt_tokens=max(peaks, default=None),
                         cache_rebuilds=rebuilds,  # a lower bound when the next count is above 0
                         cache_write_unknown_calls=sum(c['cache_write_tokens'] is None for c in calls),
-                        idle_rebuilds=idle, _w=sum(ws) if ws else None))
+                        idle_rebuilds=idle, _w=sum(ws) if ws else None,
+                        _ends=measure.add(attrib.weighted_bounds(r, DEFAULT_WEIGHTS, mult, meta) for r in rs)))
     return out
 
 
 def _flag(sessions):
     """Reason flags per session. 'anomalous' reuses anomalies.score (modified z on log1p, threshold/min-peers as in
     `tokenscope anomalies`) against the OTHER sessions of this window, for the heaviest 50 only (cheap)."""
-    logs = {s['session']: math.log1p(s['_w']) for s in sessions if s['_w'] is not None}
-    heavy = sorted(logs, key=logs.get, reverse=True)[:50]
-    complete = {s['session'] for s in sessions if not s['unknown_usage_calls']}
+    # every session is in every baseline, as what it can be whatever its calls did not report
+    logs = {s['session']: tuple(map(math.log1p, s['_ends'])) for s in sessions}
+    weights = {s['session']: s['_w'] for s in sessions if s['_w'] is not None}
+    heavy = sorted(weights, key=weights.get, reverse=True)[:50]
     for s in sessions:
         s['flags'] = []
         if (s['peak_prompt_tokens'] or 0) > summary.SOON:
@@ -128,7 +130,7 @@ def _flag(sessions):
         if s['idle_rebuilds']:
             s['flags'].append(f"{s['idle_rebuilds']} idle rebuild{'s' * (s['idle_rebuilds'] > 1)}")
         if s['session'] in heavy:
-            peers = [v for k, v in logs.items() if k != s['session'] and k in complete]
+            peers = [v for k, v in logs.items() if k != s['session']]
             if len(peers) >= ANOMALY_MIN_PEERS:
                 z = anomalies.score(logs[s['session']], peers)[1]
                 if z is not None and z >= ANOMALY_THRESHOLD:
