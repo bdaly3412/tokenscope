@@ -98,7 +98,7 @@ def test_unknown_usage_day_is_excluded_and_listed(tmp_path):
     entry = next(x for x in d['days'] if x['day'] in d['excluded']['unknown_usage']['days'])
     assert entry['metrics']['weighted_units'] == dict(value=None, score=None, flagged=False, reason='unknown usage')
     assert len(d['excluded']['unknown_usage']['days']) == 1 and entry['metrics']['calls']['value'] == 1
-    assert day(d, 'weighted_units')['baseline_days'] == day(d, 'calls')['baseline_days'] - 1  # not in the baseline
+    assert day(d, 'weighted_units')['baseline_days'] == day(d, 'calls')['baseline_days']  # still in the baseline, as a range
     assert 'left out of weighted scores' in anomalies.render(d)
 
 

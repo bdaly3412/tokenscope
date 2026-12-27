@@ -64,7 +64,7 @@ def test_unknown_usage_day_is_not_baseline_and_not_zero_in_seasonal(tmp_path):
     db = home / 'tokenscope' / 'ledger.sqlite3'
     add(db, k0 + 7, 0, usage={'input_tokens': 5000})  # a same-weekday baseline day gains a call with no usage
     d = rep(home, days=k0, seasonal=True)
-    assert entry(d, k0)['baseline_days'] == 7  # that day has no weighted value: left out, not 0
+    assert entry(d, k0)['baseline_days'] == 8  # that day stays as 'at least what was reported': not 0, not dropped
     unk = rep(home, days=k0 + 7)['days']
     assert next(x for x in unk if x['day'] == iso(k0 + 7))['metrics']['weighted_units']['reason'] == 'unknown usage'
 

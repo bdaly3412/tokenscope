@@ -4,6 +4,9 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 
 ## [Unreleased]
 
+### Fixed
+- `anomalies` could flag a session or day because usage was missing from its baseline (#122): rebuild rates counted unreported cache writes as none, and baseline sessions and days with an unreported call were dropped, which lowered the median. Both now stay in the baseline as ranges, and a flag must hold for every value in them. Output on complete usage is unchanged; with unknown usage, `baseline_days` counts those members and a value can read `too uncertain: unknown usage` ([rule](docs/measurement.md#claims)).
+
 ### Added
 - [docs/measurement.md](docs/measurement.md): what a missing number means, which calls each report counts, and what a comparison may conclude. `tokenscope/measure.py` implements it, checked against brute force.
 - `weighted_bounds` (`[low, high]`, `high` is `null` when there is no upper end) and `failed_calls` in usage reports; `total` and `unattributed` in `projects`, `unattributed` in `sessions`; `observed_max` and `headroom_per_unknown_call` in `check`; `break_even_per_failed_call` in `experiment report`; `lower_bound` in outcome reports.

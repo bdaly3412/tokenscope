@@ -73,6 +73,8 @@ A claim is a direction: improved, worse, cheaper, regression. `tokenscope/claims
 
 **Removing evidence cannot create a claim.** Keep the rows, and each row's profile, session, kind, outcome, model and time. Blank any counter or usage block, or remove a task's link to its calls. Then every reported interval still contains the old one, and no claim appears or changes direction. It holds because the resampled units stay the same, and in every resample the difference at the ends is at least the difference at any possible value.
 
+**Anomaly flags** follow the same rule, for high flags and for flagged days in either direction. Every baseline session, day and project day is kept, as the interval its counters allow (weighted units; peak prompt, with no upper end if a call lacks its input; rebuild rate, up to every call with no cache-write counter; cache-read share). A flag must hold with the nearer end of the value, against the nearer end of the median's range, over the largest spread those intervals allow; where the values could all be equal, or could have a median deviation of 0, it must also survive that case. Otherwise the reason is `too uncertain: unknown usage`. Consequence: a baseline that is mostly unknown flags nothing, and neither does a near-constant or near-zero baseline with a single member of unbounded size. A prompt of 0 tokens is assumed not to happen. `tests/test_anomalies_monotone.py` checks this on random populations.
+
 ## Experiments
 
 `improved` needs all of these:
