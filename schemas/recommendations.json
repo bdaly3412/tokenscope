@@ -20,7 +20,8 @@
         "calls": { "type": "integer", "minimum": 0 },
         "input_tokens": { "type": "integer", "minimum": 0 },
         "output_tokens": { "type": "integer", "minimum": 0 },
-        "cache_read_share_of_input": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "cache_read_share_of_input": { "type": ["number", "null"], "minimum": 0, "maximum": 1, "description": "Share of input tokens for calls that reported a valid cache-read count; cache writes need not be reported. Null if none can be measured." },
+        "cache_read_reported_input_tokens": { "type": "integer", "minimum": 0, "description": "Denominator of the cache-read share, so partial coverage cannot be mistaken for total input." },
         "weighted_units": { "type": "number", "minimum": 0 }
       }
     },
