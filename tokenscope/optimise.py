@@ -136,9 +136,25 @@ class Snapshot:
         self.mult = {**(cfg.get('multipliers') or {}), **(multipliers or {})}
         self.route_limits = cfg.get('routes') or {}
         base_since = self.since - (anomalies.BASELINE_DAYS + 2) * 86400
-        self.attempts = [_sane(r) for r in sources.load_attempts(self.home, self.only, base_since)]  # failed calls too: tasks paid for them
-        self.all_rows = [r for r in self.attempts if answered(r)]  # anomalies need the baseline days
-        self.unanswered = [r for r in self.attempts if not answered(r)]
+        self.shared_evidence = include_shared_evidence  # False: shared outcome/experiment stores deliberately not read
+        self.tasks, self.experiments, self.outcome_note, self.damaged = [], [], None, None
+        if include_shared_evidence:  # before the ledger: with tasks, all of it is read
+            try:
+                self.tasks, stats = outcomes.load_store(self.home, days, self.now)
+                self.damaged = self.outcome_note = stats.get('damaged')
+            except outcomes.NoOutcomes as e:
+                self.damaged = self.outcome_note = e.damaged
+            except (outcomes.InputError, OSError, ValueError) as e:
+                self.outcome_note = f'outcome store unreadable ({type(e).__name__})'
+            self.experiments = _experiments(self.home)
+        # failed calls too: tasks paid for them. A task also needs its early calls, from every profile (delegation crosses
+        # them); one read serves both, so the ledger is never held twice
+        self.attempts = [_sane(r) for r in sources.load_attempts(self.home, None if self.tasks else self.only,
+                                                                  None if self.tasks else base_since)]
+        recent = [r for r in self.attempts if r['started_at'] >= base_since and (not self.only or r['profile'] in self.only)]
+        self.all_rows = [r for r in recent if answered(r)]  # anomalies need the baseline days
+        self.unanswered = [r for r in recent if not answered(r)]
+        del recent
         self.rows = [r for r in self.all_rows if r['started_at'] >= self.since]
         self.meta = sources.load_sessions(self.home, self.only if scope_sessions and source != 'claude-code' else None)
         self.results = list(sources.load_tool_results(self.home, self.only, self.since)) if source in ('hermes', 'all') else []
@@ -154,19 +170,6 @@ class Snapshot:
         self.limits = summary.limits(self.home)
         self.caps = modelcaps.load(self.home)
         self.hcfg = hermesconfig.Reader(self.home)  # allowlisted Hermes settings, read lazily and only when a finding needs one
-        self.tasks, self.experiments, self.outcome_note, self.damaged = [], [], None, None
-        self.shared_evidence = include_shared_evidence  # False: shared outcome/experiment stores deliberately not read
-        if include_shared_evidence:
-            try:
-                self.tasks, stats = outcomes.load_store(self.home, days, self.now)
-                self.damaged = self.outcome_note = stats.get('damaged')
-            except outcomes.NoOutcomes as e:
-                self.damaged = self.outcome_note = e.damaged
-            except (outcomes.InputError, OSError, ValueError) as e:
-                self.outcome_note = f'outcome store unreadable ({type(e).__name__})'
-            if self.tasks:  # all of the ledger: a task's early calls, and where each profile's record starts; delegation crosses profiles
-                self.attempts = [_sane(r) for r in sources.load_attempts(self.home, None)]
-            self.experiments = _experiments(self.home)
         self._derive()
 
     @classmethod
