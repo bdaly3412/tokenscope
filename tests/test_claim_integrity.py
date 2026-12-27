@@ -10,7 +10,7 @@ import pytest
 from test_measurement_integrity import Ledger, cli, usage
 from test_outcome_integrity import results, state
 
-from tokenscope import claims
+from tokenscope import claims, compress
 
 DAY = 86400
 NOW = time.time()
@@ -335,3 +335,16 @@ def test_counterfactual_does_not_drop_a_partly_recorded_task_from_a_model(tmp_pa
     d = cli(capsys, 'counterfactual', '--from', 'alpha', '--to', 'beta', '--home', w.home, '--json',
             '--multipliers', json.dumps(dict(alpha=1, beta=.6, gamma=1)))
     assert d['tasks_without_a_known_model'] == 12 and d['targets'][0]['verdict'].startswith('inconclusive')
+
+
+@pytest.mark.parametrize('failures_first', [True, False])
+def test_compression_audit_time_grows_with_the_ledger_not_its_square(failures_first):
+    def row(t, **kw):
+        return dict({'profile': 'default', 'session_id': 's', 'started_at': float(t), 'aux_task': None, 'outcome': 'failed',
+                     'kind': 'main', 'input_tokens': None, 'cached_input_tokens': None, 'cache_write_tokens': None}, **kw)
+    n = 30_000
+    failed = [row(i if failures_first else n + i) for i in range(n)]
+    squeezed = [row(n + i if failures_first else i, kind='auxiliary', aux_task='compression', outcome='success') for i in range(n)]
+    began = time.perf_counter()
+    events = compress.events(failed + squeezed)
+    assert len(events) == n and time.perf_counter() - began < 5

@@ -6,12 +6,20 @@ session) is counted as not observed: it is not evidence that the cache survived.
 recorded parent is the same for a continuation, a delegated subagent and a branch, so it does not say which one came next.
 """
 
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
+from itertools import accumulate
 from statistics import median
 
 from .measure import answered, session_key
 
 REBUILD_READ_SHARE = 0.10  # next call reads < 10% of its prompt from cache => prefix lost, a full rebuild
+
+
+def _low(c):
+    """Did this call read almost nothing from cache? None if it does not say."""
+    read, size = c.get('cached_input_tokens'), c.get('input_tokens')
+    return None if read is None or size is None else read < REBUILD_READ_SHARE * size
 
 
 def events(rows):
@@ -25,28 +33,41 @@ def events(rows):
     for r in rows:
         if r['kind'] == 'main' and r['session_id']:
             (mains if answered(r) else failures)[session_key(r)].append(r)
-    for calls in mains.values():  # prev/next below assume time order; rows may arrive in any order
-        calls.sort(key=lambda c: c['started_at'] or 0)
+    # Both lists are searched by time, and the unanswered attempts are counted once, so a long session costs no more per
+    # compression than a short one.
+    start = lambda c: c['started_at'] or 0
+    for calls in (*mains.values(), *failures.values()):  # rows may arrive in any order
+        calls.sort(key=start)
+    times = {k: [start(c) for c in v] for k, v in mains.items()}
+    lost = {k: ([start(f) for f in v],
+                *(list(accumulate(map(test, v), initial=0)) for test in (
+                    lambda f: f.get('outcome') not in ('failed', 'stream_handoff'),  # it may have been the answer
+                    lambda f: _low(f) is True,
+                    lambda f: _low(f) is None)))
+            for k, v in failures.items()}
     out = []
     for r in rows:
         if r['kind'] != 'auxiliary' or r.get('aux_task') != 'compression' or r.get('outcome') == 'failed':
             continue
-        calls, t = mains.get(session_key(r), ()) if r['session_id'] else (), r['started_at']
-        prev = [c for c in calls if c['started_at'] < t]
-        nxt = [c for c in calls if c['started_at'] >= t][:2]
+        key, t = session_key(r) if r['session_id'] else None, r['started_at']
+        calls = mains.get(key, [])
+        i = bisect_left(times.get(key, []), t)
+        nxt = calls[i:i + 2]
         a = nxt[0] if nxt else None
         written = [c.get('cache_write_tokens') for c in nxt]
-        lost = [f for f in failures.get(session_key(r), ()) if t <= f['started_at'] and (a is None or f['started_at'] <= a['started_at'])] \
-            if r['session_id'] else []
-        unsure = any(f.get('outcome') not in ('failed', 'stream_handoff') for f in lost)  # it may have been the answer
-        low = [None if c.get('cached_input_tokens') is None or c.get('input_tokens') is None
-               else c['cached_input_tokens'] < REBUILD_READ_SHARE * c['input_tokens'] for c in (*lost, *nxt[:1])]
-        rebuild = None if a is None or unsure else True if True in low else None if None in low else False
+        unsure = low = silent = 0  # over the unanswered attempts between the compression and the next answer
+        if key in lost:
+            when, maybe, yes, none = lost[key]
+            lo = bisect_left(when, t)
+            hi = len(when) if a is None else max(lo, bisect_right(when, start(a)))
+            unsure, low, silent = (n[hi] - n[lo] for n in (maybe, yes, none))
+        first = _low(a) if a else None
+        rebuild = None if a is None or unsure else True if low or first is True else None if silent or first is None else False
         out.append(dict(profile=r['profile'], session=r['session_id'], ts=t,
-                        before=prev[-1].get('input_tokens') if prev else None,
+                        before=calls[i - 1].get('input_tokens') if i else None,
                         after=a.get('input_tokens') if a else None,
                         cw_after=sum(written) if written and None not in written else None,  # unknown is not zero
-                        rebuild=rebuild, unreported=rebuild is None and (a is not None or unsure or not r['session_id'])))
+                        rebuild=rebuild, unreported=rebuild is None and (a is not None or unsure > 0 or not r['session_id'])))
     return out
 
 
