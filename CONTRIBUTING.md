@@ -55,6 +55,48 @@ Keep them small and focused, add a test for any behaviour change, and add a line
 
 `main` is protected: changes land through a pull request, and the `ci-ok` check must pass. It passes only when lint (ruff, actionlint, zizmor, version agreement), the test matrix (Linux on Python 3.11 to 3.14, Windows on 3.11, 3.13 and 3.14), the package checks and the test-coverage check all pass. The coverage check fails if a test ran on none of those cells and is not named in `.github/ci-exempt.txt`; what `ci-ok` does and does not claim is written in `.github/ci_proof.py`. macOS runs in the separate `macos` workflow, which does not block a merge (GitHub's macOS runners often never pick up a job); look at it after merging platform-sensitive changes. A release still requires the tests to pass on macOS. Workflow actions are pinned to commit SHAs, and every `pip install` in the workflows uses `--require-hashes` with a lock file compiled from a `.in` file with `uv pip compile --universal --generate-hashes` (the command is in each lock file's header). Dependabot proposes updates to both weekly. Changes to `.github/` go in their own pull request.
 
+## Check JSON reports before tagging
+
+From the repository root, run `python -m pytest -q tests/test_json_schemas.py tests/test_share.py`.
+This covers unknown usage in `profile --json` and the `share` allowlist, including failed analysis.
+
+<details>
+<summary>Run both commands on demo data and an empty history</summary>
+
+Run this Python snippet from the repository root. It checks the [profile](schemas/profile.json) and [share](schemas/share.json) schemas in a temporary directory. An empty history needs an initialised ledger. A missing ledger makes `profile` exit 3.
+
+```python
+import json
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+from tokenscope.core import connect_writer
+
+sys.path.insert(0, "tests")
+from test_json_schemas import SCHEMAS, check, write_demo
+
+with tempfile.TemporaryDirectory() as tmp:
+    demo, empty, claude = (Path(tmp) / name for name in ("demo", "empty", "claude"))
+    claude.mkdir()
+    write_demo(demo)
+    connect_writer(empty / "tokenscope" / "ledger.sqlite3").close()
+    for home in (demo, empty):
+        for cmd, flags in (("profile", ["--json"]), ("share", ["--claude-dir", claude])):
+            args = [sys.executable, "-m", "tokenscope", cmd, "--home", home, *flags]
+            report = json.loads(subprocess.check_output(args))
+            if check(SCHEMAS / f"{cmd}.json", report):
+                raise SystemExit(f"{home.name} {cmd} failed schema validation")
+            print(home.name, cmd, "OK")
+```
+
+Expect four `OK` results.
+
+</details>
+
+If `share` exposes private data, [report it privately](SECURITY.md#reporting-a-vulnerability). For other regressions, open an issue with the version or commit, a minimal synthetic reproducer, the command and the expected and actual results. Link the issue from the release PR if one is open.
+
 ## Releasing
 
 1. On a branch, set the new version in `pyproject.toml`, `plugin.yaml`, `dashboard/manifest.json`, `plugins/claude-code/.claude-plugin/plugin.json`, `plugins/codex/plugin.json` and `.claude-plugin/marketplace.json`, and rename `## [Unreleased]` in `CHANGELOG.md` to `## [X.Y.Z] - YYYY-MM-DD` (add a fresh empty `## [Unreleased]` above it and update the links at the bottom). `python scripts/release_check.py vX.Y.Z` must print the version.
