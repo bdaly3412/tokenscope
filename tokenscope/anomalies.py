@@ -523,11 +523,11 @@ def report(rows, meta, now, days=BASELINE_DAYS, multipliers=None, local=False, *
         whose = {outcomes._key(r): r['profile'] for r in task_rows}
         loose_at = sorted(r['started_at'] for r in task_rows if outcomes.sessionless(r))
         # a task is on a day because of its calls, whether or not they reported usage; one of other profiles only is on none.
-        # When its own session's calls are gone from one of `mine`, a child's elsewhere do not say on which day it was
+        # When one of its sessions has no calls, those may have been of `mine`, and the rest do not say on which day it was
         placed = []
         for j in joined:
             if j['rowbounds'] and not any(whose.get(k) in mine for k in j['rowbounds']):
-                if not j['lost_in'] & {*mine, None}:
+                if not j['silent']:
                     continue
                 j = dict(j, rowbounds={})
             placed.append((j, _task_days(j, at, loose_at, local)))

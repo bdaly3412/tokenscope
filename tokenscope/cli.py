@@ -398,11 +398,10 @@ def _experiment(args, parser):
         else:
             home, e = sources.hermes_home(args.home), ex.find(args.store, args.name)
             now = time.time()
-            lo = ex.lower_bound(e, now)
             cfg = sources.load_config(home)
             tasks, why = ex.load_outcomes(home, args.results, ex.window_start(e, now))
             sources.require_readable(home)
-            r = ex.report(e, sources.load_attempts(home, None, None if tasks else lo), sources.load_sessions(home),
+            r = ex.report(e, sources.load_attempts(home), sources.load_sessions(home),
                           cfg.get('multipliers') or {}, home, control=args.control, now=now, tasks=tasks, outcomes_reason=why)
             print(json.dumps(r, indent=2) if args.json else ex.render(r))
     except (ValueError, sqlite3.DatabaseError) as error:
@@ -637,7 +636,7 @@ def _version():
 
 
 def build_parser():
-    parser = argparse.ArgumentParser(prog='tokenscope')
+    parser = Parser(prog='tokenscope')
     parser.add_argument('--db', type=Path, help='override profile ledger path')
     parser.add_argument('--version', action='version', version=f'tokenscope {_version()}')
     commands = parser.add_subparsers(dest='command', required=True)
@@ -1083,6 +1082,18 @@ def _ingest(args):
     from . import otel
 
     return otel.run_ingest(args)
+
+
+class Parser(argparse.ArgumentParser):
+    """Python 3.14 colours help and usage errors. That text is argparse's own, so it goes past _Plain; only the message of an
+    error can hold recorded or typed text, and is escaped first."""
+
+    def error(self, message):
+        super().error(core.plain(message))
+
+    def _print_message(self, message, file=None):
+        file = file or sys.stderr
+        super()._print_message(message, getattr(file, '_stream', file))
 
 
 class _Plain:

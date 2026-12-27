@@ -4,7 +4,6 @@ cached in <home>/tokenscope/statusline-cache.json for 60 s so a call stays fast.
 cost field is ignored on purpose), never raises, always exits 0. Tokens are what ledgers recorded; unknown stays unknown.
 """
 
-import argparse
 import json
 import os
 import sqlite3
@@ -145,7 +144,9 @@ def add_arguments(p):
 
 
 def main(argv):
-    p = argparse.ArgumentParser(prog='tokenscope statusline')
+    from .cli import Parser  # already loaded: the CLI dispatches here
+
+    p = Parser(prog='tokenscope statusline')
     add_arguments(p)
     try:
         args = p.parse_args(argv)

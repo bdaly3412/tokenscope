@@ -21,18 +21,17 @@ from tokenscope.sources import hermes_home  # noqa: E402
 
 def extra_sections(home, out, profiles, days, now):
     """Experiments + Compression events sections (proxy, not billing). Each fails soft to a one-line note."""
-    from tokenscope import compress, experiment, outcomes, sources
+    from tokenscope import compress, experiment, sources
 
     lines, exps, since = [], [], now - days * 86400
     try:
         exps = [e for e in experiment.load(out / 'experiments.json') if e['stopped_at'] is None]
-        since = min([since] + [experiment.lower_bound(e, now) for e in exps])  # covers every running experiment's windows
     except Exception as error:  # fail soft: never lose the main digest
         lines += ['', '## Experiments', '', f'unavailable ({type(error).__name__})']
         exps = None
     try:
-        # one load for both sections; with recorded outcomes all of it, or a task's and a profile's first calls look missing
-        rows = sources.load_requests(home, None, None if outcomes.store_path(home).is_file() else since)
+        # one load for both sections; all of it for an experiment, or the first calls of a session, task or profile look missing
+        rows = sources.load_attempts(home, None, None if exps else since)
     except Exception as error:
         rows = None
         if exps is not None:

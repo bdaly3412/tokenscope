@@ -225,7 +225,7 @@ def test_compare_threshold_boundary_and_rebuild_guard():
         seen = (0, 0, 0, 0) if rebuild is None else (round(10 * rebuild), round(10 - 10 * rebuild), 0, 10)
         return dict(_per_session=per, active_days=5, _rebuild=seen, model_mix={'m': 100.0}, _sessions=len(per), _units=[(w, w, w, w, n, n) for w, n in per],
                     answered_calls=len(per), unbounded_failed_calls=0, outcome_unknown_calls=0, calls_without_session=0, transcript_calls=0,
-                    _rows=len(per), _profiles={'p'})
+                    calls_not_in_ledger=0, _rows=len(per), _profiles={'p'})
     base = [(1000.0, 1)] * 30
     assert ex.compare(m(base), m([(900.0, 1)] * 30))['verdict'] == 'improved'  # exactly -10%
     v = ex.compare(m(base), m([(910.0, 1)] * 30))
@@ -290,23 +290,21 @@ def test_config_unreadable_vs_not_set_and_profile_paths(tmp_path):
     assert 'unreadable' in ex.config_warnings(e, home)[0]
 
 
-def test_lower_bound_and_digest_window_cover_long_experiment(tmp_path, monkeypatch):
+def test_digest_loads_the_whole_ledger_once_for_an_experiment(tmp_path, monkeypatch):
     import importlib.util
     from pathlib import Path
     from tokenscope import sources
     now = 1_900_000_000.0
     e = dict(EXP, started_at=now - 20 * DAY, stopped_at=None)
-    assert ex.lower_bound(e, now) == now - 42 * DAY  # same-length before window (older than the 14d baseline) + 2d margin
-    assert ex.lower_bound(dict(e, started_at=now - 2 * DAY), now) == now - 2 * DAY - 14 * DAY - 2 * DAY
     spec = importlib.util.spec_from_file_location('digest_script2', Path(__file__).resolve().parents[1] / 'scripts' / 'tokenscope_digest.py')
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     ex.save(tmp_path / 'experiments.json', [e])
     calls = []
     real = sources.load_requests
-    monkeypatch.setattr(sources, 'load_requests', lambda *a, **k: calls.append(a) or real(*a, **k))
+    monkeypatch.setattr(sources, 'load_requests', lambda *a, **k: calls.append((a, k)) or real(*a, **k))
     text = '\n'.join(mod.extra_sections(tmp_path / 'home', tmp_path, None, 7, now))
-    assert len(calls) == 1 and calls[0][2] == now - 42 * DAY  # loaded once, from the experiment's lower bound
+    assert len(calls) == 1 and calls[0][0][2] is None and calls[0][1] == {'attempts': True}  # failed calls too, as in the CLI
     assert 'association, not proof' in text and 'no control with data' in text and '- e (idle_compact_after_seconds)' in text
 
 

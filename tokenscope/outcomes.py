@@ -393,8 +393,7 @@ def _tree(rows, meta, multipliers=None):
     descendant, the sessions the ledger may cover only in part). The first is attrib._root logic, inverted: only sessions
     with at least one ledger row below them appear, and rows under an id that several ledgers use have an unknown weight, as
     they may belong to someone else's work. The second: recorded sessions without a ledger row, those that may be a parent
-    of calls whose parent is in conflict, and every session above one; each with the profiles whose calls are in doubt
-    (None: not known which)."""
+    of calls whose parent is in conflict, and every session above one."""
     own, owners = defaultdict(list), defaultdict(set)
     for r in rows:
         if r['session_id']:
@@ -404,29 +403,29 @@ def _tree(rows, meta, multipliers=None):
     for (profile, sid), calls in own.items():
         items = [(_key(r), None if len(owners[sid]) > 1 else attrib.weighted_or_none(r, DEFAULT_WEIGHTS, multipliers, meta))
                  for r in calls]
-        seen, of = set(), profile
+        seen = set()
         while sid is not None and sid not in seen:
             seen.add(sid)
             tree[sid] += items
             up = _parents(sid, profile, meta, listed, owners)
             sid, profile = next(iter(up)) if len(up) == 1 else None, None
             if len(up) > 1:  # not added to any of them: each may or may not have used this
-                doubt |= {(x, of) for x in up if x is not None}
-    todo = [(sid, None, of) for sid, of in doubt]
+                doubt |= up - {None}
+    todo = [(sid, None) for sid in doubt]
     for sid, m in meta.items():
         if not isinstance(sid, tuple):
             names = listed.get(sid) or ()
             if len(names) > 1:  # each profile's own session needs calls in its own ledger
-                todo += [(sid, p, p) for p in names if p not in owners.get(sid, ())]
+                todo += [(sid, p) for p in names if p not in owners.get(sid, ())]
             elif sid not in owners:
-                todo.append((sid, None, next(iter(names), None)))
-    missing, seen = defaultdict(set), set()
+                todo.append((sid, None))
+    missing, seen = set(), set()
     while todo:
-        sid, profile, of = item = todo.pop()
-        if item not in seen:
-            seen.add(item)
-            missing[sid].add(of)
-            todo += [(up, None, of) for up in _parents(sid, profile, meta, listed, owners) if up is not None]
+        sid, profile = todo.pop()
+        if (sid, profile) not in seen:
+            seen.add((sid, profile))
+            missing.add(sid)
+            todo += [(up, None) for up in _parents(sid, profile, meta, listed, owners) if up is not None]
     return tree, missing
 
 
@@ -477,7 +476,7 @@ def lost_calls(rows, meta, profiles=None, now=None):
     for r in rows:
         starts[r['profile']] = min(starts.get(r['profile'], float('inf')), r['started_at'] or 0)
     for (p, sid), n in made.items():
-        if _recorded(meta, (p, sid), 'calls') is None:  # logged by a profile that did not record the session
+        if _recorded(meta, (p, sid), 'profile') is None:  # logged by a profile that did not record the session
             elsewhere[sid].append((p, n))
     lost = {}
     for key, m in meta.items():
@@ -490,7 +489,7 @@ def lost_calls(rows, meta, profiles=None, now=None):
         first = min((starts[x] for x in names if x in starts), default=None)
         if have >= m['calls'] or first is None or have and profiles and not names & set(profiles):
             continue
-        if (began is None or began < first) if not have else began is not None and began < min(first, kept):
+        if began is not None and began < (min(first, kept) if have else first):
             continue
         lost[p, sid] = m['calls'] - have
     return lost
@@ -551,9 +550,9 @@ def join(tasks, rows, meta, multipliers=None, window_profiles=None):
     'covered' is False when part of the task ran before its profile's first row, or in a recorded session without rows, and
     None (or MAYBE, see _covered) when the start of a session is not recorded. 'stray': see _stray. 'after_result': its calls made after the result was recorded.
     'began' is the recorded start of a task tied by session (None when not recorded), 'lost_session' whether one of its recorded
-    sessions has no calls, or fewer than Hermes counted: the calls that survive do not say when a task ran. When every session
-    has all the calls that Hermes counted they do say it, and 'began' is the first of them. 'lost_in': the profiles of the
-    sessions without calls (None: not known)."""
+    sessions has no calls, or fewer than Hermes counted: the calls that survive do not say when a task ran. A count that agrees
+    does not say it either: Hermes does not count failed calls, so an earlier one may be lost. 'silent': one of its recorded
+    sessions has no calls at all; they may have been logged by any profile, not only the one that lists the session."""
     made = count_main(rows)
     by_key, first, owners = {}, {}, defaultdict(set)
     for r in rows:
@@ -568,7 +567,7 @@ def join(tasks, rows, meta, multipliers=None, window_profiles=None):
     out = []
     for t in tasks:
         t, tied = dict(t, cost=None, unjoined=None, usage_unknown=False, link=None, covered=True, began=None, lost_session=False,
-                       lost_in=set()), ()
+                       silent=False), ()
         if t['session_id']:
             if tree is None:
                 tree, missing = _tree(rows, meta, multipliers)
@@ -582,19 +581,13 @@ def join(tasks, rows, meta, multipliers=None, window_profiles=None):
                     key, at = (k[0], by_key[k]['session_id']), by_key[k]['started_at']
                     seen[key] = min(at, seen.get(key, at))
                 t['covered'] = t['session_id'] in owners and t['session_id'] not in missing and _covered(seen, meta, first)
-                t['lost_session'] = t['session_id'] not in owners or t['session_id'] in missing
+                t['silent'] = t['lost_session'] = t['session_id'] not in owners or t['session_id'] in missing
                 home = next(iter(owners.get(t['session_id'], ())), None)
                 named = _started(meta, (home, t['session_id'])) if home else (meta.get(t['session_id']) or {}).get('started')
                 if named is not None:  # a delegated session begins later than the one that delegated it
                     t['began'] = min([named, *(x for x in (_started(meta, k) for k in seen) if x is not None)])
-                t['lost_in'] = set(missing.get(t['session_id'], ())) or ({None} if t['lost_session'] else set())
-                gone = {calls_missing(meta, k, made[k]) for k in seen}
-                if True in gone:
+                if any(calls_missing(meta, k, made[k]) for k in seen):
                     t['covered'], t['lost_session'] = False, True
-                elif gone == {False} and not t['lost_session']:
-                    t['began'] = min(seen.values())
-                    if t['covered'] == MAYBE:
-                        t['covered'] = None
                 _attach(t, tied)
             else:
                 t['unjoined'] = 'session has no ledger rows'

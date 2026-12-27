@@ -453,7 +453,7 @@ def test_task_cost_from_a_source_that_hides_failures_is_unclear():
 
 
 def test_task_cost_with_missing_evidence_is_unclear():
-    side = lambda cost: [dict(passed=True, link='session', rowbounds={(cost, i): (cost + i % 3,) * 3}) for i in range(30)]
+    side = lambda cost: [dict(passed=True, session_id=f's{i}', start=None, link='session', rowbounds={(cost, i): (cost + i % 3,) * 3}) for i in range(30)]
     before, after = side(1000), side(500)
     cost = lambda b, a: experiment._task_cost(b, a)['result']
     silent = lambda ts: [dict(ts[0], rowbounds={**ts[0]['rowbounds'], 'silent': (0, float('inf'), float('inf'))}), *ts[1:]]

@@ -46,6 +46,8 @@ last part (`compression.threshold_tokens` -> `threshold_tokens`); `=VALUE` is wh
     it. `break_even_per_failed_call` is what each such call must have used to cancel the saving.
   - Rebuilds: a later call that did not report its cache reads counts as rebuilt. If no compression after the change can be
     assessed, the result is `improved (rebuild not assessed)`.
+  - A main call that Hermes counted and that is not in the ledger may have cost anything (`calls_not_in_ledger`). One such
+    call, in a session active in the compared periods, is enough to withhold `improved`.
   - `inconclusive (some usage unknown)`: only the reported numbers show the change. `inconclusive (total use disagrees)`:
     everything is known, but the total did not follow. `inconclusive (periods recorded differently)`: the share of calls read
     from transcripts differs by more than 15 points (transcripts never show failed calls), or a profile has calls only after
@@ -53,7 +55,7 @@ last part (`compression.threshold_tokens` -> `threshold_tokens`); `=VALUE` is wh
 - **Neutral control.** The same windows on a profile the lever does not touch (busiest other profile, or `--control`). The
   control clears a result only if it surely fell by less than the change did. If it moved the same way the result is
   `inconclusive (control moved similarly)`, or `may have moved` when usage is missing. A control that is too small, or has
-  unknown usage or rebuilds, gives `improved (control not checked)`. A model-mix shift above 15 points gives
+  unknown usage, calls missing from the ledger or unknown rebuilds, gives `improved (control not checked)`. A model-mix shift above 15 points gives
   `inconclusive (model mix shifted)`.
 - **Quality guard.** Outcomes (the outcome store written by `tokenscope outcome record|run`, or `--results` files) are
   joined to the ledger as in `tokenscope outcomes`. An outcome counts only if it covers at least one call of an affected
@@ -61,10 +63,10 @@ last part (`compression.threshold_tokens` -> `threshold_tokens`); `=VALUE` is wh
   an outcome whose session spans a window edge is skipped and counted. Per side: pass rate and weighted units per
   verified success (a lower bound when some calls have unknown usage, which the report says). With >=10 outcomes each
   side, the 90% Newcombe (hybrid score) interval of after - before pass rate gives `held` (lower end >= -10 points),
-  `regressed` (interval entirely below 0) or `unclear`. It is `not checked` with fewer outcomes, with no verified success
-  on either side, or when two outcomes share a call (they are not independent: record one outcome per session). The
-  ledger is read from 2 days before the earliest window so a session that began earlier shows as spanning; a session
-  with a longer gap across that edge can still be anchored late. The top-level `VERDICT` is the cost verdict gated by
+  `regressed` (interval entirely below 0) or `unclear`. It is `not checked` with fewer outcomes, or with no verified
+  success on either side. Outcomes that share a call are not independent: the result must hold with and without them, and it
+  is `not checked` when fewer than 10 others are left on a side, so record one outcome per session. The whole ledger is
+  read, so a session that began long before the windows shows as spanning. The top-level `VERDICT` is the cost verdict gated by
   quality: `improved` stays only when quality `held` **and** everything spent per accepted task fell (90% interval below 0,
   unsuccessful tasks included). Otherwise it reads `improved per call (quality unclear)`, `(quality not checked)` or
   `(cost per accepted task unclear)`; if the cost per accepted task rose it is `rejected (cost per accepted task rose)`, a regression turns it into `rejected (quality regressed)`, and any other verdict
