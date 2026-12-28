@@ -1769,9 +1769,11 @@ def test_a_route_report_names_the_profiles_that_have_no_calls_in_the_ledger(tmp_
     """A ledger that lost every row looks like one that never recorded: the saving is said to be about the others only."""
     w = warmed(tmp_path, 'helper')
     pairs(w, 40)
+    w.session('helper', 'h', CHANGE + DAY - 1)
+    w.call('helper', 'h', CHANGE + DAY, 10)
     home = finished(w, 'helper')
     assert simulated(home, capsys)['profiles_not_recorded'] == []
-    assert sql(home, 'DELETE FROM requests', profile='helper') == 1
+    assert sql(home, 'DELETE FROM requests', profile='helper') == 2  # the older one is past the time that rows are kept
     d = simulated(home, capsys)
     assert d['profiles_not_recorded'] == ['helper'] and d['calls_not_in_ledger'] == 0
     assert simulated(home, capsys, '--profile', 'default')['profiles_not_recorded'] == []

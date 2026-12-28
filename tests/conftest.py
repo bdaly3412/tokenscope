@@ -22,6 +22,13 @@ def _no_git_env(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_own_settings(monkeypatch):
+    """How long rows are kept, study mode and the like decide what counts as missing. A test sets its own."""
+    for k in [k for k in os.environ if k.upper().startswith('TOKENSCOPE_')]:
+        monkeypatch.delenv(k)
+
+
+@pytest.fixture(autouse=True)
 def _no_real_agent_data(monkeypatch, tmp_path_factory):
     """`--home` only moves the Hermes home: reports also read the transcripts of other agents from their own default folders.
     A test must not depend on, or print, what the person running it has there."""
