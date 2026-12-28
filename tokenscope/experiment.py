@@ -31,6 +31,7 @@ NOTE = 'association, not proof; proxy, not billing'
 # Quality guard, declared before looking: >= QUALITY_MIN joined outcomes each side; 'held' when the 90% Newcombe interval
 # of (after - before) pass rate rules out a drop larger than QUALITY_MARGIN, 'regressed' when it lies entirely below 0.
 QUALITY_MIN, QUALITY_MARGIN, Z90 = 10, 0.10, 1.6449
+NO_IDS = 'inconclusive (session ids missing)'
 HUGE = 1e18  # stands for a cost without an upper end when the question is whether any value could show a change
 
 
@@ -174,7 +175,7 @@ def window_metrics(rows, meta, mult, a, b, weights=None, events=None, caps=None,
     for k, r in enumerate(inw):
         if r['kind'] == 'main':
             mains[_unit(r, k)].append(r)
-    parts, per, models, stray = Counter(), [], Counter(), [0.0, 0]
+    parts, per, models, stray = Counter(), [], Counter(), []
     prompts, hours, hour_wu, calls_n, unknown, loose, with_answer = [], 0.0, 0.0, 0, 0, 0, 0
     over, idle, idle_tok = [], [], 0  # yes, no or None (did not say): one per session, one per call after an idle gap
     days = set()  # days with an answered call: like the sessions, counted whether or not usage was reported
@@ -200,7 +201,7 @@ def window_metrics(rows, meta, mult, a, b, weights=None, events=None, caps=None,
         unknown += len(calls) - known
         days.update(_day(c['started_at']) for c in answers)
         if key[1] is None:  # one call without a session id: nothing below can be said about its session
-            stray, loose = [stray[0] + answers_wu, stray[1] + answers_known], loose + 1
+            stray, loose = stray + [(answers_wu, answers_known)] * answers_known, loose + 1
             continue
         if answers_known:
             per.append((answers_wu, answers_known))
@@ -216,8 +217,7 @@ def window_metrics(rows, meta, mult, a, b, weights=None, events=None, caps=None,
                 wrote = c.get('cache_write_tokens')
                 idle.append(None if wrote is None else wrote >= REBUILD_MIN)
                 idle_tok += wrote if idle[-1] else 0
-    if stray[1]:  # they may all be of one session, so they are one unit (_consumption)
-        per.append(tuple(stray))
+    per = _placed(per, stray, 0)
     n, total, named = len(prompts), sum(parts.values()), len(mains) - loose
     evs = [e for e in (compress.events(rows) if events is None else events) if a <= e['ts'] < b]
     comp, silent, rebuilt = compress.summarize(evs), sum(e['unreported'] for e in evs), sum(e['rebuild'] is True for e in evs)
@@ -246,8 +246,8 @@ def _consumption(inw, meta, mult, weights, caps, lost):
     _units = [[least, most used by answered main calls, least, most used by all calls, answers for certain, answers at most]].
     Only measure.answered makes a call an answer. A main call whose outcome was not recorded is set against the claim: it
     counts as an answer on the side said to be dear, and not on the side said to be cheap (_side). So does a `lost` call
-    (window_metrics), which may have cost anything from 0 up. Main calls without a session id may all be of one session, so
-    they are one unit: as many units they would make a difference look surer than it is. `_split` has them one by one."""
+    (window_metrics), which may have cost anything from 0 up. `_loose` has the calls without a session id, one by one: they
+    may be of any session, so each use of them says how they are grouped (_placed)."""
     units, price, n, spent = {}, {}, Counter(), 0.0
     for k, r in enumerate(inw):
         u = units.setdefault(_unit(r, k), [0.0, 0.0, 0.0, 0.0, 0, 0])
@@ -273,58 +273,110 @@ def _consumption(inw, meta, mult, weights, caps, lost):
         u = units.setdefault(key, [0.0, 0.0, 0.0, 0.0, 0, 0])
         u[1] = u[3] = spent = UNBOUNDED
         u[5] += k
-    split = list(units.values())
-    stray = [u for key, u in units.items() if key[1] is None and inw[key[2]]['kind'] == 'main']
-    units = [u for key, u in units.items() if key[1] is not None or inw[key[2]]['kind'] != 'main']
-    units += [[sum(x) for x in zip(*stray)]] if stray else []
-    sure, most, least = sum(u[4] for u in units), sum(u[5] for u in units), sum(u[2] for u in units)
+    sure, most, least = (sum(u[i] for u in units.values()) for i in (4, 5, 2))
+    named, loose = ([u for key, u in units.items() if (key[1] is None) is x] for x in (False, True))
     return dict(answered_calls=sure, outcome_unknown_calls=most - sure, failed_calls=n['failed'], transcript_calls=n['transcript'],
                 consumed_at_least=round(least), consumed_per_answered_call_at_least=round(least / most, 2) if most else None,
                 unbounded_answered_calls=n['blind', 'answer'], unbounded_failed_calls=n['blind', 'failed'],
                 unbounded_other_calls=n['blind', 'other'], calls_not_in_ledger=sum(lost.values()), _short={p for p, _ in lost},
-                _loggers={p for p, _ in lost}, _units=units, _split=split, _spent=spent, _rows=len(inw), _profiles={r['profile'] for r in inw})
+                _loggers={p for p, _ in lost}, _units=named, _loose=loose, _spent=spent, _rows=len(inw), _profiles={r['profile'] for r in inw})
+
+
+def _placed(units, loose, end, narrow=False):
+    """`units`, (cost, .., calls), with the calls in `loose`, which do not name their session, grouped as they would hurt a
+    claim most. An interval over sessions is as wide as the squares of their deviations (cost - average * calls) are large.
+    Their sum is convex, so it is largest with every dear call in the dearest session and every cheap one in the cheapest.
+    A claim is tested with that grouping. `narrow`: the smallest it can be, for the question whether some grouping
+    would show a change: the calls cancel the largest deviations of the other sign, in parts too, and are average themselves.
+    `end`: the cost compared."""
+    every = [*units, *loose]
+    total, n = sum(u[end] for u in every), sum(u[-1] for u in every)
+    if not loose or not n or total == UNBOUNDED:
+        return every
+    off = lambda u: u[end] - total / n * u[-1]
+    piles = [(sign, [u for u in loose if (off(u) > 0) == (sign > 0)]) for sign in (1, -1)]
+    if narrow:
+        cap = {sign: _level([sign * off(u) for u in units], abs(sum(map(off, pile)))) for sign, pile in ((1, piles[1][1]), (-1, piles[0][1]))}
+        costs = [(total / n * u[-1] + max(-cap[-1], min(cap[1], off(u))), u[-1]) for u in units]
+        return [(x, x, c) for x, c in (*costs, *((total / n * u[-1], u[-1]) for u in loose))]
+    out = list(units)
+    for sign, pile in piles:
+        if pile:
+            worst = max(range(len(out)), key=lambda i: sign * off(out[i]), default=None)
+            if worst is not None and sign * off(out[worst]) > 0:
+                pile = [*pile, out.pop(worst)]
+            out.append(tuple(map(sum, zip(*pile))))
+    return out
+
+
+def _level(sizes, budget):
+    """The level that the largest of `sizes` come down to when `budget` is taken off them, always from the largest."""
+    sizes, taken = sorted((x for x in sizes if x > 0), reverse=True), 0.0
+    for i, x in enumerate(sizes, 1):
+        taken += x
+        if i == len(sizes) or (taken - budget) / i >= sizes[i]:
+            return max(0.0, (taken - budget) / i)
+    return 0.0
 
 
 def _side(m, dear, everything=False):
     """One side of a claim about cost per answered main call: what those calls used, or everything consumed."""
     lo, hi, n = 2 if everything else 0, 3 if everything else 1, 5 if dear else 4
-    return [(u[lo], u[hi], u[n]) for u in m['_units'] if everything or u[5]]
+    return _placed(*([(u[lo], u[hi], u[n]) for u in m[k] if everything or u[5]] for k in ('_units', '_loose')), end=0 if dear else 1)
+
+
+def _best(m, dear, everything=False):
+    """The same side with every number and every session that is not known in favour of the claim."""
+    lo, hi, n = 2 if everything else 0, 3 if everything else 1, 4 if dear else 5
+    cost = lambda u: min(u[hi], HUGE) if dear else u[lo]
+    return _placed(*([(cost(u), cost(u), u[n]) for u in m[k] if everything or u[5]] for k in ('_units', '_loose')), end=0, narrow=True)
 
 
 def _reps(*sides):
     return min(BOOT, max(200, 10_000_000 // sum(map(len, sides))))  # shortcut: fewer resamples above 5,000 units, for speed
 
 
-def _cheaper(dear, cheap, threshold=0.0, maybe=((), ())):
-    """claims.cheaper, without the resampling when the totals alone already say no."""
+def _cheaper(dear, cheap, threshold=0.0, maybe=((), ()), grouped=False):
+    """claims.cheaper, without the resampling when the totals alone already say no. `grouped`: _placed chose the units. It
+    makes the squared deviations as large as they can be, but resampling a few large units can still give a narrow interval,
+    so the interval that follows from those squares must exclude 0 too."""
     nd, nc = sum(u[2] for u in dear), sum(u[2] for u in cheap)
     if not nd or not nc or sum(u[1] for u in cheap) / nc >= sum(u[0] for u in dear) / nd:
         return False
+    if grouped:
+        (base, var), (top, more) = _spread([(u[0], u[2]) for u in dear]), _spread([(u[1], u[2]) for u in cheap])
+        if top - base + Z90 * (var + more) ** 0.5 >= 0:
+            return False
     return claims.cheaper(dear, cheap, threshold, reps=_reps(dear, cheap, *maybe), maybe=maybe)
+
+
+def _spread(units):
+    """(cost per call, its variance over units (cost, calls)): the squared deviations, linearised as for any ratio."""
+    n = sum(k for _, k in units)
+    mean = sum(x for x, _ in units) / n
+    return mean, sum((x - mean * k) ** 2 for x, k in units) / n ** 2
 
 
 def _fell(before, after, threshold=0.0):
     """Cost per answered call fell from `before` to `after`, both for the answers alone and for everything consumed."""
-    return all(_cheaper(_side(before, True, e), _side(after, False, e), threshold) for e in (False, True))
+    grouped = bool(before['_loose'] or after['_loose'])
+    return all(_cheaper(_side(before, True, e), _side(after, False, e), threshold, grouped=grouped) for e in (False, True))
 
 
 def _possible(before, after):
     """Could the numbers that were not reported, or the sessions that calls do not name, hide an improvement or a rise? Tested
     with every one of them in favour of it. If not, no value of theirs would show a change."""
-    def best(m, dear, everything):
-        lo, hi, n = 2 if everything else 0, 3 if everything else 1, 4 if dear else 5
-        ends = [(min(u[hi], HUGE) if dear else u[lo], u[n]) for u in m['_split'] if everything or u[5]]
-        return [(x, x, k) for x, k in ends]
-    return any(all(_cheaper(best(dear, True, e), best(cheap, False, e), least) for e in (False, True))
+    return any(all(_cheaper(_best(dear, True, e), _best(cheap, False, e), least) for e in (False, True))
                for dear, cheap, least in ((before, after, THRESHOLD), (after, before, 0.0)))
 
 
 def _break_even(before, after):
     """Average units per failed call of unknown size at which the after side costs as much per answered call as before."""
-    nb, na, k = sum(u[5] for u in before['_units']), after['answered_calls'], after['unbounded_failed_calls']
+    units = [*before['_units'], *before['_loose']]
+    nb, na, k = sum(u[5] for u in units), after['answered_calls'], after['unbounded_failed_calls']
     if not (nb and na and k) or after['_spent'] == UNBOUNDED:
         return None
-    return max(0.0, (sum(u[2] for u in before['_units']) / nb * na - after['_spent']) / k)
+    return max(0.0, (sum(u[2] for u in units) / nb * na - after['_spent']) / k)
 
 
 def _ratio(sample):
@@ -349,7 +401,7 @@ def _unreported(m):
 
 def _missing(*sides):
     """True when some number the comparison needs was never reported."""
-    return any(m['outcome_unknown_calls'] or any(u[2] != u[3] for u in m['_units']) for m in sides)
+    return any(m['outcome_unknown_calls'] or any(u[2] != u[3] for u in (*m['_units'], *m['_loose'])) for m in sides)
 
 
 def recorded_differently(before, after, names=('before', 'after')):
@@ -403,15 +455,15 @@ def _control(control, before, after):
     vague = cb['calls_without_session'] or ca['calls_without_session'] or any(
         _unreported(m) or m['calls_not_in_ledger'] for m in (cb, ca, before, after))
     moved = 'may have moved' if vague else 'moved'
-    most, least = [(hi, hi, n) for _, hi, n in _side(cb, False)], [(lo, lo, n) for lo, _, n in _side(ca, True)]
-    if any(u[0] == UNBOUNDED for u in most) or _cheaper(most, least):
+    if any(u[1] == UNBOUNDED for u in _side(cb, False)) or _cheaper(_best(cb, True), _best(ca, False)):
         return moved
     less = lambda side, percent: [(lo * (1 - percent / 100), hi * (1 - percent / 100), n) for lo, hi, n in side]
     sure, no, dear, cheap = 0, 100, _side(before, True), _side(after, False)
+    changed, checked = (bool(x['_loose'] or y['_loose']) for x, y in ((before, after), control))
     while no - sure > 1:  # the largest whole percentage the change surely fell by
         mid = (sure + no) // 2
-        sure, no = (mid, no) if _cheaper(less(dear, mid), cheap) else (sure, mid)
-    if not _cheaper(_side(ca, True), less(_side(cb, False), sure)):
+        sure, no = (mid, no) if _cheaper(less(dear, mid), cheap, grouped=changed) else (sure, mid)
+    if not _cheaper(_side(ca, True), less(_side(cb, False), sure), grouped=checked):
         return moved
     if not _enough(cb, ca):
         return 'control insufficient; not checked'
@@ -468,12 +520,15 @@ def compare(before, after, control=None):
     if not _fell(before, after, THRESHOLD):
         if not seen:
             return dict(out, verdict=unclear, note='calls with unknown usage: no change can be shown')
+        loose = len(before['_loose']) + len(after['_loose'])
+        open_ = (silent or loose) and _possible(before, after)
+        if open_ and not silent:
+            return dict(out, verdict=NO_IDS, note=f"{loose} call{'s' * (loose > 1)} without a session id: which sessions made them decides "
+                                                  'whether there is a change')
         if lo > 0:
             return dict(out, verdict=unclear, note='fewer units per call before, but not for everything consumed per answered call')
-        if (hi >= 0 or -diff / base < THRESHOLD) and (silent or before['calls_without_session'] or after['calls_without_session']) \
-                and _possible(before, after):
-            return dict(out, verdict='inconclusive (some usage unknown)',
-                        note='calls with unknown usage or without a session id: no change can be shown or ruled out')
+        if (hi >= 0 or -diff / base < THRESHOLD) and open_:
+            return dict(out, verdict=unclear, note='calls with unknown usage: no change can be shown or ruled out')
         if hi >= 0:
             return dict(out, verdict='no detectable change')
         if -diff / base < THRESHOLD:
@@ -692,14 +747,16 @@ class _Side:
                 + min(len(alone), self.strays(passed, shared) + sum(self.named(alone, unlinked, timed))))
 
 
-def quality(tasks, rows, meta, mult, profiles, windows, reason=None):
+def quality(tasks, rows, meta, mult, profiles, windows, reason=None, gone=None):
     """Pass rate and weighted units per verified success, before vs after, from outcomes joined to the ledger. A task
     counts only if it covers at least one call of an affected profile and ALL its calls fall inside one window, so its
     cost never crosses the start; spanning tasks are skipped and counted. A task without calls is not in the pass rate, but it
     may have been one of these tasks: it is set against 'held', 'regressed' and any claim about cost. So is a task that may
     also have run outside its window (_Side): each answer must hold with and without it. Outcomes that share
     calls are not independent observations: each answer must hold with and without any of them, and there is none when too
-    few others are left. status: held | regressed | unclear | not checked."""
+    few others are left. An outcome tied by time to a call that names no session, or made while a session ran whose calls are
+    `gone` (outcomes.may_have_run), may be one of many about one session, so it counts as sharing.
+    status: held | regressed | unclear | not checked."""
     b0, a0, e = windows
     sides, skipped, profiles = {'before': [], 'after': []}, Counter(), set(profiles)
     keys, paid, lost = {}, {'before': [], 'after': []}, {'before': [], 'after': [], 'either': []}
@@ -767,6 +824,9 @@ def quality(tasks, rows, meta, mult, profiles, windows, reason=None):
     for ids in below.values():
         if len(ids) > 1:
             shares |= ids
+    missing = outcomes.spans((began, end) for _, began, end, p in (gone or {}).values() if p is None or p in profiles)
+    shares |= {id(t) for t in here if t['link'] == 'window' and (any(info[k][2] is None for k in t['rowbounds'])
+                                                                or outcomes.within(missing, t['start'], t['end']))}
     shares &= {id(t) for t in here}
     shared = len(shares)
     out = dict(before=before, after=after, skipped=dict(skipped), shared_calls=shared, diff=None, interval=None,
@@ -896,6 +956,8 @@ def next_steps(r, short=()):
                    f'(`tokenscope doctor`), then compare periods that are recorded in full')
     elif v.startswith('inconclusive (some usage unknown)'):  # a control cannot recover what was never reported
         out.append('some usage is unknown: find the provider or route that reports none, then compare windows without it')
+    elif v.startswith(NO_IDS):
+        out.append('some calls name no session: record each with its session id (`session_id` in the SDK), then compare periods recorded that way')
     elif v == 'inconclusive (outcome store damaged)':
         out.append('repair the outcome store (`tokenscope outcomes` says what is wrong), then re-run the report')
     elif v.startswith('inconclusive (total use disagrees)'):
@@ -935,6 +997,7 @@ def report(exp, rows, meta, mult, home, control=None, now=None, tasks=None, outc
     wins = (s - length, s, e)
     caps = modelcaps.load(home)  # a recorded context size bounds what a failed call can have used
     lost = outcomes.may_have_run(outcomes.lost_calls(rows, meta, now=now, named=exp['profiles']), rows, meta)
+    absent = {**outcomes.may_have_run(outcomes.without_rows(rows, meta, now=now, named=exp['profiles']), rows, meta), **lost}
     before, after, base = _compare_profiles(rows, meta, mult, exp['profiles'], wins, caps, lost)
     tried = []
     for name in [control] if control else _controls(rows, lost, exp['profiles'], s - length, e) or [None]:
@@ -955,7 +1018,7 @@ def report(exp, rows, meta, mult, home, control=None, now=None, tasks=None, outc
     if gone:
         conf.append(f"no calls of {', '.join(gone)} after the change: it stopped working or stopped recording")
     strip = lambda m: {k: v for k, v in m.items() if not k.startswith('_')}
-    q = quality(tasks, rows, meta, mult, exp['profiles'], wins, outcomes_reason or (None if tasks else 'no outcomes recorded'))
+    q = quality(tasks, rows, meta, mult, exp['profiles'], wins, outcomes_reason or (None if tasks else 'no outcomes recorded'), absent)
     r = dict(name=exp['name'], lever=exp['lever'], profiles=exp['profiles'], running=exp['stopped_at'] is None, note=NOTE,
              started_at=s, days_elapsed=round(length / 86400, 2), verdict=gated(cmp_['verdict'], q), vs_same_length=cmp_, vs_14d_baseline=cmp14,
              quality=q, before=strip(before), after=strip(after), baseline_14d=strip(base), neutral_control=ctl, model_mix_shift_points=round(shift, 1),

@@ -543,6 +543,31 @@ def lost_calls(rows, meta, profiles=None, now=None, named=None):
     return lost
 
 
+def without_rows(rows, meta, now=None, named=None):
+    """The sessions, as in lost_calls, that were used, have no row in any ledger and no count of their calls: how many are gone is
+    unknown (1 stands for some)."""
+    have = {r['session_id'] for r in rows}
+    return lost_calls(rows, {k: dict(m, calls=1) for k, m in meta.items() if not m.get('calls') and not _unused(m)
+                             and (k[1] if isinstance(k, tuple) else k) not in have}, now=now, named=named)
+
+
+def spans(pairs):
+    """(from, to) pairs as sorted ones that do not overlap."""
+    out = []
+    for lo, hi in sorted(pairs):
+        if out and lo <= out[-1][1]:
+            out[-1] = out[-1][0], max(hi, out[-1][1])
+        else:
+            out.append((lo, hi))
+    return out
+
+
+def within(merged, lo, hi):
+    """Does lo..hi touch one of the `merged` spans?"""
+    i = bisect_right(merged, hi, key=itemgetter(0))
+    return bool(i) and merged[i - 1][1] >= lo
+
+
 def not_recorded(rows, meta, profiles=None):
     """Profiles in which Hermes counted calls and whose ledger has no row. Whether TokenScope never recorded there or lost
     every row cannot be told, so a report about all profiles is about the others and names these."""

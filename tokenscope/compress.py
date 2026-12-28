@@ -27,16 +27,20 @@ def events(rows):
     answered main call before / the first after (None if absent or unreported); cw_after = cache_write tokens summed over the
     next two (None if either is unreported). rebuild is inferred: True if that first call, or an attempt before it that got no
     answer (the retry then reads the cache it rebuilt), read almost nothing from cache; None if one of them does not say.
-    unreported = there was a later answer, or a call that may have been one (no recorded outcome), but rebuild is None; or the
-    row does not name its session. Which compressions can be assessed never depends on what usage was reported."""
-    mains, failures = defaultdict(list), defaultdict(list)
+    unreported = there was a later answer, or a call that may have been one (no recorded outcome, or no session id and the same
+    profile), but rebuild is None; or the row does not name its session. A call without a session id that may have come first
+    leaves rebuild as it is only if it says the same. Which compressions can be assessed never depends on what usage was reported."""
+    mains, failures, nobody = defaultdict(list), defaultdict(list), defaultdict(list)
     for r in rows:
-        if r['kind'] == 'main' and r['session_id']:
-            (mains if answered(r) else failures)[session_key(r)].append(r)
+        if r['kind'] == 'main':
+            if r['session_id']:
+                (mains if answered(r) else failures)[session_key(r)].append(r)
+            else:
+                nobody[r['profile']].append(r)
     # Both lists are searched by time, and the unanswered attempts are counted once, so a long session costs no more per
     # compression than a short one.
     start = lambda c: c['started_at'] or 0
-    for calls in (*mains.values(), *failures.values()):  # rows may arrive in any order
+    for calls in (*mains.values(), *failures.values(), *nobody.values()):  # rows may arrive in any order
         calls.sort(key=start)
     times = {k: [start(c) for c in v] for k, v in mains.items()}
     lost = {k: ([start(f) for f in v],
@@ -45,6 +49,8 @@ def events(rows):
                     lambda f: _low(f) is True,
                     lambda f: _low(f) is None)))
             for k, v in failures.items()}
+    anyone = {p: ([start(c) for c in v], *(list(accumulate((_low(c) is x for c in v), initial=0)) for x in (True, False, None)))
+              for p, v in nobody.items()}
     out = []
     for r in rows:
         if r['kind'] != 'auxiliary' or r.get('aux_task') != 'compression' or r.get('outcome') == 'failed':
@@ -63,6 +69,12 @@ def events(rows):
             unsure, low, silent = (n[hi] - n[lo] for n in (maybe, yes, none))
         first = _low(a) if a else None
         rebuild = None if a is None or unsure else True if low or first is True else None if silent or first is None else False
+        if r['profile'] in anyone:
+            when, *says = anyone[r['profile']]
+            lo = bisect_left(when, t)
+            hi = len(when) if a is None else max(lo, bisect_right(when, start(a)))
+            if any(n[hi] > n[lo] and (x is None or x is not rebuild) for x, n in zip((True, False, None), says)):
+                unsure, rebuild = unsure + 1, None
         out.append(dict(profile=r['profile'], session=r['session_id'], ts=t,
                         before=calls[i - 1].get('input_tokens') if i else None,
                         after=a.get('input_tokens') if a else None,

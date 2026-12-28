@@ -3,6 +3,7 @@
 Losing early calls, session ids or a task's link moves things between sides, days and groups. That may withdraw a claim,
 never make or flip one. Rows go through the real writer into SQLite, reports come from the CLI.
 """
+import itertools
 import json
 import random
 import sqlite3
@@ -1574,6 +1575,7 @@ def edit_tasks(home, change):
 
 
 UNKNOWN = 'inconclusive (some usage unknown)'
+NO_IDS = 'inconclusive (session ids missing)'
 
 
 def test_lost_calls_before_the_change_do_not_hide_a_model_shift(tmp_path, capsys):
@@ -2033,7 +2035,7 @@ def test_calls_without_a_session_id_do_not_make_a_verdict_surer(tmp_path, capsys
     full = verdict(home, capsys)['verdict']
     assert full == ('no detectable change' if heavy < 6 else 'worse' if dear_side == 'a' else 'improved per call (quality not checked)')
     assert sql(home, f"UPDATE requests SET session_id = NULL WHERE session_id LIKE '{dear_side}%' AND CAST(substr(session_id, 2) AS INTEGER) < 20") == 400
-    assert verdict(home, capsys)['verdict'] == UNKNOWN
+    assert verdict(home, capsys)['verdict'] == (UNKNOWN if counted else NO_IDS)
 
 
 @pytest.mark.parametrize('counted', [True, False])
@@ -2044,3 +2046,160 @@ def test_a_control_whose_calls_lost_their_session_is_not_cleared(tmp_path, capsy
     assert verdict(home, capsys)['verdict'] == 'inconclusive (control moved similarly)'
     assert sql(home, "UPDATE requests SET session_id = NULL WHERE session_id LIKE 'busyb%' AND length(session_id) = 6", profile='busy') == 30
     assert verdict(home, capsys)['verdict'] == 'inconclusive (control may have moved similarly)'
+
+
+# --- 14. calls without a session id: no way of grouping them may make or hide a claim ----------------------------------
+
+
+def grouped(home, before, after, control=None):
+    """Each side is a list of sessions, each a list of call sizes (b0.., a0..). Hermes has no count of their calls."""
+    w = warmed(home)
+    for profile, pre, sizes in (('default', '', (before, after)), ('ctl', 'c', control or ((), ()))):
+        for side, began, sessions in zip('ba', (CHANGE - DAY, CHANGE + DAY), sizes):
+            for i, calls in enumerate(sessions):
+                w.session(profile, f'{pre}{side}{i}', began + i * 60 - 1)
+                for k, units in enumerate(calls):
+                    w.call(profile, f'{pre}{side}{i}', began + i * 60 + k, units)
+    return store(w.build().home)
+
+
+def erase_ids(home, side, first, where='1', profile='default'):
+    return sql(home, f"UPDATE requests SET session_id = NULL WHERE session_id LIKE '{side}%' AND {where} "
+                     f'AND CAST(substr(session_id, {len(side) + 1}) AS INTEGER) >= ?', first, profile=profile)
+
+
+UNEVEN = [[1000]] * 30 + [[100], [1900]] * 15  # the last 30 cancel out in a sum
+
+
+@pytest.mark.parametrize('after', [890, 1100])
+def test_opposite_calls_without_a_session_id_do_not_cancel_out(tmp_path, capsys, after):
+    home = grouped(tmp_path, UNEVEN, [[after]] * 60)
+    assert verdict(home, capsys)['verdict'] == 'no detectable change'
+    assert erase_ids(home, 'b', 30) == 30
+    r = verdict(home, capsys)
+    assert r['verdict'] == NO_IDS and 'usage' not in r['vs_same_length']['note']
+
+
+def test_opposite_calls_without_a_session_id_do_not_clear_a_control(tmp_path, capsys):
+    home = grouped(tmp_path, [[1000]] * 40, [[890]] * 40, (UNEVEN, [[1000]] * 60))
+    assert verdict(home, capsys)['verdict'] == 'inconclusive (control moved similarly)'
+    assert erase_ids(home, 'cb', 30, profile='ctl') == 30
+    assert verdict(home, capsys)['verdict'] == 'inconclusive (control may have moved similarly)'
+
+
+def test_lost_session_ids_that_hide_a_rise_do_not_read_as_no_change(tmp_path, capsys):
+    """Every session has a small and a large call, so the rise shows only while both are known to be of one session."""
+    home = grouped(tmp_path, [[100, 10_000]] * 60, [[103, 10_300]] * 60)
+    assert verdict(home, capsys)['verdict'] == 'worse'
+    assert sum(erase_ids(home, side, 40, 'input_tokens >= 10000') for side in 'ab') == 40
+    assert verdict(home, capsys)['verdict'] == NO_IDS
+
+
+@pytest.mark.parametrize('n, want', [(1, 'improved per call (quality not checked)'), (20, 'improved per call (quality not checked)'), (400, NO_IDS)])
+def test_a_clear_result_survives_some_sdk_calls_that_never_had_a_session(tmp_path, capsys, n, want):
+    w = warmed(tmp_path)
+    for side, began, units in (('b', CHANGE - DAY, 1000), ('a', CHANGE + DAY, 500)):
+        for i in range(40):
+            run_of_calls(w, 'default', f'{side}{i}', began + i * 60, units + i * 10)
+        for i in range(n):
+            w.call('default', None, began + i * 20 + 7, units * (3 if i % 2 else 1))
+    home = finished(w)
+    assert verdict(home, capsys)['verdict'] == want
+    if want == NO_IDS:
+        out = text(capsys, 'experiment', '--store', home / 'x.json', '--home', home, 'report', 'e')
+        assert 'name no session' in out and 'provider' not in out.split('NEXT')[1]
+
+
+def _squares(units):
+    mean = sum(u[0] for u in units) / sum(u[-1] for u in units)
+    return sum((u[0] - mean * u[-1]) ** 2 for u in units)
+
+
+def test_the_grouping_of_loose_calls_is_the_worst_and_the_best_there_is():
+    """Against every way to give up to 4 calls to 1-3 named sessions or to sessions of their own."""
+    rng = random.Random(7)
+    for _ in range(300):
+        named = [(x := rng.choice((0, 50, 100, 400, 1000)) * k, x, k) for k in (rng.randint(1, 3) for _ in range(rng.randint(0, 3)))]
+        loose = [(x := rng.choice((1, 90, 100, 700, 2000)), x, 1) for _ in range(rng.randint(1, 4))]
+        found = []
+        for where in itertools.product(range(len(named) + len(loose)), repeat=len(loose)):
+            piles = [list(u) for u in named] + [[0, 0, 0] for _ in loose]
+            for call, i in zip(loose, where):
+                piles[i] = [a + b for a, b in zip(piles[i], call)]
+            found.append(_squares([u for u in piles if u[-1]]))
+        worst, best = ex._placed(named, loose, 0), ex._placed(named, loose, 0, narrow=True)
+        for units in (worst, best):
+            assert [sum(u[i] for u in units) for i in (0, 2)] == pytest.approx([sum(u[i] for u in named + loose) for i in (0, 2)])
+        assert _squares(worst) == pytest.approx(max(found), abs=1e-6)
+        assert _squares(best) <= min(found) + 1e-6
+
+
+def test_erasing_ids_in_random_worlds_makes_no_claim_and_leaves_some():
+    kept = 0
+    for seed in range(120):
+        rng = random.Random(seed)
+        spread, share = rng.choice((0.2, 0.5, 1.0)), rng.choice((0.05, 0.2, 0.5))
+        full, less = [], []
+        for factor in (1, rng.choice((0.6, 0.85, 1, 1.2, 1.5))):
+            sessions = [[1000 * factor * rng.lognormvariate(0, spread) for _ in range(rng.choice((1, 2, 5)))] for _ in range(rng.randint(15, 40))]
+            lost = [rng.random() < share for _ in sessions]
+            unit = lambda calls: [sum(calls)] * 4 + [len(calls)] * 2
+            full.append(dict(_units=[unit(x) for x in sessions], _loose=[]))
+            less.append(dict(_units=[unit(x) for x, gone in zip(sessions, lost) if not gone],
+                             _loose=[unit([c]) for x, gone in zip(sessions, lost) if gone for c in x]))
+        claims = [(ex._fell(b, a, ex.THRESHOLD), ex._fell(a, b)) for b, a in (full, less)]
+        assert claims[1] in ((False, False), claims[0]), seed
+        kept += any(claims[1])
+    assert kept >= 20
+
+
+@pytest.mark.parametrize('how', ['UPDATE requests SET session_id = NULL', 'DELETE FROM requests'])
+@pytest.mark.parametrize('named', [True, False])
+@pytest.mark.parametrize('rejected', [15, 0])
+def test_outcomes_tied_by_time_to_a_session_that_is_gone_give_no_quality_verdict(tmp_path, capsys, rejected, named, how):
+    """40 tests ran inside session X, while other sessions ran in the same minutes."""
+    w = warmed(tmp_path)
+    w.session('default', 'X', CHANGE + DAY - 1)
+    for i in range(40):
+        run_of_calls(w, 'default', f'b{i}', CHANGE - DAY + i * 60, 1000 + i % 7)
+        run_of_calls(w, 'default', f'c{i}', CHANGE + DAY + i * 60, 100 + i % 7)
+        w.call('default', 'X', CHANGE + DAY + i * 60, 100 + i % 7)
+        w.task(f'b{i}', True, None)
+        w.task(f'x{i}', i >= rejected, None)
+    if named:
+        w.task('P', True, 'X')
+    home = store(w.build().home)
+
+    def times(t):
+        at = CHANGE + (-DAY if t['id'][0] == 'b' else DAY) + int(t['id'][1:] or 0) * 60
+        return dict(t, started_at=at - 1, ended_at=at + 1) if t['id'] != 'P' else t
+    edit_tasks(home, times)
+    assert verdict(home, capsys)['quality']['status'] in ('unclear', 'not checked')
+    assert sql(home, f"{how} WHERE session_id = 'X'") == 40
+    r = verdict(home, capsys)
+    assert r['quality']['status'] in ('unclear', 'not checked') and 'regressed' not in r['verdict']
+
+
+def test_a_rebuild_whose_call_lost_its_session_id_is_not_taken_for_none(tmp_path, capsys):
+    """20 of 40 compressions after the change were followed by a rebuild; those 20 calls lose their ids."""
+    w = warmed(tmp_path)
+    for i in range(40):
+        for sid, t, units in ((f'b{i}', CHANGE - DAY + i * 60, 10_000), (f'a{i}', CHANGE + DAY + i * 60, 1000)):
+            w.session('default', sid, t - 1)
+            w.call('default', sid, t, units)
+            w.call('default', sid, t + 20, units)
+    home = store(w.build().home)
+    led = Ledger(home)
+    for i in range(40):
+        for sid, t in ((f'b{i}', CHANGE - DAY + i * 60 + 10), (f'a{i}', CHANGE + DAY + i * 60 + 10)):
+            led.rows.append(('post_auxiliary_call', dict(api_request_id=f'q{sid}', session_id=sid, started_at=t, ended_at=t + 1, provider='p',
+                                                         model='m', aux_task='compression', task='compression', usage=usage(10))))
+    led.write()
+    rebuilt = "session_id LIKE 'a%' AND CAST(substr(session_id, 2) AS INTEGER) < 20 AND kind = 'main'"
+    sql(home, "UPDATE requests SET cached_input_tokens = input_tokens - 10 WHERE kind = 'main'")
+    assert sql(home, f'UPDATE requests SET input_tokens = 200, cached_input_tokens = 0 WHERE {rebuilt}') == 40
+    r = verdict(home, capsys)
+    assert not r['verdict'].startswith('improved') and r['after']['compression_rebuild_share'] == 0.5
+    assert sql(home, f'UPDATE requests SET session_id = NULL WHERE {rebuilt} AND CAST(started_at - ? AS INTEGER) % 60 >= 15', CHANGE + DAY) == 20
+    r = verdict(home, capsys)
+    assert not r['verdict'].startswith('improved') and r['after']['compression_unreported'] == 20

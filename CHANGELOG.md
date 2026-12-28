@@ -46,11 +46,13 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
   - `route simulate` and `route recommend` name the profiles they say nothing about, because Hermes counted calls there and the ledger has none (`profiles_not_recorded`);
   - a `last_activity_at` of 0 or before the session's start counts as not recorded.
 - Sixth round of the same rule (#122): evidence that names no owner withholds the claims it could touch; where it belongs is no longer modelled. In `experiment report`:
-  - an outcome without a session id gives no verdict on cost per accepted task, however many other outcomes there are: losing one id could create `improved` or `rejected (cost per accepted task rose)`;
+  - an outcome without a session id, tested since the before window began, gives no verdict on cost per accepted task, however many other outcomes there are: losing one id could create `improved` or `rejected (cost per accepted task rose)`;
   - outcomes tied by time inside one session, or under a session whose own calls are gone, are no longer taken as independent, which could create `held` or `rejected (quality regressed)`;
   - no `worse` while a call of a delegated child is missing that an affected profile without calls before the change may have logged;
-  - main calls without a session id are one unit, not one each: a large session that lost its id made a difference look surer than it was. A control with such calls reads `control may have moved similarly`;
-  - `no detectable change` becomes `inconclusive (some usage unknown)` when unreported usage or lost session ids could hide a change;
+  - a claim must hold however the main calls without a session id are grouped into sessions: a large session that lost its id made a difference look surer than it was. A control that is cleared only for some groupings reads `control may have moved similarly`;
+  - `no detectable change` becomes `inconclusive (some usage unknown)` when unreported usage could hide a change, and `inconclusive (session ids missing)` when only the missing session ids could. The next step then says to record the session id;
+  - outcomes tied by time to calls without a session id, or made while a session ran whose calls are gone, are not taken as independent;
+  - a call without a session id that may have followed a compression leaves its rebuild unknown, also in `compress-audit`, so lost ids no longer hide a rise in rebuilds;
   - a delegated child without calls in any ledger is counted as missing whatever other rows its parent's profile has, also in `route simulate` and `route recommend`. A child of a profile that never had TokenScope therefore withholds a saving.
 - No text that a command prints can send terminal escapes: control characters in recorded names (tasks, models, providers, profiles) are written as `\\uXXXX`.
 - `profile` costs a task by all its calls, not only those inside the window, gives no cost per task with a damaged store or an unreadable ledger, and no longer counts a call that did not report its cache read as a rebuild (`rebuild_unknown_calls`).
