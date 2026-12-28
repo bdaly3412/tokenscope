@@ -34,6 +34,7 @@ recorded session, counted from its first call even when `--days` excludes it). A
 follow such a call or a call the ledger lost, has no certain position. Where that decides its route or its cache, it is counted in
 `calls_of_unknown_position`, left out of the prices and set against the saving. `calls_not_in_ledger` counts main calls that
 Hermes counted in a session but the ledger lacks; if the policy could move a main call, no saving is established.
+`profiles_not_recorded` names profiles in which Hermes counted calls and whose ledger has none: the result says nothing about them.
 
 **Hindsight is refused.** A router knows these only before it sends: kind, task, profile, model, prompt size, position.
 Output size, duration, errors, finish reason, outcome, cost and the like are known only afterwards, so a policy naming them

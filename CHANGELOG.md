@@ -38,6 +38,13 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
   - `route simulate` and `route recommend` no longer take another profile's calls under the same id for lost ones;
   - a child session that was opened and never used no longer withholds `improved`;
   - the digest gives no experiment verdict when a ledger cannot be read, as the command already did.
+- Fifth round of the same rule (#122):
+  - `experiment report` gives no `improved` while calls that Hermes counted are missing on either side of the change, and `worse` only if it holds wherever they belong: losing calls from before the change could hide a model shift, a rise in rebuilds or a difference in recording;
+  - an outcome that lost its session id but kept its times, or whose delegation tree uses ids that another profile lists too, no longer gives `rejected (quality regressed)` or `held`;
+  - lost calls of delegated children count also when the profile that lists them has no ledger, in `experiment report`, `route simulate` and `route recommend`;
+  - each comparison is held against its own worst control, so the 14-day line no longer reads `improved` because the control lost calls;
+  - `route simulate` and `route recommend` name the profiles they say nothing about, because Hermes counted calls there and the ledger has none (`profiles_not_recorded`);
+  - a `last_activity_at` of 0 or before the session's start counts as not recorded.
 - No text that a command prints can send terminal escapes: control characters in recorded names (tasks, models, providers, profiles) are written as `\\uXXXX`.
 - `profile` costs a task by all its calls, not only those inside the window, gives no cost per task with a damaged store or an unreadable ledger, and no longer counts a call that did not report its cache read as a rebuild (`rebuild_unknown_calls`).
 - Profile names with control characters or a backslash are escaped in reports, so a directory name cannot send terminal escapes and two directories never share a name.

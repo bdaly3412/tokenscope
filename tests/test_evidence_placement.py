@@ -1280,7 +1280,7 @@ def test_a_child_that_was_opened_and_never_used_is_no_lost_evidence(tmp_path, ca
 
 @pytest.mark.parametrize('early', [True, False])
 def test_the_calls_that_survive_do_not_say_when_a_session_was_active(tmp_path, capsys, early):
-    w, opened = sides(tmp_path), CHANGE - 2 * DAY - 600 - HOUR
+    w, opened = sides(tmp_path), CHANGE - 2 * DAY - 3 * HOUR
     w.tasks.clear()
     for i in range(40):
         w.session('default', f'L{i}', opened + i)
@@ -1296,7 +1296,7 @@ def test_the_calls_that_survive_do_not_say_when_a_session_was_active(tmp_path, c
     recorded(home, 'last_activity_at', {f'L{i}': CHANGE + HOUR + i for i in range(40)})
     assert verdict(home, capsys)['verdict'] == 'inconclusive (some usage unknown)'
     # last used before the compared periods: their lost calls were not in them
-    recorded(home, 'last_activity_at', {f'L{i}': opened - 2 * HOUR + 600 for i in range(40)})
+    recorded(home, 'last_activity_at', {f'L{i}': opened + HOUR for i in range(40)})
     r = verdict(home, capsys)
     assert r['verdict'] == 'improved per call (quality not checked)' and missing(r) == [0, 0, 40]
 
@@ -1504,7 +1504,8 @@ def test_calls_that_are_missing_are_not_reported_as_no_change(tmp_path, capsys):
     assert verdict(home, capsys)['verdict'] == 'worse'
     assert sql(home, 'DELETE FROM requests WHERE input_tokens = 9000') == 40
     r = verdict(home, capsys)
-    assert r['verdict'] == 'inconclusive (some usage unknown)' and '40 calls that Hermes counted' in r['vs_same_length']['note']
+    assert r['verdict'] == 'inconclusive (some usage unknown)'
+    assert r['vs_same_length']['note'] == '40 calls that Hermes counted are not in the ledger: no change can be shown or ruled out'
     assert not any('reverting' in x or 'provider' in x for x in r['next'])
 
 
@@ -1518,3 +1519,368 @@ def test_a_usage_error_cannot_send_terminal_escapes(capsys, monkeypatch):
             main(args)
         got = capsys.readouterr()
         assert 'RED' in got.err and not {'\x1b', '\x07', '\x9b', '\u202e'} & set(got.err + got.out), args
+
+
+# --- 12. fifth audit: what is missing on one side only, outcomes tied by time, and children listed by an unrecorded profile ----
+
+def active_until_last_call(home, w, profile='default', lister=None):
+    last = {}
+    for p, sid, t, *_ in w.calls:
+        if p == profile and sid:
+            last[sid] = max(t, last.get(sid, 0))
+    recorded(home, 'last_activity_at', last, lister or profile)
+
+
+def finished(w, *others):
+    home = store(w.build().home)
+    for profile in ('default', *others):
+        count_calls(home, profile)
+        active_until_last_call(home, w, profile)
+    return home
+
+
+def warmed(home, *others):
+    w = World(home)
+    for profile in ('default', *others):
+        w.session(profile, f'warm-{profile}', CHANGE - 30 * DAY)
+        w.call(profile, f'warm-{profile}', CHANGE - 30 * DAY + 1, 10)
+    return w
+
+
+def pairs(w, n, before=1000, after=100, task=lambda sid, i: True, model=lambda sid, i: 'm'):
+    for i in range(n):
+        for sid, t, units in ((f'b{i}', CHANGE - DAY + i * 60, before), (f'a{i}', CHANGE + DAY + i * 60, after)):
+            w.session('default', sid, t - 1)
+            w.call('default', sid, t, units + i % 7, model(sid, i))
+            if task(sid, i):
+                w.task(sid, True, sid)
+
+
+def from_transcripts(home, ids):
+    some = f"session_id IN ({','.join('?' * len(ids))})"
+    assert sql(home, f"UPDATE requests SET event_id = 'cc-' || event_id WHERE {some}", *ids) == len(ids)
+    recorded(home, 'api_call_count', dict.fromkeys(ids, 0))
+
+
+def affects(home, names):
+    x = json.loads((home / 'x.json').read_text())
+    x['experiments'][0]['profiles'] = names
+    (home / 'x.json').write_text(json.dumps(x))
+
+
+def edit_tasks(home, change):
+    path = home / 'tokenscope' / 'outcomes.jsonl'
+    path.write_text(''.join(json.dumps(change(json.loads(x))) + '\n' for x in path.read_text().splitlines()))
+
+
+UNKNOWN = 'inconclusive (some usage unknown)'
+
+
+def test_lost_calls_before_the_change_do_not_hide_a_model_shift(tmp_path, capsys):
+    other = lambda sid, i: 'x' if sid[0] == 'b' and i >= 40 else 'm'
+    w = warmed(tmp_path)
+    pairs(w, 50, task=lambda sid, i: other(sid, i) == 'm', model=other)
+    home = finished(w)
+    assert verdict(home, capsys)['verdict'] == 'inconclusive (model mix shifted)'
+    assert sql(home, "DELETE FROM requests WHERE session_id IN ('b45', 'b46', 'b47', 'b48', 'b49')") == 5
+    r = verdict(home, capsys)
+    assert r['verdict'] == UNKNOWN and missing(r) == [5, 0, 5]
+    assert r['vs_14d_baseline']['verdict'] == UNKNOWN
+
+
+def test_one_lost_call_before_the_change_withholds_improved(tmp_path, capsys):
+    home = finished(sides(tmp_path))
+    assert verdict(home, capsys)['verdict'] == 'improved'
+    assert sql(home, "DELETE FROM requests WHERE session_id = 'b3'") == 1
+    r = verdict(home, capsys)
+    assert r['verdict'] == UNKNOWN and missing(r) == [1, 0, 1]
+    assert r['vs_same_length']['note'] == '1 call that Hermes counted is not in the ledger: the saving cannot be confirmed'
+
+
+def test_lost_calls_before_the_change_do_not_hide_that_rebuilds_rose(tmp_path, capsys):
+    w, led, last = warmed(tmp_path), Ledger(tmp_path), {}
+    led.n = 50_000
+    for i in range(40):
+        for side, t in (('b', CHANGE - DAY + i * 60), ('a', CHANGE + DAY + i * 60)):
+            sid, size = f'{side}{i}', 20_000 if side == 'b' else 2000
+            w.session('default', sid, t - 1)
+            w.task(sid, True, sid)
+            led.ok(sid, t, usage(size))
+            led.rows.append(('post_auxiliary_call', dict(api_request_id=f'c{sid}', session_id=sid, started_at=t + 5, ended_at=t + 6,
+                                                         provider='p', model='m', aux_task='compression', usage=usage(100))))
+            if side == 'b':
+                led.ok(sid, t + 10, usage(size, read=19_000))
+            led.ok(sid, t + 20, usage(size + i))
+            last[sid] = t + 20
+    led.write()
+    home = store(w.build().home)
+    count_calls(home)
+    recorded(home, 'last_activity_at', last)
+    r = verdict(home, capsys)
+    assert r['verdict'] == 'no detectable change' and r['vs_same_length']['note'] == 'compression-after-rebuild share rose'
+    assert sql(home, "DELETE FROM requests WHERE session_id LIKE 'b%' AND cached_input_tokens = 19000") == 40
+    assert verdict(home, capsys)['verdict'] == UNKNOWN
+
+
+@pytest.mark.parametrize('dearer', [False, True])
+def test_lost_calls_do_not_hide_that_the_periods_were_recorded_differently(tmp_path, capsys, dearer):
+    """The side that loses calls held 10% from transcripts, the other 30%."""
+    w = warmed(tmp_path)
+    pairs(w, 50, after=9000 if dearer else 100)
+    home, (few, many) = finished(w), 'ab' if dearer else 'ba'
+    from_transcripts(home, [f'{few}{i}' for i in range(5)] + [f'{many}{i}' for i in range(15)])
+    assert verdict(home, capsys)['verdict'] == 'inconclusive (periods recorded differently)'
+    assert sql(home, f"DELETE FROM requests WHERE session_id LIKE '{few}%' AND CAST(substr(session_id, 2) AS INTEGER) >= 30") == 20
+    assert verdict(home, capsys)['verdict'] == UNKNOWN
+
+
+def test_a_profile_seen_only_after_the_change_is_not_forgotten_with_its_calls(tmp_path, capsys):
+    w = warmed(tmp_path, 'helper')
+    pairs(w, 40, after=9000)
+    for i in range(40):
+        w.session('helper', f'h{i}', CHANGE + DAY + i * 60 - 1)
+        w.call('helper', f'h{i}', CHANGE + DAY + i * 60, 9000)
+    home = finished(w, 'helper')
+    affects(home, ['default', 'helper'])
+    assert verdict(home, capsys)['verdict'] == 'inconclusive (periods recorded differently)'
+    assert sql(home, "DELETE FROM requests WHERE session_id LIKE 'h%'", profile='helper') == 40
+    assert verdict(home, capsys)['verdict'] == UNKNOWN
+
+
+def test_worse_survives_lost_calls_that_cannot_undo_it(tmp_path, capsys):
+    w = warmed(tmp_path)
+    pairs(w, 40, after=9000)
+    home = finished(w)
+    assert sql(home, "DELETE FROM requests WHERE session_id = 'a3'") == 1
+    r = verdict(home, capsys)
+    assert r['verdict'] == 'worse' and missing(r) == [0, 1, 0]
+
+
+def orchestrated(home, side='a', rejected=0, calls=1, collide=False):
+    """Every task of one side was delegated by the session that outcome P names: directly, or (collide) through sessions whose
+    ids another profile's state.db lists too."""
+    w = warmed(home, *(['helper'] if collide else []))
+    began = CHANGE + (DAY if side == 'a' else -DAY) - 10
+    w.session('default', 'orch', began)
+    w.call('default', 'orch', began + 1, 100)
+    for i in range(40):
+        for sid, t, units in ((f'b{i}', CHANGE - DAY + i * 60, 1000), (f'a{i}', CHANGE + DAY + i * 60, 100)):
+            parent = 'orch' if sid[0] == side else None
+            if parent and collide:
+                w.session('default', f'mid{i}', t - 3, parent='orch')
+                w.call('default', f'mid{i}', t - 2, 5)
+                w.session('helper', f'mid{i}', CHANGE - 5 * DAY)
+                parent = f'mid{i}'
+            w.session('default', sid, t - 1, parent=parent)
+            for k in range(calls if sid[0] == 'a' else 1):
+                w.call('default', sid, t + k, units + i % 7)
+            w.task(sid, sid[0] == 'b' or i >= rejected, sid)
+    w.task('P', True, 'orch')
+    return finished(w, *(['helper'] if collide else []))
+
+
+@pytest.mark.parametrize('rejected', [0, 15])
+@pytest.mark.parametrize('side, tested', [('a', DAY - 10), ('a', DAY + 5 * HOUR), ('b', HOUR), ('b', DAY - 10)])
+def test_an_outcome_tied_by_time_may_share_the_calls_of_a_whole_tree(tmp_path, capsys, rejected, side, tested):
+    """P's own times say when it was tested, not which session it names."""
+    home = orchestrated(tmp_path, side, rejected)
+    edit_tasks(home, lambda t: dict(t, started_at=CHANGE + tested, ended_at=CHANGE + tested + 5) if t['id'] == 'P' else t)
+    full = verdict(home, capsys)['quality']
+    assert full['status'] == 'not checked' and full['shared_calls'] == 41
+    edit_tasks(home, lambda t: unlink([t], {'P'})[0])
+    r = verdict(home, capsys)
+    assert r['quality']['status'] == 'unclear' and r['verdict'] == 'improved per call (quality unclear)'
+    assert 'name no session' in r['quality']['reason']
+
+
+def test_an_outcome_tied_by_time_does_not_make_tasks_dearer(tmp_path, capsys):
+    home = orchestrated(tmp_path, calls=20)
+    edit_tasks(home, lambda t: dict(t, started_at=CHANGE + DAY - 10, ended_at=CHANGE + DAY - 5) if t['id'] == 'P' else t)
+    assert verdict(home, capsys)['verdict'] == 'improved per call (quality not checked)'
+    edit_tasks(home, lambda t: unlink([t], {'P'})[0])
+    r = verdict(home, capsys)
+    assert r['quality']['cost_per_accepted']['result'] == 'unclear' and r['verdict'] == 'improved per call (quality unclear)'
+
+
+def test_a_delegation_tree_is_read_from_the_profile_that_made_the_calls(tmp_path, capsys):
+    home = orchestrated(tmp_path, rejected=15, collide=True)
+    assert verdict(home, capsys)['quality']['status'] == 'not checked'
+    edit_tasks(home, lambda t: unlink([t], {'P'})[0])
+    assert verdict(home, capsys)['quality']['status'] == 'unclear'
+
+
+@pytest.mark.parametrize('rejected, want', [(15, 'regressed'), (0, 'held')])
+def test_outcomes_tied_only_by_time_keep_their_verdict(tmp_path, capsys, rejected, want):
+    """None of them can name a tree that others are seen in."""
+    w = warmed(tmp_path)
+    pairs(w, 40)
+    home = finished(w)
+    when = lambda t: CHANGE + (DAY if t['id'][0] == 'a' else -DAY) + int(t['id'][1:]) * 60
+    edit_tasks(home, lambda t: dict(id=t['id'], passed=t['id'][0] == 'b' or int(t['id'][1:]) >= rejected, recorded_at=when(t) + 2,
+                                    started_at=when(t) - 1, ended_at=when(t) + 1))
+    q = verdict(home, capsys)['quality']
+    assert q['after']['tied_by_time'] == 40 and q['status'] == want
+
+
+def test_one_outcome_tied_by_time_doubts_one_independent_task_only(tmp_path, capsys):
+    home = experiment(tmp_path, 15, 0, True)
+    with (home / 'tokenscope' / 'outcomes.jsonl').open('a') as f:
+        f.write(json.dumps(dict(id='P', passed=True, recorded_at=NOW - 60, started_at=CHANGE + DAY - 1, ended_at=CHANGE + DAY + 1)) + '\n')
+    assert verdict(home, capsys)['quality']['status'] == 'regressed'
+
+
+def boss(tmp_path, units):
+    """`boss` has a state.db and no ledger; it lists 40 children that `default` logged after the change."""
+    w = sides(tmp_path)
+    w.tasks.clear()
+    w.session('boss', 'B', CHANGE - 5 * DAY)
+    for i in range(40):
+        w.session('boss', f'k{i}', CHANGE + HOUR + i * 60 - 1, parent='B')
+        w.call('default', f'k{i}', CHANGE + HOUR + i * 60, units)
+    home = store(w.build().home)
+    count_calls(home)
+    recorded(home, 'api_call_count', {f'k{i}': 1 for i in range(40)}, 'boss')
+    active_until_last_call(home, w)
+    active_until_last_call(home, w, lister='boss')
+    return home
+
+
+POLICY = dict(rules=[dict(when=dict(kind='main'), route_to='tiny')])
+
+
+def simulated(home, capsys, *args):
+    (home / 'p.json').write_text(json.dumps(POLICY))
+    return cli(capsys, 'route', 'simulate', home / 'p.json', '--home', home, '--multipliers', '{"m": 1, "tiny": 0.5}', '--json', *args)
+
+
+def test_children_listed_by_a_profile_without_a_ledger_may_have_run_in_any(tmp_path, capsys):
+    home = boss(tmp_path, 9000)
+    assert verdict(home, capsys)['verdict'] == 'worse'
+    assert simulated(home, capsys, '--profile', 'default')['saving_established'] is True
+    assert sql(home, "DELETE FROM requests WHERE session_id LIKE 'k%'") == 40
+    r = verdict(home, capsys)
+    assert r['verdict'] == UNKNOWN and missing(r) == [0, 40, 0] and any('boss' in x for x in r['next'])
+    for args in (('--profile', 'default'), ()):
+        d = simulated(home, capsys, *args)
+        assert (d['saving_established'], d['calls_not_in_ledger']) == (False, 40), args
+
+
+def test_a_route_report_names_the_profiles_that_have_no_calls_in_the_ledger(tmp_path, capsys):
+    """A ledger that lost every row looks like one that never recorded: the saving is said to be about the others only."""
+    w = warmed(tmp_path, 'helper')
+    pairs(w, 40)
+    home = finished(w, 'helper')
+    assert simulated(home, capsys)['profiles_not_recorded'] == []
+    assert sql(home, 'DELETE FROM requests', profile='helper') == 1
+    d = simulated(home, capsys)
+    assert d['profiles_not_recorded'] == ['helper'] and d['calls_not_in_ledger'] == 0
+    assert simulated(home, capsys, '--profile', 'default')['profiles_not_recorded'] == []
+    d = simulated(home, capsys, '--profile', 'default', '--profile', 'helper')  # named: the claim is about it
+    assert (d['saving_established'], d['calls_not_in_ledger']) == (False, 1)
+    said = text(capsys, 'route', 'simulate', home / 'p.json', '--home', home, '--multipliers', '{"m": 1, "tiny": 0.5}')
+    assert 'no calls of helper are in the ledger' in said
+    advise = ('route', 'recommend', '--home', home, '--multipliers', '{"m": 1, "tiny": 0.5}', '--quality-target', '0.5')
+    for args, want in (((), ['helper']), (('--profile', 'default'), [])):
+        d = cli(capsys, *advise, '--json', *args)
+        assert d['profiles_not_recorded'] == want and any('no calls of helper' in x for x in d['caveats']) is bool(want)
+
+
+def test_each_comparison_has_its_own_worst_control(tmp_path, capsys):
+    """`busy` rose with the change but fell from its 14-day level; `other` fell with the change but not from that level."""
+    w = warmed(tmp_path, 'busy', 'other')
+    for p, old, b, a, n, k in (('default', 1000, 1000, 100, 40, 1), ('busy', 5000, 100, 1000, 200, 3), ('other', 10, 1000, 100, 1000, 2)):
+        for tag, t0, units, many, each in (('o', CHANGE - 10 * DAY, old, n, 1), ('b', CHANGE - DAY, b, 40, k), ('a', CHANGE + DAY, a, 40, k)):
+            for i in range(many):
+                w.session(p, f'{p}{tag}{i}', t0 + i * 60 - 1)
+                for j in range(each):
+                    w.call(p, f'{p}{tag}{i}', t0 + i * 60 + j * 3, units + i % 7)
+    home = finished(w, 'busy', 'other')
+    assert verdict(home, capsys)['vs_14d_baseline']['verdict'] == 'inconclusive (control moved similarly)'
+    part = "SELECT event_id FROM requests WHERE session_id LIKE 'busya%' ORDER BY started_at LIMIT 81"
+    assert sql(home, f'DELETE FROM requests WHERE event_id IN ({part})', profile='busy') == 81
+    r = verdict(home, capsys)
+    assert not r['verdict'].startswith('improved') and not r['vs_14d_baseline']['verdict'].startswith('improved')
+
+
+@pytest.mark.parametrize('last', [0, CHANGE - 20 * DAY])
+def test_a_session_cannot_have_ended_before_it_began(tmp_path, capsys, last):
+    w = sides(tmp_path)
+    w.tasks.clear()
+    for i in range(40):
+        w.session('default', f'd{i}', CHANGE + HOUR + i * 60 - 1)
+        w.call('default', f'd{i}', CHANGE + HOUR + i * 60, 9000)
+    home = store(w.build().home)
+    count_calls(home)
+    assert verdict(home, capsys)['verdict'] == 'worse'
+    assert sql(home, "DELETE FROM requests WHERE session_id LIKE 'd%'") == 40
+    recorded(home, 'last_activity_at', {f'd{i}': last for i in range(40)})
+    r = verdict(home, capsys)
+    assert r['verdict'] == UNKNOWN and missing(r) == [0, 40, 0]
+
+
+def main_row(profile, sid, at):
+    return dict(profile=profile, session_id=sid, started_at=at, kind='main', outcome='success', event_id=f'{profile}-{sid}-{at}')
+
+
+def listed(profile, **k):
+    return dict(dict(profile=profile, started=1000, calls=1, messages=2, parent=None, last=None), **k)
+
+
+def test_every_profile_that_may_have_been_the_busiest_is_a_control():
+    a, b, inf = 100, 200, float('inf')
+    rows = [main_row('x', 's', a), *(main_row('y', 's', t) for t in (110, 120)), *(main_row('z', 's', b) for _ in range(9)),
+            *(main_row('hit', 's', 150) for _ in range(9))]
+    controls = lambda lost: ex._controls(rows, lost, ['hit'], a, b)
+    assert controls({}) == ['y']  # busiest from a up to b; z ran at b, `hit` is affected
+    assert controls({('x', 'l'): (5, a, a, 'x')}) == controls({('x', 'l'): (5, 0, inf, 'x')}) == ['x', 'y']
+    assert controls({('x', 'l'): (5, b, inf, 'x')}) == controls({('x', 'l'): (5, 0, a - 1, 'x')}) == ['y']  # outside the period
+    assert controls({('hit', 'l'): (5, a, b, 'hit')}) == ['y']
+    assert set(controls({('hit', 'l'): (5, a, b, None)})) == {'x', 'y', 'z'}  # a delegated child: any of them
+    empty = lambda lost: dict(answered_calls=0, calls_not_in_ledger=lost)
+    assert ex._control((empty(3), empty(0)), None, None) == ex._control((empty(0), empty(3)), None, None) == 'may have moved'
+    assert ex._control((empty(0), empty(0)), None, None) == 'control insufficient; not checked'
+
+
+def test_a_session_that_two_profiles_list_is_missing_only_what_was_used():
+    entry = listed('B', parent='pb')
+    meta = lambda other: {'s': listed(None), ('A', 's'): listed('A', parent='pa'), ('B', 's'): other}
+    tree = lambda other: outcomes._tree([main_row('A', 's', 1500)], meta(other))[1]
+    assert tree(entry) == {'s', 'pb'}
+    assert tree(dict(entry, calls=0, messages=0)) == set()
+
+
+def test_the_last_call_in_the_ledger_can_move_the_end_of_a_session():
+    rows = [main_row('default', 's', 90_000), main_row('default', 's', 1500), main_row('default', 's', None)]
+    lost = outcomes.may_have_run({('default', 's'): 2}, rows, {'s': listed('default', last=5000)})
+    assert lost['default', 's'] == (2, 1000, 90_000 + outcomes.EARLY_S, 'default')
+
+
+def test_a_session_as_old_as_the_record_is_covered_by_it():
+    lost = lambda started: outcomes.lost_calls([main_row('A', 'w', 1000)], {'s': listed('A', started=started, calls=2)})
+    assert lost(1000) == {('A', 's'): 2} and lost(999) == {}
+
+
+def test_one_short_session_puts_its_whole_task_in_doubt():
+    meta = {'p': listed('A', started=1100), 'c': listed('A', started=1200, calls=2, parent='p')}
+    rows = [dict(main_row('A', sid, at), model='m') for sid, at in (('w', 1000), ('p', 1101), ('c', 1201))]
+    task = dict(id='t', session_id='p', start=None, end=None, passed=True)
+    joined = lambda calls: outcomes.join([task], rows, dict(meta, c=dict(meta['c'], calls=calls)))[0]
+    assert (joined(1)['covered'], joined(1)['lost_session']) == (True, False)
+    assert (joined(2)['covered'], joined(2)['lost_session']) == (False, True)
+
+
+def test_only_after_the_change_does_the_start_of_the_record_put_a_task_in_doubt():
+    task = dict(link='session', lost_session=False, covered=outcomes.MAYBE, began=None, passed=True)
+    for after_change in (False, True):
+        side = ex._Side(0, 10, (), after_change)
+        side.add(task)
+        assert (side.sure == []) is after_change
+
+
+def test_what_two_profiles_agree_on_about_a_session_stays_known(tmp_path):
+    w = World(tmp_path)
+    for profile, parent in (('default', 'one'), ('helper', 'two')):
+        w.session(profile, 's', 5000, parent=parent)
+    m = sources.load_sessions(w.build().home)
+    assert (m['s']['started'], m['s']['parent'], m['s']['profile']) == (5000, None, None)
+    assert m['helper', 's']['parent'] == 'two' and m['default', 's']['parent'] == 'one'

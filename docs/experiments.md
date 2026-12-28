@@ -47,15 +47,17 @@ last part (`compression.threshold_tokens` -> `threshold_tokens`); `=VALUE` is wh
   - Rebuilds: a later call that did not report its cache reads counts as rebuilt. If no compression after the change can be
     assessed, the result is `improved (rebuild not assessed)`.
   - A main call that Hermes counted and that is not in the ledger may have cost anything (`calls_not_in_ledger`). One such
-    call, in a session that may have been active in the compared periods by Hermes' own record, withholds `improved` and
-    `no detectable change`: the result is `inconclusive (some usage unknown)`. What this cannot see is listed in
+    call, in a session that may have been active in the compared periods by Hermes' own record, before or after the change, withholds
+    `improved` and `no detectable change`: the result is `inconclusive (some usage unknown)`. `worse` stays only if it holds
+    wherever the missing calls belong. What this cannot see is listed in
     [measurement.md](measurement.md#claims).
   - `inconclusive (some usage unknown)`: only the reported numbers show the change. `inconclusive (total use disagrees)`:
     everything is known, but the total did not follow. `inconclusive (periods recorded differently)`: the share of calls read
     from transcripts differs by more than 15 points (transcripts never show failed calls), or a profile has calls only after
     the change. Otherwise `no detectable change`. The same comparison is made against the 14-day baseline.
 - **Neutral control.** The same windows on a profile the lever does not touch (busiest other profile, or `--control`; while
-  counted calls are missing, a saving must hold against every profile that may have been the busiest). The
+  counted calls are missing, a saving must hold against every profile that may have been the busiest, separately for the
+  same-length and the 14-day comparison). The
   control clears a result only if it surely fell by less than the change did. If it moved the same way the result is
   `inconclusive (control moved similarly)`, or `may have moved` when usage is missing. A control that is too small, or has
   unknown usage, calls missing from the ledger or unknown rebuilds, gives `improved (control not checked)`. A model-mix shift above 15 points gives
@@ -68,7 +70,9 @@ last part (`compression.threshold_tokens` -> `threshold_tokens`); `=VALUE` is wh
   side, the 90% Newcombe (hybrid score) interval of after - before pass rate gives `held` (lower end >= -10 points),
   `regressed` (interval entirely below 0) or `unclear`. It is `not checked` with fewer outcomes, or with no verified
   success on either side. Outcomes that share a call are not independent: the result must hold with and without them, and it
-  is `not checked` when fewer than 10 others are left on a side, so record one outcome per session. The whole ledger is
+  is `not checked` when fewer than 10 others are left on a side, so record one outcome per session. An outcome that names no
+  session, also one tied to calls by its own times, may share the calls of a whole delegation tree, so it can withhold the
+  answer. The whole ledger is
   read, so a session that began long before the windows shows as spanning. The top-level `VERDICT` is the cost verdict gated by
   quality: `improved` stays only when quality `held` **and** everything spent per accepted task fell (90% interval below 0,
   unsuccessful tasks included). Otherwise it reads `improved per call (quality unclear)`, `(quality not checked)` or

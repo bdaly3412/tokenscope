@@ -164,11 +164,12 @@ def recommend(all_rows, meta, mult, tasks, args, now, damaged=None):
                      reason=_inadmissible(t, ev[t], P)) for t in targets if t not in admissible]
     d = dict(schema=SCHEMA, label=LABEL, quality_target=P, days=args.days, holdout_days=args.holdout_days or None,
              sample='OUT-OF-SAMPLE holdout reported' if cut else 'IN-SAMPLE', targets=targets, admissible_targets=admissible,
-             inadmissible_targets=rejected, recommended=False, policy=None, reasons=[], candidates=[], caveats=[])
+             inadmissible_targets=rejected, profiles_not_recorded=outcomes.not_recorded(all_rows, meta, args.profile),
+             recommended=False, policy=None, reasons=[], candidates=[], caveats=[])
     d['caveats'] = list(routing.CAVEATS) + [
         'thresholds were chosen on the same data they are scored on: IN-SAMPLE' if not cut else
         f'rules and admissibility use only data before the last {args.holdout_days:g} days; the last {args.holdout_days:g} days are the OUT-OF-SAMPLE check',
-        FOLLOW_UP]
+        FOLLOW_UP] + [routing.not_recorded_text(x) for x in [d['profiles_not_recorded']] if x]
     if not targets:
         d['reasons'].append('no target model: none has a multiplier lower than the highest recorded model')
     if damaged:
@@ -181,7 +182,8 @@ def recommend(all_rows, meta, mult, tasks, args, now, damaged=None):
                                 'so those are not evidence about any model')
         d['reasons'].append('no admissible target model: no recommendation')
         return d
-    record = outcomes.count_main(rows), outcomes.lost_calls(all_rows, meta, args.profile, now)  # whole ledger: calls after the cut are not missing
+    # whole ledger: calls after the cut are not missing
+    record = outcomes.count_main(rows), outcomes.lost_calls(all_rows, meta, args.profile, now), d['profiles_not_recorded']
     ranked, chosen, best, total = search(train_rows, meta, mult, admissible, since, band, penalty, args.max_candidates, record)
     if total > args.max_candidates:
         d['reasons'].append(f'candidates truncated: {args.max_candidates} of {total} evaluated (round-robin across targets); raise --max-candidates')
