@@ -1886,3 +1886,161 @@ def test_what_two_profiles_agree_on_about_a_session_stays_known(tmp_path):
     m = sources.load_sessions(w.build().home)
     assert (m['s']['started'], m['s']['parent'], m['s']['profile']) == (5000, None, None)
     assert m['helper', 's']['parent'] == 'two' and m['default', 's']['parent'] == 'one'
+
+
+# --- 13. sixth round: evidence that names no owner supports no claim, instead of a model of where it belongs -------------
+
+def run_of_calls(w, profile, sid, t, units, n=1, parent=None, task=None):
+    w.session(profile, sid, t - 1, parent=parent)
+    for k in range(n):
+        w.call(profile, sid, t + k, units + k % 3)
+    if task is not None:
+        w.task(sid, task, sid)
+
+
+def lose_link(home, name='P'):
+    edit_tasks(home, lambda t: unlink([t], {name})[0])
+
+
+@pytest.mark.parametrize('timed', [True, False])
+@pytest.mark.parametrize('side', ['b', 'a'])
+def test_a_lost_link_gives_no_cost_verdict_however_many_other_tasks_there_are(tmp_path, capsys, side, timed):
+    """`orch`, which P names, delegated 20 of the 40 tasks of one side."""
+    w, began = warmed(tmp_path), CHANGE + (DAY if side == 'a' else -DAY)
+    run_of_calls(w, 'default', 'orch', began - 9, 100)
+    for i in range(40):
+        kid, b, a = i < 20, CHANGE - DAY + i * 200, CHANGE + DAY + i * 200
+        many = (5 if kid else 1, 15) if side == 'b' else (1, 60 if kid else 1)
+        for sid, t, units, n in ((f'b{i}', b, 1000 + i % 7, many[0]), (f'a{i}', a, 100 + i % 7, many[1])):
+            run_of_calls(w, 'default', sid, t, units, n, 'orch' if kid and sid[0] == side else None, True)
+    w.task('P', True, 'orch')
+    home = finished(w)
+    if timed:
+        edit_tasks(home, lambda t: dict(t, started_at=began - 10, ended_at=began - 5) if t['id'] == 'P' else t)
+    assert verdict(home, capsys)['quality']['cost_per_accepted']['result'] == 'unclear'
+    lose_link(home)
+    r = verdict(home, capsys)
+    assert r['quality']['cost_per_accepted']['result'] == 'unclear' and r['verdict'].startswith('improved per call (')
+
+
+@pytest.mark.parametrize('rejected', [15, 0])
+@pytest.mark.parametrize('timed', [True, False])
+def test_outcomes_tied_by_time_inside_one_session_give_no_quality_verdict(tmp_path, capsys, rejected, timed):
+    """All 40 tests after the change ran inside session X, which P names."""
+    w = warmed(tmp_path)
+    w.session('default', 'X', CHANGE + DAY - 1)
+    for i in range(40):
+        run_of_calls(w, 'default', f'b{i}', CHANGE - DAY + i * 60, 1000 + i % 7)
+        run_of_calls(w, 'default', f'c{i}', CHANGE + HOUR + i * 60, 100 + i % 7)
+        w.call('default', 'X', CHANGE + DAY + i * 60, 100 + i % 7)
+        w.task(f'b{i}', True, None)
+        w.task(f'x{i}', i >= rejected, None)
+    w.task('P', True, 'X')
+    home = finished(w)
+
+    def times(t):
+        at = CHANGE + (-DAY if t['id'][0] == 'b' else DAY) + int(t['id'][1:] or 0) * 60
+        return dict(t, started_at=at - 1, ended_at=at + 1) if timed or t['id'] != 'P' else t
+    edit_tasks(home, times)
+    assert verdict(home, capsys)['quality']['status'] == 'not checked'
+    lose_link(home)
+    r = verdict(home, capsys)
+    assert r['quality']['status'] in ('unclear', 'not checked') and r['verdict'].startswith('improved per call (quality ')
+
+
+@pytest.mark.parametrize('how', ['calls', 'ids'])
+@pytest.mark.parametrize('kids', [1, 3])
+def test_a_lost_child_that_a_new_profile_may_have_logged_gives_no_worse(tmp_path, capsys, how, kids):
+    """`helper` is affected too and was first used after the change, by children that `default` lists."""
+    w = warmed(tmp_path)
+    pairs(w, 40, after=9000, task=lambda sid, i: False)
+    for i in range(kids):
+        t = CHANGE + DAY + 9000 + i * 60
+        w.session('default', f'k{i}', t - 1, parent='a1')
+        w.call('helper', f'k{i}', t, 9000)
+    w.session('helper', 'hw', CHANGE - 5 * DAY)
+    home = store(w.build().home)
+    count_calls(home)
+    recorded(home, 'api_call_count', {f'k{i}': 1 for i in range(kids)})
+    affects(home, ['default', 'helper'])
+    assert verdict(home, capsys)['verdict'] == 'inconclusive (periods recorded differently)'
+    assert sql(home, LOSE_PARENT[how].replace("'r%'", "'k%'"), profile='helper') == kids
+    assert verdict(home, capsys)['verdict'].startswith('inconclusive')
+
+
+@pytest.mark.parametrize('rejected', [15, 0])
+def test_lost_calls_between_a_task_and_its_children_do_not_make_them_independent(tmp_path, capsys, rejected):
+    """P names the top of the tree and keeps its link; the sessions between it and the tasks lose their calls."""
+    home = orchestrated(tmp_path, rejected=rejected, collide=True)
+    assert verdict(home, capsys)['quality']['status'] == 'not checked'
+    assert sql(home, "DELETE FROM requests WHERE session_id LIKE 'mid%'") == 40
+    assert verdict(home, capsys)['quality']['status'] in ('not checked', 'unclear')
+
+
+def test_a_late_row_of_the_listing_profile_does_not_hide_lost_children(tmp_path, capsys):
+    home = boss(tmp_path, 9000)
+    late = Ledger(home, 'boss')
+    late.n = 70_000
+    late.ok('late', CHANGE + 1.5 * DAY, usage(10))
+    late.write()
+    assert verdict(home, capsys)['verdict'] == 'worse'
+    assert simulated(home, capsys, '--profile', 'default')['saving_established'] is True
+    assert sql(home, "DELETE FROM requests WHERE session_id LIKE 'k%'") == 40
+    r = verdict(home, capsys)
+    assert r['verdict'] == UNKNOWN and missing(r) == [0, 40, 0]
+    for args in (('--profile', 'default'), ()):
+        d = simulated(home, capsys, *args)
+        assert (d['saving_established'], d['calls_not_in_ledger']) == (False, 40), args
+
+
+def test_children_from_before_any_hook_recorded_are_not_lost():
+    """Transcripts are imported with their old dates: they do not show that TokenScope recorded Hermes then."""
+    transcript = dict(main_row('agent:codex', 'c', 100), event_id='cx-1')
+    meta = {'kid': listed('default', started=500, parent='p')}
+    assert outcomes.lost_calls([transcript, main_row('default', 'w', 1000)], meta) == {}
+    assert outcomes.lost_calls([transcript, main_row('helper', 'w', 400), main_row('default', 'w', 1000)], meta) == {('default', 'kid'): 1}
+    assert outcomes.lost_calls([transcript], meta) == {}
+
+
+HIDE = 'input_tokens = NULL, output_tokens = NULL, cached_input_tokens = NULL, cache_write_tokens = NULL'
+
+
+@pytest.mark.parametrize('dear, full', [(90_000, 'worse'), (1000, 'no detectable change')])
+def test_unknown_usage_is_not_reported_as_no_change(tmp_path, capsys, dear, full):
+    w = warmed(tmp_path)
+    for i in range(40):
+        run_of_calls(w, 'default', f'b{i}', CHANGE - DAY + i * 60, 1000 + i % 7)
+        run_of_calls(w, 'default', f'a{i}', CHANGE + DAY + i * 60, dear + i % 7 if i % 2 else 1000 + i % 7)
+    home = finished(w)
+    assert verdict(home, capsys)['verdict'] == full
+    assert sql(home, f"UPDATE requests SET {HIDE} WHERE session_id LIKE 'a%' AND substr(session_id, -1) IN ('1', '3', '5', '7', '9')") == 20
+    r = verdict(home, capsys)
+    assert r['verdict'] == UNKNOWN and 'no change can be shown or ruled out' in r['vs_same_length']['note']
+
+
+@pytest.mark.parametrize('counted', [True, False])
+@pytest.mark.parametrize('dear_side', ['a', 'b'])
+@pytest.mark.parametrize('heavy', [1, 2, 6])
+def test_calls_without_a_session_id_do_not_make_a_verdict_surer(tmp_path, capsys, counted, dear_side, heavy):
+    """Few heavy sessions decide the difference: read as calls of their own they look like many independent ones."""
+    w = warmed(tmp_path)
+    for i in range(60):
+        for side, t in (('b', CHANGE - DAY + i * 60), ('a', CHANGE + DAY + i * 60)):
+            run_of_calls(w, 'default', f'{side}{i}', t, 9000 if side == dear_side and i < heavy else 1000 + i % 7, 20)
+    home = finished(w)
+    if not counted:
+        recorded(home, 'api_call_count', {f'{side}{i}': None for side in 'ab' for i in range(60)})
+    full = verdict(home, capsys)['verdict']
+    assert full == ('no detectable change' if heavy < 6 else 'worse' if dear_side == 'a' else 'improved per call (quality not checked)')
+    assert sql(home, f"UPDATE requests SET session_id = NULL WHERE session_id LIKE '{dear_side}%' AND CAST(substr(session_id, 2) AS INTEGER) < 20") == 400
+    assert verdict(home, capsys)['verdict'] == UNKNOWN
+
+
+@pytest.mark.parametrize('counted', [True, False])
+def test_a_control_whose_calls_lost_their_session_is_not_cleared(tmp_path, capsys, counted):
+    home = control_world(tmp_path)
+    if not counted:
+        recorded(home, 'api_call_count', {f'busy{side}{i}': None for side in 'ab' for i in range(40)}, 'busy')
+    assert verdict(home, capsys)['verdict'] == 'inconclusive (control moved similarly)'
+    assert sql(home, "UPDATE requests SET session_id = NULL WHERE session_id LIKE 'busyb%' AND length(session_id) = 6", profile='busy') == 30
+    assert verdict(home, capsys)['verdict'] == 'inconclusive (control may have moved similarly)'

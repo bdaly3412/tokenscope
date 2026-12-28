@@ -388,22 +388,37 @@ def _parents(sid, profile, meta, listed, owners):
     return {entries[p].get('parent') for p in names}
 
 
-def tree_root(rows, meta):
-    """session id -> the session at the top of its delegation tree, by the parents that _tree follows. Where the record
-    conflicts it follows a parent that one of the entries names: this groups what may be one tree, and assigns no cost."""
-    listed, owners, tops = _listed(meta), defaultdict(set), {}
-    for r in rows:
-        if r['session_id']:
-            owners[r['session_id']].add(r['profile'])
+class Kin:
+    """Which sessions may belong together, by every parent that any profile's state.db names. It assigns no cost (_tree does):
+    it says which outcomes cannot be called independent, so it never drops a parent because calls are missing."""
 
-    def top(sid):
-        path = []
-        while sid not in tops and sid not in path:
-            path.append(sid)
-            sid = min(_parents(sid, None, meta, listed, owners) - {None}, default=sid)
-        tops.update(dict.fromkeys(path, tops.get(sid, sid)))
-        return tops[sid]
-    return top
+    def __init__(self, meta):
+        self.ups, self.group = defaultdict(set), {}
+        for key, m in meta.items():
+            if m.get('parent'):
+                sid = key[1] if isinstance(key, tuple) else key
+                self.ups[sid].add(m['parent'])
+                self.tie(sid, m['parent'])
+
+    def top(self, sid):
+        """One name for all sessions that may be in one delegation tree with `sid`."""
+        while (up := self.group.get(sid, sid)) != sid:
+            self.group[sid] = self.group.get(up, up)
+            sid = up
+        return sid
+
+    def tie(self, a, b):
+        self.group[self.top(a)] = self.top(b)
+
+    def above(self, sid):
+        """`sid` and every session that may have delegated it, directly or not."""
+        seen, todo = set(), [sid]
+        while todo:
+            sid = todo.pop()
+            if sid not in seen:
+                seen.add(sid)
+                todo += self.ups.get(sid, ())
+        return seen
 
 
 def _unused(m):
@@ -492,9 +507,9 @@ def lost_calls(rows, meta, profiles=None, now=None, named=None):
     without any row that began before its profile's first row: the record had not begun. With `now`, nor those of a session that
     began before that row and longer ago than rows are kept: they were pruned. `profiles`: only sessions that may be theirs.
     A profile without any row may never have been recorded (not_recorded), so its sessions count only when a claim is about
-    it: `named` (default: `profiles`). Its delegated children count always, from the first row of any profile on: only a
-    delegated child may have been logged by another profile than the one that lists it. Calls under the id of any other
-    session are not that session's."""
+    it: `named` (default: `profiles`). Only a delegated child may have been logged by another profile than the one that lists
+    it; calls under the id of any other session are not that session's. So a child without a call in any ledger counts always,
+    from the first row on that a hook wrote in any profile: imported transcripts keep their old dates."""
     named = set(named or profiles or ())
     made, starts, elsewhere, kept = count_main(rows), {}, defaultdict(list), float('-inf')
     if now is not None and not core.study_mode():
@@ -507,7 +522,7 @@ def lost_calls(rows, meta, profiles=None, now=None, named=None):
     for (p, sid), n in made.items():
         if _recorded(meta, (p, sid), 'profile') is None:  # logged by a profile that did not record the session
             elsewhere[sid].append((p, n))
-    lost, begun = {}, min(starts.values(), default=None)
+    lost, begun = {}, min((r['started_at'] or 0 for r in rows if not from_transcript(r.get('event_id'))), default=None)
     for key, m in meta.items():
         p, sid = key if isinstance(key, tuple) else (m.get('profile'), key)
         if p is None or not m.get('calls'):
@@ -516,7 +531,7 @@ def lost_calls(rows, meta, profiles=None, now=None, named=None):
         have, began = made[p, sid] + sum(n for _, n in others), m.get('started')
         names = {p, *(x for x, _ in others)}
         first = min((starts[x] for x in names if x in starts), default=None)
-        if first is None and p not in named and m.get('parent'):
+        if m.get('parent') and not have and begun is not None:
             first = begun
         if have >= m['calls'] or first is None and p not in named:
             continue

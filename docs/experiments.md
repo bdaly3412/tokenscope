@@ -34,8 +34,8 @@ last part (`compression.threshold_tokens` -> `threshold_tokens`); `=VALUE` is wh
   calls. It describes the answered calls that reported their usage; the verdict does not come from it.
 - **Verdict.** `too little data` unless >=30 sessions each side, or >=10 sessions and >=3 active days each side. Sessions and
   days count when they hold an answered call, whether or not it reported usage. Calls without a session id do not count as
-  sessions, but keep their cost and their answers, each as a unit of its own. Known limit: when a large session loses its id,
-  its calls look independent, so the interval gets narrower than it should.
+  sessions, but keep their cost and their answers. They may all be of one session, so per side the main ones are one unit: as
+  separate units they would make the interval narrower than it should be.
   `improved` and `worse` follow the claim rules in [measurement.md](measurement.md): the direction must hold per answered main
   call and for everything consumed (failed and auxiliary calls included), with every missing number set against it.
   `improved` also needs a fall of >=10% and no rise in rebuilds after a compression.
@@ -49,12 +49,14 @@ last part (`compression.threshold_tokens` -> `threshold_tokens`); `=VALUE` is wh
   - A main call that Hermes counted and that is not in the ledger may have cost anything (`calls_not_in_ledger`). One such
     call, in a session that may have been active in the compared periods by Hermes' own record, before or after the change, withholds
     `improved` and `no detectable change`: the result is `inconclusive (some usage unknown)`. `worse` stays only if it holds
-    wherever the missing calls belong. What this cannot see is listed in
+    whatever they cost and both periods were surely recorded alike. A missing call of a delegated child may be in the ledger of
+    any profile, so `worse` then also needs calls of every affected profile before the change. What this cannot see is listed in
     [measurement.md](measurement.md#claims).
   - `inconclusive (some usage unknown)`: only the reported numbers show the change. `inconclusive (total use disagrees)`:
     everything is known, but the total did not follow. `inconclusive (periods recorded differently)`: the share of calls read
     from transcripts differs by more than 15 points (transcripts never show failed calls), or a profile has calls only after
-    the change. Otherwise `no detectable change`. The same comparison is made against the 14-day baseline.
+    the change. Otherwise `no detectable change`, unless unreported usage or calls without a session id could hide a change: then it is
+    `inconclusive (some usage unknown)` too. The same comparison is made against the 14-day baseline.
 - **Neutral control.** The same windows on a profile the lever does not touch (busiest other profile, or `--control`; while
   counted calls are missing, a saving must hold against every profile that may have been the busiest, separately for the
   same-length and the 14-day comparison). The
@@ -70,9 +72,10 @@ last part (`compression.threshold_tokens` -> `threshold_tokens`); `=VALUE` is wh
   side, the 90% Newcombe (hybrid score) interval of after - before pass rate gives `held` (lower end >= -10 points),
   `regressed` (interval entirely below 0) or `unclear`. It is `not checked` with fewer outcomes, or with no verified
   success on either side. Outcomes that share a call are not independent: the result must hold with and without them, and it
-  is `not checked` when fewer than 10 others are left on a side, so record one outcome per session. An outcome that names no
-  session, also one tied to calls by its own times, may share the calls of a whole delegation tree, so it can withhold the
-  answer. The whole ledger is
+  is `not checked` when fewer than 10 others are left on a side, so record one outcome per session. Outcomes share calls when one names a
+  session that may have delegated the other's, by any profile's `state.db`, also when the calls that would show it are gone. An
+  outcome that names no session, also one tied to calls by its own times, may share the calls of a whole delegation tree or of
+  one long session, so it can withhold the answer, and while there is one there is no claim about cost per accepted task. The whole ledger is
   read, so a session that began long before the windows shows as spanning. The top-level `VERDICT` is the cost verdict gated by
   quality: `improved` stays only when quality `held` **and** everything spent per accepted task fell (90% interval below 0,
   unsuccessful tasks included). Otherwise it reads `improved per call (quality unclear)`, `(quality not checked)` or
