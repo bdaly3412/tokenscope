@@ -247,26 +247,28 @@ def load_sessions(home, only=None):
     """session_id -> dict(profile, model, cwd, root, parent, started) merged over state.db files. Default: all profiles,
     unfiltered (delegation trees cross profiles). With `only` (profile names), just those profiles' state.db files are
     opened: the dashboard uses it so one profile's page never shows another's model or project metadata. `started` is
-    the session's start time (epoch seconds), `calls` how many answered main calls Hermes itself counted in it; None when
-    the state.db has no such column or value."""
+    the session's start time (epoch seconds), `last` when Hermes last saw it active, `calls` how many answered main calls
+    Hermes itself counted in it and `messages` how many messages it holds; None when the state.db has no such column or value."""
     meta = {}
     for name, db in _each_state(home, only):
-        for extra in ('started_at, api_call_count', 'started_at, NULL', 'NULL, NULL'):
-            try:
-                for sid, model, cwd, root, parent, started, calls in db.execute(
-                        f'SELECT id, model, cwd, git_repo_root, parent_session_id, {extra} FROM sessions'):
-                    new = dict(profile=name, model=model, cwd=cwd, root=root, parent=parent,
-                               started=started if isinstance(started, (int, float)) else None,
-                               calls=calls if isinstance(calls, int) else None)
-                    old = meta.setdefault(sid, new)
-                    if old != new:  # one id, two profiles: a field they disagree on is unknown, not the first one read
-                        if old['profile'] is not None:  # None: the entry already merged from two profiles
-                            meta.setdefault((old['profile'], sid), old)  # each owner's own entry: measure.session_meta
-                        meta[name, sid] = new
-                        meta[sid] = {k: v if v == new[k] else None for k, v in old.items()}
-                break
-            except sqlite3.Error:
-                continue
+        try:
+            there = {r[1] for r in db.execute('PRAGMA table_info(sessions)')}  # older Hermes versions lack some of these
+            extra = ', '.join(c if c in there else 'NULL' for c in ('started_at', 'last_activity_at', 'api_call_count', 'message_count'))
+            for sid, model, cwd, root, parent, started, last, calls, messages in db.execute(
+                    f'SELECT id, model, cwd, git_repo_root, parent_session_id, {extra} FROM sessions'):
+                new = dict(profile=name, model=model, cwd=cwd, root=root, parent=parent,
+                           started=started if isinstance(started, (int, float)) else None,
+                           last=last if isinstance(last, (int, float)) else None,
+                           calls=calls if isinstance(calls, int) else None,
+                           messages=messages if isinstance(messages, int) else None)
+                old = meta.setdefault(sid, new)
+                if old != new:  # one id, two profiles: a field they disagree on is unknown, not the first one read
+                    if old['profile'] is not None:  # None: the entry already merged from two profiles
+                        meta.setdefault((old['profile'], sid), old)  # each owner's own entry: measure.session_meta
+                    meta[name, sid] = new
+                    meta[sid] = {k: v if v == new[k] else None for k, v in old.items()}
+        except sqlite3.Error:
+            continue
     return meta
 
 

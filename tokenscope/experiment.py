@@ -19,7 +19,7 @@ from pathlib import Path
 from statistics import mean, median
 
 from . import claims, compress, modelcaps, outcomes, sources
-from .attrib import _weighted
+from .attrib import _root, _weighted
 from .diagnose import DEFAULT_WEIGHTS, _multiplier, usage_known
 from .measure import UNBOUNDED, answered, bounds, claim_bounds, figure, from_transcript, model_of, session_key, tally
 
@@ -274,7 +274,7 @@ def _consumption(inw, meta, mult, weights, caps, lost):
     return dict(answered_calls=sure, outcome_unknown_calls=most - sure, failed_calls=n['failed'], transcript_calls=n['transcript'],
                 consumed_at_least=round(least), consumed_per_answered_call_at_least=round(least / most, 2) if most else None,
                 unbounded_answered_calls=n['blind', 'answer'], unbounded_failed_calls=n['blind', 'failed'],
-                unbounded_other_calls=n['blind', 'other'], calls_not_in_ledger=sum(lost.values()), _units=units, _spent=spent, _rows=len(inw), _profiles={r['profile'] for r in inw})
+                unbounded_other_calls=n['blind', 'other'], calls_not_in_ledger=sum(lost.values()), _short={p for p, _ in lost}, _units=units, _spent=spent, _rows=len(inw), _profiles={r['profile'] for r in inw})
 
 
 def _side(m, dear, everything=False):
@@ -373,7 +373,7 @@ def _control(control, before, after):
     the control surely did not. Missing numbers count against clearing it, so hiding one never does."""
     cb, ca = control
     if not (cb['answered_calls'] and ca['answered_calls']):
-        return 'control insufficient; not checked'
+        return 'may have moved' if cb['calls_not_in_ledger'] or ca['calls_not_in_ledger'] else 'control insufficient; not checked'
     moved = 'may have moved' if any(_unreported(m) or m['calls_not_in_ledger'] for m in (cb, ca, before, after)) else 'moved'
     most, least = [(hi, hi, n) for _, hi, n in _side(cb, False)], [(lo, lo, n) for lo, _, n in _side(ca, True)]
     if any(u[0] == UNBOUNDED for u in most) or _cheaper(most, least):
@@ -434,8 +434,9 @@ def compare(before, after, control=None):
     unclear = 'inconclusive (some usage unknown)' if silent else 'inconclusive (total use disagrees)'
     if not _fell(before, after, THRESHOLD):
         gone = max(before['calls_not_in_ledger'], after['calls_not_in_ledger'])
-        if gone and seen and hi < 0:
-            return dict(out, verdict=unclear, note=f"{gone} call{'s' * (gone > 1)} that Hermes counted {'are' if gone > 1 else 'is'} not in the ledger: the saving cannot be confirmed")
+        if gone:  # they may have cost anything, so 'no detectable change' would be read off the calls that are left
+            return dict(out, verdict=unclear, note=f"{gone} call{'s' * (gone > 1)} that Hermes counted {'are' if gone > 1 else 'is'} not in the ledger: "
+                                                   + ('the saving cannot be confirmed' if seen and hi < 0 else 'no change can be shown or ruled out'))
         if not seen:
             return dict(out, verdict=unclear, note='calls with unknown usage: no change can be shown')
         if lo > 0:
@@ -476,30 +477,17 @@ def mix_shift(before, after):
                default=0.0)
 
 
-def _lost_in(lost, rows, meta, profiles, a, b, since):
-    """The part of `lost` (outcomes.lost_calls) that may have run in a <= t < b: calls of sessions that had not begun later and
-    that were active from `since` on, so an old gap does not block every later comparison. A delegated child without any call
-    may have run in any profile (docs/measurement.md)."""
-    if not lost:
-        return {}
-    active = {session_key(r) for r in rows if r['session_id'] and r['started_at'] >= since}
-    known, out = {session_key(r) for r in rows if r['session_id']}, {}
-    for key, k in lost.items():
-        m = meta.get(key) or meta.get(key[1]) or {}
-        began = m.get('started')
-        if key[0] not in profiles and (key in known or not m.get('parent')):
-            continue
-        if (began is None or began < b) and (key in active or (key not in known if began is None else began >= since)):
-            out[key] = k
-    return out
+def _lost_in(lost, profiles, a, b):
+    """{session: calls} of `lost` (outcomes.may_have_run) that may have run in a <= t < b in one of `profiles`."""
+    return {key: n for key, (n, began, end, profile) in lost.items() if (profile is None or profile in profiles) and began < b and end >= a}
 
 
 def _compare_profiles(rows, meta, mult, profiles, windows, caps, lost):
     sel = [r for r in rows if r['profile'] in profiles]
     b0, a0, e = windows
     events, base = compress.events(sel), a0 - BASELINE_DAYS * 86400
-    return [window_metrics(sel, meta, mult, a, b, events=events, caps=caps, lost=_lost_in(lost, rows, meta, profiles, a, b, since))
-            for a, b, since in ((b0, a0, b0), (a0, e, b0), (base, a0, base))]
+    return [window_metrics(sel, meta, mult, a, b, events=events, caps=caps, lost=_lost_in(lost, profiles, a, b))
+            for a, b in ((b0, a0), (a0, e), (base, a0))]
 
 
 def config_warnings(exp, home):
@@ -548,22 +536,21 @@ def _summary(tasks):
                 cost_unknown=r['unjoined'], tied_by_time=r['links']['time'])
 
 
-def _task_cost(before, after, either=(), doubt=(), strays=0, transcripts=False):
+def _task_cost(before, after, either=(), doubt=(), strays=0):
     """Did everything spent per accepted task fall? 'fell' | 'rose' | 'unclear', with the 90% interval of the difference.
     Unsuccessful tasks are paid for by the accepted ones. Both answers come from claims.cheaper on outcomes.claim_units, so a
     task without calls in the ledger, or tied to them only by time, may have cost anything. `either`: tasks without calls
     that may belong to either side; with one of them there is no claim, nor with `strays` (see _Side). Nor is there one
     when more calls of one side come from transcripts, as for the periods themselves, or may have: how the calls of a task
-    were recorded is unknown when they are gone, and also when only its link is and the ledger holds `transcripts`.
+    were recorded is unknown when they or its link to them are gone, and the ledger does not show what it once held.
     `doubt`: ids (Python's) of tasks that may not belong to their side; a claim must hold with and without them."""
     maybe = tuple(outcomes.claim_units([t for t in side if id(t) in doubt]) for side in (before, after))
     ub, ua = (outcomes.claim_units([t for t in side if id(t) not in doubt]) for side in (before, after))
     out = dict(result='unclear', diff=None, interval=None, reason=None, break_even_per_unjoined_task=None,
                tasks_without_calls=sum(not t['rowbounds'] for t in [*before, *after, *either]),
                tasks_tied_by_time=sum(t['link'] == 'window' for t in [*before, *after]))
-    unlinked = lambda t: not t['session_id'] and t['start'] is None
-    differently = next(('how the calls of tasks without any were recorded is unknown' for t in [*before, *after]
-                        if not t['rowbounds'] and (transcripts or not unlinked(t))), None)
+    differently = ('how the calls of tasks without any were recorded is unknown'
+                   if any(not t['rowbounds'] for t in [*before, *after]) else None)
     for left_out in ((), doubt) if doubt else ((),):
         ways = [{k for t in side if id(t) not in left_out for k in t['rowbounds']} for side in (before, after)]
         differently = differently or recorded_differently(*((sum(from_transcript(k[1]) for k in ks), len(ks)) for ks in ways))
@@ -620,8 +607,9 @@ class _Side:
     in neither side: those whose session began before the window, or has a recorded part without calls, and those that may have
     made a call that lacks a session id. One such call can be of one task only, so `loose` calls doubt at most as many."""
 
-    def __init__(self, lo, hi, loose, after_change=False):
+    def __init__(self, lo, hi, loose, after_change=False, root=lambda t: id(t)):
         self.lo, self.hi, self.tasks, self.sure, self.undated = lo, hi, [], [], []
+        self.root = root  # task -> the delegation tree its session is in
         self.after_change = after_change
         self.late, self.early = sum(t >= hi for t in loose), sum(t < lo for t in loose)
 
@@ -645,9 +633,11 @@ class _Side:
 
     def doubtful(self, passed=None, shared=(), unlinked=0):
         """How many tasks may not belong here. Also in doubt: those in `shared` (ids, Python's), whose calls are another
-        task's too, and one for each of `unlinked` tasks: with its link it could have been seen to share that one's calls."""
-        sure = _count((t for t in self.sure if id(t) not in shared), passed)
-        return _count(self.tasks, passed) - sure + min(sure, self.strays(passed, shared) + unlinked)
+        task's too, and for each of `unlinked` tasks those of one delegation tree: with its link it could have been seen to
+        name the session that delegated them all, and so to share the calls of each."""
+        alone = [t for t in self.sure if id(t) not in shared]
+        sure, trees = _count(alone, passed), Counter(self.root(t) for t in alone if passed is None or bool(t['passed']) == passed)
+        return _count(self.tasks, passed) - sure + min(sure, self.strays(passed, shared) + sum(n for _, n in trees.most_common(unlinked)))
 
 
 def quality(tasks, rows, meta, mult, profiles, windows, reason=None):
@@ -661,7 +651,8 @@ def quality(tasks, rows, meta, mult, profiles, windows, reason=None):
     b0, a0, e = windows
     sides, skipped, profiles = {'before': [], 'after': []}, Counter(), set(profiles)
     keys, paid, lost = {}, {'before': [], 'after': []}, {'before': [], 'after': [], 'either': []}
-    placed = {'before': _Side(b0, a0, ()), 'after': _Side(a0, e, (), True)}
+    root = lambda t: _root(t['session_id'], meta) if t['link'] == 'session' else id(t)
+    placed = {'before': _Side(b0, a0, (), root=root), 'after': _Side(a0, e, (), True, root)}
     if tasks:
         info = {outcomes._key(r): (r['started_at'], r['profile']) for r in rows}
         joined = outcomes.join(tasks, rows, meta, mult, window_profiles=profiles)
@@ -669,7 +660,7 @@ def quality(tasks, rows, meta, mult, profiles, windows, reason=None):
             since = min(t['began'] if t['began'] is not None else min(info[k][0] for k in t['rowbounds'])
                         for t in joined if t['link'] == 'session') - outcomes.EARLY_S
             loose = [r['started_at'] for r in rows if outcomes.sessionless(r) and r['started_at'] >= since]
-            placed = {'before': _Side(b0, a0, loose), 'after': _Side(a0, e, loose, True)}
+            placed = {'before': _Side(b0, a0, loose, root=root), 'after': _Side(a0, e, loose, True, root)}
         for t in joined:
             ks = t['rowbounds']  # every call it covers, known usage or not
             if ks and t['silent'] and not {info[k][1] for k in ks} & profiles:
@@ -732,7 +723,7 @@ def quality(tasks, rows, meta, mult, profiles, windows, reason=None):
         status = 'regressed' if best < 0 else 'held' if worst >= -QUALITY_MARGIN else 'unclear'
     out['cost_per_accepted'] = _task_cost(paid['before'], paid['after'], lost['either'],
                                           {id(t) for s in placed.values() for t in s.tasks} - {id(t) for s in placed.values() for t in s.sure},
-                                          sum(s.strays() for s in placed.values()), any(from_transcript(r.get('event_id')) for r in rows))
+                                          sum(s.strays() for s in placed.values()))
     without = len({id(t) for t in early + late})
     because = ' and '.join(x for x in (f'{without} tasks have no calls in the ledger' if without else '',
                                        f'{unplaced} may also have run outside their side of the change' if unplaced else '',
@@ -789,8 +780,8 @@ def gated(verdict, q):
     return f'{verdict[:-1]}; {tag})' if verdict.endswith(')') else f'{verdict} ({tag})'
 
 
-def next_steps(r):
-    """Plain next actions for the guided baseline -> change -> verify loop."""
+def next_steps(r, short=()):
+    """Plain next actions for the guided baseline -> change -> verify loop. `short`: profiles whose ledger lacks counted calls."""
     name, v, q, out = r['name'], r['verdict'], r['quality'], []
     if r['config_warnings']:
         out.append('check the lever is really applied (see WARNING lines), then re-run the report')
@@ -813,6 +804,9 @@ def next_steps(r):
         out.append(f'revert the change: each call is cheaper, but an accepted task needs more in total; then `tokenscope experiment stop {name}`')
     elif v == 'improved':
         out.append(f"keep the change: cheaper per call and per accepted task, with quality held; `tokenscope experiment stop {name}` to freeze the result")
+    elif v.startswith('inconclusive (some usage unknown)') and short:
+        out.append(f"calls that Hermes counted are not in the ledger of {', '.join(short)}: check that TokenScope records there "
+                   f'(`tokenscope doctor`), then compare periods that are recorded in full')
     elif v.startswith('inconclusive (some usage unknown)'):  # a control cannot recover what was never reported
         out.append('some usage is unknown: find the provider or route that reports none, then compare windows without it')
     elif v == 'inconclusive (outcome store damaged)':
@@ -828,6 +822,23 @@ def next_steps(r):
     return out
 
 
+def _controls(rows, lost, affected, a, b):
+    """The unaffected profile with most main calls in a <= t < b, as a list: with calls missing (`lost`), every one that may
+    have been it, the one that may have had most first."""
+    seen = Counter(r['profile'] for r in rows if r['kind'] == 'main' and a <= r['started_at'] < b and r['profile'] not in affected)
+    most, anywhere = Counter(seen), 0
+    for (p, _), (n, began, end, profile) in lost.items():
+        if began < b and end >= a:
+            anywhere += n if profile is None else 0
+            most[p] += n if profile is not None and p not in affected else 0
+    if anywhere:
+        most.update(dict.fromkeys({r['profile'] for r in rows} - set(affected), anywhere))
+    top = seen.most_common(1)
+    if most == seen:
+        return [p for p, _ in top]
+    return [p for p, n in most.most_common() if n >= (top[0][1] if top else 1)]
+
+
 def report(exp, rows, meta, mult, home, control=None, now=None, tasks=None, outcomes_reason=None):
     """tasks: outcome tasks (outcomes.load_store / load_tasks) for the quality guard; None = none recorded.
     rows: every attempt in the ledger. With only the recent ones, a long session seems to have lost its earlier calls."""
@@ -836,17 +847,18 @@ def report(exp, rows, meta, mult, home, control=None, now=None, tasks=None, outc
     length = max(e - s, 0)
     wins = (s - length, s, e)
     caps = modelcaps.load(home)  # a recorded context size bounds what a failed call can have used
-    lost = outcomes.lost_calls(rows, meta, now=now)
+    lost = outcomes.may_have_run(outcomes.lost_calls(rows, meta, now=now, named=exp['profiles']), rows, meta)
     before, after, base = _compare_profiles(rows, meta, mult, exp['profiles'], wins, caps, lost)
-    if control is None:  # the unaffected profile with most calls in the compared windows
-        vol = Counter(r['profile'] for r in rows if r['kind'] == 'main' and s - length <= r['started_at'] < e and r['profile'] not in exp['profiles'])
-        control = vol.most_common(1)[0][0] if vol else None
-    ctl, cpair, cpair14 = None, None, None
-    if control:
-        cb, ca, cbase = _compare_profiles(rows, meta, mult, [control], wins, caps, lost)
-        cpair, cpair14 = (cb, ca), (cbase, ca)
-        ctl = dict(profile=control, **compare(cb, ca), calls=(cb['calls'], ca['calls']))
-    cmp_, cmp14 = compare(before, after, cpair), compare(base, after, cpair14)
+    tried = []
+    for name in [control] if control else _controls(rows, lost, exp['profiles'], s - length, e) or [None]:
+        ctl, cpair, cpair14 = None, None, None
+        if name:
+            cb, ca, cbase = _compare_profiles(rows, meta, mult, [name], wins, caps, lost)
+            cpair, cpair14 = (cb, ca), (cbase, ca)
+            ctl = dict(profile=name, **compare(cb, ca), calls=(cb['calls'], ca['calls']))
+        tried.append((compare(before, after, cpair), compare(base, after, cpair14), ctl))
+    # more than one only when calls are missing: a saving must then hold against each that may have been the busiest
+    cmp_, cmp14, ctl = min(tried, key=lambda x: [c['verdict'].startswith('improved') for c in x[:2]])
     shift = mix_shift(before, after)
     conf = [f"model mix shifted {shift:.0f} points" + (' (>15: flagged)' if shift > MIX_FLAG else ''),
             'project mix not controlled (same profile, different tasks)',
@@ -862,7 +874,7 @@ def report(exp, rows, meta, mult, home, control=None, now=None, tasks=None, outc
              model_mix_flag=shift > MIX_FLAG, confounders=conf, config_warnings=config_warnings(exp, home),
              threshold=f'>=10% fewer weighted units per call, 90% interval excluding 0, no rise in compression-after-rebuilds, less spent per accepted task, and pass '
                        f'rate held: >={QUALITY_MIN} outcomes each side, 90% interval rules out a drop over {100 * QUALITY_MARGIN:.0f} points')
-    r['next'] = next_steps(r)
+    r['next'] = next_steps(r, sorted(before['_short'] | after['_short']))
     return r
 
 

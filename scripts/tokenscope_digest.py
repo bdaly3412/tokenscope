@@ -21,7 +21,7 @@ from tokenscope.sources import hermes_home  # noqa: E402
 
 def extra_sections(home, out, profiles, days, now):
     """Experiments + Compression events sections (proxy, not billing). Each fails soft to a one-line note."""
-    from tokenscope import compress, experiment, sources
+    from tokenscope import compress, core, experiment, sources
 
     lines, exps, since = [], [], now - days * 86400
     try:
@@ -39,8 +39,11 @@ def extra_sections(home, out, profiles, days, now):
     if exps is not None and rows is not None:
         try:
             lines += ['', '## Experiments (association, not proof; proxy, not billing)', '']
+            gone = sources.unreadable(home) if exps else ()
             if not exps:
                 lines.append('No running experiments.')
+            elif gone:  # as the command does: a verdict without a ledger's calls may be the opposite of the true one
+                lines.append(f"unavailable: the ledger of {', '.join(map(core.plain, gone))} could not be read, so its calls would be missing")
             else:
                 cfg, meta = sources.load_config(home), sources.load_sessions(home)
                 pct = lambda v: f'{100 * v:+.1f}%'

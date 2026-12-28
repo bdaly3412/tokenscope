@@ -25,11 +25,19 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
   - `route simulate` counts positions per profile, so two profiles that share a session id no longer share a position.
 - Third audit of the same rule (#122):
   - `experiment report` sets calls that Hermes counted and the ledger lacks against a verdict (`calls_not_in_ledger`): deleting the dear calls after a change could turn `worse` into `improved per call`;
-  - a child session listed only by its parent's profile may have run in any profile, so losing its calls no longer hides a rejected task;
+  - a child session listed only by its parent's profile may have run in any profile, so losing its calls no longer hides a rejected task, unless another profile used the same id;
   - outcomes that share a session no longer withhold the whole quality guard: its answer must hold with and without them. Losing the link of one could create a verdict;
   - deleting calls read from transcripts no longer gives a fall in cost per accepted task, so no plain `improved` (the per-call verdict can still change);
   - `route simulate` also sees lost calls of a session without a recorded start, and of one whose id another profile uses;
   - `experiment report` and the digest read the whole ledger, and the digest counts failed calls as the command does.
+- Fourth audit of the same rule (#122): when and where a missing call may have run is read from `state.db` only, by one rule that the comparison, the choice of control and the routing reports share:
+  - `experiment report` could turn `worse` into `improved per call` when the lost calls were a session's only recent ones, when another profile had used the same session ids, or when an affected profile lost every row;
+  - it could also choose another control, and report `improved`, when the usual one lost calls;
+  - calls missing from the ledger give `inconclusive (some usage unknown)`, no longer `no detectable change`, and the next step names the profile;
+  - one outcome that lost its link no longer hides that a whole delegation tree shares its calls, and deleting transcript calls together with those links gives no fall in cost per accepted task;
+  - `route simulate` and `route recommend` no longer take another profile's calls under the same id for lost ones;
+  - a child session that was opened and never used no longer withholds `improved`;
+  - the digest gives no experiment verdict when a ledger cannot be read, as the command already did.
 - No text that a command prints can send terminal escapes: control characters in recorded names (tasks, models, providers, profiles) are written as `\\uXXXX`.
 - `profile` costs a task by all its calls, not only those inside the window, gives no cost per task with a damaged store or an unreadable ledger, and no longer counts a call that did not report its cache read as a rebuild (`rebuild_unknown_calls`).
 - Profile names with control characters or a backslash are escaped in reports, so a directory name cannot send terminal escapes and two directories never share a name.

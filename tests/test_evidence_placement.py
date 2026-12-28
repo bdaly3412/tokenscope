@@ -15,7 +15,7 @@ from test_measurement_integrity import Ledger, cli, usage
 from test_outcome_integrity import results, state, text
 from test_route_recommend import HOLD, rows_synth, late_aux, small_row
 
-from tokenscope import outcomes, sources
+from tokenscope import experiment as ex, outcomes, sources
 from tokenscope import route_recommend as rr
 
 DAY, HOUR = 86400, 3600
@@ -933,7 +933,7 @@ def test_missing_calls_are_counted_where_they_were_logged(monkeypatch):
     monkeypatch.delenv('TOKENSCOPE_STUDY', raising=False)
     meta = {'a': dict(profile='default', started=NOW - DAY, calls=2), 'gone': dict(profile='default', started=NOW - DAY, calls=3),
             'early': dict(profile='default', started=NOW - 9 * DAY, calls=3), 'cut': dict(profile='default', started=NOW - 9 * DAY, calls=3),
-            'none': dict(profile='default', started=NOW - DAY, calls=0), 'sub': dict(profile='default', started=NOW - DAY, calls=2)}
+            'none': dict(profile='default', started=NOW - DAY, calls=0), 'sub': dict(profile='default', started=NOW - DAY, calls=2, parent='a')}
     row = lambda profile, sid, at: dict(profile=profile, session_id=sid, started_at=at, kind='main', outcome='success')
     rows = [row('default', 'cut', NOW - 6 * DAY), row('default', 'a', NOW - DAY), row('default', 'a', NOW - DAY + 1),
             row('helper', 'sub', NOW - DAY), row('helper', 'sub', NOW - DAY + 1)]
@@ -943,8 +943,15 @@ def test_missing_calls_are_counted_where_they_were_logged(monkeypatch):
     monkeypatch.setenv('TOKENSCOPE_STUDY', '1')  # nothing is pruned, so retention explains nothing
     assert lost(rows, meta, now=NOW) == {('default', 'gone'): 3, ('default', 'cut'): 2}
     monkeypatch.delenv('TOKENSCOPE_STUDY')
-    assert lost(rows[:-1], meta, ['helper'], NOW) == {('default', 'gone'): 3, ('default', 'sub'): 1}
-    assert lost(rows[:2] + rows[3:], meta, ['helper'], NOW) == {('default', 'gone'): 3}  # `a` is another profile's
+    # `gone` was not delegated, so it is the default profile's; so is `a`
+    assert lost(rows[:-1], meta, ['helper'], NOW) == {('default', 'sub'): 1}
+    assert lost(rows[:2] + rows[3:], meta, ['helper'], NOW) == {}
+    meta['gone']['parent'] = 'a'  # a delegated child without any call may have run in any profile
+    assert lost(rows, meta, ['helper'], NOW) == {('default', 'gone'): 3}
+    # a profile without any row: nothing shows that it was ever recorded, which matters only to a claim about it
+    other = {'x': dict(profile='b', started=NOW - DAY, calls=4), 'old': dict(profile='b', started=NOW - 9 * DAY, calls=4)}
+    assert lost(rows, other, now=NOW) == {}
+    assert lost(rows, other, now=NOW, named=['b']) == lost(rows, other, ['b'], NOW) == {('b', 'x'): 4}  # `old` was pruned
 
 
 def test_a_lost_call_only_counts_against_a_policy_that_could_move_it(tmp_path, capsys):
@@ -1132,7 +1139,8 @@ def test_a_count_proves_lost_calls_without_a_start_and_beside_a_colliding_id():
     mine, other = entry('default', 2), entry('b', None)
     meta = {'same': dict(profile=None, started=NOW - DAY, calls=None), ('default', 'same'): mine, ('b', 'same'): other}
     assert outcomes.lost_calls(rows, meta) == {('default', 'same'): 2}
-    assert outcomes.lost_calls(rows, {'same': mine}) == {}  # only one profile lists it: the calls are that session's
+    assert outcomes.lost_calls(rows, {'same': mine}) == {('default', 'same'): 2}  # nobody delegated it, so b's calls are not its own
+    assert outcomes.lost_calls(rows, {'same': dict(mine, parent='p')}) == {}  # a delegated child: b logged it
 
 
 def two_calls(home, after, tasks=True):
@@ -1167,7 +1175,7 @@ def test_calls_that_hermes_counted_and_the_ledger_lacks_do_not_make_calls_cheape
     if gone == 'first calls':
         assert v['verdict'] == 'inconclusive (some usage unknown)' and 'not in the ledger' in v['note']
     else:  # one or two free calls do not hide a rise this large
-        assert v['verdict'] == ('worse' if full == 'worse' else 'no detectable change')
+        assert v['verdict'] == ('worse' if full == 'worse' else 'inconclusive (some usage unknown)')
 
 
 def test_a_lost_call_withholds_a_saving_only_while_its_session_was_active(tmp_path, capsys):
@@ -1179,6 +1187,7 @@ def test_a_lost_call_withholds_a_saving_only_while_its_session_was_active(tmp_pa
         w.call('default', sid, t + 60, 1000)
     home = store(w.build().home)
     count_calls(home)
+    recorded(home, 'last_activity_at', {'old': CHANGE - 20 * DAY + 60})
     assert verdict(home, capsys)['vs_same_length']['verdict'] == 'improved'
     assert sql(home, f"DELETE FROM requests WHERE session_id = 'old' AND started_at < {CHANGE - 20 * DAY + 30}") == 1
     r = verdict(home, capsys)
@@ -1230,3 +1239,282 @@ def test_argparse_keeps_its_own_colours(capsys, monkeypatch):
             main(args)
         got = capsys.readouterr()
         assert 'usage' in got.out + got.err and '\\u001b' not in got.out + got.err, args
+
+
+# --- 11. fourth audit: which calls are missing, and where they could have run, is read from Hermes' record only ----------
+
+def recorded(home, column, values, profile='default'):
+    """Fill a column of state.db as Hermes does: {session id: value}."""
+    with closing(sqlite3.connect((home if profile == 'default' else home / 'profiles' / profile) / 'state.db')) as db, db:
+        if column not in [r[1] for r in db.execute('PRAGMA table_info(sessions)')]:
+            db.execute(f'ALTER TABLE sessions ADD COLUMN {column}')
+        db.executemany(f'UPDATE sessions SET {column} = ? WHERE id = ?', [(v, k) for k, v in values.items()])
+
+
+def missing(r):
+    return [r[k]['calls_not_in_ledger'] for k in ('before', 'after', 'baseline_14d')]
+
+
+@pytest.mark.parametrize('messages, want', [(None, 'improved'), (0, 'improved'), (2, 'improved per call (cost per accepted task unclear)')])
+def test_a_child_that_was_opened_and_never_used_is_no_lost_evidence(tmp_path, capsys, messages, want):
+    """None: no such child. Hermes does not count failed calls, so a child with messages and a count of 0 may have lost one."""
+    w = sides(tmp_path)
+    w.session('helper', 'hw', CHANGE - 30 * DAY)
+    w.call('helper', 'hw', CHANGE - 30 * DAY + 1, 10)
+    for i in range(40):
+        for sid, t in ((f'cb{i}', CHANGE - DAY + i * 60), (f'ca{i}', CHANGE + DAY + i * 60)):
+            w.session('helper', sid, t - 1)
+            w.call('helper', sid, t, 500 + i % 7)
+    w.session('helper', 'T', CHANGE + DAY)
+    w.call('helper', 'T', CHANGE + DAY + 1, 500)
+    w.task('T', True, 'T')
+    if messages is not None:
+        w.session('helper', 'kidT', CHANGE + DAY + 2, parent='T')
+    home = store(w.build().home)
+    count_calls(home), count_calls(home, 'helper')
+    recorded(home, 'message_count', {'T': 2, 'kidT': messages}, 'helper')
+    r = verdict(home, capsys)
+    assert r['verdict'] == want
+    assert r['quality']['skipped'] == {'not joined to the ledger' if messages else 'other profiles only': 1}
+
+
+@pytest.mark.parametrize('early', [True, False])
+def test_the_calls_that_survive_do_not_say_when_a_session_was_active(tmp_path, capsys, early):
+    w, opened = sides(tmp_path), CHANGE - 2 * DAY - 600 - HOUR
+    w.tasks.clear()
+    for i in range(40):
+        w.session('default', f'L{i}', opened + i)
+        if early:
+            w.call('default', f'L{i}', opened + i + 1, 1000)
+        w.call('default', f'L{i}', CHANGE + HOUR + i, 5000)
+    home = store(w.build().home)
+    count_calls(home)
+    assert verdict(home, capsys)['verdict'] == 'worse'
+    assert sql(home, "DELETE FROM requests WHERE session_id LIKE 'L%' AND started_at > ?", CHANGE) == 40
+    r = verdict(home, capsys)
+    assert r['verdict'] == 'inconclusive (some usage unknown)' and missing(r) == [40, 40, 40]
+    recorded(home, 'last_activity_at', {f'L{i}': CHANGE + HOUR + i for i in range(40)})
+    assert verdict(home, capsys)['verdict'] == 'inconclusive (some usage unknown)'
+    # last used before the compared periods: their lost calls were not in them
+    recorded(home, 'last_activity_at', {f'L{i}': opened - 2 * HOUR + 600 for i in range(40)})
+    r = verdict(home, capsys)
+    assert r['verdict'] == 'improved per call (quality not checked)' and missing(r) == [0, 0, 40]
+
+
+def test_when_and_where_a_lost_call_may_have_run():
+    row = lambda profile, sid, at: dict(profile=profile, session_id=sid, started_at=at, kind='main', outcome='success')
+    entry = lambda **k: dict(dict(profile='default', started=1000, calls=2, parent=None, last=None), **k)
+    slack, inf = outcomes.EARLY_S, float('inf')
+    where = lambda entry, rows=(): outcomes.may_have_run({('default', 's'): 2}, rows, {'s': entry})[('default', 's')]
+    assert where(entry()) == (2, 1000, inf, 'default')  # no recorded end
+    assert where(entry(last=5000)) == (2, 1000, 5000 + slack, 'default')
+    assert where(entry(last=5000), [row('default', 's', 90_000)]) == (2, 1000, 90_000 + slack, 'default')  # a stale record
+    assert where(entry(started=None, last=5000)) == (2, -inf, 5000 + slack, 'default')
+    assert where(entry(parent='p')) == (2, 1000, inf, None)  # a delegated child without any call: any profile's ledger
+    assert where(entry(parent='p'), [row('default', 's', 1500)]) == (2, 1000, inf, 'default')
+    lost = outcomes.may_have_run({('default', 's'): 2}, (), {'s': entry(last=5000)})
+    inside = lambda a, b, profiles=('default',): ex._lost_in(lost, profiles, a, b)
+    assert inside(5000 + slack, 9e9) == inside(0, 1001) == {('default', 's'): 2}
+    assert inside(5000 + slack + 1, 9e9) == inside(0, 1000) == inside(0, 9e9, ('b',)) == {}
+
+
+def control_world(tmp_path):
+    """Unaffected profiles: `busy` fell like the change, `quiet` did not move."""
+    w = sides(tmp_path)
+    for profile, after, n in (('busy', 100, 3), ('quiet', 1000, 2)):
+        w.session(profile, f'w{profile}', CHANGE - 30 * DAY)
+        w.call(profile, f'w{profile}', CHANGE - 30 * DAY + 1, 10)
+        for i in range(40):
+            for sid, t, units in ((f'{profile}b{i}', CHANGE - DAY + i * 60, 1000), (f'{profile}a{i}', CHANGE + DAY + i * 60, after)):
+                w.session(profile, sid, t - 1)
+                for k in range(n):
+                    w.call(profile, sid, t + k * 5, units + i % 7)
+    home = store(w.build().home)
+    for profile in ('default', 'busy', 'quiet'):
+        count_calls(home, profile)
+    return home
+
+
+@pytest.mark.parametrize('gone', [90, 120, 240])
+def test_the_control_does_not_change_when_it_loses_calls(tmp_path, capsys, gone):
+    home = control_world(tmp_path)
+    r = verdict(home, capsys)
+    assert r['verdict'] == 'inconclusive (control moved similarly)' and r['neutral_control']['profile'] == 'busy'
+    part = f"SELECT event_id FROM requests WHERE session_id LIKE 'busy%' ORDER BY started_at LIMIT {gone}"
+    assert sql(home, f'DELETE FROM requests WHERE event_id IN ({part})', profile='busy') == gone
+    r = verdict(home, capsys)
+    assert r['verdict'] == 'inconclusive (control may have moved similarly)' and r['neutral_control']['profile'] == 'busy'
+    assert r['vs_14d_baseline']['verdict'].startswith('inconclusive')
+
+
+def test_a_control_that_did_not_move_still_clears_an_improvement(tmp_path, capsys):
+    home = control_world(tmp_path)
+    for f in (home / 'profiles' / 'busy').rglob('*.*'):
+        if f.is_file():
+            f.unlink()
+    r = verdict(home, capsys)
+    assert r['verdict'] == 'improved' and r['neutral_control']['profile'] == 'quiet'
+
+
+def colliding(tmp_path, collide, passed=None):
+    """40 dear sessions after the change; `helper` logged calls under the same ids, which its state.db does not list."""
+    w = sides(tmp_path)
+    if passed is None:
+        w.tasks.clear()
+    w.session('helper', 'hw', CHANGE - 30 * DAY)
+    w.call('helper', 'hw', CHANGE - 30 * DAY + 1, 10)
+    for i in range(40):
+        w.session('default', f'd{i}', CHANGE + HOUR + i * 60 - 1)
+        w.call('default', f'd{i}', CHANGE + HOUR + i * 60, 9000 if passed is None else 100)
+        if collide:
+            w.call('helper', f'd{i}', CHANGE + HOUR + i * 60 + 5, 50)
+        if passed is not None:
+            w.task(f'd{i}', passed, f'd{i}')
+    home = store(w.build().home)
+    count_calls(home)
+    return home
+
+
+@pytest.mark.parametrize('collide', [False, True])
+def test_another_profiles_calls_under_the_same_id_do_not_stand_in_for_lost_ones(tmp_path, capsys, collide):
+    home = colliding(tmp_path, collide)
+    (home / 'p.json').write_text(json.dumps(dict(rules=[dict(when=dict(kind='main'), route_to='tiny')])))
+    simulate = lambda: cli(capsys, 'route', 'simulate', home / 'p.json', '--home', home, '--profile', 'default', '--multipliers', '{"m": 1, "tiny": 0.5}', '--json')
+    assert verdict(home, capsys)['verdict'] == 'worse' and simulate()['calls_not_in_ledger'] == 0
+    assert sql(home, "DELETE FROM requests WHERE session_id LIKE 'd%'") == 40
+    r, d = verdict(home, capsys), simulate()
+    assert r['verdict'] == 'inconclusive (some usage unknown)' and missing(r) == [0, 40, 0]
+    assert (d['saving_established'], d['calls_not_in_ledger']) == (False, 40)
+
+
+@pytest.mark.parametrize('collide', [False, True])
+def test_another_profiles_calls_under_the_same_id_do_not_hide_a_rejected_task(tmp_path, capsys, collide):
+    home = colliding(tmp_path, collide, passed=False)
+    assert verdict(home, capsys)['quality']['status'] == ('unclear' if collide else 'regressed')
+    assert sql(home, "DELETE FROM requests WHERE session_id LIKE 'd%'") == 40
+    q = verdict(home, capsys)['quality']
+    assert q['status'] == 'unclear' and q['without_calls']['after'] + q['without_calls']['either'] == 40
+
+
+def helper_became_dearer(tmp_path):
+    w = sides(tmp_path)
+    w.tasks.clear()
+    for i in range(40):
+        for sid, t, units in ((f'hb{i}', CHANGE - DAY + i * 60, 1000), (f'ha{i}', CHANGE + DAY + i * 60, 9000)):
+            w.session('helper', sid, t - 1)
+            w.call('helper', sid, t, units)
+    home = store(w.build().home)
+    x = json.loads((home / 'x.json').read_text())
+    x['experiments'][0]['profiles'] = ['default', 'helper']
+    (home / 'x.json').write_text(json.dumps(x))
+    count_calls(home), count_calls(home, 'helper')
+    recorded(home, 'last_activity_at', {f'h{side}{i}': t + i * 60 for side, t in (('b', CHANGE - DAY), ('a', CHANGE + DAY)) for i in range(40)}, 'helper')
+    return home
+
+
+def test_an_affected_profile_that_lost_every_call_is_not_left_out(tmp_path, capsys):
+    home = helper_became_dearer(tmp_path)
+    assert verdict(home, capsys)['verdict'] == 'worse'
+    assert sql(home, 'DELETE FROM requests', profile='helper') == 80
+    r = verdict(home, capsys)
+    assert r['verdict'] == 'inconclusive (some usage unknown)' and missing(r) == [40, 40, 40]
+    assert not any('provider' in x for x in r['next']) and any('helper' in x for x in r['next'])
+
+
+def test_the_digest_gives_no_verdict_with_an_unreadable_ledger(tmp_path, capsys):
+    import importlib.util
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location('digest_script', Path(__file__).resolve().parents[1] / 'scripts' / 'tokenscope_digest.py')
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    home, out = helper_became_dearer(tmp_path / 'h'), tmp_path / 'out'
+    out.mkdir()
+    (out / 'experiments.json').write_text((home / 'x.json').read_text())
+    digest = lambda: '\n'.join(mod.extra_sections(home, out, None, 7, NOW))
+    assert 'verdict worse' in digest()
+    d = home / 'profiles' / 'helper' / 'tokenscope'
+    for f in d.iterdir():
+        f.unlink()
+    (d / 'ledger.sqlite3').write_bytes(b'not a database' * 100)
+    assert 'verdict' not in digest() and 'helper could not be read' in digest() and 'count 0;' in digest()
+
+
+@pytest.mark.parametrize('rejected, full', [(15, 'not checked'), (0, 'not checked')])
+@pytest.mark.parametrize('deep', [False, True])
+def test_one_lost_link_puts_every_task_of_that_delegation_tree_in_doubt(tmp_path, capsys, rejected, full, deep):
+    """Outcome P names the session that delegated all the tasks after the change, so it shares its calls with each of them."""
+    w = World(tmp_path)
+    w.session('default', 'warm', CHANGE - 30 * DAY)
+    w.call('default', 'warm', CHANGE - 30 * DAY + 1, 10)
+    w.session('default', 'orch', CHANGE + DAY - 10)
+    w.call('default', 'orch', CHANGE + DAY - 9, 100)
+    for i in range(40):
+        t = CHANGE + DAY + i * 60
+        if deep:
+            w.session('default', f'mid{i}', t - 2, parent='orch')
+        for sid, t, units, parent in ((f'b{i}', CHANGE - DAY + i * 60, 1000, None), (f'a{i}', t, 100, f'mid{i}' if deep else 'orch')):
+            w.session('default', sid, t - 1, parent=parent)
+            w.call('default', sid, t, units + i % 7)
+            w.task(sid, sid[0] == 'b' or i >= rejected, sid)
+    w.task('P', True, 'orch')
+    home = store(w.build().home)
+    count_calls(home)
+    q = verdict(home, capsys)['quality']
+    assert q['status'] == full and q['shared_calls'] == 41
+    path = home / 'tokenscope' / 'outcomes.jsonl'
+    path.write_text(''.join(json.dumps(t) + '\n' for t in unlink([json.loads(x) for x in path.read_text().splitlines()], {'P'})))
+    r = verdict(home, capsys)
+    assert r['quality']['status'] == 'unclear' and r['verdict'] == 'improved per call (quality unclear)'
+
+
+def test_an_unlinked_outcome_doubts_one_independent_task_only(tmp_path, capsys):
+    home = experiment(tmp_path, 15, 0, True)
+    path = home / 'tokenscope' / 'outcomes.jsonl'
+    with path.open('a') as f:
+        f.write(json.dumps(dict(id='P', passed=True, recorded_at=NOW - 60)) + '\n')
+    assert verdict(home, capsys)['quality']['status'] == 'regressed'
+
+
+def test_links_and_transcript_calls_that_are_both_gone_do_not_make_a_task_cheaper(tmp_path, capsys):
+    home, ten = store(sides(tmp_path).build().home), [f'b{i}' for i in range(10)]
+    some = f"session_id IN ({','.join('?' * 10)})"
+    path = home / 'tokenscope' / 'outcomes.jsonl'
+    tasks = [json.loads(x) for x in path.read_text().splitlines()]
+    tasks = unlink([dict(t, recorded_at=CHANGE - HOUR) if t['id'][0] == 'b' else t for t in tasks], ten)
+    path.write_text(''.join(json.dumps(t) + '\n' for t in tasks))
+    assert sql(home, f"UPDATE requests SET event_id = 'cc-' || event_id WHERE {some}", *ten) == 10
+    assert verdict(home, capsys)['quality']['cost_per_accepted']['result'] == 'unclear'
+    assert sql(home, f'DELETE FROM requests WHERE {some}', *ten) == 10
+    r = verdict(home, capsys)
+    assert r['quality']['cost_per_accepted']['result'] == 'unclear' and r['verdict'] == 'improved per call (cost per accepted task unclear)'
+
+
+def test_calls_that_are_missing_are_not_reported_as_no_change(tmp_path, capsys):
+    w = World(tmp_path)
+    w.session('default', 'warm', CHANGE - 30 * DAY)
+    w.call('default', 'warm', CHANGE - 30 * DAY + 1, 10)
+    for i in range(40):
+        for sid, t in ((f'b{i}', CHANGE - DAY + i * 60), (f'a{i}', CHANGE + DAY + i * 60)):
+            w.session('default', sid, t - 1)
+            w.call('default', sid, t, 1000 + i % 7)
+            if sid[0] == 'a':
+                w.call('default', sid, t + 5, 9000)
+    home = store(w.build().home)
+    count_calls(home)
+    assert verdict(home, capsys)['verdict'] == 'worse'
+    assert sql(home, 'DELETE FROM requests WHERE input_tokens = 9000') == 40
+    r = verdict(home, capsys)
+    assert r['verdict'] == 'inconclusive (some usage unknown)' and '40 calls that Hermes counted' in r['vs_same_length']['note']
+    assert not any('reverting' in x or 'provider' in x for x in r['next'])
+
+
+def test_a_usage_error_cannot_send_terminal_escapes(capsys, monkeypatch):
+    """The message goes past the escaping stream, because argparse's own colours do."""
+    from tokenscope.cli import main
+    monkeypatch.setenv('NO_COLOR', '1')
+    evil = 'x\x1b[31mRED\x07\u202e\x9b'
+    for args in (['today', f'--{evil}'], [evil], ['latency', '--percentile', evil]):
+        with pytest.raises(SystemExit):
+            main(args)
+        got = capsys.readouterr()
+        assert 'RED' in got.err and not {'\x1b', '\x07', '\x9b', '\u202e'} & set(got.err + got.out), args
