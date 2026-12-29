@@ -5,6 +5,7 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 ## [Unreleased]
 
 ### Fixed
+- `optimise` showed 0% of input as cache reads for calls that reported cache reads but no cache writes (Codex). The share now covers consistent calls that reported the read count, and `cache_read_reported_input_tokens` gives its denominator. Contributed by KingDing (#124).
 - Claims withstand more missing or damaged evidence (#122); [docs/measurement.md](docs/measurement.md#claims) has the rules. Expect fewer verdicts:
   - a torn line or a result without `recorded_at` in the outcome store withholds every claim read from it, with the reason (`damaged` in `outcomes`, `counterfactual` and `route simulate` JSON); `outcome record --replace` no longer drops torn lines;
   - a call without a session id (auxiliary aside) made at any time after the compared tasks began, not only within an hour of them, leaves their costs without an upper end, so one SDK call without a session id can withhold R10, R16, the counterfactual and an `outcomes --baseline` direction;
@@ -63,6 +64,7 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 - `anomalies` could flag a session or day because usage was missing from its baseline (#122): rebuild rates counted unreported cache writes as none, and baseline sessions and days with an unreported call were dropped, which lowered the median. Both now stay in the baseline as ranges, and a flag must hold for every value in them. Output on complete usage is unchanged; with unknown usage, `baseline_days` counts those members and a value can read `too uncertain: unknown usage` ([rule](docs/measurement.md#claims)).
 
 ### Added
+- [Pre-release checks](CONTRIBUTING.md#check-json-reports-before-tagging) for `profile --json` and `share` on synthetic data and empty histories.
 - [docs/measurement.md](docs/measurement.md): what a missing number means, which calls each report counts, and what a comparison may conclude. `tokenscope/measure.py` implements it, checked against brute force.
 - `weighted_bounds` (`[low, high]`, `high` is `null` when there is no upper end) and `failed_calls` in usage reports; `total` and `unattributed` in `projects`, `unattributed` in `sessions`; `observed_max` and `headroom_per_unknown_call` in `check`; `break_even_per_failed_call` in `experiment report`; `lower_bound` in outcome reports.
 - Code map in `docs/map/`: which files own each part of TokenScope, what else a change hits, and the main flows. `tests/test_code_map.py` fails when a link or cited symbol stops existing, or a module has no card.

@@ -347,6 +347,34 @@ def test_all_unknown_usage_is_unknown_not_zero():
     assert errors(d, SCHEMA) == []
 
 
+def test_cache_read_share_known_without_cache_write_counts():
+    """Codex often reports prompt/cached counts but no cache-write counter."""
+    rows = [row('a', 0, T0, 100_000, read=60_000, write=None, profile='agent:codex'),
+            row('b', 0, T0, 50_000, read=0, write=None, profile='agent:codex')]
+    d = doc_of(snap(rows=rows, source='all'))
+    assert d['observed']['cache_read_share_of_input'] == .4
+    assert d['observed']['cache_read_reported_input_tokens'] == 150_000
+    assert d['coverage']['cache_unreported_calls'] == 2  # full weighted split remains unknown
+    assert '40.0% of input was cache reads' in op.render(d)
+    assert errors(d, SCHEMA) == []
+
+
+def test_cache_read_share_reports_coverage_and_preserves_unknown():
+    known = row('a', 0, T0, 100, read=25, write=None, profile='agent:codex')
+    unknown = row('b', 0, T0, 900, read=None, write=None, profile='agent:codex')
+    invalid = row('c', 0, T0, 100, read=120, write=None, profile='agent:codex')
+    d = doc_of(snap(rows=[known, unknown, invalid], source='all'))
+    assert d['observed']['cache_read_share_of_input'] == .25
+    assert d['observed']['cache_read_reported_input_tokens'] == 100
+    assert d['observed']['input_tokens'] == 1_100
+    assert '25.0% of input with valid cache-read counts' in op.render(d)
+    d = doc_of(snap(rows=[unknown, invalid], source='all'))
+    assert d['observed']['cache_read_share_of_input'] is None
+    assert d['observed']['cache_read_reported_input_tokens'] is None
+    zero = row('z', 0, T0, 100, read=0, write=None, profile='agent:codex')
+    assert doc_of(snap(rows=[zero], source='all'))['observed']['cache_read_share_of_input'] == 0.0
+
+
 def test_retention_limited_window_is_reported():
     s = snap(rows=long_session('a', start=NOW - 2 * 86400), days=30, start=NOW - 2 * 86400 - 60)
     c = op.coverage(s)

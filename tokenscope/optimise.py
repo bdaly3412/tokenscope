@@ -1986,10 +1986,15 @@ def _observed(s):
     gone = [] if s.rows else [None for r in s.unanswered if r['started_at'] >= s.since]
     inp = measure.total([r['input_tokens'] if tokens_known(r) else None for r in s.rows] + gone)
     out = measure.total([r['output_tokens'] if tokens_known(r) else None for r in s.rows] + gone)
-    cached = [r for r in s.rows if tokens_known(r) and r['cached_input_tokens'] is not None]  # one population for the share
+    # One population for both halves of the share: consistent rows that report the read counter. A cache write need not
+    # be reported (Codex), and a missing read must not dilute the share as if it were 0.
+    cached = [r for r in s.rows if tokens_known(r) and r['cached_input_tokens'] is not None
+              and r['cached_input_tokens'] + (r['cache_write_tokens'] or 0) <= r['input_tokens']]
+    cached_input = sum(r['input_tokens'] for r in cached) if cached else None
     weighted = measure.total([s.w[id(r)] for r in s.rows] + gone)
     return dict(calls=len(s.rows), input_tokens=inp, output_tokens=out,
-                cache_read_share_of_input=_share(sum(r['cached_input_tokens'] for r in cached), sum(r['input_tokens'] for r in cached)),
+                cache_read_share_of_input=_share(sum(r['cached_input_tokens'] for r in cached), cached_input),
+                cache_read_reported_input_tokens=cached_input,
                 weighted_units=None if weighted is None else round(weighted),
                 unknown_usage_calls=sum(not tokens_known(r) for r in s.rows), unweighed_calls=sum(s.w[id(r)] is None for r in s.rows))
 
@@ -2207,8 +2212,16 @@ def render(doc, top=DEFAULT_TOP, show_all=False):
                                        'No such project in this window. Known: ' + (', '.join(x['project'] for x in p['projects']) or 'none')) + '.'])
     if doc['conclusion'] == 'no_data':
         return '\n'.join(lines + ['No calls recorded in this window. Make a few agent calls with the plugin enabled, or pass --days / --home.'])
+    cache_input = o.get('cache_read_reported_input_tokens', o['input_tokens'])
+    if o['cache_read_share_of_input'] is None:
+        cache_line = '  Cache-read share unknown (no valid nonzero input with cache-read counts)'
+    elif cache_input != o['input_tokens']:
+        cache_line = (f"  {_pct(o['cache_read_share_of_input'])} of input with valid cache-read counts was cache reads "
+                      f"({cache_input:,} of {o['input_tokens']:,} observed input tokens)")
+    else:
+        cache_line = f"  {_pct(o['cache_read_share_of_input'])} of input was cache reads"
     lines += ['Observed usage', f"  {figure(o['input_tokens'], c['unknown_usage_calls'])} input tokens, {figure(o['output_tokens'], c['unknown_usage_calls'])} output tokens",
-              f"  {_pct(o['cache_read_share_of_input'])} of input was cache reads", f"  {o['calls']:,} recorded calls",
+              cache_line, f"  {o['calls']:,} recorded calls",
               f"  {sources.left_out_text(c['failed_calls_left_out'], c['other_attempts_left_out'])}", '',
               'Coverage', f"  {c['covered_days']:g} of {c['requested_days']:g} requested days observed"
               + (' (retention-limited)' if c['retention_limited'] else ''),

@@ -20,6 +20,8 @@ Weighted units are a proxy for relative use. They are not money, and not a provi
 | Not applicable | no call was made | an exact 0 for that period |
 | Not covered | before the profile's first row | `null`, not 0. A period that starts earlier is partly recorded: no change figure, `covered: false`, and `check` says how many hours it measured |
 
+A cache-read percentage does not require a cache-write counter: `optimise` reports the share over consistent calls with a reported cache-read count and labels partial input coverage. When no such nonzero input exists the share is unknown. Weighted usage still follows the four-counter rules above. The Codex cache-read reporting correction was contributed by [KingDing](https://kingding.co.uk/).
+
 Estimates (what-if, cache simulation, counterfactuals) are separate reports and are labelled as estimates. They are never added to observed totals.
 
 ## Intervals
