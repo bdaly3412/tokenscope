@@ -5,6 +5,7 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 ## [Unreleased]
 
 ### Added
+- [Pre-release checks](CONTRIBUTING.md#check-json-reports-before-tagging) for `profile --json` and `share` on synthetic data and empty histories.
 - [docs/measurement.md](docs/measurement.md): what a missing number means, which calls each report counts, and what a comparison may conclude. `tokenscope/measure.py` implements it, checked against brute force.
 - `weighted_bounds` (`[low, high]`, `high` is `null` when there is no upper end) and `failed_calls` in usage reports; `total` and `unattributed` in `projects`, `unattributed` in `sessions`; `observed_max` and `headroom_per_unknown_call` in `check`; `break_even_per_failed_call` in `experiment report`; `lower_bound` in outcome reports.
 - Code map in `docs/map/`: which files own each part of TokenScope, what else a change hits, and the main flows. `tests/test_code_map.py` fails when a link or cited symbol stops existing, or a module has no card.
