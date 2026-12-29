@@ -173,7 +173,10 @@ def test_check_says_how_long_a_new_profile_was_recorded(tmp_path, capsys):
     assert 'b' in rule['reason']
 
 
-def test_budgets_do_not_fill_a_new_profile_with_zero(tmp_path, capsys):
+def test_budgets_do_not_fill_a_new_profile_with_zero(tmp_path, capsys, monkeypatch):
+    # run at noon: late in the day yesterday's noon is 35 hours back, which is 7 covered 5-hour windows, enough to suggest
+    at = noon(0)
+    monkeypatch.setattr(time, 'time', lambda: at)
     home = a_long_b_new(tmp_path, b_days=2)
     d = cli(capsys, 'budgets', 'suggest', '--home', home, '--days', 14, '--json', code=3)
     day = next(r for r in d['rules'] if r['key'] == 'max_weighted_day')
