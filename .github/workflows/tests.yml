@@ -1,7 +1,7 @@
 name: tests
 
 # The required checks. What `ci-ok` claims is written down and checked in .github/ci_proof.py.
-# macOS is not here: see macos.yml.
+# There are no macOS jobs, here or in any other workflow: see CONTRIBUTING.md.
 
 on:
   push:

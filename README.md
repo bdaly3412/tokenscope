@@ -261,7 +261,7 @@ The full list is in [SECURITY.md](SECURITY.md) and the [threat model](docs/threa
 
 - A live pilot over three days of real work captured **2,214 of 2,214** Hermes-accounted model calls, with 0.00% token error ([report](docs/pilot-report.md)).
 - Observer latency on a loopback fixture: median change +0.28% (95% interval −0.30% to +1.57%) on an idle host.
-- v0.2.0 was tested against installed Hermes v1.0 on Windows: `plugins validate`, `doctor`, `adopt`, named-profile switching and the full host test suite. The Linux and macOS paths are coded and unit-tested but have not been run against a live Hermes yet.
+- v0.2.0 was tested against installed Hermes v1.0 on Windows: `plugins validate`, `doctor`, `adopt`, named-profile switching and the full host test suite. The Linux and macOS paths have not been run against a live Hermes yet; CI unit-tests the Linux ones, and nothing tests macOS.
 
 Not established: provider billing accuracy, account quota, and calls that bypass Hermes' hooks. The full evidence table and limitations are in [docs/evidence.md](docs/evidence.md); every other document is listed in the [docs index](docs/README.md).
 
