@@ -218,9 +218,10 @@ def test_optimise_omits_unowned_evidence_across_profile_switches_and_cache_hits(
 def test_outcomes_do_not_widen_the_profiles_of_a_report(world):
     """With tasks recorded the whole ledger is read once; the report's own rows stay those of the asked profile."""
     root = world.state.homes["default"]
-    plain = optimise.Snapshot(root, [A], now=NOW)
+    now = time.time()  # the outcome is stamped with the real time, and NOW dates from when the suite imported test_v2
+    plain = optimise.Snapshot(root, [A], now=now)
     assert outcomes.record_outcome(root, "t1", True, session=f"{B}-s0") is not False
-    tasked = optimise.Snapshot(root, [A], now=NOW)
+    tasked = optimise.Snapshot(root, [A], now=now)
     assert tasked.tasks and {r["profile"] for r in tasked.attempts} > {A}
     for name in ("all_rows", "rows", "unanswered"):
         assert getattr(tasked, name) == getattr(plain, name), name
