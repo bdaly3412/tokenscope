@@ -1946,10 +1946,19 @@ def build(home, only=None, days=7, now=None, source='hermes', claude_dir=None, m
         for k in ('_sessions', '_mech', '_demoted'):
             f.pop(k, None)
     actionable = [f for f in fs if f['status'] in ('verified', 'investigate', 'experiment')]
+    # Cache reads can be known even when cache writes are unreported (e.g. Codex).
+    # Use only consistent rows that report the read counter for both numerator
+    # and denominator; missing reads must not dilute the ratio as if they were 0.
+    cache_read_rows = [r for r in s.rows if tokens_known(r) and r['cached_input_tokens'] is not None
+                       and r['cached_input_tokens'] <= r['input_tokens']
+                       and (r['cache_write_tokens'] is None
+                            or r['cached_input_tokens'] + r['cache_write_tokens'] <= r['input_tokens'])]
+    cache_read_input = sum(r['input_tokens'] for r in cache_read_rows)
     doc = dict(schema=SCHEMA, label=LABEL, generated_at=_iso(s.now), window_days=s.days, source=s.source,
                profiles=sorted({clean(r['profile']) for r in s.rows}),
                observed=dict(calls=len(s.rows), input_tokens=s.input_total, output_tokens=sum(r['output_tokens'] for r in s.rows if tokens_known(r)),
-                             cache_read_share_of_input=_share(sum(r['cached_input_tokens'] or 0 for r in s.rows if usage_known(r)), s.input_total),
+                             cache_read_share_of_input=_share(sum(r['cached_input_tokens'] for r in cache_read_rows), cache_read_input),
+                             cache_read_reported_input_tokens=cache_read_input,
                              weighted_units=round(s.weighted_total)),
                usage_context=usage_context(s) if s.rows else None,
                coverage=coverage(s), capabilities=capabilities(s), findings=fs, groups=groups,
@@ -2116,8 +2125,16 @@ def render(doc, top=DEFAULT_TOP, show_all=False):
                                        'No such project in this window. Known: ' + (', '.join(x['project'] for x in p['projects']) or 'none')) + '.'])
     if doc['conclusion'] == 'no_data':
         return '\n'.join(lines + ['No calls recorded in this window. Make a few agent calls with the plugin enabled, or pass --days / --home.'])
+    cache_input = o.get('cache_read_reported_input_tokens', o['input_tokens'])
+    if o['cache_read_share_of_input'] is None:
+        cache_line = '  Cache-read share unknown (no valid nonzero input with cache-read counts)'
+    elif cache_input != o['input_tokens']:
+        cache_line = (f"  {_pct(o['cache_read_share_of_input'])} of input with valid cache-read counts was cache reads "
+                      f"({cache_input:,} of {o['input_tokens']:,} observed input tokens)")
+    else:
+        cache_line = f"  {_pct(o['cache_read_share_of_input'])} of input was cache reads"
     lines += ['Observed usage', f"  {figure(o['input_tokens'], c['unknown_usage_calls'])} input tokens, {figure(o['output_tokens'], c['unknown_usage_calls'])} output tokens",
-              f"  {_pct(o['cache_read_share_of_input'])} of input was cache reads", f"  {o['calls']:,} recorded calls", '',
+              cache_line, f"  {o['calls']:,} recorded calls", '',
               'Coverage', f"  {c['covered_days']:g} of {c['requested_days']:g} requested days observed"
               + (' (retention-limited)' if c['retention_limited'] else ''),
               f"  {c['unknown_usage_calls']:,} calls with unknown usage",
