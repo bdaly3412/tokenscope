@@ -10,6 +10,7 @@ import importlib.util
 import json
 import sqlite3
 import sys
+import time
 import types
 
 import pytest
@@ -182,7 +183,8 @@ def test_optimise_omits_unowned_evidence_across_profile_switches_and_cache_hits(
                                 start=NOW - 601 + i * 10, end=NOW - 598 + i * 10)
 
     # Confirm the shared fixtures produce a named finding and cost attribution in the local CLI engine.
-    cli = optimise.build(root, [A], now=NOW)
+    # `now` is read here: outcomes are stamped with the real time, and NOW dates from when the suite imported test_v2
+    cli = optimise.build(root, [A], now=time.time())
     assert any(f["scope"].get("experiment") == name for f in cli["findings"])
     assert cli["coverage"]["outcomes"]["joined"] == 2
 
