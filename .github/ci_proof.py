@@ -14,7 +14,7 @@ What a green `ci-ok` claims, and nothing more:
 3. Every required cell delivered its report.
 
 A pull request can edit this file and the workflows, so changes under .github/ and ci/ still need a reviewer.
-It does not claim that the code is correct, that exempted tests pass, or anything about macOS (macos.yml).
+It does not claim that the code is correct, that exempted tests pass, or anything about macOS, which no workflow runs.
 """
 import itertools
 import re

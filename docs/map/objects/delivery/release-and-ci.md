@@ -21,9 +21,9 @@ One required check (`ci-ok`) lets the matrix change without editing the ruleset,
 
 - Gate: `.github/workflows/tests.yml:ci-ok` needs lint, pytest, coverage, package. `.github/ci_proof.py:gate`, `.github/ci_proof.py:selftest`, `.github/ci_proof.py:workflow_errors`, `.github/ci_proof.py:MUTANTS`.
 - Coverage: every test ran on a cell or is listed in `.github/ci-exempt.txt:tests.test_dashboard_render` and siblings.
-- macOS is advisory on PRs (`.github/workflows/macos.yml:Advisory`) but required by `.github/workflows/release.yml:macos-latest`.
+- No workflow runs on macOS (a standing rule, see `CONTRIBUTING.md`); a macOS-only fault is not caught.
 - Versions: `scripts/release_check.py:versions` reads three files, `scripts/release_check.py:check` adds the changelog section.
-- `scripts/check_dist.py:main` installs the wheel or sdist clean. It runs in `tests.yml` and `macos.yml`, not in `release.yml`.
+- `scripts/check_dist.py:main` installs the wheel or sdist clean. It runs in `tests.yml`, not in `release.yml`.
 - `pyproject.toml:tokenscope-ai` has no `[build-system]` on purpose (Hermes install).
 - `plugin.yaml:provides_hooks` is the Hermes manifest.
 

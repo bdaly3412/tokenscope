@@ -26,7 +26,7 @@ Published bytes are never replaced, so checksums users recorded stay true; a sho
 3. Rename the changelog heading; `scripts/release_check.py:check` needs a non-empty `## [X.Y.Z]` section.
 4. Merge after `.github/workflows/tests.yml:ci-ok`. Agent plugin and Hermes installs that track `main` get the change now.
 5. Tag the merge commit and push. `.github/workflows/release.yml:verify` checks tag format, ancestry on `main`, versions and notes, using `main`'s checker.
-6. `.github/workflows/release.yml:test` runs on Linux, Windows and macOS; `build` makes sdist, wheel, plugin zip and `SHA256SUMS`.
+6. `.github/workflows/release.yml:test` runs on Linux and Windows; `build` makes sdist, wheel, plugin zip and `SHA256SUMS`.
 7. `.github/workflows/release.yml:attest` signs; `publish` creates or completes the release and fails on a partial one.
 8. `.github/workflows/release.yml:pypi` uploads only files matching the release checksums, then re-reads the index. Re-run a failed upload job, not the whole workflow (`.github/workflows/release.yml:--failed`).
 

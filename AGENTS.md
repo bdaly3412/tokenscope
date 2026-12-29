@@ -40,7 +40,7 @@ Try a change on synthetic data: `python -m tokenscope demo --out <dir>`, then `p
 ## Traps
 
 - `main` needs a pull request and a passing `ci-ok`. Changes under `.github/` go in their own pull request.
-- The required checks cover Linux and Windows; macOS runs separately and does not block a merge. A local pass is not the whole answer.
+- The required checks cover Linux and Windows. No workflow runs on macOS; do not add one. A local pass is not the whole answer.
 - A behaviour change needs a test and a line under `Unreleased` in `CHANGELOG.md`.
 - Versions live in several files that must agree; see "Releasing" in `CONTRIBUTING.md`.
 
