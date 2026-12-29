@@ -544,11 +544,21 @@ def lost_calls(rows, meta, profiles=None, now=None, named=None):
 
 
 def without_rows(rows, meta, now=None, named=None):
-    """The sessions, as in lost_calls, that were used, have no row in any ledger and no count of their calls: how many are gone is
-    unknown (1 stands for some)."""
-    have = {r['session_id'] for r in rows}
-    return lost_calls(rows, {k: dict(m, calls=1) for k, m in meta.items() if not m.get('calls') and not _unused(m)
-                             and (k[1] if isinstance(k, tuple) else k) not in have}, now=now, named=named)
+    """The sessions, as in lost_calls, that were used, have no count of their calls and are missing some: they have no row, or
+    state.db saw them active more than EARLY_S after their last one. How many are gone is unknown (1 stands for some). Only
+    for a delegated child do the rows of another profile under its id stand in."""
+    last, anywhere = {}, {}
+    for r in rows:
+        at = r['started_at'] or 0
+        last[r['profile'], r['session_id']] = max(at, last.get((r['profile'], r['session_id']), at))
+        anywhere[r['session_id']] = max(at, anywhere.get(r['session_id'], at))
+    short = {}
+    for key, m in meta.items():
+        p, sid = key if isinstance(key, tuple) else (m.get('profile'), key)
+        seen = last.get((p, sid), anywhere.get(sid) if m.get('parent') else None)
+        if not m.get('calls') and not _unused(m) and (seen is None or (m.get('last') or 0) > seen + EARLY_S):
+            short[key] = dict(m, calls=len(rows) + 1)  # more than the ledger can hold, so lost_calls reads it as short
+    return dict.fromkeys(lost_calls(rows, short, now=now, named=named), 1)
 
 
 def spans(pairs):

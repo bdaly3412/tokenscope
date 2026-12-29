@@ -35,8 +35,8 @@ last part (`compression.threshold_tokens` -> `threshold_tokens`); `=VALUE` is wh
 - **Verdict.** `too little data` unless >=30 sessions each side, or >=10 sessions and >=3 active days each side. Sessions and
   days count when they hold an answered call, whether or not it reported usage. Calls without a session id do not count as
   sessions, but keep their cost and their answers. Which sessions made them is unknown, and that decides how wide the interval
-  is, so a claim is tested with the grouping that hurts it most: every dear call in the dearest session, every cheap one in the
-  cheapest. A clear change survives some such calls; with many the result is `inconclusive (session ids missing)`.
+  is, so while a main call on either side has none there is no claim about cost (`inconclusive (session ids missing)`).
+  Auxiliary calls routinely have none and withhold nothing.
   `improved` and `worse` follow the claim rules in [measurement.md](measurement.md): the direction must hold per answered main
   call and for everything consumed (failed and auxiliary calls included), with every missing number set against it.
   `improved` also needs a fall of >=10% and no rise in rebuilds after a compression.
@@ -58,8 +58,7 @@ last part (`compression.threshold_tokens` -> `threshold_tokens`); `=VALUE` is wh
   - `inconclusive (some usage unknown)`: only the reported numbers show the change. `inconclusive (total use disagrees)`:
     everything is known, but the total did not follow. `inconclusive (periods recorded differently)`: the share of calls read
     from transcripts differs by more than 15 points (transcripts never show failed calls), or a profile has calls only after
-    the change. `inconclusive (session ids missing)`: all usage is known, but which sessions made the calls without a session id
-    decides whether there is a change. Otherwise `no detectable change`, unless unreported usage could hide a change: then it is
+    the change. `inconclusive (session ids missing)`: a main call on either side has no session id. Otherwise `no detectable change`, unless unreported usage could hide a change: then it is
     `inconclusive (some usage unknown)` too. The same comparison is made against the 14-day baseline.
 - **Neutral control.** The same windows on a profile the lever does not touch (busiest other profile, or `--control`; while
   counted calls are missing, a saving must hold against every profile that may have been the busiest, separately for the
@@ -80,8 +79,8 @@ last part (`compression.threshold_tokens` -> `threshold_tokens`); `=VALUE` is wh
   session that may have delegated the other's, by any profile's `state.db`, also when the calls that would show it are gone. An
   outcome that names no session, also one tied to calls by its own times, may share the calls of a whole delegation tree or of
   one long session, so it can withhold the answer, and while there is one that was tested since the before window began there is no
-  claim about cost per accepted task. Outcomes tied by time to calls without a session id, or made while a session ran whose calls
-  are gone, count as sharing too. The whole ledger is
+  claim about cost per accepted task. Outcomes tied by time to main calls without a session id, or made while a session ran that is missing
+  calls, count as sharing too. The whole ledger is
   read, so a session that began long before the windows shows as spanning. The top-level `VERDICT` is the cost verdict gated by
   quality: `improved` stays only when quality `held` **and** everything spent per accepted task fell (90% interval below 0,
   unsuccessful tasks included). Otherwise it reads `improved per call (quality unclear)`, `(quality not checked)` or

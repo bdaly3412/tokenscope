@@ -3,7 +3,6 @@
 Losing early calls, session ids or a task's link moves things between sides, days and groups. That may withdraw a claim,
 never make or flip one. Rows go through the real writer into SQLite, reports come from the CLI.
 """
-import itertools
 import json
 import random
 import sqlite3
@@ -101,7 +100,7 @@ def test_rejected_tasks_that_lose_their_early_calls_do_not_make_a_regression(tmp
     assert verdict(home, capsys)['verdict'] == 'improved'
     assert sql(home, LOSE[how], CHANGE) == 20
     r = verdict(home, capsys)
-    assert r['verdict'] == 'improved per call (quality unclear)' and r['quality']['status'] == 'unclear'
+    assert r['verdict'] == (NO_IDS if how == 'ids' else 'improved per call (quality unclear)') and r['quality']['status'] == 'unclear'
 
 
 def test_an_experiment_without_doubtful_tasks_still_improves(tmp_path, capsys):
@@ -484,7 +483,7 @@ def test_rejected_tasks_whose_surviving_calls_are_a_childs_in_another_profile_st
     assert verdict(home, capsys)['verdict'] == 'rejected (quality regressed)'
     assert sql(home, LOSE_PARENT[how]) == 15
     r = verdict(home, capsys)
-    assert r['verdict'] == 'improved per call (control not checked; quality unclear)'  # nothing about the tasks
+    assert r['verdict'] == (NO_IDS if 'ids' in how else 'improved per call (control not checked; quality unclear)')  # nothing about the tasks
     assert r['quality']['status'] == 'unclear' and r['quality']['cost_per_accepted']['result'] == 'unclear'
     assert '15' in r['quality']['reason']
 
@@ -1020,7 +1019,7 @@ def test_a_lost_failed_call_does_not_move_its_task(tmp_path, capsys, how, passed
     assert r['verdict'] == full and r['quality']['skipped'] == {'spans a window edge': n}
     assert sql(home, LOSE_FAILED[how]) == n
     r = verdict(home, capsys)
-    assert r['verdict'] == 'improved per call (quality unclear)' and r['quality']['unplaced']['after'] >= n
+    assert r['verdict'] == (NO_IDS if 'ids' in how else 'improved per call (quality unclear)') and r['quality']['unplaced']['after'] >= n
 
 
 @pytest.mark.parametrize('how', LOSE_FAILED)
@@ -1066,7 +1065,7 @@ def test_a_child_listed_only_by_its_parent_may_have_run_in_any_profile(tmp_path,
     assert sql(home, LOSE_PARENT[how].replace("'r%'", "'kid%'")) == 15
     r = verdict(home, capsys)
     assert r['quality']['status'] == 'unclear' and r['quality']['cost_per_accepted']['result'] == 'unclear'
-    assert r['verdict'] == 'improved per call (control not checked; quality unclear)'
+    assert r['verdict'] == (NO_IDS if how == 'ids' else 'improved per call (control not checked; quality unclear)')
 
 
 @pytest.mark.parametrize('how', ['calls', 'ids'])
@@ -2095,8 +2094,8 @@ def test_lost_session_ids_that_hide_a_rise_do_not_read_as_no_change(tmp_path, ca
     assert verdict(home, capsys)['verdict'] == NO_IDS
 
 
-@pytest.mark.parametrize('n, want', [(1, 'improved per call (quality not checked)'), (20, 'improved per call (quality not checked)'), (400, NO_IDS)])
-def test_a_clear_result_survives_some_sdk_calls_that_never_had_a_session(tmp_path, capsys, n, want):
+@pytest.mark.parametrize('n, want', [(0, 'improved per call (quality not checked)'), (1, NO_IDS), (400, NO_IDS)])
+def test_one_sdk_call_without_a_session_withholds_the_claim_and_says_why(tmp_path, capsys, n, want):
     w = warmed(tmp_path)
     for side, began, units in (('b', CHANGE - DAY, 1000), ('a', CHANGE + DAY, 500)):
         for i in range(40):
@@ -2110,47 +2109,105 @@ def test_a_clear_result_survives_some_sdk_calls_that_never_had_a_session(tmp_pat
         assert 'name no session' in out and 'provider' not in out.split('NEXT')[1]
 
 
-def _squares(units):
-    mean = sum(u[0] for u in units) / sum(u[-1] for u in units)
-    return sum((u[0] - mean * u[-1]) ** 2 for u in units)
-
-
-def test_the_grouping_of_loose_calls_is_the_worst_and_the_best_there_is():
-    """Against every way to give up to 4 calls to 1-3 named sessions or to sessions of their own."""
-    rng = random.Random(7)
-    for _ in range(300):
-        named = [(x := rng.choice((0, 50, 100, 400, 1000)) * k, x, k) for k in (rng.randint(1, 3) for _ in range(rng.randint(0, 3)))]
-        loose = [(x := rng.choice((1, 90, 100, 700, 2000)), x, 1) for _ in range(rng.randint(1, 4))]
-        found = []
-        for where in itertools.product(range(len(named) + len(loose)), repeat=len(loose)):
-            piles = [list(u) for u in named] + [[0, 0, 0] for _ in loose]
-            for call, i in zip(loose, where):
-                piles[i] = [a + b for a, b in zip(piles[i], call)]
-            found.append(_squares([u for u in piles if u[-1]]))
-        worst, best = ex._placed(named, loose, 0), ex._placed(named, loose, 0, narrow=True)
-        for units in (worst, best):
-            assert [sum(u[i] for u in units) for i in (0, 2)] == pytest.approx([sum(u[i] for u in named + loose) for i in (0, 2)])
-        assert _squares(worst) == pytest.approx(max(found), abs=1e-6)
-        assert _squares(best) <= min(found) + 1e-6
-
-
-def test_erasing_ids_in_random_worlds_makes_no_claim_and_leaves_some():
-    kept = 0
+def test_no_claim_about_cost_while_a_main_call_names_no_session():
+    """In random worlds: ids erased, usage blanked or both."""
+    claims = ('improved', 'worse', 'no detectable')
+    seen = 0
     for seed in range(120):
         rng = random.Random(seed)
-        spread, share = rng.choice((0.2, 0.5, 1.0)), rng.choice((0.05, 0.2, 0.5))
-        full, less = [], []
-        for factor in (1, rng.choice((0.6, 0.85, 1, 1.2, 1.5))):
-            sessions = [[1000 * factor * rng.lognormvariate(0, spread) for _ in range(rng.choice((1, 2, 5)))] for _ in range(rng.randint(15, 40))]
-            lost = [rng.random() < share for _ in sessions]
-            unit = lambda calls: [sum(calls)] * 4 + [len(calls)] * 2
-            full.append(dict(_units=[unit(x) for x in sessions], _loose=[]))
-            less.append(dict(_units=[unit(x) for x, gone in zip(sessions, lost) if not gone],
-                             _loose=[unit([c]) for x, gone in zip(sessions, lost) if gone for c in x]))
-        claims = [(ex._fell(b, a, ex.THRESHOLD), ex._fell(a, b)) for b, a in (full, less)]
-        assert claims[1] in ((False, False), claims[0]), seed
-        kept += any(claims[1])
-    assert kept >= 20
+        spread, factor = rng.choice((0.0, 0.2, 1.0)), rng.choice((0.5, 1, 1.5))
+        sides = []
+        for f in (1, factor):
+            rows = []
+            for i in range(rng.randint(30, 45)):
+                v = 1000 * f * rng.lognormvariate(0, spread) * (30 if rng.random() < 0.02 else 1)
+                gone = rng.random() < 0.1
+                rows.append(dict(profile='p', session_id=f's{i}', kind='main', outcome='success', started_at=1000.0 + i, ended_at=1001.0 + i,
+                                 model='m', aux_task=None, input_tokens=None if gone else round(v), output_tokens=None if gone else 0,
+                                 cached_input_tokens=None if gone else 0, cache_write_tokens=None if gone else 0))
+            sides.append(rows)
+        side = rng.choice(sides)
+        for r in rng.sample(side, rng.choice((1, 2, len(side) // 2))):
+            r['session_id'] = None
+        before, after = (ex.window_metrics(r, {}, {}, 0, 10_000) for r in sides)
+        got = ex.compare(before, after)['verdict']
+        assert not got.startswith(claims), (seed, got)
+        seen += got == NO_IDS
+    assert seen >= 60
+
+
+@pytest.mark.parametrize('before, after, hidden', [
+    ([[1000]] * 60 + [[30_000]], [[800]] * 60, 'b60'),  # improved
+    ([[1000]] * 60, [[1200]] * 60 + [[30_000]], 'a60')])  # worse
+def test_hiding_one_dear_sessions_usage_creates_no_claim_beside_a_call_without_an_id(tmp_path, capsys, before, after, hidden):
+    home = grouped(tmp_path, before, after)
+    led = Ledger(home)
+    led.n = 500_000
+    led.ok(None, CHANGE - DAY + 30, usage(1000))
+    led.write()
+    assert verdict(home, capsys)['verdict'] == NO_IDS
+    assert sql(home, 'UPDATE requests SET input_tokens = NULL, output_tokens = NULL, cached_input_tokens = NULL, cache_write_tokens = NULL '
+                     'WHERE session_id = ?', hidden) == 1
+    assert not verdict(home, capsys)['verdict'].startswith(('improved', 'worse', 'no detectable'))
+
+
+def test_auxiliary_calls_without_an_id_do_not_silence_a_cost_claim(tmp_path, capsys):
+    """Titles and compressions never have one, also when they are a large share of the use."""
+    w = warmed(tmp_path)
+    for side, began, units in (('b', CHANGE - DAY, 10_000), ('a', CHANGE + DAY, 7000)):
+        for i in range(40):
+            run_of_calls(w, 'default', f'{side}{i}', began + i * 600, units + i * 10, 10)
+            w.call('default', None, began + i * 600 + 20, units * 2, kind='auxiliary')
+    assert verdict(finished(w), capsys)['verdict'] == 'improved per call (quality not checked)'
+
+
+@pytest.mark.parametrize('rejected, status', [(50, 'regressed'), (0, 'held')])
+def test_titles_without_an_id_do_not_make_timed_outcomes_share(tmp_path, capsys, rejected, status):
+    w = warmed(tmp_path)
+    for side, began, units in (('b', CHANGE - DAY, 1000), ('a', CHANGE + DAY, 500)):
+        for i in range(100):
+            run_of_calls(w, 'default', f'{side}{i}', began + i * 60, units + i % 9, 2)
+            w.task(f'{side}{i}', side == 'b' or i >= rejected, None)
+            w.call('default', None, began + i * 60 + 3, 10, kind='auxiliary')
+    home = finished(w)
+
+    def times(t):
+        at = CHANGE + (-DAY if t['id'][0] == 'b' else DAY) + int(t['id'][1:]) * 60
+        return dict(t, started_at=at - 1, ended_at=at + 5)
+    edit_tasks(home, times)
+    q = verdict(home, capsys)['quality']
+    assert q['status'] == status and q['shared_calls'] == 0
+
+
+@pytest.mark.parametrize('known', ['another profile lists the id', 'an early call is left'])
+@pytest.mark.parametrize('rejected', [15, 0])
+def test_a_session_that_lost_calls_is_gone_although_some_row_has_its_id(tmp_path, capsys, rejected, known):
+    """Hermes has no count of X's calls; it saw X active long after the last row that is left."""
+    w = warmed(tmp_path, 'oth')
+    early = known == 'an early call is left'
+    opened = CHANGE - 3 * DAY if early else CHANGE + DAY - 1
+    w.session('default', 'X', opened)
+    if early:
+        w.call('default', 'X', opened + 1, 100)
+    else:
+        w.session('oth', 'X', CHANGE - 5 * DAY)
+        w.call('oth', 'X', CHANGE - 5 * DAY + 1, 100)
+    for i in range(40):
+        run_of_calls(w, 'default', f'b{i}', CHANGE - DAY + i * 60, 1000 + i % 7)
+        run_of_calls(w, 'default', f'c{i}', CHANGE + DAY + i * 60, 100 + i % 7)
+        w.call('default', 'X', CHANGE + DAY + i * 60, 100 + i % 7)
+        w.task(f'b{i}', True, None)
+        w.task(f'x{i}', i >= rejected, None)
+    home = store(w.build().home)
+    recorded(home, 'last_activity_at', {'X': CHANGE + DAY + 39 * 60})
+
+    def times(t):
+        at = CHANGE + (-DAY if t['id'][0] == 'b' else DAY) + int(t['id'][1:]) * 60
+        return dict(t, started_at=at - 1, ended_at=at + 1)
+    edit_tasks(home, times)
+    assert sql(home, "DELETE FROM requests WHERE session_id = 'X' AND started_at > ?", CHANGE) == 40
+    r = verdict(home, capsys)
+    assert r['quality']['status'] in ('unclear', 'not checked') and 'regressed' not in r['verdict']
 
 
 @pytest.mark.parametrize('how', ['UPDATE requests SET session_id = NULL', 'DELETE FROM requests'])
