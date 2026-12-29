@@ -382,8 +382,12 @@ def strength(v):
     return better, int(v.startswith('worse') or '(quality regressed)' in v)
 
 
+# the change in the random populations: whole days after 1970, as Windows cannot turn a time before it into a date
+CHANGE = 20_000 * DAY
+
+
 def population(rng):
-    """Rows of a profile and sometimes a control, before and after t = 0, and sometimes one task per session."""
+    """Rows of a profile and sometimes a control, before and after CHANGE, and sometimes one task per session."""
     rows, tasks = [], []
 
     def call(profile, sid, t, cost, kind='main', outcome='success', aux=None, read=0):
@@ -396,7 +400,7 @@ def population(rng):
     for profile, change in (('p', level), *([('c', rng.choice((1, 1, level)))] if rng.random() < .4 else [])):
         for side, factor in (('b', 1), ('a', change)):
             for i in range(12):
-                sid, t = f'{profile}{side}{i}', (-3 if side == 'b' else 0) * DAY + (i % 3) * DAY + 3600 + 60 * i
+                sid, t = f'{profile}{side}{i}', CHANGE + (-3 if side == 'b' else 0) * DAY + (i % 3) * DAY + 3600 + 60 * i
                 cost = lambda: round(size * factor * rng.uniform(.8, 1.2))  # noqa: B023
                 for k in range(rng.randint(1, 2)):
                     call(profile, sid, t + k, cost())
@@ -416,9 +420,9 @@ def population(rng):
 
 def test_removing_evidence_never_strengthens_a_verdict(monkeypatch, tmp_path):
     monkeypatch.setattr(ex, 'BOOT', 60)
-    exp = dict(name='e', lever='x', expected=None, profiles=['p'], started_at=0, created_at=0, stopped_at=3 * DAY, config_at_start={})
+    exp = dict(name='e', lever='x', expected=None, profiles=['p'], started_at=CHANGE, created_at=CHANGE, stopped_at=CHANGE + 3 * DAY, config_at_start={})
     judge = lambda rows, tasks: (lambda r: (r['vs_same_length']['verdict'], r['verdict']))(  # noqa: E731
-        ex.report(exp, rows, {}, {}, tmp_path, now=4 * DAY, tasks=tasks))
+        ex.report(exp, rows, {}, {}, tmp_path, now=CHANGE + 4 * DAY, tasks=tasks))
     rng, seen, changed = random.Random(5), [], 0
     for n in range(150):
         rows, tasks = population(rng)
