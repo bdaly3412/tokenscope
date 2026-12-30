@@ -1,284 +1,271 @@
-# ![TokenScope icon](docs/img/icon-96.png) TokenScope
+<p align="center">
+  <img src="docs/img/icon-96.png" alt="TokenScope icon: a magnifying glass over usage bars" width="80">
+</p>
 
-**ccusage tells you how many tokens you used. TokenScope tells you why, and what to change first.**
+<h1 align="center">TokenScope</h1>
 
-[![tests](https://github.com/bdaly3412/tokenscope/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/bdaly3412/tokenscope/actions/workflows/tests.yml) [![Release](https://img.shields.io/github/v/release/bdaly3412/tokenscope)](https://github.com/bdaly3412/tokenscope/releases/latest) [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/bdaly3412/tokenscope/badge)](https://scorecard.dev/viewer/?uri=github.com/bdaly3412/tokenscope) [![Licence: Apache-2.0](https://img.shields.io/badge/licence-Apache--2.0-blue)](LICENSE) ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue) ![Hermes v1.0+](https://img.shields.io/badge/Hermes-v1.0%2B-6b4fbb) ![No dependencies](https://img.shields.io/badge/dependencies-none-brightgreen)
+<p align="center">
+  <strong>Performance profiling for AI agents.</strong><br>
+  Find where context and tokens go, change one thing, and check that the work still passes.
+</p>
 
-## Try it in one command
+<p align="center">
+  <a href="https://github.com/bdaly3412/tokenscope/actions/workflows/tests.yml"><img src="https://github.com/bdaly3412/tokenscope/actions/workflows/tests.yml/badge.svg?branch=main" alt="Test status"></a>
+  <a href="https://pypi.org/project/tokenscope-ai/"><img src="https://img.shields.io/pypi/v/tokenscope-ai" alt="Latest version on PyPI"></a>
+  <img src="https://img.shields.io/badge/python-3.11%2B-blue" alt="Python 3.11 or newer">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-Apache--2.0-blue" alt="Licence: Apache 2.0"></a>
+  <a href="https://scorecard.dev/viewer/?uri=github.com/bdaly3412/tokenscope"><img src="https://api.scorecard.dev/projects/github.com/bdaly3412/tokenscope/badge" alt="OpenSSF Scorecard"></a>
+</p>
 
-Run it without installing anything:
+<p align="center">
+  Claude Code · Codex · OpenCode† · Hermes Agent · OpenTelemetry GenAI · your own agent
+</p>
+
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#measure-a-change">Measure a change</a> ·
+  <a href="#evidence">Evidence</a> ·
+  <a href="docs/README.md">Docs</a> ·
+  <a href="#contributing">Contributing</a>
+</p>
+
+An agent carries its context into every model call. An oversized tool result, a file read again and again, or a prompt cache rebuilt after a break keeps adding to later calls, and a daily token total will not tell you which it was.
+
+TokenScope is a local-first, open-source profiler for token usage, context waste and prompt-cache behaviour. It reads the records your agents already keep, shows where the context went and ranks what to change. Then it helps you test the change under one rule: **a cheaper run that fails the task is not an improvement.**
+
+<p align="center">
+  <a href="docs/img/dashboard-overview.png"><img src="docs/img/dashboard-overview.png" alt="TokenScope dashboard: a context hand-off warning, three ranked findings marked as observed, each with a suggested change, then totals for calls, tokens, cache reads and weighted units" width="900"></a>
+  <br>
+  <sub><code>tokenscope dashboard</code> on the built-in synthetic demo. No real usage data.</sub>
+</p>
+
+## Quick start
+
+With [uv](https://docs.astral.sh/uv/) there is nothing to install and no account or API key:
 
 ```bash
+# Record usage from your agents' history
 uvx --from tokenscope-ai tokenscope init
+
+# See what to change first, and how to check it
+uvx --from tokenscope-ai tokenscope optimise --source all
 ```
 
-No `uv`? `pipx run --spec tokenscope-ai tokenscope init` does the same. It reads your Claude Code, Codex and Hermes data without changing it ([what `init` reads and stores](docs/quickstart.md)). To keep the command, `uv tool install tokenscope-ai`; then `tokenscope today` is your first report.
+Without uv, start with `pipx run --spec tokenscope-ai tokenscope init`.
 
-> **Latest `main` goes further.** OpenCode support and a top finding at the end of `init` are on `main` and ship in the next release. To try them now: `uvx --from git+https://github.com/bdaly3412/tokenscope tokenscope init`.
+- `init` reads Claude Code and Codex history without modifying it and finds any Hermes ledgers. It copies usage metadata (model, token counts, timestamps, ids), never prompts or replies. `init --dry-run` writes nothing.
+- The ledger is stored under `~/.hermes/tokenscope/` by default, even if you do not use Hermes; there, set `TOKENSCOPE_HOME` to move it (the Hermes plugin always records in the Hermes home). Rows expire seven days after they are recorded ([settings](docs/ledger-pilot.md)).
 
-[![A TokenScope finding opened with "Why am I seeing this?": the rule, the evidence, other possible causes, the trade-offs and how to check a change worked](docs/img/dashboard-finding.png)](docs/img/dashboard-finding.png)
+**No agent history to hand?** Explore a synthetic one:
 
-*A finding from the built-in synthetic demo (`tokenscope demo`). No personal data.*
+```bash
+uvx --from tokenscope-ai tokenscope demo --out ts-demo
+uvx --from tokenscope-ai tokenscope optimise --home ts-demo --source hermes
+uvx --from tokenscope-ai tokenscope dashboard --home ts-demo
+```
 
-- **Finds the patterns behind your usage:** tool output that is re-read on every later turn, prompt caches rebuilt after an idle gap, files read again and again, chats close to a hand-off.
-- **Stays on your machine:** reading your agent data never changes it, and there is no account, API key or telemetry.
-- **Weighted token units per verified success, not per call**, once you record task outcomes. A proxy, not money.
+To keep the command, run `uv tool install tokenscope-ai`, then type just `tokenscope`. The package is `tokenscope-ai`; `tokenscope` on PyPI is an unrelated project.
 
-> **Observe-only and fully local.** It never changes a response, route or setting, makes no model calls and sends nothing off your computer: no account, API key, telemetry or dependencies. Figures are token counts and *weighted units*, a proxy and **not a bill**. TokenScope makes no dollar or savings claims.
+Codex and OpenCode histories carry no per-tool output, so on their own they give usage figures and evidence to collect, not tool-output findings.
 
----
+> **†** On `main`, not yet released. To use it, replace `--from tokenscope-ai` with `--from git+https://github.com/bdaly3412/tokenscope`, or run `uv tool install git+https://github.com/bdaly3412/tokenscope`.
 
-## What it is
+## What a finding looks like
 
-**A local-first, open-source profiler for AI agent token usage, context waste and cache behaviour.**
+One finding from the synthetic demo, abridged and re-laid out:
 
-![TokenScope: inspect, analyse, optimise](docs/img/banner.png)
+```text
+$ tokenscope optimise --home ts-demo --source hermes --explain R01-4d5810
 
-| Inspect | Analyse | Optimise |
-| --- | --- | --- |
-| Every model call: tokens in and out, cache reads and writes, timings, context size. | Which tools flood the context, which files are re-read, which idle chats rebuild their cache. | A ranked list of what to change, how strong the evidence is, and how to check it helped. |
+[INVESTIGATE]  Large results from mcp:docs
+  Evidence   observed: up to 16.4M tokens of context exposure (46.9% of window)
+  Action     narrow or paginate this tool's output before it enters context
+  Risk       a narrower result can omit information the task needed
+  Verify     paired comparison, at least 30 verified outcomes per arm
+             accept if re-read exposure falls, weighted units per verified success
+               do not rise, and pass rate stays within the margin you declared first
+             revert if pass rate falls below it, or retries and failed calls rise
+```
 
-**Works with:** [Hermes Agent](https://hermes-agent.nousresearch.com/docs) (native plugin: live recording, context alert, dashboard and desktop tabs), [Claude Code](docs/claude-code.md), [OpenAI Codex](docs/codex.md), [OpenCode](docs/opencode.md) and any agent that emits [OpenTelemetry GenAI spans](docs/otel.md), through the standalone CLI.
+Findings are graded **observed**, **inferred**, **simulated** or **experimentally verified**, and say when the evidence is insufficient. "Exposure" is an upper bound estimated from result sizes, much of it cheap cache reads. It is not a saving. [How findings are made](docs/recommendations.md).
 
----
+## Measure a change
 
-## See it
+The number that matters is **weighted units per verified success**: everything your tasks used, failed ones included, divided by the number that passed your check.
 
-Everything below is real output from `tokenscope demo`, a built-in **synthetic** Hermes home. No personal data is shown.
+**The full loop needs `main`† until the next release.** In 0.10.0, `outcomes` reports cost per success, but `experiment report` does not read outcomes, and `eval` and `compress-experiment` attribute cost by time window, a method [shown below](#evidence) to mislead.
 
-### The dashboard
+```bash
+# 1. Record how each task ended: a check's exit code...
+tokenscope outcome run --session <session-id> -- pytest -q
+#    ...or your own verdict
+tokenscope outcome record --id fix-142 --passed --session <session-id>
 
-`tokenscope dashboard` (or the **TokenScope** tab in `hermes dashboard`) opens one local page, most urgent first: is any chat near a hand-off, what to change first, then the numbers behind it.
+# 2. Note the moment you change one thing
+tokenscope experiment start cap-output --lever tool_output_limit --from now --profile agent:claude-code
 
-[![Dashboard: attention row with context status and top findings, then the overview](docs/img/dashboard-overview.png)](docs/img/dashboard-overview.png)
+# 3. Once you have done more work, read it in and compare
+tokenscope init
+tokenscope experiment report cap-output
+```
 
-Click any screenshot for full size. Every finding explains itself: the rule, the evidence, other possible causes, the trade-offs, how to check that a change worked, and where the finding stops being reliable.
+The session id is your agent's own; for Claude Code it is the transcript's file name. For Hermes, use `--profile default` and skip `init`. **Before a study longer than a few days, raise `TOKENSCOPE_RETENTION_SECONDS`** (for example `7776000`, 90 days). Rows already recorded keep their old expiry.
 
-[![Dashboard: a finding opened with Why am I seeing this?](docs/img/dashboard-finding.png)](docs/img/dashboard-finding.png)
+The report is built to resist a flattering reading. From the synthetic demo† (14 days of data, all three profiles, change marked five days back), abridged:
 
-Daily usage, the leading agents and models, and the heaviest sessions. Days before your ledger starts are drawn as gaps, never as zero.
+```text
+VERDICT: no detectable change
+cost vs same-length before: no detectable change -0.7% (90% interval -16.4..+15.6%)
+quality: unclear (cannot yet rule out a pass-rate drop over 10 points)
+  before: 7/10 passed (70.0%), weighted per verified success 1,202,221.5
+  after: 8/10 passed (80.0%), weighted per verified success 976,152.5
+cost per accepted task: unclear (-226,069.0 units, 90% -1,067,232.8..+362,299.5)
+NEXT: record more outcomes: the pass rate cannot yet rule out a drop
+```
 
-[![Dashboard: usage per day, leading agents and models, heaviest sessions](docs/img/dashboard-usage.png)](docs/img/dashboard-usage.png)
+Cost per success looks 19% lower and more tasks passed. With ten outcomes a side that could still be noise, so TokenScope does not call it an improvement.
 
-### The terminal
+For controlled comparisons:
 
-![tokenscope profile on the synthetic demo home](docs/img/demo.svg)
+- [`eval`](docs/eval.md) runs a fixed task suite against a configuration and compares two runs, exiting 1 on a regression so it can gate CI.
+- [`compress-experiment`](docs/compress-experiment.md) compares context pruning or summarising strategies per task type, with paired and order-balanced runs.
 
-*`tokenscope profile`, truncated to fit.*
+Both execute commands you supply, which can call models and spend quota. `compress-experiment run` asks for `--confirm-spend` when a task calls a model.
 
----
+## Measurement rules
+
+- **Unknown is not zero.** A missing token count is stored as unknown. `main`† also fixes places where released reports still read it as zero.
+- **Missing data counts against the claim.**† `experiment`, `eval` and paired `outcomes` comparisons must hold whatever the missing numbers were. The [measurement rules](docs/measurement.md) also list what this does not cover.
+- **Estimates stay separate.** [`counterfactual`](docs/counterfactual.md), [`route simulate`](docs/routing.md) and [`cache-sim`](docs/cache-sim.md) are labelled as estimates. Nothing is routed or cached.
+- **No money claims.** Weighted units are uncached input ×1, cache read ×0.1, cache write ×1.25 and output ×5, times an optional model multiplier. They are a proxy for relative use, not a price or a quota.
+- **Association is not proof.** A before-and-after comparison shows what moved, not why.
+
+## Evidence
+
+| Result | Scope | Source |
+|---|---|---|
+| **2,214 of 2,214** Hermes-accounted successful main calls captured in closed sessions, with 0.00% token error | Three-day pilot, December 2026, one user's everyday Hermes work, pre-release observer. Checked against Hermes' own record, so it tests capture and storage, not provider metering | [Pilot report](docs/pilot-report.md) |
+| Observer changed median run latency by **+0.28%** (95% interval −0.30% to +1.57%) | 240 paired trials, synthetic loopback fixture, idle Windows host. Not live provider latency | [Evidence table](docs/evidence.md) |
+| Attributing cost by time window matched per-session ground truth in 5 of 12 runs and reversed the direction of the result. Session scoping† restricted to the arm's own profile matched 12 of 12 | One small pilot (four tasks); neither difference was statistically significant. Re-running it needs private run files | [Experiment design](docs/experiment-design.md) |
+| At four tasks, a nominal 95% bootstrap interval covered about 80%; the paired Student-t interval† covered about 95% | Seeded simulation, reproducible with `python benchmarks/paired_intervals.py` | [Experiment design](docs/experiment-design.md) |
+
+**Not yet established:**
+
+- That acting on a TokenScope finding lowers cost per success. The powered experiments are open: [tool batching](https://github.com/bdaly3412/tokenscope/issues/144), [context compression](https://github.com/bdaly3412/tokenscope/issues/145) and [focused versus broad agents](https://github.com/bdaly3412/tokenscope/issues/146).
+- Agreement with provider billing or account quota, or capture of calls an agent does not record.
+- Live behaviour beyond Windows. CI tests Linux and Windows; macOS is untested.
+
+TokenScope is pre-1.0. Known measurement gaps are tracked in the [1.0 issue](https://github.com/bdaly3412/tokenscope/issues/147), including [`check --strict` passing on a partly recorded period](https://github.com/bdaly3412/tokenscope/issues/129).
+
+## Supported agents
+
+| Source | How usage arrives | Tool-output analysis (CLI) | Worth knowing |
+|---|---|---|---|
+| [Claude Code](docs/claude-code.md) | `init`, or the plugin | Yes | Transcripts hold no request timing or failed calls |
+| [Codex](docs/codex.md) | `init`, or the plugin | No | Some builds do not report cache writes |
+| [OpenCode](docs/opencode.md)† | `init`, or `ingest opencode` | No | OpenCode v2 |
+| [Hermes Agent](#hermes-agent) | Recorded live by the plugin | Yes | Adds a context alert and cache-bust diagnosis |
+| [OpenTelemetry GenAI](docs/otel.md) | `ingest otlp`, or a loopback receiver | No | OTLP/JSON only |
+| [Your own agent](docs/sdk.md) | Python SDK, or `tokenscope record` | No | Usage events, no content |
+
+The dashboard's tool-output findings cover Hermes only.
+
+Missing yours? [Request an integration](https://github.com/bdaly3412/tokenscope/issues/new?template=integration_request.yml).
+
+## Everyday commands
+
+| Command | Answers |
+|---|---|
+| `optimise` | What should I change first? |
+| `profile` | Where did the context go, and which sessions were inefficient? |
+| `today`, `week`, `trend`, `anomalies` | What changed, and what is unusual? |
+| `sessions`, `models`, `projects` | Which work used the most? |
+| `tools`, `waste` | Which results are large, re-sent or read repeatedly? |
+| `context` | How full is the latest Hermes chat? |
+| `outcomes`, `experiment`, `eval` | Did it get cheaper per success? |
+| `check` | Is usage within budget? (exit codes for CI and cron) |
+| `dashboard`, `report`, `export` | A local web page, offline HTML, or CSV, JSONL and OTLP/JSON |
+| `hermes tokenscope status`, `doctor` | Is the ledger healthy, and were any rows dropped? (without Hermes, add `--db <ledger file>`) |
+
+`profile`, `tools`, `waste` and, until the next release, `optimise` read tool output from Hermes unless you add `--source claude-code` or `--source all`. Most reports take `--json`. See the [full command reference](docs/commands.md).
 
 ## Install
 
-Pick the line that matches you.
+| You want | Run |
+|---|---|
+| The CLI and dashboard | `uv tool install tokenscope-ai`, or `pipx install tokenscope-ai` |
+| Claude Code to keep the ledger current, plus skills | `claude plugin marketplace add bdaly3412/tokenscope`<br>`claude plugin install tokenscope@tokenscope` |
+| The same for Codex | `codex plugin marketplace add bdaly3412/tokenscope`<br>`codex plugin add tokenscope@tokenscope` |
+| Your agent to query TokenScope over MCP | `claude mcp add tokenscope -- tokenscope mcp` |
+| A Claude Code status line | `tokenscope statusline --print-config` |
 
-| You use | Install | What you get |
-| --- | --- | --- |
-| **Hermes Agent** | `hermes plugins install bdaly3412/tokenscope --enable` | Live recording of every model call, the context alert, the dashboard and desktop tabs, `hermes tokenscope …` |
-| **Claude Code**, Codex, or nothing yet | `uv tool install tokenscope-ai` (or `pipx install tokenscope-ai`) | The `tokenscope` CLI and standalone dashboard: reports from Claude Code and Codex transcripts, OTLP files and the synthetic demo |
-| **A clone, to contribute** | see [Development](#development) | Both of the above, from source |
-
-The Python package is **`tokenscope-ai`** ([PyPI](https://pypi.org/project/tokenscope-ai/)), because `tokenscope` on PyPI is an unrelated project. The command, the import (`import tokenscope`) and the Hermes plugin are all `tokenscope`.
+The plugins and MCP server need the CLI. A marketplace follows the default branch, so [pin a release](docs/plugins.md#update-and-uninstall) if you want hooks that change only when you choose. Codex runs plugin hooks only after you trust them with `/hooks`. More: [install, pin, update and remove](docs/install.md) · [MCP](docs/mcp.md) · [troubleshooting](docs/troubleshooting.md).
 
 ### Hermes Agent
 
-Needs Hermes v1.0 or newer and Git. Install, restart the gateway (`hermes gateway restart`, or close and reopen Hermes), make one chat request, then check it is recording:
+![Requires Hermes v1.0 or newer](https://img.shields.io/badge/Hermes-v1.0%2B-6b4fbb)
+
+The native plugin records each model call as it happens and adds dashboard and desktop tabs. It needs Git.
 
 ```bash
-hermes tokenscope status      # ledger found, rows written, nothing dropped
-hermes tokenscope today       # your first report
+hermes plugins install bdaly3412/tokenscope --enable
+hermes gateway restart
+# make one chat request, then check rows are written and none dropped
+hermes tokenscope status
+hermes tokenscope optimise
 ```
 
-Then open the dashboard: run `hermes dashboard` and click the **TokenScope** tab, or in the desktop app go to **Capabilities → Plugins** and switch **TokenScope** on (it takes effect immediately).
+`hermes plugins update`, `disable` and `remove tokenscope` manage it; your ledgers are kept. You can also [have your agent install it](docs/agent-setup.md).
 
-Only Hermes gives you live recording, the context alert, cache-bust analysis and the two tabs. Everything that reads a ledger or a transcript (`today`, `profile`, `tools`, `waste`, `report`, `export`, …) works in both.
-
-### Claude Code, Codex and everything else
-
-```bash
-tokenscope --version
-tokenscope init                     # finds Claude Code, Codex and Hermes data and ingests it read-only (OpenCode and a closing top finding: next release, on `main` now)
-tokenscope today                    # your first report
-tokenscope dashboard                # one local page over every ledger; loopback only, read-only
-```
-
-`init` reads transcripts read-only and stores usage rows only. See the [quick start](docs/quickstart.md) and the [standalone dashboard](docs/dashboard-standalone.md): one local page on `127.0.0.1` over every ledger (Hermes profiles, Claude Code, Codex and SDK agents), read-only, with a per-run token in the URL.
-
-Also available: `claude mcp add tokenscope -- tokenscope mcp` lets your agent ask TokenScope about your usage through six read-only tools (aggregates only, no prompts or paths), and `tokenscope statusline --print-config` prints a Claude Code status-line setting. See [docs/mcp.md](docs/mcp.md) and [docs/statusline.md](docs/statusline.md).
-
-### Try it in a minute, without any agent installed
-
-```bash
-tokenscope demo --out demo          # writes a clearly synthetic Hermes home
-tokenscope optimise --home demo     # what to change, why, and how to verify it
-tokenscope dashboard --home demo    # the screenshots above, live
-```
-
-### Update, pin, remove
-
-```bash
-hermes plugins update tokenscope
-hermes plugins disable tokenscope     # stop recording, keep everything
-hermes plugins remove tokenscope      # remove the plugin
-```
-
-Updating replaces only the plugin code. Your ledgers live in each profile's `tokenscope/` folder, outside the plugin, and the new version opens them in place. Restart the gateway afterwards. Removing the plugin keeps your data; to delete it too, remove the `tokenscope/` folder in your Hermes home and in each `profiles/<name>/` folder.
-
-| Goal | Command |
-| --- | --- |
-| Try it on one profile first | `hermes -p <profile> plugins install bdaly3412/tokenscope --enable` |
-| Pin an exact version | `hermes plugins install bdaly3412/tokenscope --ref <full 40-character commit SHA> --enable` |
-| Install from your own clone | `git clone https://github.com/bdaly3412/tokenscope "<hermes home>/plugins/tokenscope"`, then `hermes plugins adopt tokenscope` and `hermes plugins enable tokenscope` |
-| CLI from the GitHub tag | `uv tool install git+https://github.com/bdaly3412/tokenscope@v0.10.0` |
-| CLI only, latest `main` | `uv tool install git+https://github.com/bdaly3412/tokenscope` (or `pipx install git+…`) |
-| Claude Code and Codex plugins | `claude plugin marketplace add bdaly3412/tokenscope`, then `claude plugin install tokenscope@tokenscope` (Codex: `codex plugin marketplace add bdaly3412/tokenscope`, then `codex plugin add tokenscope@tokenscope`). They refresh your ledger in the background after sessions and add usage, context-waste, optimise and dashboard skills. They need the CLI above. See [docs/plugins.md](docs/plugins.md). |
-
-`<hermes home>` is `%LOCALAPPDATA%\hermes` on Windows and `~/.hermes` on Linux and macOS, unless you set `HERMES_HOME`. If `hermes plugins show tokenscope` says `Source: user` (a copied folder), or you pinned `--ref`, `update` does not apply: remove the plugin and install again. Your ledgers stay.
-
----
+**The context alert is on by default.** It is the one thing TokenScope adds to a request. When a main chat in the `default` profile grows large (120K tokens, again at 150K, or on resuming a large chat after an idle hour), it appends a short note to your next message asking the agent to tell you and write `.hermes-handoff/LATEST.md`. This includes messaging-gateway chats, but not `cron` or `batch` runs. That file is not excluded from Git for you, so add `.hermes-handoff/` to your ignore rules. Turn the alert off with `hermes tokenscope alert off`, or [change its thresholds](docs/context-alert.md).
 
 ## How it works
 
-![Hermes model calls feed TokenScope's observer through usage hooks; it writes a per-profile SQLite ledger that the CLI, dashboard, desktop tab and context alert read](docs/img/how-it-works.svg)
-
-1. **Observe.** After each model request, Hermes calls TokenScope's hooks. The plugin copies only the metadata (model, token counts, timings, session and profile) onto a queue and returns at once, so the chat never waits on it.
-2. **Record.** A background writer saves each row to `<profile>/tokenscope/ledger.sqlite3`. A missing usage field is stored as *unknown*, never as zero.
-3. **Report.** The CLI, the dashboard and the desktop tab all read the ledgers read-only.
-4. **Nudge (optional).** When your main chat's context gets large, TokenScope adds a short note asking the agent to tell you and to write a handoff, so you can continue in a fresh chat.
-
----
-
-## What it answers
-
-- Which tools flood the context with output that gets re-read on every later turn?
-- Which files are read again and again, and which sessions keep rebuilding their prompt cache after sitting idle?
-- How full is the current chat, and is it time to hand off to a fresh one?
-- What does a verified, finished task cost in tokens, as opposed to a call?
-
-`tokenscope optimise` ranks a handful of findings: long sessions above the hand-off threshold, tool output that keeps being re-sent, broken prompt caches and failing calls. Each finding says how strong its evidence is (observed, inferred, simulated or verified), what might help, what could go wrong, and how to test the change on your own tasks. Sizes are never added into a savings figure. When the data cannot support a change, for example a model switch with no recorded outcomes, it says so instead of guessing. [How it decides](docs/recommendations.md).
-
-### Everyday commands
-
-All commands are read-only and cover every profile. In Hermes they are `hermes tokenscope <command>`; standalone they are `tokenscope <command>`. Add `--json` for machine-readable output or `--profile <name>` to narrow to one profile.
-
-| Command | Answers |
-| --- | --- |
-| `today` / `week` | One-screen summary: model, profile and project mix, waste, and the **first thing to change** |
-| `context` | How full is the latest chat, and is it time to hand off? |
-| `tools` | Which tools and MCP servers return the biggest results, and how much they are re-read |
-| `waste` | Repeated file reads, oversized results, caches rebuilt after idle gaps |
-| `models` / `sessions` / `projects` | Where usage goes by model, session (`--tree` for delegation trees) and project folder |
-| `trend` / `anomalies` | Daily usage with a sparkline, and days or sessions unusual compared with your baseline |
-| `optimise` | Ranked findings with evidence, trade-offs and how to verify each |
-| `report --out FILE` | One self-contained, offline HTML report (no JavaScript, no external requests) |
-| `export --format csv\|jsonl\|otlp-json` | Offline export of ledger rows (ids hashed by default) |
-| `status` / `doctor` | Is the ledger healthy? Any rows dropped? |
-
-That is the short list. There are commands for [outcomes and budget gates](docs/outcomes.md), [regression evals](docs/eval.md), [cost-per-success](docs/outcomes.md), [counterfactual and routing what-ifs](docs/counterfactual.md), [cache simulation](docs/cache-sim.md), [latency](docs/latency.md), an [MCP server](docs/mcp.md) and more: see the **[full command reference](docs/commands.md)**.
-
-Example output (from the test fixture, not real usage):
-
-```text
-$ hermes tokenscope week
-tokenscope week: last 7d, 4 calls, 191,550 weighted units (proxy, not billing), no previous period
-profile: coder 68%, default 32%
-project: proj 68%, no project (home folder) 32%
-tool re-read (est. tokens): mcp:cce 25,000, read_file 500
-waste:   results_over_20k_tokens x1 = 25,000 tokens
-FIRST: results over 20k tokens (25,000 tokens, worst: mcp:cce): limit/paginate output (head, grep, offsets) before it enters context
+```mermaid
+flowchart TD
+    A["Agent history<br>Claude Code, Codex, OpenCode†"] -->|ingest| L
+    B["Usage events<br>Hermes hooks, OTLP, SDK"] -->|record| L
+    L[("Local SQLite ledgers<br>usage metadata")]
+    O["Verdicts<br>tests, exit codes, reviews"] --> S[("Outcome store")]
+    T["Tool output<br>read at report time, not stored"] --> R
+    L --> R["Reports<br>CLI, dashboard, MCP, export"]
+    L --> V["Comparisons<br>outcomes, experiment, eval"]
+    S --> V
 ```
 
----
-
-## The context alert
-
-When your main chat (the `default` profile, not delegated children or cron jobs) gets large, TokenScope adds one short note to your next message, asking the agent to tell you and to write a handoff file. Each level fires at most once per chat. The note is never added to the system prompt, so the prompt cache stays intact.
-
-| Level | Default trigger | What happens |
-| --- | --- | --- |
-| soon | prompt ≥ 120K tokens | The agent tells you and writes `.hermes-handoff/LATEST.md` in the chat's folder |
-| now | prompt ≥ 150K tokens | The same, more urgently |
-| idle | resumed after more than 1 hour with ≥ 60K tokens | Tells you the cache was rebuilt, so the whole context was paid for again |
-
-> **Disclosure.** The default alert is not limited to local interactive sessions. It applies to any main chat of the `default` profile except `cron` and `batch` runs, so a chat that arrives through a **gateway** (a messaging platform) gets the same note too, and the model may be asked to write `LATEST.md` in the folder that gateway chat runs in. Run `hermes tokenscope alert off` if you do not want that.
-
-```bash
-hermes tokenscope alert status
-hermes tokenscope alert off                                       # or: on
-hermes tokenscope alert --cap 200000 --soon 150000 --now 180000   # fit your model's context window
-hermes tokenscope alert on --auto-file on   # also save a git-facts file at 'now' (off by default)
-```
-
-These commands write only `<hermes home>/tokenscope/alert-settings.json` and never touch `config.yaml`. The meters on the dashboard and the desktop tab use the same `--cap`. Details: [docs/context-alert.md](docs/context-alert.md).
-
----
-
-## Let your agent install it
-
-Paste into a Hermes chat:
-
-```text
-Install the TokenScope plugin: run `hermes plugins install bdaly3412/tokenscope --enable`,
-then tell me to restart Hermes. After the restart, run `hermes tokenscope status` and `hermes tokenscope today`
-and summarise what is using the most tokens. When a TokenScope context note appears, tell me and write the
-handoff it asks for.
-```
-
-TokenScope records **what goes through Hermes**, whichever provider Hermes routes to. It does not see sessions you run directly in the Claude Code or Codex apps (use `tokenscope ingest` for those). Prompts for Claude Code, Codex, Cursor, Windsurf, Aider and Gemini CLI, plus a `SOUL.md` / `AGENTS.md` snippet that makes the reports part of your agent's habits, are in **[docs/agent-setup.md](docs/agent-setup.md)**.
-
----
+The runtime uses only the Python standard library. TokenScope does not proxy your model traffic.
 
 ## Privacy and security
 
-- **Local only.** Data lives in SQLite files under your Hermes home. TokenScope makes no outbound network connections and sends no telemetry. The only listeners are ones you start yourself, on loopback only: `tokenscope dashboard` and the opt-in `tokenscope otlp-receiver`.
-- **Metadata, not content.** It stores model names, token counts, timings, profile names and session ids, never prompts, responses or credentials. Tool-result *sizes* are measured by opening Hermes' own `state.db` read-only; the text is compared in memory and never copied into the ledger.
-- **What it reads outside its own folder, read-only.** Hermes' `state.db` and session files (reports), and Claude Code transcripts under `~/.claude/projects` (or `$CLAUDE_CONFIG_DIR/projects`) only when you run `ingest claude-code` or pass `--source claude-code`. It never reads `.env`, `auth.json` or any credential store.
-- **Listens, never steers.** It writes its own ledger and settings in `tokenscope/` folders, and handoff files in the chat's `.hermes-handoff/` folder when an alert fires (that folder is added to the clone's local `.git/info/exclude`, so it is never committed). The handoff helper reads `.git/HEAD` and refs as plain files and never runs `git`, so a repo's hooks or config cannot execute through it.
-- **Commands it runs for you.** `outcome run`, `eval run` and `compress-experiment run` execute the commands you give them, with your environment, so they can call models and spend quota (`compress-experiment run` refuses without `--confirm-spend` when a task calls a model). They never inherit Hermes' `HERMES_YOLO_MODE`, so a Hermes they start still asks for approval. Nothing else spawns a process.
-- **Background work.** One in-process writer thread that stops when Hermes unloads the plugin. No process outlives Hermes.
-- **Bounded.** Each ledger has a 64 MiB disk budget and keeps seven days of rows by default. If the queue fills, rows are dropped and counted, so a chat is never blocked.
-- Treat ledgers and `--json` exports as private: ids, model names and timings still reveal how you work.
+- **Local only.** No telemetry and no outbound connections. The only listeners are `dashboard` and `otlp-receiver`, which you start and which bind to loopback.
+- **Metadata in the ledger.** Model, provider, token counts, timings, ids and error codes; no prompts, responses, tool output, file paths or credentials. Some reports read tool output and paths in memory. Outcome labels are stored as you type them. The opt-in [cache-bust diagnosis](docs/cache-bust.md) adds keyed digests and tool names.
+- **Your agents' data stays as it is.** TokenScope writes its own ledgers, settings and state, the outcome, experiment and report files you ask for, and an optional handoff file, which it also adds to the clone's `.git/info/exclude`.
+- **Reports make no model calls.** `outcome run`, `eval run` and `compress-experiment run` run your commands, which may.
+- **Connected agents see what they ask for.** Results returned over MCP or to a plugin skill enter that agent's context, and so reach its model provider.
+- **Bounded.** Each ledger has a 64 MiB budget. If it or the live recording queue fills, rows are dropped instead of blocking your chat, and the health commands report it.
 
-The full list is in [SECURITY.md](SECURITY.md) and the [threat model](docs/threat-model.md). To report a vulnerability, see [SECURITY.md](SECURITY.md).
+Treat ledgers and exports as private: model names and timings still show how you work. Releases carry checksums and [signed build provenance](SECURITY.md#verifying-a-release). See the [security policy](SECURITY.md) and [threat model](docs/threat-model.md).
 
----
+## Where this is going
 
-## Troubleshooting
+The aim is performance engineering for agents: profile, change, verify and keep what works, with task success in every efficiency measure. Some of that loop exists today. Attribution of tasks across all agents, equal recommendations for each of them and a closed feedback loop are not built yet. See the [roadmap](ROADMAP.md) and the [1.0 issue](https://github.com/bdaly3412/tokenscope/issues/147).
 
-| Symptom | Fix |
-| --- | --- |
-| `tokenscope: no ledger under … yet` | Nothing has been recorded. Check that `hermes plugins list` shows TokenScope enabled, restart Hermes, then make one request. |
-| `hermes tokenscope` is an unknown command | The plugin isn't enabled for this profile: run `hermes plugins enable tokenscope`. |
-| No TokenScope tab in the dashboard | Restart `hermes dashboard` after installing. |
-| No tab in the desktop app | Switch TokenScope on under **Capabilities → Plugins**. |
-| Context meter over 100% | The chat is past your `--cap`. Models with large windows pass the 160K default; set yours with `hermes tokenscope alert --cap <tokens>`. |
-| Leave a profile out of reports | Create an empty file at `profiles/<name>/tokenscope/exclude`. |
-| Problems after a Hermes update | Run `hermes plugins doctor tokenscope`. |
+## Contributing
 
----
+Much of what TokenScope needs most is evidence, not code.
 
-## What has been verified
+| If you can | Start here |
+|---|---|
+| Run an agent on Linux or macOS | [Live-test TokenScope](https://github.com/bdaly3412/tokenscope/issues/37), about 15 minutes |
+| Check the numbers independently | [Validate it yourself](docs/validate.md), about five minutes on synthetic data |
+| Design or run efficiency experiments | [Experiment design](docs/experiment-design.md) and the open experiments above |
+| Say where a finding was wrong or useless | [Open an issue](https://github.com/bdaly3412/tokenscope/issues/new/choose); `tokenscope share`† makes a summary without paths, names or free text |
+| Add or improve an agent integration | [Request one](https://github.com/bdaly3412/tokenscope/issues/new?template=integration_request.yml) or read the [code map](docs/map/AGENTS.md) |
+| Improve the docs or write Python | [Good first issues](https://github.com/bdaly3412/tokenscope/labels/good%20first%20issue), [help wanted](https://github.com/bdaly3412/tokenscope/labels/help%20wanted) and [CONTRIBUTING](CONTRIBUTING.md) |
+| Ask a question or share a result | [Discussions](https://github.com/bdaly3412/tokenscope/discussions) |
 
-- A live pilot over three days of real work captured **2,214 of 2,214** Hermes-accounted model calls, with 0.00% token error ([report](docs/pilot-report.md)).
-- Observer latency on a loopback fixture: median change +0.28% (95% interval −0.30% to +1.57%) on an idle host.
-- v0.2.0 was tested against installed Hermes v1.0 on Windows: `plugins validate`, `doctor`, `adopt`, named-profile switching and the full host test suite. The Linux and macOS paths have not been run against a live Hermes yet; CI unit-tests the Linux ones, and nothing tests macOS.
-
-Not established: provider billing accuracy, account quota, and calls that bypass Hermes' hooks. The full evidence table and limitations are in [docs/evidence.md](docs/evidence.md); every other document is listed in the [docs index](docs/README.md).
-
-## Development
-
-```bash
-git clone https://github.com/bdaly3412/tokenscope && cd tokenscope
-python -m pytest -q                      # needs pytest; dashboard tests also use fastapi and httpx
-hermes plugins validate .                # the same check the plugin catalog runs
-```
-
-Installed-host tests skip unless `TOKENSCOPE_HERMES_SOURCE` and `TOKENSCOPE_HERMES_PYTHON` are set. Layout: `__init__.py` and `plugin.yaml` (the Hermes plugin entry), `tokenscope/` (core, CLI, reports, standalone dashboard), `dashboard/` (Hermes dashboard tab), `desktop/` (desktop-app tab), `docs/`, `tests/`, `benchmarks/`. Contributing: [CONTRIBUTING.md](CONTRIBUTING.md). Changes: [CHANGELOG.md](CHANGELOG.md). Direction: [ROADMAP.md](ROADMAP.md).
+Five rules keep TokenScope safe to install: standard library only, observe only, unknown is not zero, no money claims, and hooks never block. Thanks to [everyone who has contributed](https://github.com/bdaly3412/tokenscope/graphs/contributors).
 
 ## Licence
 
-[Apache License 2.0](LICENSE).
-
----
-
-![TokenScope](docs/img/logo.png)
+[Apache License 2.0](LICENSE). Changes are recorded in the [changelog](CHANGELOG.md).
