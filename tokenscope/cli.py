@@ -37,6 +37,7 @@ def _health(db_path, doctor=False):
         if db is None:
             if doctor:
                 result['integrity'] = 'not_checked'
+                result['measurement_health'] = core._measurement_health(None)
             return result
         result['ledger'] = 'initialized'
         result['counters'] = dict(db.execute('SELECT name, count FROM observer_health'))
@@ -52,6 +53,10 @@ def _health(db_path, doctor=False):
             result['integrity'] = ('ok' if [row[0] for row in db.execute('PRAGMA quick_check')] == ['ok']
                                    else 'failed')
             if result["integrity"] == "ok" and result["schema_version"] <= LEDGER_SCHEMA_VERSION:
+                try:
+                    result['measurement_health'] = core._measurement_health(db)
+                except sqlite3.Error:
+                    result['measurement_health'] = core._measurement_health(None, 'unavailable')
                 from .source_overlap import cross_ledger_overlap, possible_overlap
                 try:
                     result["possible_source_overlap"] = possible_overlap(db)
@@ -61,6 +66,9 @@ def _health(db_path, doctor=False):
                     result["possible_cross_ledger_overlap"] = cross_ledger_overlap(db_path)
                 except (OSError, sqlite3.Error):
                     result["possible_cross_ledger_overlap"] = {"state": "unavailable", "note": "The home could not be read."}
+            else:
+                state = 'unsupported_schema' if result['schema_version'] > LEDGER_SCHEMA_VERSION else 'unavailable'
+                result['measurement_health'] = core._measurement_health(None, state)
     return result
 
 
@@ -1394,7 +1402,10 @@ def _main(argv, ingest_timeout):
             return int(args.command == 'doctor' and (health['integrity'] != 'ok' or health.get('journal_mode') != 'wal'
                                                      or health.get('schema_version', 0) > LEDGER_SCHEMA_VERSION))
     except (OSError, sqlite3.Error) as error:
-        print(json.dumps({'error': 'ledger_unavailable', 'type': type(error).__name__}))
+        unavailable = {'error': 'ledger_unavailable', 'type': type(error).__name__}
+        if args.command == 'doctor':
+            unavailable['measurement_health'] = core._measurement_health(None, 'unavailable')
+        print(json.dumps(unavailable))
         return 1
     except ValueError as error:
         parser.error(str(error))

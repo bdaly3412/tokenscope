@@ -192,3 +192,17 @@ The interval formula follows from linearity, as described above; there is no mac
 - **Forked Codex sessions** copy the parent's `token_count` lines. They are recognised only while the parent's file can be read ([codex.md](codex.md#field-mapping)); otherwise they are counted again. Rows stored by an earlier version stay.
 - **Codex builds that do not report cache writes** give an interval, not a number.
 - **Codex and Claude Code transcripts** record responses, not failed requests, so failures from those sources are not visible.
+
+### Retained-ledger health evidence
+
+`tokenscope --db PATH doctor` includes `measurement_health`; SDK callers can read the same
+evidence with `tokenscope.sdk.measurement_health(path)`. Each counter has a reported and
+missing row count (a reported zero is not missing), alongside the number of rows where known
+cache parts exceed total input. The dropped/duplicate counts are persisted observer counters
+when available, not an estimate of events absent from the ledger. A missing, unreadable or
+unsupported ledger has unknown coverage rather than zero observed rows. A readable empty
+ledger has zero retained rows.
+
+These are retained observed rows only, not total account activity. Current agent liveness and
+actual ingestion timestamps are not established by a ledger completion timestamp; both
+remain unknown. Coverage alone establishes no efficiency conclusion.
