@@ -1804,7 +1804,7 @@ def test_each_comparison_has_its_own_worst_control(tmp_path, capsys):
     assert not r['verdict'].startswith('improved') and not r['vs_14d_baseline']['verdict'].startswith('improved')
 
 
-@pytest.mark.parametrize('last', [0, CHANGE - 20 * DAY])
+@pytest.mark.parametrize('last', [0, CHANGE - 20 * DAY], ids=['never', 'before_it_began'])
 def test_a_session_cannot_have_ended_before_it_began(tmp_path, capsys, last):
     w = sides(tmp_path)
     w.tasks.clear()
