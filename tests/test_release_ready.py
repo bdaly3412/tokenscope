@@ -7,6 +7,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from tokenscope import alert, cli, sources
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,6 +23,7 @@ def test_repo_root_is_a_hermes_plugin():
     assert (ROOT / 'dashboard' / 'manifest.json').is_file() and (ROOT / 'desktop' / 'plugin.js').is_file()
 
 
+@pytest.mark.docs
 def test_requires_hermes_is_a_semver_floor():
     """Plugin catalog rule 14: a SemVer floor (never CalVer), declared in plugin.yaml so older Hermes enforces it."""
     floor = re.search(r'^requires_hermes: "([^"]+)"\s*$', (ROOT / 'plugin.yaml').read_text(encoding='utf-8'), re.M)
@@ -32,6 +35,7 @@ def test_requires_hermes_is_a_semver_floor():
     assert f'Hermes-v{major}.{minor}%2B' in (ROOT / 'README.md').read_text(encoding='utf-8')
 
 
+@pytest.mark.docs
 def test_versions_agree():
     py = re.search(r'^version = "([^"]+)"', (ROOT / 'pyproject.toml').read_text(encoding='utf-8'), re.M)[1]
     plug = re.search(r'^version: "([^"]+)"', (ROOT / 'plugin.yaml').read_text(encoding='utf-8'), re.M)[1]

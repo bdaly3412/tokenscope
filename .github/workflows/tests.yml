@@ -1,105 +1,106 @@
 name: tests
 
-# The required checks. What `ci-ok` claims is written down and checked in .github/ci_proof.py.
-# There are no macOS jobs, here or in any other workflow: see CONTRIBUTING.md.
+# The required check `ci-ok`. What it claims, which jobs a change needs and what may stand in this file are written down
+# and checked in .github/ci_proof.py; docs/ci.md explains why. No macOS jobs, here or in any other workflow: CONTRIBUTING.md.
 
 on:
   push:
     branches: [main]
   pull_request:
+  schedule:  # clock-dependent tests and new runner images break without a commit
+    - cron: '23 4 * * 1'
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# One run per PR, a newer push cancels the older one. Elsewhere one group per commit: a shared group keeps only
+# One run per PR, a newer push cancels the older one. Elsewhere one group per run: a shared group keeps only
 # one pending run, so a third push to main would cancel the second before it was ever tested.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  lint:
+  # Decides what the change needs, and fails in under a minute on what needs no test matrix.
+  check:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      plan: ${{ steps.plan.outputs.plan }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
-      - name: install the lint tools (hash-pinned)
-        run: python -m pip install --require-hashes -r ci/requirements/lint.txt
+      - name: what this change needs
+        id: plan
+        run: python .github/ci_proof.py plan
+      - name: install the lint and test tools (hash-pinned)
+        run: python -m pip install --require-hashes -r ci/requirements/lint.txt -r tests/requirements.txt
       - name: ruff (syntax and pyflakes rules, configured in pyproject.toml)
         run: ruff check --output-format=github .
       - name: workflow lint and security audit (actionlint, zizmor)
-        shell: bash
         run: |
           actionlint
           zizmor --offline --format=github .github/workflows
-      - name: the gate, the coverage rule and this workflow keep their invariants
+      - name: the plan, the gate and the workflows keep their invariants
         run: python .github/ci_proof.py selftest
       - name: plugin.yaml, pyproject.toml and the dashboard manifest carry one version
         run: python .github/ci_proof.py versions
+      - name: the tests that read documentation (all a docs-only change needs)
+        run: python -m pytest -q -p no:cacheprovider -m docs
 
-  pytest:
+  test:
+    needs: check
+    if: fromJSON(needs.check.outputs.plan).tier != 'docs'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
-        python: ['3.11', '3.13', '3.14']
-        include:  # pyproject.toml also declares 3.12
-          - os: ubuntu-latest
-            python: '3.12'
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+        cell: ${{ fromJSON(needs.check.outputs.plan).tests }}
+    name: test (${{ matrix.cell.name }})
+    runs-on: ${{ matrix.cell.os }}
+    timeout-minutes: 25
+    env:
+      CELL: ${{ matrix.cell.name }}
+      SHARD: ${{ matrix.cell.shard }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: ${{ matrix.python }}
+          python-version: ${{ matrix.cell.python }}
           cache: pip
           cache-dependency-path: tests/requirements.txt
       - run: python -m pip install --require-hashes -r tests/requirements.txt
-      # faulthandler_timeout (pyproject.toml) dumps thread stacks for a stuck test well before this step limit.
-      - run: python -m pytest -q -p no:cacheprovider -rs --junitxml=report-${{ matrix.os }}-${{ matrix.python }}.xml
-        timeout-minutes: 30
+      # Four workers for the runner's four cores; more gained nothing (docs/ci.md). RUNNER_TEMP is on the faster drive on
+      # Windows. faulthandler_timeout (pyproject.toml) dumps thread stacks for a stuck test well before this step limit.
+      - run: python -m pytest -q -rs -p no:cacheprovider -n 4 --shard="$SHARD" --basetemp="$RUNNER_TEMP/t" --junitxml="$RUNNER_TEMP/report/$CELL.xml"
+        timeout-minutes: 20
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: report-${{ matrix.os }}-${{ matrix.python }}
-          path: report-${{ matrix.os }}-${{ matrix.python }}.xml
+          name: report-${{ matrix.cell.name }}
+          path: ${{ runner.temp }}/report/${{ matrix.cell.name }}.xml
           if-no-files-found: error
           overwrite: true  # a re-run of a failed job replaces its report
 
-  # Every collected test ran on some cell above, or is named in .github/ci-exempt.txt.
-  coverage:
-    needs: pytest
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.13'
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: report-*
-          path: reports/
-      - run: python .github/ci_proof.py coverage reports 7
-
   # The built wheel and sdist, installed the way users install them, outside the checkout (scripts/check_dist.py).
   package:
+    needs: check
+    if: fromJSON(needs.check.outputs.plan).tier != 'docs'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
-        python: ['3.11', '3.14']
-    runs-on: ${{ matrix.os }}
+        cell: ${{ fromJSON(needs.check.outputs.plan).package }}
+    name: package (${{ matrix.cell.os }}, ${{ matrix.cell.python }})
+    runs-on: ${{ matrix.cell.os }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -107,15 +108,13 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: ${{ matrix.python }}
+          python-version: ${{ matrix.cell.python }}
       - name: build the sdist and wheel with the release toolchain
-        shell: bash
         run: |
           python -m pip install --require-hashes --only-binary :all: -r ci/requirements/release-build.txt
           python -m build --no-isolation --outdir dist .
           ls -l dist
       - name: wheel and sdist in fresh virtual environments
-        shell: bash
         run: |
           python scripts/check_dist.py dist/*.whl
           python scripts/check_dist.py dist/*.tar.gz
@@ -123,7 +122,6 @@ jobs:
         env:
           PIPX_HOME: ${{ runner.temp }}/pipx
           PIPX_BIN_DIR: ${{ runner.temp }}/pipx-bin
-        shell: bash
         run: |
           wheel=$(ls "$PWD"/dist/*.whl)
           cd "$RUNNER_TEMP"
@@ -135,20 +133,23 @@ jobs:
           "$PIPX_BIN_DIR/tokenscope" today --home pipx-demo
           pipx uninstall tokenscope-ai
 
-  # The one check the main-branch ruleset requires, so the matrix can change without editing the ruleset.
+  # The one check the main-branch ruleset requires, so the jobs above can change without editing the ruleset.
+  # It works out the plan again from the commit itself and compares it with what the jobs did and the tests reported.
   ci-ok:
     if: always()
-    needs: [lint, pytest, coverage, package]
+    needs: [check, test, package]
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 3
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: every required job passed
+          fetch-depth: 2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: report-*
+          path: ${{ runner.temp }}/reports  # outside the checkout, where a committed link could redirect it
+      - name: everything this change needs ran and passed
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
-        shell: bash
-        run: |
-          read -ra results <<< "$RESULTS"
-          python3 .github/ci_proof.py gate "${results[@]}"
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 .github/ci_proof.py gate "$RUNNER_TEMP/reports"
