@@ -6,22 +6,24 @@ XDG data directory); v1 stored JSON files, which this adapter does not read. Inv
 read-only and only ever queried; no prompt, reply, tool content, error message, path or title is read or written
 (the SQL extracts only timestamps, token counts, identifiers and status fields); unreadable databases and rows that
 cannot be mapped are skipped and counted, errors never echo content. A missing token field stays NULL: unknown is not
-zero.
+zero. Reports read tool inputs, outputs and the session directory in memory (``load_tool_results``, ``session_meta``);
+none of it is stored.
 """
 
 import hashlib
+import itertools
 import json
 import math
 import os
 import sqlite3
 import sys
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from contextlib import closing
 from pathlib import Path
 
-from . import sdk
-from .claudecode import _int
+from . import sdk, sources
+from .claudecode import _int, combine, complete
 
 AGENT = 'opencode'
 
@@ -134,6 +136,155 @@ def _event(row, skipped):
             'reasoning_tokens': think}
 
 
+# --- tool results and session metadata (report time, in memory only) ---------------------------------------------
+
+_BATCH = 500  # session ids per query
+
+
+def _columns(db, table):
+    return {r[1] for r in db.execute(f'PRAGMA table_info({table})')}
+
+
+def _chunks(wanted):
+    ids = sorted(wanted)
+    for i in range(0, len(ids), _BATCH):
+        chunk = ids[i:i + _BATCH]
+        yield ','.join('?' * len(chunk)), chunk
+
+
+def _dict(v):
+    return v if type(v) is dict else {}
+
+
+def _json(text):
+    try:
+        return _dict(json.loads(text)) or None
+    except (ValueError, TypeError, RecursionError):
+        return None
+
+
+def session_meta(data_dir, wanted):
+    """{session id: dict(cwd, parent, parent_known)} from the session table (directory, parent_id)."""
+    out = {}
+    for path in databases(data_dir, Counter()):
+        try:
+            with closing(_ro(path)) as db:
+                for table in ('session_v2', 'session'):
+                    there = _columns(db, table)
+                    if 'id' not in there:
+                        continue
+                    cwd = 'directory' if 'directory' in there else 'NULL'
+                    parent = 'parent_id' if 'parent_id' in there else 'NULL'
+                    for marks, chunk in _chunks(wanted):
+                        for sid, directory, up in db.execute(
+                                f'SELECT id, {cwd}, {parent} FROM {table} WHERE id IN ({marks})', chunk):
+                            out.setdefault(sid, {'cwd': directory if type(directory) is str else None,
+                                                 'parent': up if type(up) is str and up else None,
+                                                 'parent_known': 'parent_id' in there})
+        except (OSError, sqlite3.Error):
+            continue
+    return out
+
+
+def _tool(item, call_id):
+    """What a tool item says: call id, tool, input, output text (None when a finished call's output is in no shape read
+    here), image count, whether it finished and when."""
+    state = _dict(item.get('state'))
+    status = state.get('status')
+    content = state.get('content') if type(state.get('content')) is list else None
+    images = sum(type(p) is dict and p.get('type') in ('file', 'image') for p in content or ())
+    text = state.get('output') if type(state.get('output')) is str else None
+    if text is None and content is not None:
+        text = '\n'.join(p['text'] for p in content if type(p) is dict and type(p.get('text')) is str)
+    if status == 'error':
+        err = state.get('error')
+        err = err.get('message') if type(err) is dict else err
+        text = err if type(err) is str else text
+    cid = next((v for v in (call_id, item.get('callID'), item.get('id')) if type(v) is str and v), None)
+    when = _dict(state.get('time') or item.get('time'))
+    return dict(cid=cid, name=sources.tool_name(item.get('tool') or item.get('name')), args=_dict(state.get('input')),
+                text=text, images=images, finished=status in ('completed', 'error'),
+                ended=_ms(when.get('completed') or when.get('end')))
+
+
+def _session_results(sid, messages, parts, since, big, stats, seen, again):
+    """Result rows of one session in one database. ``again``: another database held this session already, so a call
+    without an id could be a copy and is not counted."""
+    context = sources.ToolContext(big)
+    for mid, kind, created, raw in messages:
+        if kind == 'compaction':
+            context.compact()
+            continue
+        data = _json(raw)
+        if data is None:
+            stats['corrupt_json'] += 1
+            continue
+        content = [p for p in data.get('content') or () if type(p) is dict] if type(data.get('content')) is list else []
+        context.call()  # this message's own request came before its tool results
+        context.later_text(' '.join(p['text'] for p in content if type(p.get('text')) is str))
+        tools = [_tool(p, None) for p in content if p.get('type') == 'tool']
+        in_content = bool(tools)
+        for call_id, raw_part in parts.get(mid, ()):
+            item = _json(raw_part)
+            t = _tool(item, call_id) if item is not None else None
+            if t is not None and (t['cid'] is not None or not in_content):  # without ids the two copies look alike
+                tools.append(t)
+        context.later_text(' '.join(v for t in tools for v in t['args'].values() if type(v) is str))
+        done = _ms(_dict(data.get('time')).get('completed'))
+        for t in tools:
+            key = (sid, t['cid'])
+            if not t['finished'] or (again if t['cid'] is None else key in seen):
+                continue
+            if t['text'] is None:
+                stats['unreadable_result'] += 1
+                continue
+            seen.add(key)
+            stats['images'] += t['images']
+            ts = t['ended'] or done or _ms(created)
+            args, path, family = t['args'], None, None
+            if t['name'] == 'read':  # a whole-file read: its path is what R02 compares, in memory only
+                path = next((args[k] for k in ('filePath', 'path') if type(args.get(k)) is str), None)
+            elif t['name'] == 'bash':
+                family = sources.command_family(args.get('command'))
+            context.result(sid, t['name'], t['text'], ts, path=path.replace('\\', '/') if path else None,
+                           family=family, keep=since is None or (ts or 0) >= since)
+    return context.close()
+
+
+def load_tool_results(data_dir, wanted, since=None, big_tokens=20_000, stats=None):
+    """``(rows, read)``: one dict per finished tool call of the wanted sessions, as ``sources.load_tool_results``, and the
+    session ids that have assistant messages here. Tool parts are read from a message's ``content`` and from
+    ``session_part``. Sizes are characters of the recorded output or error."""
+    stats = Counter() if stats is None else stats
+    out, read, seen = [], set(), set()
+    for path in databases(data_dir, Counter()):
+        try:
+            with closing(_ro(path)) as db:
+                there, extra = _columns(db, 'session_message'), _columns(db, 'session_part')
+                if not {'id', 'session_id', 'type', 'seq', 'data'} <= there:
+                    continue
+                created = 'time_created' if 'time_created' in there else 'NULL'
+                for marks, chunk in _chunks(wanted):
+                    parts = defaultdict(list)
+                    if {'message_id', 'session_id', 'type', 'data'} <= extra:
+                        cid = 'call_id' if 'call_id' in extra else 'NULL'
+                        order = ', ordinal' if 'ordinal' in extra else ''
+                        for mid, call_id, data in db.execute(
+                                f"SELECT message_id, {cid}, data FROM session_part WHERE type = 'tool' "
+                                f'AND session_id IN ({marks}) ORDER BY message_id{order}', chunk):
+                            parts[mid].append((call_id, data))
+                    rows = db.execute(f"SELECT session_id, id, type, {created}, data FROM session_message "
+                                      f"WHERE type IN ('assistant', 'compaction') AND session_id IN ({marks}) "
+                                      'ORDER BY session_id, seq', chunk)
+                    for sid, group in itertools.groupby(rows, key=lambda r: r[0]):
+                        out += _session_results(sid, (r[1:] for r in group), parts, since, big_tokens, stats, seen,
+                                                sid in read)
+                        read.add(sid)
+        except (OSError, sqlite3.Error):
+            stats['unreadable_db'] += 1
+    return out, read
+
+
 def ingest(data_dir, home=None, since_days=None, dry_run=False, now=None):
     """Scan, map and (unless dry_run) record. Returns counts only. One response counts once even across per-channel
     database copies; ``sdk.record_many`` deduplicates on re-runs."""
@@ -146,8 +297,9 @@ def ingest(data_dir, home=None, since_days=None, dry_run=False, now=None):
             with closing(_ro(path)) as db:
                 for row in _rows(db, skipped):
                     e = _event(row, skipped)
-                    if e is not None:
-                        found.setdefault(e['event_id'], e)
+                    if e is not None:  # another channel database's copy only fills what the first did not know
+                        old = found.get(e['event_id'])
+                        found[e['event_id']] = e if old is None else combine(old, e)
         except (OSError, sqlite3.Error):
             skipped['unreadable_db'] += 1
     events = []
@@ -160,14 +312,21 @@ def ingest(data_dir, home=None, since_days=None, dry_run=False, now=None):
             events.append(e)
         except ValueError:
             skipped['rejected_invalid'] += 1
-    calls, written, rejected = len(events), 0, 0
+    calls, written, rejected, upgraded, issues = len(events), 0, 0, 0, []
     if events and not dry_run:
         written, bad = sdk.record_many(events, home)
         rejected = len(bad)
         skipped['rejected_invalid'] += rejected
+        if calls - written - rejected > 0:  # already stored: fill what this read knows and the row does not
+            try:
+                upgraded = complete(events, home)
+            except (OSError, sqlite3.Error) as exc:  # the new rows are committed; report, don't fail
+                upgraded = None
+                issues.append(f'upgrade skipped: {type(exc).__name__}')
     skipped = {k: v for k, v in sorted(skipped.items()) if v}
     return {'files': len(files), 'calls': calls, 'written': written,
-            'duplicates': 0 if dry_run else calls - written - rejected, 'skipped': skipped, 'dry_run': dry_run}
+            'duplicates': 0 if dry_run else calls - written - rejected, 'upgraded': upgraded, 'skipped': skipped,
+            'dry_run': dry_run, **({'issues': issues} if issues else {})}
 
 
 def run(args):

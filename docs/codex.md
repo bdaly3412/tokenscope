@@ -13,6 +13,21 @@ tokenscope ingest codex --full           # ignore the checkpoint and re-read eve
 
 `sessions/**/*.jsonl` and `archived_sessions/*.jsonl` under the Codex home (`--codex-dir`, else `$CODEX_HOME`, else `~/.codex`). Archived `*.jsonl.zst` files are read only on Python 3.14+ (stdlib `compression.zstd`); on older Pythons they are counted as `zst_unsupported` and no dependency is added. Symlinks, junctions and anything resolving outside the directory are not followed (`skipped.link`). Only `session_meta`, `turn_context`, `token_usage_record`, `token_count` and `task_complete` lines are parsed; every other line is dropped on a substring test before JSON parsing.
 
+## What reports read at report time
+
+`optimise`, and `tools`, `waste` and `profile` with `--source all`, also read the rollout files of the sessions this home's `codex` ledger holds, from `$CODEX_HOME` (else `~/.codex`; a `--codex-dir` used at ingest is not remembered). Files are matched by the thread id at the end of their name. Nothing read here is stored.
+
+| Rollout item | Used for |
+| --- | --- |
+| `response_item` `function_call`, `custom_tool_call`, `local_shell_call` | tool name (`call_id` joins it to its output); for shell tools the command family from the fixed allow-list |
+| `response_item` `function_call_output`, `custom_tool_call_output`, `local_shell_call_output` | size in characters (tokens are estimated as chars/4) |
+| `token_usage_record`, `token_count` | how many model calls followed a result |
+| `compacted`, `event_msg` `context_compacted` | compaction boundary |
+| `session_meta.cwd` | project: the directory's base name, `inferred` |
+| `session_meta.source.subagent.thread_spawn.parent_thread_id`, else `parent_thread_id` of a subagent thread | the child session's parent. A fork (`forked_from_id`) is not a child |
+
+The tool items, the compaction lines and the subagent source are **not checked against a real session**: they are read defensively, and anything missing or in another shape is left unavailable. An output whose size cannot be told is left out and makes tool attribution `partial`, never 0. Codex has no whole-file read tool, so R02 (repeated reads) does not apply. Archived `.zst` rollouts need Python 3.14+.
+
 ## What is never stored
 
 Prompts, replies, tool calls and their output, reasoning, instructions, `cwd`, git data, file names and paths, account and user ids. Rows hold identifiers (model, provider, session and turn ids), timestamps and token counts. The checkpoint holds a SHA-256 of each file path plus size and mtime, never the path.
@@ -44,6 +59,8 @@ Subagent threads (`session_meta.source` is an object) are recorded as `main` und
 
 ## Incremental runs
 
+A response already stored is completed, never rewritten: a counter the row did not know is filled and `output_tokens` can only grow; a known value is never lowered or erased, and where two copies disagree the stored one stays (`upgraded` counts changed rows). A file read before is read again only when it changed, or with `--full`.
+
 A file whose size and mtime match the checkpoint (`<home>/tokenscope/agents/codex/tokenscope/codex-checkpoint.json`) is skipped. A grown file is re-read; idempotent ids make that safe. The checkpoint is written after a successful record only, and not on `--dry-run` or `--since`.
 
 ## Plan windows
@@ -52,7 +69,8 @@ The output also shows the newest `rate_limits` snapshot Codex wrote (5h and week
 
 ## Not visible
 
-- Per-tool token cost: Codex records usage per response, not per tool call, so `tools`/`waste` have no Codex tool rows.
+- Per-tool token cost: Codex records usage per response, not per tool call. Tool figures are estimated from output sizes.
+- Failed calls: a failed turn carries no usage and is not recorded as a call.
 - Dollar cost, plan quota and remaining capacity.
 - Cache writes on builds that do not report them (shown as unknown).
 

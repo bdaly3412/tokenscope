@@ -412,6 +412,8 @@ def collect_results(home, only, since, source='hermes', claude_dir=None):
         from . import claudecode
 
         out += claudecode.load_tool_results(claudecode.default_dir(claude_dir), since)
+    if source == 'all':  # Codex and OpenCode, for the sessions their ledgers hold
+        out += sources.load_agent_tool_results(home, only, since)
     return out
 
 

@@ -11,7 +11,8 @@ from .sources import READ_TOOLS, sid8, split_answered
 TOOL_NOTE = ('result tokens = chars/4 (estimate); re-read = result tokens x later assistant turns, counted only up to '
              'a detected compression summary; where none is detectable it is an upper bound')
 NO_PROJECT = 'no project (home folder)'
-SHELL_TOOLS = frozenset({'terminal', 'Bash', 'PowerShell'})  # Hermes / Claude Code shell tools: report command families
+# Hermes, Claude Code, Codex and OpenCode shell tools: report command families
+SHELL_TOOLS = frozenset({'terminal', 'Bash', 'PowerShell', 'bash', 'shell', 'exec_command', 'shell_command', 'local_shell'})
 # READ_TOOLS (whole-file reads: repeated reads of one path are waste) lives in sources; re-exported here.
 
 

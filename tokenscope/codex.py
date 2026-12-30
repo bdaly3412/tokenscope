@@ -21,7 +21,7 @@ from functools import partial
 from pathlib import Path
 
 from . import sdk, sources
-from .claudecode import _epoch, _int, _lines, _s, transcripts
+from .claudecode import _epoch, _int, _lines, _s, combine, complete, transcripts
 
 try:  # Python 3.14+; older interpreters count archived .zst files as skipped instead of adding a dependency
     from compression import zstd
@@ -291,9 +291,13 @@ def ingest(codex_dir, home=None, since_days=None, dry_run=False, full=False, now
         events, described = _file_events(path, skipped, stats, partial(related, current=path))
         paired |= described
         for e in events:
-            # one call per response, even across forked/archived copies; an unusable one never takes a usable one's place
-            if e['event_id'] not in found or not _accepted(found[e['event_id']]):
+            # one call per response, even across forked/archived copies; an unusable one never takes a usable one's place,
+            # and a second usable one only fills what the first did not know
+            had = found.get(e['event_id'])
+            if had is None or not _accepted(had):
                 found[e['event_id']] = e
+            elif _accepted(e):
+                found[e['event_id']] = combine(had, e)
         if skipped['unreadable_file'] == bad:  # an unreadable file is retried next run
             new[_key(path, codex_dir)] = mark
     events = [e for eid, e in found.items() if eid not in paired]  # another copy has this response's record
@@ -308,17 +312,196 @@ def ingest(codex_dir, home=None, since_days=None, dry_run=False, full=False, now
             valid.append(e)
         except ValueError:
             skipped['rejected_invalid'] += 1
-    calls, written, rejected = len(valid), 0, 0
+    calls, written, rejected, upgraded, issues = len(valid), 0, 0, 0, []
     if valid and not dry_run:
         written, bad = sdk.record_many(valid, home)
         rejected = len(bad)
         skipped['rejected_invalid'] += rejected
-    if not dry_run and since is None:
+        if calls - written - rejected > 0:  # already stored: fill what this read knows and the row does not
+            try:
+                upgraded = complete(valid, home)
+            except (OSError, sqlite3.Error) as exc:  # the new rows are committed; the files are read again next run
+                upgraded = None
+                issues.append(f'upgrade skipped: {type(exc).__name__}')
+    if not dry_run and since is None and not issues:
         _save_checkpoint(home, new)
     skipped = {k: v for k, v in sorted(skipped.items()) if v}
     return {'files': len(files), 'calls': calls, 'written': written,
-            'duplicates': 0 if dry_run else calls - written - rejected, 'skipped': skipped, **dict(sorted(stats.items())),
-            'dry_run': dry_run}
+            'duplicates': 0 if dry_run else calls - written - rejected, 'upgraded': upgraded, 'skipped': skipped,
+            **dict(sorted(stats.items())), 'dry_run': dry_run, **({'issues': issues} if issues else {})}
+
+
+# --- tool results and session metadata (report time, in memory only) ---------------------------------------------
+
+RESULT_KEEP = ('"session_meta"', '"response_item"', '"token_usage_record"', '"token_count"', '"compacted"',
+               '"context_compacted"')
+CALLS = ('function_call', 'custom_tool_call', 'local_shell_call')
+OUTPUTS = ('function_call_output', 'custom_tool_call_output', 'local_shell_call_output')
+SHELL_CALLS = frozenset({'shell', 'exec_command', 'shell_command', 'local_shell'})
+
+
+def _rollouts(codex_dir, wanted):
+    """Rollout files named for a wanted thread id, oldest name first, so a fork's parent comes before the fork."""
+    found = []
+    for path in session_files(codex_dir, Counter()):
+        parts = path.name.split('.', 1)[0].split('-')
+        if not (str(path).endswith('.zst') and zstd is None) and any('-'.join(parts[i:]) in wanted for i in range(len(parts))):
+            found.append(path)
+    return sorted(found, key=lambda p: p.name)
+
+
+def _header(p):
+    """cwd and the parent thread of one session_meta payload. Only a subagent thread has a parent: a fork does not."""
+    source, parent = p.get('source'), None
+    child = type(source) is dict and 'subagent' in source
+    if child:
+        sub = source['subagent']
+        spawn = sub.get('thread_spawn') if type(sub) is dict else None
+        parent = _s(spawn.get('parent_thread_id')) if type(spawn) is dict else None
+        parent = parent or _s(p.get('parent_thread_id'))
+    return {'cwd': _s(p.get('cwd')), 'parent': parent,
+            'parent_known': parent is not None if child else source is not None}
+
+
+def session_meta(codex_dir, wanted):
+    """{thread id: dict(cwd, parent, parent_known)} from each wanted session's own header."""
+    out = {}
+    for path in _rollouts(codex_dir, wanted):
+        try:
+            for obj in _lines(path, Counter(), ('"session_meta"',), _opener(path)):
+                p = obj.get('payload')
+                if obj.get('type') == 'session_meta' and type(p) is dict:
+                    sid = _s(p.get('id')) or _s(p.get('session_id'))
+                    if sid in wanted:
+                        out.setdefault(sid, _header(p))
+                    break  # the first is the file's own; later ones are a fork's copy of its parent
+        except Exception:  # noqa: BLE001 - a corrupt .zst stream: this session stays unattributed
+            pass
+    return out
+
+
+def _output(v):
+    """(text, images) of a tool output: a string, a list of content parts, or an object holding either. None when
+    the shape is none of these: its size is then unknown, not 0."""
+    if type(v) is dict:
+        v = v['content'] if 'content' in v else v.get('output')
+    if type(v) is str:
+        return v, 0
+    if type(v) is not list:
+        return None
+    return ('\n'.join(p['text'] for p in v if type(p) is dict and type(p.get('text')) is str),
+            sum(type(p) is dict and 'image' in str(p.get('type')) for p in v))
+
+
+def _call(p):
+    """(tool, shell command family or None, input text) of a call item."""
+    kind = p.get('type')
+    name = 'local_shell' if kind == 'local_shell_call' else sources.tool_name(p.get('name'))
+    space = _s(p.get('namespace'))
+    if space and space.startswith('mcp__'):
+        name = sources.tool_name(f'{space.rstrip("_")}__{name}')
+    text = _s(p.get('arguments')) or _s(p.get('input')) or ''
+    if name not in SHELL_CALLS:
+        return name, None, text
+    args = p.get('action')
+    if kind == 'function_call':
+        try:
+            args = json.loads(text)
+        except (ValueError, RecursionError):
+            args = None
+    command = (args.get('command') or args.get('cmd')) if type(args) is dict else None
+    if type(command) is list and all(type(x) is str for x in command):
+        shell = len(command) > 2 and command[1] in ('-c', '-lc')
+        command = command[2] if shell else ' '.join(command)
+    return name, sources.command_family(command), text or (command if type(command) is str else '')
+
+
+def _results(path, wanted, since, big, stats, seen):
+    """(thread id, result rows) of one rollout, or (None, []) when its thread is not wanted."""
+    context, sid, uses, asked, done = sources.ToolContext(big), None, {}, set(), set()
+    covered, last_total, responses, here = False, None, set(), set()
+
+    def responded():
+        context.call()
+        asked.clear()  # an output recorded from here on follows the call that asked for it
+
+    for obj in _lines(path, stats, RESULT_KEEP, _opener(path)):
+        kind, p = obj.get('type'), obj.get('payload')
+        if kind == 'compacted':
+            context.compact()
+            continue
+        if type(p) is not dict:
+            continue
+        if kind == 'session_meta':
+            if sid is None:
+                sid = _s(p.get('id')) or _s(p.get('session_id'))
+                if sid not in wanted:
+                    return None, []
+        elif kind == 'token_usage_record':
+            rid = _s(p.get('response_id'))
+            if rid not in responses:
+                responses.add(rid)
+                responded()
+                covered = True
+        elif kind == 'event_msg' and p.get('type') == 'token_count':
+            info = p.get('info')
+            total = info.get('total_token_usage') if type(info) is dict else None
+            if total is not None and total != last_total:
+                if not covered:
+                    responded()
+                covered, last_total = False, total
+        elif kind == 'event_msg' and p.get('type') == 'context_compacted':
+            context.compact()
+        elif kind == 'response_item':
+            what, cid = p.get('type'), _s(p.get('call_id'))
+            if what == 'message' and p.get('role') == 'assistant' and type(p.get('content')) is list:
+                context.later_text(' '.join(_s(c.get('text')) or '' for c in p['content'] if type(c) is dict))
+            elif what in CALLS:
+                name, family, text = _call(p)
+                context.later_text(text)
+                if cid:
+                    uses[cid] = (name, family)
+                    asked.add(cid)
+            elif what in OUTPUTS:
+                got = _output(p.get('output'))
+                if got is None:
+                    stats['unreadable_result'] += 1
+                    continue
+                if cid is not None:
+                    if cid in done:
+                        continue
+                    done.add(cid)
+                    key = (cid, hashlib.sha256(got[0].encode('utf-8', 'replace')).digest())
+                    if key in seen:  # a fork or an archived copy repeats its parent's lines
+                        continue
+                    here.add(key)
+                stats['images'] += got[1]
+                ts = _epoch(obj.get('timestamp'))
+                name, family = uses.get(cid, ('unknown', None))
+                row = context.result(sid, name, got[0], ts, family=family,
+                                     keep=since is None or (ts or 0) >= since)
+                if row is not None and cid in asked:
+                    row['skip'] = 1  # the next call counted is the one that made this call
+    seen |= here
+    return sid, context.close()
+
+
+def load_tool_results(codex_dir, wanted, since=None, big_tokens=20_000, stats=None):
+    """``(rows, read)``: one dict per tool output of the wanted threads, as ``sources.load_tool_results``, and the thread
+    ids whose rollout was read. Codex has no whole-file read tool, so ``path`` is always None. Sizes are characters of
+    the recorded output."""
+    stats = Counter() if stats is None else stats
+    out, read, seen = [], set(), set()
+    for path in _rollouts(codex_dir, wanted):
+        bad = stats['unreadable_file']
+        try:
+            sid, rows = _results(path, wanted, since, big_tokens, stats, seen)
+        except Exception:  # noqa: BLE001 - a corrupt .zst stream or similar: nothing from this file, never echo it
+            continue
+        if sid is not None and stats['unreadable_file'] == bad:
+            read.add(sid)
+            out += rows
+    return out, read
 
 
 # --- plan windows (shown by ingest codex, never stored) ------------------------------------------------------------------

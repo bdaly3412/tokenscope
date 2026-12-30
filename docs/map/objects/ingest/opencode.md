@@ -6,7 +6,7 @@ verified: 2026-12-26 514bcda
 title: opencode
 description: Ingest the OpenCode SQLite session database
 files: [tokenscope/opencode.py]
-tests: [tests/test_opencode.py, tests/test_model_id.py]
+tests: [tests/test_opencode.py, tests/test_model_id.py, tests/test_agent_profiling.py]
 ---
 
 # opencode
@@ -24,7 +24,8 @@ Message JSON holds prompts and tool output, so SQL extracts only the mapped fiel
 - The allowlist of JSON paths is `tokenscope/opencode.py:_COLUMNS`; table `session_message`, else counted and skipped (`tokenscope/opencode.py:_rows`). v1 JSON files are not read.
 - `tokenscope/opencode.py:_event`: id `oc-` + hash of session and message; input = input + cache read + cache write; output = output + reasoning; any missing part leaves the total unknown.
 - Successful rows without a completion time are skipped as `in_progress`; errored rows are recorded as failures.
-- No checkpoint and no row completion: rows are stored once (`tokenscope/opencode.py:ingest`).
+- No checkpoint: every run reads every row; stored rows are only completed (`tokenscope/claudecode.py:complete`).
+- Report time, nothing stored: `tokenscope/opencode.py:load_tool_results` and `tokenscope/opencode.py:session_meta` read tool parts, `directory` and `parent_id`.
 
 ## Connected to
 
@@ -36,7 +37,7 @@ Message JSON holds prompts and tool output, so SQL extracts only the mapped fiel
 ## If you change this
 
 - **Hits:** the `event_id` recipe re-inserts history. A new extracted field must be in `tokenscope/sdk.py:FIELDS` or validation rejects the event. `tokenscope/init.py:collect` uses `default_dir`, `databases` and positional `ingest`; `tokenscope/init.py:_agent` requires the path to be a directory, so `init` does not find a database file that `ingest` accepts.
-- **Does not hit:** there is no OpenCode hook: `tokenscope/hookrun.py:AGENTS` is Claude Code and Codex only, and no OpenCode tool results are loaded.
+- **Does not hit:** there is no OpenCode hook: `tokenscope/hookrun.py:AGENTS` is Claude Code and Codex only.
 
 ## Surfaces
 

@@ -323,6 +323,104 @@ def _upgrade(events, home):
     return changed
 
 
+# --- completing rows of the other adapters (Codex, OpenCode) ------------------------------------------------------
+
+INPUT_GROUP = ('input_tokens', 'cached_input_tokens', 'cache_write_tokens')
+_FILLABLE = ('model', 'provider', 'session_id', 'turn_id', 'ended_at', 'first_chunk_at', 'finish_reason')
+_STORED = (*INPUT_GROUP, 'output_tokens', 'reasoning_tokens', 'model', 'provider', 'session_id', 'turn_id', 'ended_at',
+           'error_type', 'status_code', 'outcome', 'started_at')
+
+
+def combine(old, new):
+    """``old`` (a new dict) completed by ``new``, two observations of one response: unknowns are filled, output_tokens may
+    only grow (a finished stream), nothing known is lowered or erased. Input counts are filled only from an observation
+    that agrees on every input count both know, and only while cache reads plus writes fit in the total."""
+    out = dict(old)
+    parts = _fill([old.get(k) for k in INPUT_GROUP], [new.get(k) for k in INPUT_GROUP])
+    if parts is not None and (parts[0] is None or (parts[1] or 0) + (parts[2] or 0) <= parts[0]):
+        out.update(zip(INPUT_GROUP, parts))
+    was, now = old.get('output_tokens'), new.get('output_tokens')
+    grown = now is not None and (was is None or now > was)
+    if grown:
+        out['output_tokens'] = now
+    think, more = old.get('reasoning_tokens'), new.get('reasoning_tokens')
+    if more is not None and (think is None or grown and more > think):
+        if out.get('output_tokens') is None or more <= out['output_tokens']:
+            out['reasoning_tokens'] = more
+    for k in _FILLABLE:
+        if out.get(k) is None and new.get(k) is not None:
+            if k != 'ended_at' or out.get('started_at') is None or new[k] >= out['started_at']:
+                out[k] = new[k]
+    if old.get('outcome') == new.get('outcome') and old.get('outcome') != 'success':
+        for k in ('error_type', 'status_code'):
+            if out.get(k) is None and new.get(k) is not None:
+                out[k] = new[k]
+    return out
+
+
+def complete(events, home):
+    """Fill the stored rows of these events with what a later read knows (see ``combine``); returns how many rows
+    changed. No row is added, so repeating it is safe."""
+    changed, batches = 0, {}
+    for event in events:
+        with suppress(ValueError):
+            e = sdk.validate(event)
+            e['outcome'] = sdk.LEDGER_OUTCOME[e['outcome']]  # the word the ledger stores
+            batches.setdefault(e['agent'], []).append(e)
+    for agent, rows in batches.items():
+        path = sdk.ledger_path(sources.hermes_home(home), agent)
+        if path.is_file():
+            changed += _complete(path, rows)
+    return changed
+
+
+def _complete(path, events):
+    changed, max_bytes = 0, sdk.max_ledger_bytes()
+    select = (f"SELECT {', '.join('r.' + k for k in _STORED)}, t.first_chunk_at, t.finish_reason FROM requests r "
+              'LEFT JOIN request_timing t ON t.event_id = r.event_id WHERE r.event_id = ?')
+    columns = [k for k in _STORED if k not in ('outcome', 'started_at')]
+    update = f"UPDATE requests SET {', '.join(k + ' = ?' for k in columns)} WHERE event_id = ?"
+    with closing(core.connect_writer(path, max_bytes=max_bytes, retention_seconds=sdk.retention_window())) as db:
+        for i in range(0, len(events), _UPGRADE_BATCH):
+            with core.writer_transaction(db):
+                wrote = 0
+                for e in events[i:i + _UPGRADE_BATCH]:
+                    row = db.execute(select, (e['event_id'],)).fetchone()
+                    if row is None:
+                        continue
+                    old = dict(zip((*_STORED, 'first_chunk_at', 'finish_reason'), row))
+                    new = combine(old, e)
+                    if new == old:
+                        continue
+                    db.execute(update, [new[k] for k in columns] + [e['event_id']])
+                    if (new['first_chunk_at'], new['finish_reason']) != (old['first_chunk_at'], old['finish_reason']):
+                        db.execute('INSERT OR REPLACE INTO request_timing VALUES (?, ?, ?)',
+                                   (e['event_id'], new['first_chunk_at'], new['finish_reason']))
+                    wrote += 1
+                if wrote:
+                    core.admit(db, path.resolve(), max_bytes, reserve=core.HEALTH_RESERVE)
+                changed += wrote
+        with suppress(OSError, sqlite3.Error):  # housekeeping only, as in sdk.record_many
+            core.maintain(db, path.resolve(), max_bytes)
+    return changed
+
+
+# --- session metadata (report time, in memory only) -----------------------------------------------------------
+
+def session_meta(claude_dir, wanted):
+    """{session id: dict(cwd, parent, parent_known)} from the main transcript of each wanted session. A subagent's calls
+    carry its parent's session id, so there is no child session to name."""
+    out = {}
+    for path in transcripts(claude_dir):
+        if path.stem not in wanted or path.parent.name == 'subagents':
+            continue
+        for obj in _lines(path, Counter(), ('"cwd"',)):
+            if _s(obj.get('cwd')):
+                out[path.stem] = dict(cwd=obj['cwd'], parent=None, parent_known=False)
+                break
+    return out
+
+
 def run(args):
     """CLI handler for ``tokenscope ingest claude-code``."""
     try:

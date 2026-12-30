@@ -52,7 +52,7 @@ ledger + state.db + tool results + outcomes + compression experiments   (read on
         -> tokenscope.recommendations.v1  ->  CLI text, --json, dashboard/desktop section, HTML report section
 ```
 
-`tokenscope/optimise.py` is a single module. Each rule is a function `rule(snapshot) -> [finding]`, so it can be tested on its own with `Snapshot.of(rows=..., results=..., ...)` and no ledger. A rule that raises is reported in `rule_errors`, and the other rules still run. Future sources (Codex, OpenCode) add rows and tool results to the snapshot; the rules do not change.
+`tokenscope/optimise.py` is a single module. Each rule is a function `rule(snapshot) -> [finding]`, so it can be tested on its own with `Snapshot.of(rows=..., results=..., ...)` and no ledger. A rule that raises is reported in `rule_errors`, and the other rules still run. Codex and OpenCode add rows and tool results to the snapshot through their adapters; the rules do not change.
 
 ## Categories
 
@@ -202,19 +202,22 @@ The observer keeps 7 days by default (`TOKENSCOPE_RETENTION_SECONDS`). `--days 3
 
 ## Source capabilities
 
-`capabilities` is computed from the data in the window, not from a static table:
+`capabilities` is computed from the data in the window, not from a static table. Each source gets `available`, `partial` or `unavailable` per capability, and `reasons` says why one is not available. The table is the most each source can reach:
 
-| Capability | Hermes | Claude Code (ingested) | Codex / OpenCode (ingested) | SDK / OTLP |
-| --- | --- | --- | --- | --- |
-| Token usage | per call | per response | per response / per assistant message | per event, if sent |
-| Cache accounting | route-dependent (`partial` when some routes omit it) | where the transcript records it | where the session records it | if sent |
-| Tool attribution | state.db tool results | transcripts (`--source claude-code`, or `all`, the default, once the home has ingested Claude Code or with `--claude-dir`) | unavailable | unavailable |
-| Delegation | state.db parent sessions | unavailable | unavailable | unavailable |
-| Failed calls | observer hook (`api_request_error`) | unavailable | unavailable | unavailable |
-| Verified outcomes | only when recorded (`tokenscope outcome`, `eval`) | same | same | same |
-| Provider billing | not established | not established | not established | not established |
+| Capability | Hermes | Claude Code (ingested) | Codex (ingested) | OpenCode (ingested) | SDK / OTLP |
+| --- | --- | --- | --- | --- | --- |
+| Token usage | per call | per response | per response | per assistant message | per event, if sent |
+| Cache accounting | route-dependent (`partial` when some routes omit it) | where the transcript records it | where the session records it | where the session records it | if sent |
+| Tool attribution (R01, R02, R15) | state.db tool results | transcripts (`--source claude-code`, or `all`, the default, once the home has ingested Claude Code or with `--claude-dir`) | rollout files (`--source all`); no R02 | database (`--source all`) | unavailable |
+| Project attribution (R14) | state.db git root or cwd | transcript `cwd` | `session_meta.cwd` | session `directory` | unavailable |
+| Delegation (R06) | state.db parent sessions | unavailable: subagent calls are recorded under the parent's session | subagent threads that name their parent | sessions with `parent_id` | unavailable |
+| Failed calls (R07) | observer hook (`api_request_error`) | unavailable | unavailable | errored messages | unavailable in this report |
+| Verified outcomes | only when recorded (`tokenscope outcome`, `eval`) | same | same | same | same |
+| Provider billing | not established | not established | not established | not established | not established |
 
-Each ingested agent is its own key (`claude-code`, `codex`, `opencode`); any other agent writing through the SDK or OTLP is `sdk`. Tool-result shares (R01, R02, R15) are divided by `coverage.tool_result_input_tokens`, the input of the sources whose tool results were read, so a large Codex or OpenCode window cannot dilute them.
+The Codex tool items and parent fields and all OpenCode tool, parent and compaction fields are not checked against real sessions ([codex](codex.md), [opencode](opencode.md)). Sessions of an ingested agent are read from its own files, only for sessions this home's ledger holds, and nothing read there is stored. A session whose files are gone or elsewhere stays unavailable.
+
+Each ingested agent is its own key (`claude-code`, `codex`, `opencode`); any other agent writing through the SDK or OTLP is `sdk`. Tool-result shares (R01, R02, R15) are divided by `coverage.tool_result_input_tokens`, the input of the sources whose tool results were read, so a source without them cannot dilute the others.
 
 "Unavailable" means this run found none. Rules that need a missing capability return nothing: for example, R06 needs `parent` metadata and R07 needs failed calls. They never infer a value.
 
