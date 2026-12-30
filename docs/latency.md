@@ -45,6 +45,7 @@ Auxiliary calls and failed attempts have no timing.
   not carry a retry count. A success whose request id also has a failed attempt (`api_request_error`, same profile and session) is
   reported as `retried`, with its own TTFC median, and never mixed into the clean figures. Retries Hermes handles without
   firing `api_request_error` cannot be seen and would inflate TTFC.
+  Known retries are also excluded from the clean duration distribution when first-chunk timing is absent.
 - **Output tokens/s includes reasoning and tool-call tokens** and any client-side stall in reading the stream.
 - **Invalid timings** (first chunk before the start or after the end, beyond 1 ms) are counted and left out.
 - Attempts that are neither answered nor failed (a stream handed off) are not timed; `other_attempts` counts them.

@@ -94,9 +94,13 @@ def _group(rs, meta, mult, failed_ids):
         if r['outcome'] != 'success':
             other += 1
             continue
-        st, ttfc, gen = classify(r, r.get('request_id') is not None and (*session_key(r), r['request_id']) in failed_ids)
+        retried_call = bool(r.get('retry_count')) or (r.get('request_id') is not None and
+                                                       (*session_key(r), r['request_id']) in failed_ids)
+        st, ttfc, gen = classify(r, retried_call)
         status[st] += 1
-        if st != 'retried' and r.get('ended_at') is not None and r['ended_at'] >= r['started_at']:
+        # Missing first chunks keep their timing status. Retry evidence is
+        # independent of stream timing and excludes contaminated durations.
+        if not retried_call and r.get('ended_at') is not None and r['ended_at'] >= r['started_at']:
             durations.append(r['ended_at'] - r['started_at'])  # a retried call's start predates its failed attempts
         w = weighted_or_none(r, DEFAULT_WEIGHTS, mult, meta)
         if w is None:
@@ -154,7 +158,7 @@ def report(rows, meta, by='model', multipliers=None, days=None):
                 notes=['time to first chunk = network + provider queueing + prefill, measured on the client; not '
                        'separable here',
                        'a call with a failed attempt under the same profile, session and request id carries the first attempt\'s start, so it is '
-                       'reported apart',
+                       'reported apart; known retries are excluded from clean duration even without first-chunk timing',
                        'output tokens/s = output tokens / (end - first chunk); includes reasoning and tool-call tokens',
                        'calls without timing are counted by reason and left out, never 0',
                        'weighted units are a proxy, not money'])
