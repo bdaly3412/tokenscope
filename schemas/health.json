@@ -1,0 +1,296 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/bdaly3412/tokenscope/schemas/health.json",
+  "title": "tokenscope health --json",
+  "description": "Facts about every ledger of a home, with reasons. No score.",
+  "type": "object",
+  "required": [
+    "schema",
+    "generated_at",
+    "ledgers",
+    "agent_liveness",
+    "recorded_calls_last_24h",
+    "data_trust",
+    "possible_duplicates",
+    "capability_window_days",
+    "capabilities",
+    "outcomes",
+    "efficiency_conclusion"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "tokenscope.health.v1"
+    },
+    "generated_at": {
+      "type": "number"
+    },
+    "ledgers": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ledger"
+      }
+    },
+    "agent_liveness": {
+      "const": "unknown"
+    },
+    "recorded_calls_last_24h": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "data_trust": {
+      "type": "object",
+      "description": "Whether the data behind this report has known gaps (docs/measurement.md, \"Data health\").",
+      "required": [
+        "state",
+        "calls",
+        "unknown_usage_calls",
+        "dropped_events",
+        "unreadable_ledgers",
+        "reasons"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "state": {
+          "enum": [
+            "no_known_gaps",
+            "partial",
+            "unreadable",
+            "no_data"
+          ]
+        },
+        "calls": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unknown_usage_calls": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "dropped_events": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "unreadable_ledgers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "possible_duplicates": {
+      "type": "object",
+      "required": [
+        "state",
+        "rows"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "state": {
+          "enum": [
+            "none_detected",
+            "possible_overlap",
+            "incomplete",
+            "not_checked"
+          ]
+        },
+        "rows": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        }
+      }
+    },
+    "capability_window_days": {
+      "type": "number",
+      "minimum": 0
+    },
+    "capabilities": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "Per source, as `optimise` reports them.",
+      "additionalProperties": {
+        "type": "object"
+      }
+    },
+    "outcomes": {
+      "enum": [
+        "recorded",
+        "none",
+        "damaged"
+      ]
+    },
+    "efficiency_conclusion": {
+      "type": "object",
+      "required": [
+        "state",
+        "blockers",
+        "limits"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "state": {
+          "enum": [
+            "blocked",
+            "not_established"
+          ]
+        },
+        "blockers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "limits": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "ledger": {
+      "type": "object",
+      "required": [
+        "name",
+        "ledger",
+        "observed_rows",
+        "counter_coverage",
+        "contradictory_cache_rows",
+        "last_successful_ingestion_at",
+        "first_call_at",
+        "last_call_at",
+        "calls_last_24h",
+        "unknown_usage_calls",
+        "dropped_events",
+        "duplicate_events",
+        "pruned_rows"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "ledger": {
+          "enum": [
+            "readable",
+            "unavailable",
+            "unsupported_schema",
+            "not_initialized"
+          ]
+        },
+        "observed_rows": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "counter_coverage": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "reported",
+              "missing"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "reported": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "missing": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        },
+        "contradictory_cache_rows": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "last_successful_ingestion_at": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "When TokenScope last accepted a write; null when not recorded."
+        },
+        "first_call_at": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "last_call_at": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Start of the last recorded call. Not proof that the agent is running."
+        },
+        "calls_last_24h": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "unknown_usage_calls": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "dropped_events": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "duplicate_events": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "pruned_rows": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        }
+      }
+    }
+  }
+}

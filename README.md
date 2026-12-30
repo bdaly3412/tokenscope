@@ -187,6 +187,7 @@ Missing yours? [Request an integration](https://github.com/bdaly3412/tokenscope/
 | `check` | Is usage within budget? (exit codes for CI and cron) |
 | `dashboard`, `report`, `export` | A local web page, offline HTML, or CSV, JSONL and OTLP/JSON |
 | `hermes tokenscope status`, `doctor` | Is the ledger healthy, and were any rows dropped? (without Hermes, `doctor` finds the default home; `status` needs `--db <ledger file>`) |
+| `hermes tokenscope health` | Can this data be trusted? Facts and reasons for every ledger |
 
 `profile`, `tools`, `waste` and, until the next release, `optimise` read tool output from Hermes unless you add `--source claude-code` or `--source all`. Most reports take `--json`. See the [full command reference](docs/commands.md).
 

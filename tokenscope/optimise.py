@@ -2466,8 +2466,11 @@ def run(args):
         print(json.dumps(f, indent=2, allow_nan=False) if args.json else
               '\n'.join(render_group(f, doc) if f['id'].startswith('G-') else render_finding(f, full=True)))
         return 0
-    if args.json:
-        print(json.dumps(doc, indent=2, allow_nan=False))
-    else:
-        print(render(doc, args.top, args.all))
+    from . import health
+
+    only = [profile.CLAUDE_AGENT] if args.source == 'claude-code' else args.profile
+    told = any(n.startswith('INCOMPLETE') for n in doc['notes'])
+    doc, text = health.stamp(doc, None if args.json else render(doc, args.top, args.all), home, only,
+                             time.time() - args.days * 86400, told)
+    print(json.dumps(doc, indent=2, allow_nan=False) if args.json else text)
     return 0

@@ -366,3 +366,12 @@ def test_check_report_pass_and_breach_match_its_schema(tmp_path):
     fail_report = run_json(home, "check", "--max-day", "1")
     assert fail_report["exit_code"] == 1 and fail_report["counts"]["breach"] == 1
     assert not check(SCHEMAS / "check.json", fail_report)
+
+
+def test_health_report_on_demo_data_matches_its_schema(tmp_path):
+    home = tmp_path / "home"
+    write_demo(home)
+    report = run_json(home, "health")
+    assert report["ledgers"] and report["capabilities"]
+    problems = check(SCHEMAS / "health.json", report)
+    assert not problems, "\n".join(problems)

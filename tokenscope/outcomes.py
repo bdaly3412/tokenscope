@@ -1389,5 +1389,8 @@ def run(args):
         data['baseline'] = paired(base, cur, args.seed, args.resamples, stats.get('damaged'))
     if args.group_by:
         data['group_by'] = grouped(cur, args.group_by, args.seed, args.resamples)
-    print(json.dumps(data, indent=2) if args.json else render(data, data.get('baseline'), args.since))
+    from . import health
+
+    data, text = health.stamp(data, render(data, data.get('baseline'), args.since), home, args.profile, since)
+    print(json.dumps(data, indent=2) if args.json else text)
     return 0

@@ -183,9 +183,13 @@ class Observer:
                 with self._lock:
                     self._counts['duplicates'] += 1
                 return
+            if row is not None and not fingerprint:  # read back by `tokenscope health`; on this thread, never the hook
+                set_meta(self._db, {'last_ingest_at': repr(time.time())})
             if pending:
                 add_health(self._db, pending)
                 set_meta(self._db, errors)
+                if pending.get('dropped'):  # no later than now: a report whose window starts after this lost nothing
+                    set_meta(self._db, {'last_dropped_at': repr(time.time())})
             reserve = 0 if row is None else HEALTH_RESERVE
             if fingerprint:
                 reserve += int(self._max_bytes * FINGERPRINT_DISK_HEADROOM)

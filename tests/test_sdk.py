@@ -258,7 +258,9 @@ def test_measurement_health_observed_evidence(tmp_path, capsys, monkeypatch):
     assert evidence['counter_coverage']['cache_write_tokens'] == {'reported': 1, 'missing': 2}
     assert evidence['contradictory_cache_rows'] == 1
     assert evidence['observer_counters'] == {'dropped': 2, 'duplicates': None}
-    assert evidence['active_agents'] is None and evidence['last_successful_ingestion_at'] is None
+    assert evidence['active_agents'] is None
+    # the accepted write above, not a call time (these calls carry their own started_at): #143
+    assert abs(evidence['last_successful_ingestion_at'] - time.time()) < 60
     assert evidence['efficiency_conclusion'] == 'not_established'
     monkeypatch.setattr('tokenscope.cli._shim_problem', lambda: None)
     assert main(['--db', str(path), 'doctor']) == 0

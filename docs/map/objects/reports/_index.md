@@ -6,6 +6,7 @@
 - [cost-what-if](cost-what-if.md) - Offline estimates: policy replay, other models, routing, plus an unwired USD price sheet.
 - [export-share](export-share.md) - Offline CSV/JSONL/OTLP export of ledger rows and a paste-safe summary.
 - [gates-outcomes](gates-outcomes.md) - Budget gate for CI, budget suggestions, and pass/fail outcomes joined to cost.
+- [health](health.md) - tokenscope health and the data_trust warning that reports carry.
 - [measurement](measurement.md) - What a missing number means - known usage, bounds, comparisons, session identity.
 - [profiler](profiler.md) - Context profile, latency, tool round trips and anomaly detection.
 - [recommendations](recommendations.md) - tokenscope optimise: rule-based findings with evidence levels over one snapshot.

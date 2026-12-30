@@ -735,5 +735,8 @@ def run(args):
     d = dict(build(rows, contexts, facts, days=args.days, top=args.top, session=session), unreadable_ledgers=lost)
     if lost:
         print(f"tokenscope composition: the ledger of {', '.join(lost)} could not be read; its sessions are missing here", file=sys.stderr)
-    print(json.dumps(d, indent=2) if args.json else render(d, args.top))
+    from . import health
+
+    d, text = health.stamp(d, None if args.json else render(d, args.top), home, args.profile, time.time() - args.days * 86400, told=bool(lost))
+    print(json.dumps(d, indent=2) if args.json else text)
     return 0

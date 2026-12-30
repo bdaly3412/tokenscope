@@ -193,7 +193,7 @@ DB_COMMANDS = frozenset({'stats', 'status', 'doctor', 'diagnose', 'cachebust', '
 # Home-based reports that only read: --db may scope these to one ledger (see _scope_to_db). Commands that write
 # under the home (budgets --write) or elsewhere (ingest, alert) refuse --db rather than redirect their writes.
 DB_SCOPED = frozenset(V2 | {'profile', 'optimise', 'optimize', 'export', 'report', 'check', 'outcomes', 'counterfactual',
-                           'cache-sim', 'composition'})
+                           'cache-sim', 'composition', 'health'})
 
 
 def _scope_to_db(args):
@@ -328,7 +328,9 @@ def _v2(args):
         for q in (x['quality'] for x in data['days'] if (lost or tasks and sources.unreadable(home)) and 'quality' in x):
             q.pop('difference', None), q.pop('difference_ci95', None)  # lost calls move or remove tasks: no comparison
             q['verdict'] = 'record incomplete'
-        text = anomalies.render(data)
+        from . import health
+
+        data, text = health.stamp(data, anomalies.render(data), home, only, oldest, told=bool(lost))
         if lost:
             data, text = incomplete(data, lost), f"INCOMPLETE: the ledger of {', '.join(lost)} could not be read and was not assessed\n{text}"
         print(json.dumps(data, indent=2) if args.json else text)
@@ -375,6 +377,17 @@ def _v2(args):
                           'account not in ledgers, route = provider is the finest grain; limits from flags or limits.json, else unknown'] +
                          [f"{route}: {n} used {attrib.used_text(w)}{_left_out(w['unknown_usage_calls'])} limit {w['limit']} pct {attrib.pct_text(w, 'pct_of_limit')} peak {_num(w['peak_in_data'])}"
                           for route, ws in data['routes'].items() for n, w in ws.items()])
+    if args.command != 'context':  # one call, not a total: it says itself when that call's size is unknown
+        from . import health
+
+        window = since
+        if args.command in ('today', 'week'):
+            days = 1 if args.command == 'today' else 7
+            window = summary.calendar_bounds(days, now)[0] if args.calendar else now - days * 86400
+        elif args.command == 'windows':
+            window = now - 7 * 86400
+        read = ['agent:claude-code'] if getattr(args, 'source', None) == 'claude-code' else only  # what the report read
+        data, text = health.stamp(data, text, home, read, window, told=bool(lost))
     if lost:
         data = incomplete(data, lost)
         text = f"INCOMPLETE: the ledger of {', '.join(lost)} could not be read; every total below is a lower bound\n{text}"
@@ -846,6 +859,14 @@ def build_parser():
                          'transcripts only when this home has ingested Claude Code, or with --claude-dir)')
     op.add_argument('--claude-dir', type=Path, help='Claude Code transcripts (default: $CLAUDE_CONFIG_DIR/projects, else ~/.claude/projects)')
     op.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
+    hl = commands.add_parser('health', help='can this data be trusted? every ledger of the home, with reasons (read-only)')
+    hl.add_argument('--days', type=_positive, default=7, help='window of the capability list (default 7)')
+    hl.add_argument('--profile', action='append', help='only these profiles (default: all)')
+    hl.add_argument('--source', choices=('hermes', 'claude-code', 'all'), default='hermes',
+                    help='tool histories the capability list may read, as for optimise (default: hermes)')
+    hl.add_argument('--claude-dir', type=Path, help='Claude Code transcripts, as for optimise')
+    hl.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
+    hl.add_argument('--json', action='store_true', help='tokenscope.health.v1 JSON (schemas/health.json)')
     dm = commands.add_parser('demo', help='write a deterministic, clearly synthetic Hermes home (for screenshots, docs, tests)')
     dm.add_argument('--out', type=Path, required=True, help='directory to write (must be empty, or a previous demo with --force)')
     dm.add_argument('--seed', type=int, default=7)
@@ -1298,6 +1319,10 @@ def _main(argv, ingest_timeout):
         from . import demo, profile
 
         return {'profile': profile, 'demo': demo}[args.command].run(args)
+    if args.command == 'health':
+        from . import health
+
+        return health.run(args)
     if args.command == 'composition':
         from . import composition
 
