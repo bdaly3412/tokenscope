@@ -57,7 +57,7 @@ def test_every_caller_of_the_row_price_says_what_it_does_with_unknown_usage():
     assert pricing_calls() == set(CALLERS)
 
 
-@pytest.mark.parametrize('pricer', PRICERS - {'weighted'})
+@pytest.mark.parametrize('pricer', sorted(PRICERS - {'weighted'}))
 def test_the_inventory_names_cover_the_import_aliases(pricer):
     for source in PACKAGE.rglob('*.py'):
         for node in ast.walk(ast.parse(source.read_text(encoding='utf-8'))):

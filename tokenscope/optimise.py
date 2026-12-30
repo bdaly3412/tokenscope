@@ -551,7 +551,8 @@ def usage_context(s):
         label, attr = s.project_of(sid)
         if attr != 'unavailable' and any(s.w[id(r)] is not None for r in s.by_session[sid]):
             proj[label] += w
-    top = max(sorted(proj.items()), key=lambda kv: kv[1], default=None)
+    whole = None if None in s.w.values() else s.weighted_total  # see Snapshot: a share of a partial total is too high
+    top = max(sorted(proj.items()), key=lambda kv: kv[1], default=None) if whole else None
     tied = outcomes.report(s.tied, resamples=0)  # tasks that reported nothing stay in it: the figure is then a minimum
     cost = (tied['total_weighted'] / tied['accepted_with_calls']
             if len(s.tied) >= MIN_TASKS and tied['accepted_with_calls'] and tied['total_weighted'] is not None else None)
@@ -565,9 +566,9 @@ def usage_context(s):
                       uncovered_profiles=[clean(p) for p in uncovered], silent_profiles=[clean(p) for p in silent],
                       basis=f'your own active days in the {anomalies.BASELINE_DAYS} days before this window (same profiles), answered calls only; needs {BASELINE_MIN_DAYS}+ active days'
                             + ''.join(f'; {w}' for w in why)),
-        concentration=dict(sessions=len(sw), top_session_share_of_weighted=_share(max(sw.values(), default=0), s.weighted_total) if len(sw) > 1 else None,
-                           top_project=clean(top[0]) if top else None, top_project_share_of_weighted=_share(top[1], s.weighted_total) if top else None,
-                           attributed_share_of_weighted=_share(sum(proj.values()), s.weighted_total)),
+        concentration=dict(sessions=len(sw), top_session_share_of_weighted=_share(max(sw.values(), default=0), whole) if len(sw) > 1 else None,
+                           top_project=clean(top[0]) if top else None, top_project_share_of_weighted=_share(top[1], whole) if top else None,
+                           attributed_share_of_weighted=_share(sum(proj.values()), whole)),
         verified=dict(joined_tasks=len(s.tied), min_tasks=MIN_TASKS,
                       partially_unknown_tasks=sum(t['cost'] is None or bool(t.get('unknown_rows')) for t in s.tied),
                       unjoined_tasks=len(s.joined_all) - len(s.tied), inferred_tasks=sum(t['link'] == 'window' for t in s.tied),
