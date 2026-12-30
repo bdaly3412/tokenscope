@@ -122,13 +122,20 @@ range when a cost is not complete. For each non-baseline arm and task type:
 manifest, are listed
   (`missing_runs`, `invalid_runs`) and left out. The per-arm cells include attempts left unpaired by that, and the
   text report says so.
+- **Every scheduled pair counts.** `unpaired_attempts` is the number of scheduled pairs of a comparison that are not
+  there, because a run of the arm or the baseline is missing, invalid or lost an attempt. They may have been the ones
+  against the result, so with one of them the figures describe the other pairs only: the quality verdict and the cost
+  ratio verdict are `inconclusive` (or `too little data`), in both directions, and the
+  arm is **never recommended**. A run of a third arm is in no pair of the comparison and does not affect it. `run` again
+  fills in runs that never started; runs that are invalid, or recorded outcomes and then lost their manifest, need
+  `--restart --force`.
 
 **Verdicts** (from the quality interval): `quality cost detected` when the upper bound is below 0; `non-inferior within
-margin` when the lower bound is at least `-margin`; otherwise `inconclusive`. Fewer than 10 paired tasks or fewer than 30 paired attempts: `too little
+margin` when the lower bound is at least `-margin`; otherwise, or with a scheduled pair missing, `inconclusive`. Fewer than 10 paired tasks or fewer than 30 paired attempts: `too little
 data`. **Recommendation, per task type only:** an arm is recommended for a type when it is non-inferior, the upper
 bound of its cost change is below 0, its cost ratio verdict is `saves` (the typical task is cheaper too, not only the
 total), the ratio also says `saves` at every price corner when the token split is known (`depends on price` and `unreliable` do
-not qualify), *and* the cost of every paired attempt is known, over at least 10 tasks, **and** both arms were recorded by the
+not qualify), *and* every scheduled pair is there and the cost of every paired attempt is known, over at least 10 tasks, **and** both arms were recorded by the
 same kind of source, **and** no declared exposure check failed. A pair of unknown cost may have been the dear one, so one of
 them makes the cost ratio verdict `inconclusive` (`unknown_pairs`). Otherwise `no recommendation for <type>`. There is never a global recommendation
 across types. With several eligible arms the one with the lowest cost ratio is named and all are listed.

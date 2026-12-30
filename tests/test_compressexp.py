@@ -783,3 +783,78 @@ def test_arms_recorded_by_different_sources_are_not_recommended(tmp_path):
         _costs(home, arm, lambda i, b: dict(calls=1, failed_calls=0, transcript_calls=n))  # noqa: B023
     c = only(cx.report(home, 'x1', resamples=300))
     assert c['recommended'] is False and 'transcripts' in c['recorded_differently'] and 'transcripts' in cx.render(cx.report(home, 'x1', resamples=300))
+
+
+# ---- every scheduled run counts (#133) -------------------------------------------------------------------------------
+
+def _drop(home, run_id, how):
+    p = home / 'tokenscope' / 'eval' / f'{run_id}.json'
+    if how == 'missing':
+        p.unlink()
+    elif how == 'invalid':
+        p.write_text(json.dumps({**json.loads(p.read_text()), 'suite_sha256': '2' * 64}))
+    else:  # a readable manifest that lost one attempt
+        e = json.loads(p.read_text())
+        p.write_text(json.dumps({**e, 'attempts': e['attempts'][1:]}))
+
+
+def _r12(home):
+    from test_optimise import snap
+
+    from tokenscope import optimise as op
+    return op.r12_compression(snap(experiments=op._experiments(home)))
+
+
+@pytest.mark.parametrize('how', ['missing', 'invalid'])
+@pytest.mark.parametrize('against', ['quality', 'cost'])
+def test_dropping_the_run_that_speaks_against_an_arm_gives_no_recommendation(tmp_path, how, against):
+    home = tmp_path / 'h'
+    synth(home, {'a': (SAME, 10.0), 'b': (lambda i, b: against != 'quality' or b != 3, 5.0)}, TASKS, TYPES, blocks=4)
+    if against == 'cost':
+        _costs(home, 'b', lambda i, b: dict(weighted=100.0) if b == 3 else None)
+    full = only(cx.report(home, 'x1', resamples=300))
+    assert not full['recommended'] and full['unpaired_attempts'] == 0 and _r12(home) == []
+    assert (full['verdict'] if against == 'quality' else full['cost_ratio']['verdict']) in ('quality cost detected', 'costs more')
+    _drop(home, 'x1.b.b3', how)  # the 36 pairs left all pass, at half the cost
+    r = cx.report(home, 'x1', resamples=300)
+    c = only(r)
+    assert (c['paired_attempts'], c['unpaired_attempts']) == (36, 12) and c['quality_difference'] == 0
+    assert c['verdict'] == c['cost_ratio']['verdict'] == 'inconclusive' and not c['cost_change']['eligible']
+    assert not c['recommended'] and r['recommendations'] == {'code': None} and _r12(home) == []
+    assert '12 of 48 scheduled pairs are missing' in cx.render(r)
+
+
+def test_a_dropped_run_creates_no_verdict_against_an_arm_either(tmp_path):
+    from test_optimise import snap
+
+    from tokenscope import optimise as op
+    for name, spec in (('quality', {'a': (SAME, 10.0), 'b': (lambda i, b: False, 5.0)}), ('cost', {'a': (SAME, 5.0), 'b': (SAME, 10.0)})):
+        home = tmp_path / name / 'h'
+        synth(home, spec, TASKS, TYPES, blocks=4)
+        p = home / 'tokenscope' / 'compress' / 'x1.json'
+        m = json.loads(p.read_text())
+        m['arms'][1]['kind'] = 'batch'
+        p.write_text(json.dumps(m))
+        assert op._batch_verdicts(snap(experiments=op._experiments(home)))[0] in ('quality cost', 'costs more')
+        _drop(home, 'x1.a.b0', 'missing')  # a run of the baseline counts as much as one of the arm
+        assert op._batch_verdicts(snap(experiments=op._experiments(home)))[0] == 'inconclusive'
+
+
+def test_a_run_that_lost_an_attempt_counts_as_incomplete_even_when_both_arms_lost_it(tmp_path):
+    home = tmp_path / 'h'
+    synth(home, {'a': (SAME, 10.0), 'b': (SAME, 5.0)}, TASKS, TYPES)
+    assert only(cx.report(home, 'x1', resamples=300))['recommended']
+    for arm in 'ab':
+        _drop(home, f'x1.{arm}.b0', 'one attempt')
+        c = only(cx.report(home, 'x1', resamples=300))
+        assert c['unpaired_attempts'] == 1 and not c['recommended']
+
+
+def test_a_missing_run_of_another_arm_touches_no_pair_and_blocks_nothing(tmp_path):
+    home = tmp_path / 'h'
+    synth(home, {'a': (SAME, 10.0), 'b': (SAME, 5.0), 'c': (SAME, 4.0)}, TASKS, TYPES)
+    before = only(cx.report(home, 'x1', resamples=300))
+    _drop(home, 'x1.c.b0', 'missing')
+    r = cx.report(home, 'x1', resamples=300)
+    assert only(r) == before and before['recommended'] and not only(r, arm='c')['recommended']
+    assert r['recommendations']['code'] == {'arm': 'b', 'eligible': ['b']}
