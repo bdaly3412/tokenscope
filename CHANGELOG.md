@@ -4,6 +4,9 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 
 ## [Unreleased]
 
+### Added
+- Follow one `optimise` finding from discovery to a verified improvement or a rejected hypothesis (#141; [how](docs/recommendations.md#following-a-finding)). `experiment start --finding ID` or `experiment link` records an experiment, eval or compression experiment against it, `experiment stop` records the result, and `optimise --status` and `--explain ID` show the path and the next command. Verdicts are the existing ones. A verified improvement that is shown to be over is reported as no longer holding; anything less is "cannot tell". Finding ids now also depend on `--profile` and on whose tool results were read, so different subjects no longer share one; ids of a default run on a Hermes-only home are unchanged. JSON gains `lifecycle`.
+
 ### Fixed
 - `compress-experiment report` checks declared treatment exposure both overall and for each task type before recommending an arm, so exposure on one type cannot hide a failed check on another (#135). The per-type evidence is in `exposure_by_task_type`.
 - `doctor` now reports possible independent overlap across tested native history, OTLP and other-ID format pairs in one ledger from bounded matching metadata; no rows are removed and a negative result is not proof of uniqueness. Contributed by KingDing (#136).

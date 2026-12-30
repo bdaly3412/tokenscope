@@ -9,12 +9,22 @@ tokenscope experiment start E1 --lever idle_compact_after_seconds=3600 --from no
 tokenscope experiment list
 tokenscope experiment report E1 [--control PROFILE] [--results FILE ...] [--json]
 tokenscope experiment stop E1
+tokenscope experiment start E1 --lever ... --from now --finding R04-698fc5      # the finding this change is meant to fix
+tokenscope experiment link R04-698fc5 --experiment E1 | --eval BASE HEAD | --compress NAME
 tokenscope compress-audit [--days 30] [--profile P] [--json]
 ```
 
 State is `~/Documents/TokenScope-Reports/experiments.json` (`--store` overrides), written atomically (temp file +
 `os.replace`). `--from` is ISO-8601 (naive = local time) or `now`. `--lever KEY[=VALUE]`: a dotted name is reduced to its
 last part (`compression.threshold_tokens` -> `threshold_tokens`); `=VALUE` is what you expect to be set.
+
+**Against a finding.** `start --finding ID` records the experiment against an `optimise` finding, and `stop` then records its
+result there; `link` does the same for a suite, or for an experiment that already began, which is marked as such. The finding's
+path and whether a verified improvement still holds are in `tokenscope optimise --explain ID`
+([recommendations.md](recommendations.md#following-a-finding)). An id is looked up in the last 7 days over all profiles, then in the
+profiles you name; add `--days`, `--project` or `--claude-dir` if it was found with them. The verdict is the one `report` gives.
+Record your outcomes before you stop: the result is recorded once, and the ledger keeps its rows for 7 days unless you raise
+`TOKENSCOPE_RETENTION_SECONDS`, so a before window longer than that is only partly there.
 
 ## Method
 

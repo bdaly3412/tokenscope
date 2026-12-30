@@ -6,6 +6,7 @@ Stdlib only, no model calls, session ids appear as sid8 only. Proxy, not billing
 """
 
 import datetime
+import hashlib
 import json
 import math
 import os
@@ -19,7 +20,7 @@ from pathlib import Path
 from statistics import mean, median
 
 from . import claims, compress, modelcaps, outcomes, sources
-from .attrib import _weighted
+from .attrib import NO_PROJECT, _weighted, project_key
 from .diagnose import DEFAULT_WEIGHTS, _multiplier, usage_known
 from .measure import UNBOUNDED, answered, bounds, claim_bounds, figure, from_transcript, model_of, session_key, tally
 
@@ -987,6 +988,129 @@ def status(exp, rows, meta, mult, home, now=None, tasks=None, outcomes_reason=No
     return dict(name=r['name'], lever=r['lever'], running=r['running'], days_elapsed=r['days_elapsed'], verdict=r['verdict'],
                 min_data='met' if v['verdict'] != 'too little data' else 'not met', sessions=v['sessions'],
                 rel=v['rel'], interval_rel=v['interval_rel'], control=c, quality=r['quality']['status'], next=r['next'], note=r['note'])
+
+
+# ---- does a verified improvement still hold? -------------------------------------------------------------------------
+# The ledger forgets (7 days by default), so what the result was measured against is kept with it: numbers per session,
+# no ids. The question is the one the improvement answered, "at least 10% less than before the change", put to later
+# calls with the same test (claims.cheaper). Nothing here can verify anything.
+HOLD_DAYS = 7  # the later period: as long as the measured one, at least this, and never before the experiment was stopped
+_SETS = ('_short', '_loggers', '_profiles')
+
+
+def freeze(m):
+    """window_metrics as JSON: sets as lists, "no upper end" as null."""
+    out = {k: sorted(v) if k in _SETS else v for k, v in m.items()}
+    out['_units'] = [[None if x == UNBOUNDED else x for x in u] for u in m['_units']]
+    out['_spent'] = None if m['_spent'] == UNBOUNDED else m['_spent']
+    return out
+
+
+def thaw(d):
+    """The metrics freeze() wrote. KeyError, TypeError or ValueError when they are not whole."""
+    out = {k: set(v) if k in _SETS else v for k, v in d.items()}
+    out['_units'] = [[UNBOUNDED if x is None else x + 0 for x in u] for u in d['_units']]
+    out['_spent'] = UNBOUNDED if d['_spent'] is None else d['_spent'] + 0
+    if any(len(u) != 6 for u in out['_units']) or any(len(x) != 2 for x in d['_per_session']) or len(d['_rebuild']) != 4:
+        raise ValueError('not a frozen window')
+    for k in (*_SETS, '_sessions', '_rows', 'active_days', 'answered_calls', 'model_mix', 'calls_without_session', 'calls_not_in_ledger'):
+        out[k]
+    return out
+
+
+def project_mix(rows, meta, profiles, a, b):
+    """{hash of a project's name: percent of the main calls in a <= t < b}. '' stands for calls without a recorded project."""
+    n = Counter()
+    for r in rows:
+        if r['kind'] == 'main' and r['profile'] in profiles and a <= r['started_at'] < b:
+            m = meta.get(r['session_id']) if r['session_id'] else None
+            name = project_key(m, Path.home()) if m else NO_PROJECT
+            n['' if name == NO_PROJECT else hashlib.sha256(name.encode()).hexdigest()[:12]] += 1
+    return {k: round(100 * v / sum(n.values()), 1) for k, v in sorted(n.items())}
+
+
+def _less(side, share):
+    return [(lo * (1 - share), hi * (1 - share), n) for lo, hi, n in side]
+
+
+def lapsed(before, later):
+    """Does `later`, for certain, cost more than 90% of what `before` cost per answered call, for the answers alone and for
+    everything consumed? Then "at least 10% less than before" is false, whatever the missing numbers were."""
+    return all(_cheaper(_side(later, True, e), _less(_side(before, False, e), THRESHOLD)) for e in (False, True))
+
+
+def _control_rose(before, later):
+    """None when the control surely rose by less than 10%, else why it does not clear a rise."""
+    if not (before['answered_calls'] and later['answered_calls'] and _enough(before, later)):
+        return 'too little data'
+    doubt = any(m['calls_without_session'] or m['calls_not_in_ledger'] for m in (before, later)) or _differently(before, later)
+    return 'may have risen too' if doubt or not _cheaper(_less(_side(before, True), -THRESHOLD), _side(later, False)) else None
+
+
+def kept(exp, rows, meta, mult, home, r):
+    """What monitor() needs from a result that improved, taken when the experiment is stopped. `r`: report() of it."""
+    s, e, ps = exp['started_at'], exp['stopped_at'], exp['profiles']
+    caps, lost = modelcaps.load(home), outcomes.may_have_run(outcomes.lost_calls(rows, meta, now=e, named=ps), rows, meta)
+    of = lambda names: _compare_profiles(rows, meta, mult, names, (2 * s - e, s, e), caps, lost)
+    before, after, _ = of(ps)
+    c = r['neutral_control']
+    return dict(before=freeze(before), control=c and dict(profile=c['profile'], before=freeze(of([c['profile']])[0])),
+                after_model_mix=after['model_mix'], projects=[project_mix(rows, meta, ps, 2 * s - e, s), project_mix(rows, meta, ps, s, e)])
+
+
+def monitor(exp, kept, rows, meta, mult, home, now=None, tasks=None, outcomes_reason=None, others=()):
+    """Does the improvement measured in `exp` still hold? result: 'holds' | 'no_longer_holds' | 'cannot_tell'.
+
+    Later calls are compared with those before the change (cost), and with those of the measured period (pass rate).
+    'no_longer_holds' needs one of the two shown (lapsed, or quality 'regressed'); 'holds' needs all that 'improved' needs. A
+    difference that other work may explain is neither: another model or project mix, a project mix that is not recorded, a
+    control that may have risen, or another recorded change on these profiles (`others`: names)."""
+    now, s, e, ps = now or time.time(), exp['started_at'], exp['stopped_at'], exp['profiles']
+    start = max(e, now - max(e - s, HOLD_DAYS * 86400))
+    before, caps = thaw(kept['before']), modelcaps.load(home)
+    lost = outcomes.may_have_run(outcomes.lost_calls(rows, meta, now=now, named=ps), rows, meta)
+    absent = {**outcomes.may_have_run(outcomes.without_rows(rows, meta, now=now, named=ps), rows, meta), **lost}
+    of = lambda names: _compare_profiles(rows, meta, mult, names, (start, start, now), caps, lost)[1]
+    later, control, rose, notes = of(ps), None, None, []
+    if kept['control']:
+        control = thaw(kept['control']['before']), of([kept['control']['profile']])
+        rose = _control_rose(*control)
+    v = compare(before, later, control)
+    q = quality(tasks, rows, meta, mult, ps, (s, start, now), outcomes_reason or (None if tasks else 'no outcomes recorded'), absent)
+    missing = max(before['calls_not_in_ledger'], later['calls_not_in_ledger'])
+    dearer = (v['verdict'] != 'too little data' and not _differently(before, later) and not before['calls_without_session'] + later['calls_without_session']
+              and (not missing or _surely_alike(before, later)) and lapsed(before, later))
+    fell = q['status'] == 'regressed'
+
+    apart = lambda a, b: max((abs(a.get(k, 0) - b.get(k, 0)) for k in {*a, *b}), default=0)
+    mix = project_mix(rows, meta, ps, start, now)
+    doubts = []
+    if max(mix_shift(before, later), apart(kept['after_model_mix'], later['model_mix'])) > MIX_FLAG:
+        doubts.append('the model mix shifted')
+    if any(m.get('', 0) > MIX_FLAG for m in (*kept['projects'], mix)):
+        doubts.append('the project of these calls is not recorded, so a change of work cannot be told apart')
+    elif max(apart(m, mix) for m in kept['projects']) > MIX_FLAG:
+        doubts.append('the project mix shifted')
+    if others:
+        doubts.append(f"another change was recorded on these profiles ({', '.join(others)})")
+    if rose == 'may have risen too' and dearer:
+        doubts.append(f"the control profile {kept['control']['profile']} {rose}")
+    elif rose == 'too little data':
+        notes.append('control not checked: too little data')
+    seen = [x for x, y in ((f'cost per answered call is no longer {100 * THRESHOLD:.0f}% below the period before the change', dearer),
+                           ('the pass rate fell since it was measured', fell)) if y]
+    if seen:
+        result, why = ('cannot_tell' if doubts else 'no_longer_holds'), seen + [f'but {d}' for d in doubts]
+    elif v['verdict'] == 'improved' and q['status'] == 'held' and not doubts:
+        result, why = 'holds', ['still at least 10% cheaper per answered call than before the change, and the pass rate held']
+    else:
+        result = 'cannot_tell'
+        why = [f"cost against the period before the change: {v['verdict']}" + (f" ({v['note']})" if v['note'] else ''),
+               f"pass rate: {q['status']}" + (f" ({q['reason']})" if q['status'] != 'held' else ''), *doubts]
+    return dict(result=result, reason='; '.join(why), notes=notes + config_warnings(exp, home), compared_from=start, compared_to=now,
+                comparison=f'{(now - start) / 86400:.1f} days of calls since the experiment was stopped, with the {(e - s) / 86400:.1f} days before the change '
+                           '(cost) and with the period after it (pass rate)',
+                sessions=v['sessions'], rel=v['rel'], interval_rel=v['interval_rel'], cost=v['verdict'], quality=q['status'])
 
 
 # ---- rendering -------------------------------------------------------------------------------------------------------
