@@ -831,7 +831,8 @@ def build_parser():
                     help='previously cached tokens a call must fail to read to count as a bust (default 1024)')
     ck = commands.add_parser('check', help='budget gate for CI/cron: exit 0 ok, 1 breach, 3 config error, 4 unknown with --strict')
     ck.add_argument('--json', action='store_true')
-    ck.add_argument('--strict', action='store_true', help='exit 4 when nothing breached but a rule is unknown')
+    ck.add_argument('--strict', action='store_true',
+                    help='exit 4 when nothing breached but a rule is unknown (too little history, or something could not be measured)')
     ck.add_argument('--context-max-age-hours', type=_positive, default=24,
                     help='context rule is unknown when the latest main call is older than this (default 24)')
     ck.add_argument('--profile', action='append', help='only these profiles (default: all)')

@@ -12,6 +12,9 @@ from .measure import UNBOUNDED, add, answered, compliance
 
 CONTEXT_MAX_AGE_H = 24
 
+# why a rule has its status: the two unknown states never pass --strict
+COMPLIANT, BREACHED, UNCOVERED, UNMEASURED = 'compliant', 'breach', 'insufficient_coverage', 'measurement_unavailable'
+
 OK, BREACH, CONFIG, UNKNOWN_STRICT = 0, 1, 3, 4  # 2 stays argparse's usage error
 SPANS = {'5h': 5 * 3600, 'day': 86400, 'week': 7 * 86400}
 ROUTE_KEYS = {f'max_weighted_{k}' for k in SPANS}
@@ -119,7 +122,8 @@ def waste_tokens(day, results):
 def evaluate(home, only, budgets, now, multipliers=None, context_max_age_h=CONTEXT_MAX_AGE_H):
     """List of rule results for the configured budgets, over every request attempt. `breach` and `ok` are both proven:
     breach when even the lowest possible total is over the limit, ok when even the highest is within it. Anything else
-    is `unknown`, with the average cost per unreported call that would use up the budget (docs/measurement.md)."""
+    is `unknown`, with the average cost per unreported call that would use up the budget (docs/measurement.md). `state` says
+    which unknown: the record does not reach back over the whole window, or something in it could not be measured."""
     rows = [r for r in sources.load_attempts(home, only, since=now - SPANS['week']) if r['started_at'] <= now]
     meta = sources.load_sessions(home)
     w = [(r, attrib.weighted_or_none(r, DEFAULT_WEIGHTS, multipliers, meta)) for r in rows]
@@ -173,15 +177,21 @@ def evaluate(home, only, budgets, now, multipliers=None, context_max_age_h=CONTE
         out.append(_rule('cache_rebuilds_per_day', budgets['max_cache_rebuilds_per_day'], rebuilds if measurable else None, why,
                          note='' if known == len(day) else f' ({len(day) - known} calls without cache_write_tokens not counted)'))
     if 'max_waste_tokens_per_day' in budgets:
-        results = sources.load_tool_results(home, only, since=now - SPANS['day'])
+        read = set()
+        results = sources.load_tool_results(home, only, since=now - SPANS['day'], read=read)
         limit = budgets['max_waste_tokens_per_day']
         tokens, blind = waste_tokens(waste_day, results), sum(r['cache_write_tokens'] is None for r in waste_day)
-        seen = (w or results) and (not blind or tokens > limit)  # a missing cache write could be a rebuild
+        # tool results come from state.db only: none to read (or a damaged one) is unknown waste, not 0
+        no_results = sorted(({r['profile'] for r in day} | {n for n, d in sources.profile_dirs(home, only, agents=False)
+                                                          if (d / 'state.db').exists()}) - read)
+        # what was seen can prove a breach; within the limit needs both sources, and a missing cache write could be a rebuild
+        seen = tokens > limit or (w and not blind and not no_results)
         out.append(_rule('waste_tokens_per_day', limit, tokens if seen else None,
                          f'cache_write_tokens not recorded for {blind} of {len(waste_day)} calls in the last day' if blind
-                         else 'no ledger rows or tool results to measure'))
+                         else 'no ledger rows in the last 7 days' if not w
+                         else f"no readable state.db with the tool results of {', '.join(no_results)}"))
     starts = sources.profile_starts(home, only)
-    for r in out:  # a limit applies to recorded use, so `ok` stands, but the reader must see what it was measured on
+    for r in out:  # a breach on recorded use stands; `ok` needs the whole window, since the rest is unknown and not 0
         span = next((s for k, s in SPANS.items() if r['rule'].endswith(f'_{k}')), None)
         if not span or r['observed'] is None or not starts:
             continue
@@ -193,11 +203,19 @@ def evaluate(home, only, budgets, now, multipliers=None, context_max_age_h=CONTE
         r.update(covered_hours=round((now - since) / 3600, 1), partly_recorded_profiles=short)
         who = 'the ledger covers' if whole else f"{', '.join(short)} recorded for"
         r['reason'] += f"; {who} only the last {r['covered_hours']:g} of {span / 3600:g} hours"
+        if 'observed_max' in r:
+            r['observed_max'] = None  # nothing bounds the use before the record starts
+        if r['status'] == 'ok':
+            r.update(status='unknown', state=UNCOVERED, reason=r['reason'] + ', too little to confirm the limit holds')
     lost = sources.unreadable(home, only)
     for r in out:
-        if lost and r['status'] == 'ok':  # more usage can only push a rule towards breach: a breach stands, an ok does not
-            r.update(status='unknown', reason=f"{r['reason']}, but the ledger of {', '.join(lost)} could not be read")
+        # more usage can only push a rule towards breach: a breach stands, an ok does not
+        if lost and (r['status'] == 'ok' or r.get('state') == UNCOVERED):
+            r.update(status='unknown', state=UNMEASURED,
+                     reason=f"{r['reason']}, but the ledger of {', '.join(lost)} could not be read")
             r.update({k: None for k in ('observed_max',) if k in r})
+    for r in out:
+        r.setdefault('state', {'ok': COMPLIANT, 'breach': BREACHED}.get(r['status'], UNMEASURED))
     return out
 
 
