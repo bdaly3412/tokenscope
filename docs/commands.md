@@ -19,6 +19,7 @@ Each profile's record starts at its own first row ([who is counted](measurement.
 | `hermes tokenscope models` | Per-model calls, tokens, cache-read share, weighted share and latency |
 | `hermes tokenscope sessions` | Top sessions by weighted units (`--top`, `--tree` for delegation trees) |
 | `hermes tokenscope trend` | Daily calls and weighted units with a sparkline (`--days`, `--local`) |
+| `hermes tokenscope history` | Is my agent more efficient than in the weeks before (`--days`, `--daily`)? From daily aggregates that outlive the ledger; `history update` writes them ([docs/history.md](history.md)) |
 | `hermes tokenscope anomalies` | Days and sessions unusual compared with your recent baseline (median/MAD score; `--seasonal` weekday baseline, `--by-project` with per-project thresholds, `--outcomes` pass rate on flagged days, `--fail-on-anomaly` for cron; [docs/anomalies.md](anomalies.md)) |
 | `hermes tokenscope latency` | Time to first chunk, output tokens/s and duration per model, with weighted units per call; retried and untimed calls counted apart ([docs/latency.md](latency.md)) |
 | `hermes tokenscope windows` | Use in rolling 5-hour and weekly windows, against limits if you set them |

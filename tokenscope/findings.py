@@ -173,10 +173,7 @@ def conclude(home, exp):
     if data.blind:
         raise LogError(f'{data.blind}; no result was recorded. Run the same command again once it can be read')
     r = data.report(exp)
-    v, q = r['vs_same_length'], r['quality']
-    o = dict(event='result', finding=x['finding'], name=exp['name'], at=time.time(), stopped_at=exp['stopped_at'], verdict=r['verdict'],
-             note=v['note'], rel=v['rel'], interval_rel=v['interval_rel'], sessions=v['sessions'], quality=q['status'],
-             outcomes=[q['before']['outcomes'], q['after']['outcomes']], cost_per_accepted=(q['cost_per_accepted'] or {}).get('result'),
+    o = dict(event='result', finding=x['finding'], name=exp['name'], at=time.time(), stopped_at=exp['stopped_at'], **ex.summary(r),
              warnings=r['config_warnings'])
     if _period_state(r['verdict']) == 'verified':
         o['kept'] = ex.kept(exp, data.rows, data.meta, data.mult, home, r)

@@ -13,6 +13,7 @@
 - [profile.md](profile.md): `profile`, the efficiency profiler report (where the context went, repeated reads, costly sessions, cost per success).
 - [composition.md](composition.md): `composition`, what a request's context is made of: parts that repeat, break the cache, grow, or were loaded without a recorded use.
 - [demo.md](demo.md): `demo`, a deterministic synthetic Hermes home for screenshots, docs and tests.
+- [history.md](history.md): `history`, daily aggregates that outlive the ledger: is my agent more efficient than last month?
 - [outcomes.md](outcomes.md): `check` budget gate and `outcomes` cost per verified success.
 - [plugins.md](plugins.md): Claude Code and Codex plugins (hooks that refresh the ledger in the background, skills), install, privacy, directory status.
 - [claude-code.md](claude-code.md): `tokenscope ingest claude-code`: Claude Code usage as agent `claude-code`, plus tool/file-read waste from transcripts.

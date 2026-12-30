@@ -148,6 +148,30 @@ def stop(path, name, now=None):
     return exp
 
 
+RESULT = ('verdict', 'note', 'rel', 'interval_rel', 'sessions', 'quality', 'outcomes', 'cost_per_accepted')
+
+
+def home_id(home):
+    """Which home a kept result is about, without its path: one store can hold experiments of several."""
+    return hashlib.sha256(str(Path(home).resolve()).encode('utf-8', 'surrogatepass')).hexdigest()[:16]
+
+
+def summary(r):
+    """The lines of a report worth keeping after the ledger has lost the calls behind it."""
+    v, q = r['vs_same_length'], r['quality']
+    return dict(verdict=r['verdict'], note=v['note'], rel=v['rel'], interval_rel=v['interval_rel'], sessions=v['sessions'], quality=q['status'],
+                outcomes=[q['before']['outcomes'], q['after']['outcomes']], cost_per_accepted=(q['cost_per_accepted'] or {}).get('result'))
+
+
+def keep_result(path, name, home, result):
+    """Write the result beside the stopped experiment, once: the ledger only loses rows from here, so a later one is worth less."""
+    exps = load(path)
+    exp = next(e for e in exps if e['name'] == name)
+    if 'result' not in exp:
+        exp['result'] = dict({k: result[k] for k in RESULT}, home=home_id(home))
+        save(path, exps)
+
+
 def find(path, name):
     exp = next((e for e in load(path) if e['name'] == name), None)
     if exp is None:
@@ -521,10 +545,10 @@ def _lost_in(lost, profiles, a, b):
     return {key: n for key, (n, began, end, profile) in lost.items() if (profile is None or profile in profiles) and began < b and end >= a}
 
 
-def _compare_profiles(rows, meta, mult, profiles, windows, caps, lost):
+def _compare_profiles(rows, meta, mult, profiles, windows, caps, lost, events=None):
     sel = [r for r in rows if r['profile'] in profiles]
     b0, a0, e = windows
-    events, base = compress.events(sel), a0 - BASELINE_DAYS * 86400
+    events, base = compress.events(sel) if events is None else events, a0 - BASELINE_DAYS * 86400
     out = []
     for a, b in ((b0, a0), (a0, e), (base, a0)):
         gone = _lost_in(lost, profiles, a, b)

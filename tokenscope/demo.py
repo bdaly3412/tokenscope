@@ -191,8 +191,9 @@ def generate(out, seed=7, days=5, end=FIXED_END, anchor='--anchor fixed'):
     return dict(sessions=len(plan), calls=sum(len(v) for v in ledgers.values()), tasks=len(tasks))
 
 
-MANIFEST = ('README.txt', 'state.db', 'tokenscope/ledger.sqlite3', 'tokenscope/outcomes.jsonl',
-            *(f'profiles/{p}/{n}' for p, *_ in PROFILES[1:] for n in ('state.db', 'tokenscope/ledger.sqlite3')))
+MANIFEST = ('README.txt', 'state.db', 'tokenscope/ledger.sqlite3', 'tokenscope/ledger-history.sqlite3', 'tokenscope/outcomes.jsonl',
+            *(f'profiles/{p}/{n}' for p, *_ in PROFILES[1:]
+              for n in ('state.db', 'tokenscope/ledger.sqlite3', 'tokenscope/ledger-history.sqlite3')))
 SUFFIXES = ('', '-wal', '-shm', '-journal')
 
 

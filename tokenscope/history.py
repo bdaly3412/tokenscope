@@ -1,0 +1,896 @@
+"""Daily aggregates that outlive the ledger's rows, and the question they answer: is the agent more efficient than before?
+Rules and limits: docs/history.md. What a missing number means is measure.py's; every verdict is experiment.py's.
+
+One SQLite file beside each ledger (`ledger-history.sqlite3`). `roll` copies the ledger's days into it, off every request
+path. `tokenscope history` reads it and rolls the newest rows into a copy in memory, so the report itself writes nothing.
+
+A day holds sums per session hash, model, kind, outcome and *which counters were reported*: a missing counter stays NULL in a
+group of its own, so measure.bounds of a group is the sum of the bounds of its calls. No prompt, path, task or session id is
+stored. Standard library only; the heavy imports are inside the functions, because the Hermes plugin runs `roll`.
+"""
+
+import hashlib
+import json
+import math
+import os
+import sqlite3
+import threading
+import time
+from collections import Counter, defaultdict
+from contextlib import closing, contextmanager, suppress
+from pathlib import Path
+
+from . import core, sources
+from .core import TOKEN_FIELDS
+from .measure import (add, answered, bounds, cache_read_known, cache_read_share, from_transcript, public, span_text, total,
+                      usage_known)
+
+VERSION, APP_ID = 1, 0x54534831  # "TSH1": a file without it is not ours and is never written
+DAY = 86400
+MAX_DAYS = 400            # thirteen months: a month can be compared with the same month last year
+MAX_BYTES = 32 * 1024**2  # above it the oldest whole days go; twice this is a hard stop
+MAX_GROUPS = 5000         # groups in one day; above it the day keeps no session detail
+CLOSE_DAYS = 35           # a day with no rows left keeps its event digests this long (Claude Code keeps transcripts 30 days)
+IMPORTED_DAYS = 28        # a transcript day first read later than this may already have lost files
+MAX_AGE = 3600            # an automatic roll is skipped when the last one is younger
+HISTORY_LAG = 3600
+MAX_CALLS = 300_000       # calls one comparison reads
+DIGEST = 8
+UNDATED = -1              # calls without a usable start time: kept apart, in no day
+LABEL = 'association, not proof; proxy, not billing'
+SCHEMA_V1 = (
+    'CREATE TABLE meta (name TEXT PRIMARY KEY, value) WITHOUT ROWID',
+    '''CREATE TABLE day (day INTEGER PRIMARY KEY, calls INTEGER NOT NULL, live INTEGER NOT NULL, sig TEXT, seen BLOB, gone BLOB,
+        compressions INTEGER NOT NULL, rebuilt INTEGER NOT NULL, kept INTEGER NOT NULL, silent INTEGER NOT NULL)''',
+    '''CREATE TABLE usage (day INTEGER NOT NULL, session TEXT, model TEXT, kind TEXT NOT NULL, outcome TEXT NOT NULL,
+        transcript INTEGER NOT NULL, known INTEGER NOT NULL, calls INTEGER NOT NULL, input_tokens INTEGER, output_tokens INTEGER,
+        cached_input_tokens INTEGER, cache_write_tokens INTEGER, reasoning_tokens INTEGER)''',
+    'CREATE INDEX usage_day ON usage(day)',
+    '''CREATE TABLE session (id TEXT PRIMARY KEY, seen REAL NOT NULL, project TEXT, parent TEXT, started REAL, last REAL,
+        calls INTEGER, messages INTEGER) WITHOUT ROWID''',
+    'CREATE TABLE gap (first INTEGER, last INTEGER, why TEXT, calls INTEGER, PRIMARY KEY (first, last, why)) WITHOUT ROWID',
+    'CREATE TABLE config (day INTEGER, key TEXT, value TEXT, PRIMARY KEY (day, key)) WITHOUT ROWID',
+)
+STEPS = ((1, SCHEMA_V1),)  # as core.UPGRADE_STEPS: never edit a released step, add one
+CONTRADICTORY = 1 << len(TOKEN_FIELDS)
+GAPS = {'pruned': 'rows were deleted before they were added to the history', 'replaced': 'the ledger was replaced or lost rows',
+        'dropped': 'calls were dropped before they were recorded', 'imported': 'read from transcripts over four weeks later',
+        'late': 'rows came after the day was closed'}
+
+
+class HistoryError(Exception):
+    """The history, or the ledger it is made from, cannot be used as it is. The store is then left untouched."""
+
+
+def path_of(ledger):
+    ledger = Path(ledger)
+    return ledger.with_name(ledger.stem + '-history.sqlite3')
+
+
+def digest(text, chars=16):
+    """How a session id or a project name is stored: enough to recognise it, not the name itself."""
+    return hashlib.sha256(str(text).encode('utf-8', 'surrogatepass')).hexdigest()[:chars]
+
+
+def day_of(t):
+    return int(t // DAY)
+
+
+def day_text(day):
+    return time.strftime('%Y-%m-%d', time.gmtime(day * DAY))
+
+
+# ---- the store ---------------------------------------------------------------------------------------------------------
+
+def _check(db):
+    """Refuse a store that is newer, damaged or not one. Another process may be creating it, so all of it is one read."""
+    db.execute('BEGIN')
+    try:
+        _check_one(db)
+    finally:
+        with suppress(sqlite3.Error):
+            db.execute('ROLLBACK')
+
+
+def _check_one(db):
+    version = db.execute('PRAGMA user_version').fetchone()[0]
+    ours = db.execute('PRAGMA application_id').fetchone()[0] == APP_ID
+    if ours and version > VERSION:
+        raise HistoryError(f'it was written by a newer tokenscope (format {version}, this one reads {VERSION}): upgrade tokenscope')
+    if not ours and (version or db.execute('SELECT 1 FROM sqlite_master').fetchone()):
+        raise HistoryError('it is not a tokenscope history')
+    if db.execute('PRAGMA quick_check(1)').fetchone()[0] != 'ok':
+        raise HistoryError('it is damaged')
+
+
+def _migrate(db):
+    """Inside the caller's transaction: another process may have done it since the file was opened."""
+    have = db.execute('PRAGMA user_version').fetchone()[0]
+    if have > VERSION:
+        _check_one(db)
+    for version, statements in STEPS:
+        if have < version:
+            for statement in statements:
+                db.execute(statement)
+    if have < VERSION:
+        db.execute(f'PRAGMA application_id = {APP_ID}')
+        db.execute(f'PRAGMA user_version = {VERSION}')
+
+
+@contextmanager
+def _transaction(db):
+    db.execute('BEGIN IMMEDIATE')
+    try:
+        yield
+        db.execute('COMMIT')
+    except BaseException:
+        with suppress(sqlite3.Error):  # SQLite may have rolled back already (a full disk)
+            db.execute('ROLLBACK')
+        raise
+
+
+def _why(error):
+    if isinstance(error, HistoryError):
+        return str(error)
+    code = getattr(error, 'sqlite_errorcode', 0) & 255
+    if code in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+        return 'it is damaged'
+    if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+        return 'another process is writing it: try again'
+    if code in (sqlite3.SQLITE_READONLY, sqlite3.SQLITE_CANTOPEN):
+        return 'it cannot be opened, or a write to it was interrupted (`tokenscope history update` repairs that)'
+    return type(error).__name__
+
+
+@contextmanager
+def _writer(path, timeout=1.0):
+    """The store at `path`, created if missing, locked and at this version; everything in the block is one transaction."""
+    path = Path(path).resolve()
+    with suppress(FileExistsError):
+        os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600))
+    with closing(sqlite3.connect(path, timeout=timeout, isolation_level=None)) as db:
+        _check(db)  # before anything that could touch a newer file
+        db.execute('PRAGMA auto_vacuum = FULL')  # only takes effect on a new file: deleted days then shrink it
+        db.execute('PRAGMA synchronous = FULL')
+        size = db.execute('PRAGMA page_size').fetchone()[0]
+        db.execute(f'PRAGMA max_page_count = {2 * MAX_BYTES // size}')
+        with _transaction(db):
+            _migrate(db)
+            yield db
+
+
+def _meta(db):
+    return dict(db.execute('SELECT name, value FROM meta'))
+
+
+def _set(db, **values):
+    db.executemany('INSERT OR REPLACE INTO meta VALUES (?, ?)', values.items())
+
+
+def _gap(db, first, last, why, calls):
+    db.execute('INSERT INTO gap VALUES (?, ?, ?, ?) ON CONFLICT (first, last, why) DO UPDATE SET calls = calls + excluded.calls',
+               (first, max(first, last), why, calls))
+
+
+# ---- rolling the ledger up ---------------------------------------------------------------------------------------------
+
+_DATED = "typeof(started_at) IN ('integer', 'real') AND started_at >= 0 AND started_at < :limit"
+_DAY = f'CASE WHEN {_DATED} THEN CAST(started_at / {DAY} AS INTEGER) ELSE {UNDATED} END'
+# Changes whenever a row of the day is added, pruned or completed, so an unchanged day costs only its share of one scan. The
+# sums are compared with the last ones, never shown.
+_SIG = ', '.join(['count(*)', 'total(rowid)', 'count(session_id)', 'count(model)',
+                  *(f'{f}({k})' for k in TOKEN_FIELDS for f in ('count', 'total'))])
+_COLUMNS = ('event_id', 'session_id', 'model', 'kind', 'outcome', 'aux_task', 'started_at', *TOKEN_FIELDS)
+
+
+def _known(row):
+    """Which counters the call reported, as bits, and whether its cache parts exceed its prompt."""
+    size = row['input_tokens']
+    broken = size is not None and (row['cached_input_tokens'] or 0) + (row['cache_write_tokens'] or 0) > size
+    return sum(1 << i for i, k in enumerate(TOKEN_FIELDS) if row[k] is not None) | (CONTRADICTORY if broken else 0)
+
+
+def _groups(rows):
+    """{(session hash, model, kind, outcome, from a transcript, counters reported): [calls, sum or None per counter]}"""
+    out = {}
+    for r in rows:
+        outcome = r['outcome'] if r['outcome'] in ('success', 'failed', 'stream_handoff') else 'unknown'
+        key = (digest(r['session_id']) if r['session_id'] else None, r['model'], r['kind'], outcome,
+               int(from_transcript(r['event_id'])), _known(r))
+        g = out.setdefault(key, [0] + [None if r[k] is None else 0 for k in TOKEN_FIELDS])
+        g[0] += 1
+        for i, k in enumerate(TOKEN_FIELDS, 1):
+            if r[k] is not None:
+                g[i] += r[k]
+    if len(out) > MAX_GROUPS and any(key[0] for key in out):
+        return _groups([dict(r, session_id=None) for r in rows])  # bounded; a comparison then says "session ids missing"
+    return out
+
+
+def _put(db, day, rows):
+    db.executemany(f"INSERT INTO usage VALUES ({','.join('?' * (8 + len(TOKEN_FIELDS)))})",
+                   [(day, *key, *sums) for key, sums in _groups(rows).items()])
+
+
+def _split(blob):
+    return {blob[i:i + DIGEST] for i in range(0, len(blob), DIGEST)}
+
+
+def _join(digests):
+    return b''.join(sorted(digests))
+
+
+def _roll_day(db, src, day, old, sig, limit):
+    """Bring one day up to date. Returns (how many counted rows are newly gone from the ledger, the ledger's rows of the day).
+
+    While every counted row is still there the day is written again from the rows, so a counter completed later arrives.
+    Once one is gone only rows never seen before are added: nothing counted is lowered, erased or counted twice."""
+    where, args = ((f'NOT ({_DATED})', {}) if day == UNDATED else
+                   (f'{_DATED} AND started_at >= :a AND started_at < :b', dict(a=day * DAY, b=(day + 1) * DAY)))
+    rows = [] if sig is None else [dict(r) for r in src.execute(
+        f"SELECT {', '.join(_COLUMNS)} FROM requests WHERE {where}", dict(args, limit=limit))]
+    live = {hashlib.sha256(r['event_id'].encode('utf-8', 'surrogatepass')).digest()[:DIGEST]: r for r in rows}
+    if old is None:
+        _put(db, day, rows)
+        db.execute('INSERT INTO day VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0, 0)', (day, len(live), len(live), sig, _join(live), b''))
+        return 0, rows
+    if old['seen'] is None:  # closed: which rows it counted is no longer known
+        if len(live) > old['calls']:
+            _gap(db, day, day, 'late', 0)
+        db.execute('UPDATE day SET live = ?, sig = ? WHERE day = ?', (len(live), sig, day))
+        return max(0, old['live'] - len(live)), []
+    seen = _split(old['seen'])
+    gone, new = seen - live.keys(), live.keys() - seen
+    if not gone:
+        db.execute('DELETE FROM usage WHERE day = ?', (day,))
+        _put(db, day, rows)
+    elif new:
+        _put(db, day, [live[k] for k in new])
+    db.execute('UPDATE day SET calls = ?, live = ?, sig = ?, seen = ?, gone = ? WHERE day = ?',
+               (len(seen | new), len(live), sig, _join(seen | new), _join(gone), day))
+    if gone and any(live[k]['aux_task'] == 'compression' for k in new):  # the calls around it may be among those that are gone
+        db.execute('UPDATE day SET compressions = compressions + 1, silent = silent + 1 WHERE day = ?', (day,))
+    return len(gone - _split(old['gone'])), rows
+
+
+def _roll_compressions(db, src, limit):
+    """What followed each compression, per day. It needs calls in order, so it is worked out while the rows exist; a day keeps
+    the answer that saw more."""
+    if not src.execute("SELECT 1 FROM requests WHERE aux_task = 'compression' LIMIT 1").fetchone():
+        return
+    from . import compress
+    rows = [dict(r, profile='') for r in src.execute(f"""SELECT {', '.join(_COLUMNS)} FROM requests WHERE {_DATED} AND
+        (session_id IS NULL OR session_id IN (SELECT session_id FROM requests WHERE aux_task = 'compression'))""", dict(limit=limit))]
+    tally = defaultdict(lambda: [0, 0, 0, 0])
+    for e in compress.events(rows):
+        t = tally[day_of(e['ts'])]
+        for i, yes in enumerate((True, e['rebuild'] is True, e['rebuild'] is False, e['unreported'])):
+            t[i] += yes
+    db.executemany('''UPDATE day SET compressions = ?1, rebuilt = ?2, kept = ?3, silent = ?4
+        WHERE day = ?5 AND ?1 >= compressions AND ?2 + ?3 + ?4 >= rebuilt + kept + silent''', [(*t, d) for d, t in tally.items()])
+
+
+def _agent_of(ledger):
+    """(Hermes-shaped home, profile name in it, whether it is an SDK or ingested agent) of a ledger, from where it lies."""
+    folder = Path(ledger).resolve().parent.parent
+    if folder.parent.name == 'agents' and folder.parent.parent.name == 'tokenscope':
+        return folder.parent.parent.parent, f'agent:{folder.name}', True
+    return folder, 'default', False
+
+
+def _roll_sessions(db, ledger, rows, live):
+    """Parent, start and project of the sessions in `rows`, while their own records can still be read. `live`: (profile name,
+    sources.load_sessions) when the caller has read them already."""
+    last = {}
+    for r in rows:
+        if r['session_id'] and isinstance(r['started_at'], (int, float)):
+            last[r['session_id']] = max(r['started_at'], last.get(r['session_id'], 0))
+    if not last:
+        return
+    from .attrib import NO_PROJECT, project_key
+    home, name, agent = _agent_of(ledger)
+    if live:
+        name, meta = live
+    else:  # an agent's own files are many, and say nothing new about a session already described
+        stored = {r[0] for r in db.execute('SELECT id FROM session')} if agent else ()
+        meta = {} if agent and all(digest(sid) in stored for sid in last) else sources.load_sessions(home, [name])
+    for sid, seen in last.items():
+        m = meta.get((name, sid)) or meta.get(sid) or {}
+        project = project_key(m, Path.home()) if m.get('cwd') or m.get('root') else NO_PROJECT
+        new = (None if project == NO_PROJECT else digest(project, 12), digest(m['parent']) if m.get('parent') else None,
+               m.get('started'), m.get('last'), m.get('calls'), m.get('messages'))
+        fill = ', '.join(f'{k} = coalesce(excluded.{k}, {k})' for k in ('project', 'parent', 'started', 'last', 'calls', 'messages'))
+        db.execute(f'''INSERT INTO session VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (id) DO UPDATE SET seen = max(seen, excluded.seen), {fill}''', (digest(sid), seen, *new))
+
+
+def _roll_config(db, ledger, today):
+    """The allowlisted Hermes settings, stored when one differs from what was last stored. A file that cannot be read is not a
+    change, and an agent's own settings are not read at all."""
+    home, _, agent = _agent_of(ledger)
+    if agent:
+        return
+    from .hermesconfig import ALLOWLIST, Reader
+    status, values, invalid = Reader(home).profile('default')
+    if status != 'ok':
+        return
+    for key in ALLOWLIST:
+        if key in invalid:
+            continue
+        value = json.dumps(values[key]) if key in values else None  # None: not set, Hermes' default applies
+        before = db.execute('SELECT value FROM config WHERE key = ? ORDER BY day DESC LIMIT 1', (key,)).fetchone()
+        if before is None or before[0] != value:
+            db.execute('INSERT OR REPLACE INTO config VALUES (?, ?, ?)', (today, key, value))
+
+
+def _kept_since(src, now):
+    """The last day of which rows may have expired by now. How long a row is kept was decided when it was written, perhaps by a
+    process with other settings, so the shortest time that the rows still there show counts too."""
+    try:
+        keep = core.retention_window()
+    except ValueError:
+        keep = 0
+    if core._has_table(src, 'request_receipts'):
+        least = src.execute('''SELECT min(a.retain_until - max(r.started_at, coalesce(r.ended_at, 0))) FROM requests r
+            JOIN request_receipts a ON a.event_id = r.event_id WHERE typeof(r.started_at) IN ('integer', 'real')''').fetchone()[0]
+        keep = min(keep, max(least, 0)) if least is not None else keep
+    return day_of(now - keep)
+
+
+def _roll(db, ledger, now, live=None):
+    """Add what the ledger holds to `db`, inside the caller's transaction. False when there is no ledger.
+
+    The ledger is read after the store is locked, so of two writers the later one never works from older rows. The ledger
+    counts every row it prunes. Pruned rows that were never seen here, and known ones that went without being pruned, are a
+    gap over every day they may have belonged to, and a gap is never taken back."""
+    today = day_of(now)
+    limit = (today + 2) * DAY  # later than tomorrow: a wrong clock, not a day
+    with core.reader(ledger) as src:
+        if src is None or not core._has_table(src, 'requests'):
+            return False
+        if core._ledger_version(src) > core.LEDGER_SCHEMA_VERSION:
+            raise HistoryError('the ledger was written by a newer tokenscope')
+        meta = _meta(db)
+        floor = max(meta.get('floor', 0), today - MAX_DAYS)
+        sigs, below = {}, 0  # below: rows of days that are no longer kept
+        try:
+            for day, *sig in src.execute(f'SELECT {_DAY} AS d, {_SIG} FROM requests GROUP BY d', dict(limit=limit)):
+                if UNDATED < day < floor:
+                    below += sig[0]
+                else:
+                    sigs[day] = json.dumps(sig)
+        except sqlite3.DatabaseError as error:
+            if core._busy_error(error):
+                raise
+            raise HistoryError('the ledger is damaged') from error
+        db.row_factory = sqlite3.Row
+        stored = {r['day']: r for r in db.execute('SELECT * FROM day')}
+        db.row_factory = None
+        was_below = meta.get('below', 0) + sum(r['live'] for d, r in stored.items() if UNDATED < d < floor)
+        gone, touched = max(0, was_below - below), []
+        for day in sorted({*sigs, *(d for d, r in stored.items() if r['live'] and not UNDATED < d < floor)}):
+            old, sig = stored.get(day), sigs.get(day)
+            if old is not None and old['sig'] == sig:
+                continue
+            n, rows = _roll_day(db, src, day, old, sig, limit)
+            gone += n
+            touched += rows
+            if old is None and UNDATED < day < today - IMPORTED_DAYS and any(from_transcript(r['event_id']) for r in rows):
+                _gap(db, day, day, 'imported', 0)
+        if touched:
+            _roll_compressions(db, src, limit)
+            _roll_sessions(db, ledger, touched, live)
+        health = dict(src.execute('SELECT name, count FROM observer_health')) if core._has_table(src, 'observer_health') else {}
+        first = src.execute(f'SELECT min(started_at) FROM requests WHERE {_DATED}', dict(limit=limit)).fetchone()[0]
+        pruned, dropped, then = health.get('pruned', 0), health.get('dropped', 0), meta.get('rolled_at')
+        began = 0 if then is None else min(day_of(then), today)
+        unseen = pruned - meta.get('pruned', 0) - gone
+        if unseen > 0:
+            # an import may bring rows of any day; rows recorded as calls are made belong to the time since the last roll
+            imported = _agent_of(ledger)[1].removeprefix('agent:') in sources.AGENT_READERS
+            _gap(db, 0 if then is None or imported else max(began - 1, 0), _kept_since(src, now), 'pruned', unseen)
+        elif unseen < 0:
+            _gap(db, began, today, 'replaced', -unseen)
+        fresh = dropped - meta.get('dropped', 0)
+        if fresh and dropped:  # a counter that fell was started again
+            # the observer saves its counters a little after the fact
+            _gap(db, 0 if then is None else min(began, day_of(then - HISTORY_LAG)), today, 'dropped', fresh if fresh > 0 else dropped)
+    _roll_config(db, ledger, today)
+    if first is not None:
+        _set(db, start=min(first, meta.get('start', first)))
+    _set(db, rolled_at=now, pruned=pruned, dropped=dropped, below=below)
+    return True
+
+
+def _trim(db, now, max_bytes=None):
+    """Keep the store within its limits by deleting whole old days, and say from where on it is kept."""
+    today, max_bytes = day_of(now), MAX_BYTES if max_bytes is None else max_bytes
+    db.execute('UPDATE day SET seen = NULL, gone = NULL WHERE live = 0 AND day BETWEEN 0 AND ?', (today - CLOSE_DAYS - 1,))
+    size = db.execute('PRAGMA page_size').fetchone()[0]
+    pages = lambda name: db.execute(f'PRAGMA {name}').fetchone()[0]  # noqa: E731
+    floor = max(_meta(db).get('floor', 0), today - MAX_DAYS)
+    while True:
+        for table in ('usage', 'day'):
+            db.execute(f'DELETE FROM {table} WHERE day BETWEEN 0 AND ?', (floor - 1,))
+        db.execute('DELETE FROM gap WHERE last < ?', (floor,))
+        db.execute('DELETE FROM session WHERE seen < ?', (floor * DAY,))
+        db.execute('DELETE FROM config WHERE day < (SELECT max(c.day) FROM config c WHERE c.key = config.key AND c.day <= ?)', (floor,))
+        days = db.execute('SELECT day, live FROM day WHERE day >= 0 ORDER BY day LIMIT 2').fetchall()
+        if len(days) < 2 or (pages('page_count') - pages('freelist_count')) * size <= max_bytes:
+            break
+        floor = days[1][0]
+        _set(db, below=_meta(db).get('below', 0) + days[0][1])  # its rows still in the ledger will be pruned one day
+    _set(db, floor=floor)
+
+
+def roll(ledger, *, max_age=0, now=None, timeout=1.0):
+    """Bring the history beside `ledger` up to date. False when there is nothing to do: no ledger, or a roll younger than
+    `max_age` seconds, or automatic updates (`max_age` above 0) switched off with TOKENSCOPE_HISTORY=0. Raises HistoryError, sqlite3.Error or OSError; the store is then as it was. Not for a request path."""
+    if max_age and os.environ.get('TOKENSCOPE_HISTORY') == '0':  # the user keeps none; asking for an update by hand still works
+        return False
+    ledger = Path(ledger).resolve()
+    if not ledger.is_file():
+        return False
+    now = time.time() if now is None else now
+    with _writer(path_of(ledger), timeout) as db:
+        if 0 <= now - _meta(db).get('rolled_at', -math.inf) < max_age:
+            return False
+        done = _roll(db, ledger, now)
+        _trim(db, now)
+        return done
+
+
+def update(home, only=None, *, max_age=0, now=None, timeout=1.0):
+    """roll() for every ledger under `home`: [(profile, 'updated' | 'fresh' | why it was not)]. Never raises for one store."""
+    out = []
+    for name, d in sources.profile_dirs(Path(home), only):
+        ledger = d / 'tokenscope' / 'ledger.sqlite3'
+        if not ledger.is_file():
+            continue
+        try:
+            out.append((name, 'updated' if roll(ledger, max_age=max_age, now=now, timeout=timeout) else 'fresh'))
+        except (HistoryError, OSError, sqlite3.Error) as error:
+            out.append((name, f'not updated: {_why(error)}'))
+    return out
+
+
+def failed(results):
+    return [(name, what) for name, what in results if what.startswith('not updated')]
+
+
+@contextmanager
+def kept(home):
+    """While the block runs, a background thread rolls up the ledgers under `home` every hour (the OTLP receiver)."""
+    stop = threading.Event()
+
+    def work():
+        while not stop.is_set():
+            with suppress(Exception):  # the history must never stop the receiver
+                update(home, max_age=MAX_AGE)
+            stop.wait(MAX_AGE)
+    threading.Thread(target=work, name='tokenscope-history', daemon=True).start()
+    try:
+        yield
+    finally:
+        stop.set()
+
+
+# ---- reading it back ---------------------------------------------------------------------------------------------------
+
+class Record:
+    """One profile's history, with the ledger's newest rows added in memory. `lost`: why part of it could not be read."""
+
+    def __init__(self, name, folder, now, live):
+        self.name, self.lost, self.bytes = name, None, None
+        ledger = Path(folder) / 'tokenscope' / 'ledger.sqlite3'
+        store = path_of(ledger)
+        self.stored, self.exists = store.is_file(), store.is_file() or ledger.is_file()
+        with closing(sqlite3.connect(':memory:', isolation_level=None)) as db:
+            try:
+                if self.stored:
+                    self.bytes = store.stat().st_size
+                    with closing(sqlite3.connect(store.resolve().as_uri() + '?mode=ro', uri=True, timeout=5, isolation_level=None)) as src:
+                        _check(src)
+                        src.backup(db)
+            except (HistoryError, OSError, sqlite3.Error) as error:
+                self.lost = f'the history of {name} cannot be used: {_why(error)}'
+                with closing(sqlite3.connect(':memory:')) as empty:  # the copy may have stopped half way
+                    empty.backup(db)
+            with _transaction(db):
+                _migrate(db)
+            try:
+                with _transaction(db):
+                    if ledger.is_file():
+                        _roll(db, ledger, now, (name, live))
+                    _trim(db, now)
+            except (HistoryError, OSError, sqlite3.Error) as error:
+                self.lost = self.lost or f'the newest calls of {name} cannot be read: {_why(error)}'
+            db.row_factory = sqlite3.Row
+            read = lambda sql: [dict(r) for r in db.execute(sql)]  # noqa: E731
+            self.usage = [dict(r, profile=name) for r in read('SELECT * FROM usage')]
+            self.days = {r['day']: r for r in read('SELECT day, calls, compressions, rebuilt, kept, silent FROM day')}
+            self.sessions = {r['id']: r for r in read('SELECT * FROM session')}
+            self.gaps, self.config = read('SELECT * FROM gap ORDER BY first, last'), read('SELECT * FROM config ORDER BY day')
+            db.row_factory = None
+            meta = _meta(db)
+        self.start = max(meta['start'], meta.get('floor', 0) * DAY) if 'start' in meta else None
+        self.rolled_at = meta.get('rolled_at')
+
+    def partial(self, day):
+        """Why this day is not wholly recorded; [] when it is. 'not recorded' alone: outside the record."""
+        if self.start is None or day < day_of(self.start) or self.rolled_at is None or day > day_of(self.rolled_at):
+            return ['not recorded']
+        out = ['the record starts during this day'] if self.start > day * DAY else []
+        if self.rolled_at < (day + 1) * DAY:
+            out.append('it had not ended when it was last recorded')
+        return out + sorted({GAPS[g['why']] for g in self.gaps if g['first'] <= day <= g['last']})
+
+
+def _calls(group, prefix, at):
+    """The calls of one group as ledger rows whose counters add up to the group's: what experiment.py works on. The parts of
+    the prompt are shared out one by one, so every row fits together exactly when the calls did."""
+    n, broken = group['calls'], group['known'] & CONTRADICTORY
+    size, read, write = (group[k] for k in ('input_tokens', 'cached_input_tokens', 'cache_write_tokens'))
+    rest = None if size is None else size - (read or 0) - (write or 0)
+    share = lambda v, i: None if v is None else v // n + (i < v % n)  # noqa: E731
+    for i in range(n):
+        r, w = share(read, i), share(write, i)
+        prompt = None if rest is None else share(rest, i) + (r or 0) + (w or 0)
+        if broken:  # it says only that nothing can be said: measure.bounds gives [0, inf)
+            prompt, r, w = 0, 1, None
+        yield dict(event_id=f"{'cc-' if group['transcript'] else 'day-'}{prefix}-{i}", profile=group['profile'], session_id=group['session'],
+                   model=group['model'], kind=group['kind'], outcome=group['outcome'], aux_task=None, started_at=at, ended_at=at,
+                   input_tokens=prompt, output_tokens=share(group['output_tokens'], i), cached_input_tokens=r, cache_write_tokens=w)
+
+
+def _hashed(live, records):
+    """Session metadata as sources.load_sessions gives it, under hashed ids: what Hermes and the agents' files say now, and
+    for a session they no longer list what was stored when it ran."""
+    name = lambda key: (key[0], digest(key[1])) if isinstance(key, tuple) else digest(key)  # noqa: E731
+    out = {name(k): dict(m, parent=digest(m['parent']) if m.get('parent') else None) for k, m in live.items()}
+    known = set(out)
+    for rec in records:
+        for sid, s in rec.sessions.items():
+            if sid in known:
+                continue
+            new = dict({k: s[k] for k in ('parent', 'started', 'last', 'calls', 'messages')}, profile=rec.name, model=None, cwd=None, root=None)
+            old = out.setdefault(sid, new)
+            if old is not new:  # one id, two profiles: as sources.load_sessions merges them
+                if old['profile'] is not None:
+                    out[old['profile'], sid] = old
+                out[rec.name, sid] = new
+                out[sid] = {k: v if v == new.get(k) else None for k, v in old.items()}
+    return out
+
+
+def _start(rec):
+    """outcomes.py takes a profile's first row for the start of its record, so there has to be one. It is in neither period."""
+    seen = [g['transcript'] for g in rec.usage if g['day'] == day_of(rec.start)]
+    group = dict(dict.fromkeys(('session', 'model', *TOKEN_FIELDS)), profile=rec.name, calls=1, known=0, kind='auxiliary', outcome='unknown',
+                 transcript=bool(seen) and all(seen))
+    return next(_calls(group, f'start-{rec.name}', rec.start))
+
+
+def _rows(records, meta, tasks, first, last):
+    """(rows, meta) for the days first <= day < last: every call in them, and the other calls of the sessions and delegation
+    trees seen there, or a session would seem to have lost them. A session left out leaves `meta` too, for the same reason."""
+    from .outcomes import Kin
+    kin = Kin(meta)
+    inside = {g['session'] for rec in records for g in rec.usage if first <= g['day'] < last} | {t['session_id'] for t in tasks or ()}
+    trees = {kin.top(s) for s in inside if s}
+    took, left, groups = set(), set(), []
+    for rec in records:
+        for g in rec.usage:
+            sid = g['session']
+            if g['day'] != UNDATED and (first <= g['day'] < last or (kin.top(sid) in trees if sid else g['kind'] == 'main')):
+                groups.append((rec, g))
+                took.add(sid)
+            elif sid:
+                left.add(sid)
+    if sum(g['calls'] for _, g in groups) > MAX_CALLS:
+        return None, meta
+    rows = []
+    for k, (rec, g) in enumerate(groups):
+        seen = (rec.sessions.get(g['session']) or {}).get('seen')
+        rows += _calls(g, k, seen if seen is not None and day_of(seen) == g['day'] else (g['day'] + 0.5) * DAY)
+    rows += [_start(rec) for rec in records if rec.start is not None and rec.start < first * DAY]
+    rows.sort(key=lambda r: r['started_at'])
+    left -= took
+    return rows, {k: m for k, m in meta.items() if (k[1] if isinstance(k, tuple) else k) not in left}
+
+
+def _tasks(tasks):
+    """The outcome store's tasks under hashed session ids. One tied by time only is not joined: a day holds no times, and such a
+    link supports no claim anyway."""
+    return [dict(t, session_id=digest(t['session_id'])) if t['session_id'] else
+            dict(t, start=None, end=None, recorded_at=t['end'] if t.get('recorded_at') is None else t['recorded_at']) for t in tasks]
+
+
+def _use(groups, mult):
+    """Totals of some usage groups. Each group is one pseudo-row, so the rules for a missing counter are measure.py's."""
+    from .diagnose import DEFAULT_WEIGHTS, _multiplier
+    calls = lambda test: sum(g['calls'] for g in groups if test(g))  # noqa: E731
+    ends = [(g, bounds(g, DEFAULT_WEIGHTS, _multiplier(g['model'], mult))) for g in groups]
+    known = total(lo if usage_known(g) else None for g, (lo, _) in ends)
+    return dict(calls=calls(lambda g: True), answered_calls=calls(answered), failed_calls=calls(lambda g: g['outcome'] == 'failed'),
+                auxiliary_calls=calls(lambda g: g['kind'] == 'auxiliary'), weighted=None if known is None else round(known),
+                weighted_bounds=public(add(b for _, b in ends)), unknown_usage_calls=calls(lambda g: not usage_known(g)),
+                tokens={k: dict(reported=total(g[k] for g in groups), calls_reporting=calls(lambda g, k=k: g[k] is not None),
+                                calls_not_reporting=calls(lambda g, k=k: g[k] is None)) for k in TOKEN_FIELDS},
+                cache_read_share=cache_read_share(groups), cache_read_share_calls=calls(cache_read_known))
+
+
+def _projects(rows, projects, a, b):
+    """{project hash, or '' when not recorded: percent of the main calls in a <= t < b}: experiment.project_mix over hashes."""
+    n = Counter(projects.get((r['profile'], r['session_id'])) or '' for r in rows if r['kind'] == 'main' and a <= r['started_at'] < b)
+    return {k: 100 * v / sum(n.values()) for k, v in n.items()}
+
+
+def _changes(records, first, middle, last):
+    """What is known to have changed on the way: settings, models, profiles. A day is when it was first or last seen."""
+    out = []
+    for rec in records:
+        now = {}
+        for c in rec.config:
+            if c['key'] in now and now[c['key']] != c['value'] and first <= c['day'] < last:
+                out.append(dict(day=day_text(c['day']), profile=rec.name, what='setting', name=c['key'],
+                                before=now[c['key']], after=c['value']))
+            now[c['key']] = c['value']
+        used = [defaultdict(set), defaultdict(set)]
+        for g in rec.usage:
+            if first <= g['day'] < last:
+                used[g['day'] >= middle][g['model'] or 'not recorded'].add(g['day'])
+        if used[0] and used[1]:
+            out += [dict(day=day_text(min(used[1][m])), profile=rec.name, what='model', name=m, before=None, after='in use')
+                    for m in used[1].keys() - used[0].keys()]
+            out += [dict(day=day_text(max(used[0][m])), profile=rec.name, what='model', name=m, before='in use', after=None)
+                    for m in used[0].keys() - used[1].keys()]
+        elif used[0] or used[1]:
+            days = set().union(*(used[0] or used[1]).values())
+            out.append(dict(day=day_text(max(days) if used[0] else min(days)), profile=rec.name, what='profile', name=rec.name,
+                            before='in use' if used[0] else None, after=None if used[0] else 'in use'))
+    return sorted(out, key=lambda c: (c['day'], c['profile'], c['what'], c['name']))
+
+
+def _coverage(records, first, last):
+    """({profile: {reason: [days]}} for the days not wholly recorded, how many days every one of `records` has whole)."""
+    bad, whole = {}, 0
+    for day in range(first, last):
+        ok = bool(records)
+        for rec in records:
+            for why in rec.partial(day):
+                bad.setdefault(rec.name, {}).setdefault(why, []).append(day)
+                ok = False
+        whole += ok
+    return bad, whole
+
+
+def _span(days):
+    return day_text(days[0]) if len(days) == 1 else f'{len(days)} days, {day_text(days[0])} to {day_text(days[-1])}'
+
+
+def _compare(home, records, wanted, live, mult, first, middle, last, now):
+    """experiment.report's comparison, over the two periods: same thresholds, same tests. (cost, quality, verdict, doubts)"""
+    from . import experiment as ex, modelcaps, outcomes
+    tasks, why = ex.load_outcomes(home, window_start=first * DAY)
+    tasks = tasks and _tasks(tasks)
+    rows, meta = _rows(records, _hashed(live, records), tasks, first, last)
+    if rows is None:
+        return None, None, None, [f'there are more than {MAX_CALLS:,} calls to compare: use a smaller --days, or --profile']
+    windows = first * DAY, middle * DAY, last * DAY
+    events = [dict(profile=rec.name, session=None, ts=(day + 0.5) * DAY, before=None, after=None, cw_after=None, rebuild=rebuild, unreported=silent)
+              for rec in records if rec.name in wanted for day, d in rec.days.items() if day != UNDATED
+              for n, rebuild, silent in ((d['rebuilt'], True, False), (d['kept'], False, False), (d['silent'], None, True),
+                                         (d['compressions'] - d['rebuilt'] - d['kept'] - d['silent'], None, False)) for _ in range(n)]
+    lost = outcomes.may_have_run(outcomes.lost_calls(rows, meta, now=now, named=wanted), rows, meta)
+    absent = {**outcomes.may_have_run(outcomes.without_rows(rows, meta, now=now, named=wanted), rows, meta), **lost}
+    before, after, _ = ex._compare_profiles(rows, meta, mult, wanted, windows, modelcaps.load(home), lost, events)
+    cost = ex.compare(before, after)
+    quality = ex.quality(tasks, rows, meta, mult, wanted, windows, why or (None if tasks else 'no outcomes recorded'), absent)
+    projects = {(rec.name, sid): s['project'] for rec in records for sid, s in rec.sessions.items()}
+    mix = [_projects([r for r in rows if r['profile'] in wanted], projects, a, b) for a, b in (windows[:2], windows[1:])]
+    doubts = []
+    if ex.mix_shift(before, after) > ex.MIX_FLAG:
+        doubts.append('the model mix shifted')
+    if any(m.get('', 0) > ex.MIX_FLAG for m in mix):
+        doubts.append('the project of many calls is not recorded, so different work cannot be told apart')
+    elif max((abs(mix[0].get(k, 0) - mix[1].get(k, 0)) for k in {*mix[0], *mix[1]}), default=0) > ex.MIX_FLAG:
+        doubts.append('the project mix shifted: this is different work')
+    for m, side in ((before, 'before'), (after, 'after')):
+        cost[side] = dict(main_calls=m['calls'], sessions=m['sessions'], weighted_per_main_call=m['wu_per_call'],
+                          all_use_per_answered_call_at_least=m['consumed_per_answered_call_at_least'], model_mix=m['model_mix'],
+                          calls_not_in_ledger=m['calls_not_in_ledger'])
+    return cost, quality, ex.gated(cost['verdict'], quality), doubts
+
+
+def _outcomes(home, first, last):
+    """{kind: accepted and rejected results recorded in the period}. The outcome store is never pruned, so it is not copied."""
+    from . import outcomes
+    try:
+        tasks = outcomes.load_store(Path(home))[0]
+    except outcomes.InputError:
+        return None
+    out = defaultdict(lambda: dict(accepted=0, rejected=0))
+    for t in tasks:
+        if t['recorded_at'] is not None and first * DAY <= t['recorded_at'] < last * DAY:
+            out[t['kind'] or 'unspecified']['accepted' if t['passed'] else 'rejected'] += 1
+    return dict(sorted(out.items()))
+
+
+def _experiments(home, store, names, since):
+    """(results of the experiments of this home stopped since then, why they cannot be read). `experiment stop` keeps them with
+    the experiment, worked out while the ledger still held its calls."""
+    from . import experiment as ex
+    from .findings import _period_state
+    try:
+        found = [(e, e['result']) for e in ex.load(store) if isinstance(e.get('result'), dict)] if Path(store).exists() else []
+        return [dict({k: e[k] for k in ('name', 'lever', 'profiles', 'started_at', 'stopped_at')},
+                     state=_period_state(r['verdict']), **{k: r[k] for k in ex.RESULT}) for e, r in found
+                if r['home'] == ex.home_id(home) and e['stopped_at'] >= since and names & set(e['profiles'])], None
+    except (ValueError, OSError, KeyError, TypeError, AttributeError) as error:
+        return [], f'the recorded experiments cannot be read: {type(error).__name__}'
+
+
+def build(home, only=None, days=28, now=None, store=None):
+    """The report as a dict (schemas/history.json). Reads only."""
+    from .experiment import STORE
+    home, now = Path(home), time.time() if now is None else now
+    last = day_of(now)  # today is not finished, so it is in neither period
+    first, middle = last - 2 * days, last - days
+    live, mult = sources.load_sessions(home), sources.load_config(home).get('multipliers') or {}
+    records = [r for r in (Record(name, d, now, live) for name, d in sources.profile_dirs(home)) if r.exists]
+    names = {n for n, _ in sources.profile_dirs(home, only)}
+    chosen = [r for r in records if r.name in names]
+    use = {r.name: [any(a <= g['day'] < b for g in r.usage) for a, b in ((first, middle), (middle, last))] for r in chosen}
+    earlier, later = ([n for n, u in use.items() if u[i]] for i in (0, 1))
+    wanted = sorted({*earlier, *later})
+    active = [r for r in chosen if r.name in wanted]
+    starts = {r.name: r.start for r in chosen if r.start is not None}
+    uncovered, silent = sources.change_coverage(starts, earlier, later, first * DAY)
+    reasons, notes = [r.lost for r in records if r.lost], []  # any profile's: a session may have delegated to it
+    if not earlier or not later:
+        reasons.append('no calls are recorded in ' + ('either period' if not wanted else 'the earlier period' if later else 'the later period'))
+    reasons += [f'{p} is recorded only from {day_text(day_of(starts[p]))}, after the earlier period began' for p in uncovered]
+    reasons += [f'{p}: {why} ({_span(ds)})' for p, whys in _coverage(active, first, last)[0].items() for why, ds in whys.items()
+                if not (p in uncovered and why in ('not recorded', 'the record starts during this day'))]
+    withheld, answer = bool(reasons), 'cannot_tell'
+    cost, quality, verdict, doubts = (_compare(home, records, wanted, live, mult, first, middle, last, now)
+                                      if earlier and later else (None, None, None, []))
+    if withheld and cost:  # no change figure over a period that was only partly recorded
+        cost.update(verdict='withheld', diff=None, rel=None, interval_rel=None, break_even_per_failed_call=None,
+                    note='part of a period is not recorded')
+        verdict = None
+    if verdict is not None:
+        if not doubts:
+            answer = 'yes' if verdict == 'improved' else 'no' if verdict.startswith(('worse', 'rejected')) else answer
+        reasons.append(verdict + (f": {cost['note']}" if cost['note'] else ''))
+        task = quality['cost_per_accepted'] or {}
+        if quality['status'] != 'held':
+            reasons.append(f"quality {quality['status']}: {quality['reason']}")
+        if task.get('result') == 'unclear' and task['reason']:
+            reasons.append(f"cost per accepted task unclear: {task['reason']}")
+    reasons += doubts
+    if silent:
+        notes.append(f"no calls of {', '.join(silent)} in the later period: it stopped working or stopped recording")
+    if unread := [r.name for r in active if r.name.startswith('agent:')]:
+        notes.append(f"the settings of {', '.join(unread)} are not read: of these only the models are known")
+    if undated := sum(r.days[UNDATED]['calls'] for r in chosen if UNDATED in r.days):
+        notes.append(f'{undated:,} calls without a usable start time are in no day')
+
+    results, why = _experiments(home, store or STORE, names, first * DAY)
+    notes += [why] if why else []
+
+    def period(a, b, side):
+        gaps, whole = _coverage(active, a, b)
+        use = _use([g for r in chosen for g in r.usage if a <= g['day'] < b], mult)
+        if not use['calls'] and (gaps or not active):  # nothing recorded is not nothing used
+            use = dict.fromkeys(use)
+        elif gaps:
+            use['weighted_bounds'][1] = None
+        gone = lambda why: sum(g['calls'] for r in active for g in r.gaps if g['why'] == why and g['first'] < b and g['last'] >= a)  # noqa: E731
+        return dict(first_day=day_text(a), last_day=day_text(b - 1), days=b - a, days_wholly_recorded=whole,
+                    profiles=earlier if side == 'before' else later, **use,
+                    may_be_missing_calls={why: gone(why) for why in ('pruned', 'replaced', 'dropped')},
+                    partly_recorded={p: {why: [day_text(d) for d in ds] for why, ds in whys.items()} for p, whys in gaps.items()},
+                    comparison=cost.pop(side) if cost else None, outcomes=_outcomes(home, a, b), tasks=quality and quality[side])
+
+    def daily(day):
+        groups = [g for r in chosen for g in r.usage if g['day'] == day]
+        gaps = {r.name: why for r in active if (why := r.partial(day))}
+        if not groups and (gaps or not active):
+            return dict(day=day_text(day), calls=None, weighted=None, weighted_bounds=None, unknown_usage_calls=None, partly_recorded=gaps)
+        u = _use(groups, mult)
+        return dict(day=day_text(day), calls=u['calls'], weighted=u['weighted'],
+                    weighted_bounds=[u['weighted_bounds'][0], None if gaps else u['weighted_bounds'][1]],
+                    unknown_usage_calls=u['unknown_usage_calls'], partly_recorded=gaps)
+    return dict(
+        schema='tokenscope.history.v1', label=LABEL, question=f'more efficient than in the {days} days before?', answer=answer,
+        reasons=reasons, verdict=verdict, days=days, day_basis='UTC; today is not finished and is left out', profiles=wanted,
+        periods=dict(before=period(first, middle, 'before'), after=period(middle, last, 'after')), cost=cost,
+        quality=quality and {k: quality[k] for k in ('status', 'reason', 'diff', 'interval', 'cost_per_accepted', 'skipped')},
+        changes=_changes(chosen, first, middle, last),
+        experiments=results,
+        notes=notes, daily=[daily(d) for d in range(first, last)],
+        store=dict(max_days=MAX_DAYS, max_bytes=MAX_BYTES, profiles=[
+            dict(profile=r.name, stored=r.stored, bytes=r.bytes, first_day=None if r.start is None else day_text(day_of(r.start)),
+                 days=sum(d != UNDATED for d in r.days), usable=r.lost is None) for r in chosen]))
+
+
+# ---- the command -------------------------------------------------------------------------------------------------------
+
+ANSWERS = {'yes': 'YES', 'no': 'NO', 'cannot_tell': 'CANNOT TELL'}
+
+
+def _changed(x):
+    if x['what'] == 'setting':
+        return f"{x['name']} {x['before'] or 'not set'} -> {x['after'] or 'not set'}"
+    return f"{x['name'] if x['what'] == 'model' else 'calls'} {'first' if x['after'] else 'last'} seen"
+
+
+def _units(ends):
+    """measure.span_text, short enough for a column. The ends are rounded outwards, so a known total is up to one unit wide."""
+    lo, hi = ends
+    return f'{hi:,}' if hi is not None and hi - lo <= 1 else span_text(ends) if hi is None else f'{lo:,}..{hi:,}'
+
+
+def _day_line(x):
+    if x['calls'] is None:
+        return f"{x['day']:<12}{'not recorded':>12}"
+    why = sorted({w for ws in x['partly_recorded'].values() for w in ws})
+    return f"{x['day']:<12}{x['calls']:>12,}  {_units(x['weighted_bounds'])}" + (f"  PARTLY RECORDED: {'; '.join(why)}" if why else '')
+
+
+def render(d, daily=False):
+    b, a = d['periods']['before'], d['periods']['after']
+    L = ['TOKENSCOPE / HISTORY', f"Are your agents {d['question']} {ANSWERS[d['answer']]}", *(f'  - {r}' for r in d['reasons'])]
+    c = d['cost']
+    if c and c['rel'] is not None:
+        L.append(f"  units per answered main call that reported: {100 * c['rel']:+.1f}% "
+                 f"(90% interval {100 * c['interval_rel'][0]:+.1f}..{100 * c['interval_rel'][1]:+.1f}%)")
+    L += [f"  {d['label']}. Days are UTC, today is left out", '', f"{'':<32}{'before':>26}{'after':>26}"]
+    num = lambda v: 'unknown' if v is None else f'{v:,}'  # noqa: E731
+    cmp_, tasks = (lambda p: p['comparison'] or {}), (lambda p: p['tasks'] or {})
+    share = lambda v: 'unknown' if v is None else f'{100 * v:.1f}%'  # noqa: E731
+    for name, f in (
+            ('period', lambda p: f"{p['first_day']}..{p['last_day'][5:]}"),
+            ('days wholly recorded', lambda p: f"{p['days_wholly_recorded']} of {p['days']}"),
+            ('calls recorded', lambda p: num(p['calls'])),
+            ('  failed', lambda p: num(p['failed_calls'])),
+            ('  usage not fully reported', lambda p: num(p['unknown_usage_calls'])),
+            ('calls that may be missing', lambda p: num(sum(p['may_be_missing_calls'].values()))),
+            ('weighted units', lambda p: 'unknown' if p['weighted_bounds'] is None else _units(p['weighted_bounds'])),
+            ('  per main call that reported', lambda p: num(cmp_(p).get('weighted_per_main_call'))),
+            ('  all use per answered, at least', lambda p: num(cmp_(p).get('all_use_per_answered_call_at_least'))),
+            ('input read from cache', lambda p: share(p['cache_read_share'])),
+            ('accepted tasks with calls', lambda p: f"{tasks(p).get('passed', 0)} of {tasks(p).get('outcomes', 0)}"),
+            ('  units per accepted task', lambda p: ('at least ' if tasks(p).get('partially_unknown') else '')
+             + num(tasks(p).get('weighted_per_success')))):
+        L.append(f'{name:<32}{f(b):>26}{f(a):>26}')
+    for name, p in (('before', b), ('after', a)):
+        if p['outcomes']:
+            L.append(f'results recorded {name}: ' + ', '.join(f"{k} {n['accepted']} accepted {n['rejected']} rejected" for k, n in p['outcomes'].items()))
+    if d['changes']:
+        L += ['', 'What changed', *(f"  {x['day']}  {x['profile']}: {_changed(x)}" for x in d['changes'])]
+    if d['experiments']:
+        L += ['', 'Experiment results', *(f"  {e['name']} ({e['lever']} on {', '.join(e['profiles'])}): {e['verdict']}"
+                                          + ('' if e['rel'] is None else f", {100 * e['rel']:+.1f}% per call") for e in d['experiments'])]
+    if daily:
+        L += ['', f"{'day (UTC)':<12}{'calls':>12}  weighted units", *map(_day_line, d['daily'])]
+    L += ['', *(f'note: {n}' for n in d['notes'])] if d['notes'] else []
+    began = [f"{p['profile']} from {p['first_day']}" for p in d['store']['profiles'] if p['first_day']]
+    L += ['', f"Recorded: {', '.join(began)}." if began else 'Nothing is recorded yet: no ledger with calls was found.']
+    if not all(p['stored'] for p in d['store']['profiles']):
+        L.append('Not every profile has a history file yet. It is made by the Hermes plugin, an ingest, or `tokenscope history update`.')
+    return '\n'.join(L)
+
+
+def run(args):
+    home = sources.hermes_home(args.home)
+    if args.action == 'update':
+        results = update(home, args.profile, timeout=10)
+        print(json.dumps({'updated': dict(results)}, indent=2) if args.json else
+              '\n'.join(f'{name}: {what}' for name, what in results) or f'no ledger under {home}')
+        return 2 if failed(results) else 0
+    data = build(home, args.profile, args.days, store=args.store)
+    print(json.dumps(data, indent=2) if args.json else render(data, args.daily))
+    return 0

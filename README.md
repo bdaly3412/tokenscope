@@ -180,6 +180,7 @@ Missing yours? [Request an integration](https://github.com/bdaly3412/tokenscope/
 | `profile` | Where did the context go, and which sessions were inefficient? |
 | `composition` | What is the context made of, and which parts repeat, break the cache or show no use? |
 | `today`, `week`, `trend`, `anomalies` | What changed, and what is unusual? |
+| `history` | Is my agent more efficient than last month? |
 | `sessions`, `models`, `projects` | Which work used the most? |
 | `tools`, `waste` | Which results are large, re-sent or read repeatedly? |
 | `context` | How full is the latest Hermes chat? |
