@@ -5,8 +5,8 @@ status: verified
 verified: 2026-12-26 514bcda
 title: cli
 description: The tokenscope command line: parser, dispatch, and the alert, doctor and version commands.
-files: [tokenscope/cli.py, tokenscope/__init__.py, tokenscope/__main__.py]
-tests: [tests/test_cli_help.py, tests/test_version_flag.py, tests/test_v2.py, tests/test_review_cli.py, tests/test_context_alert.py, tests/test_release_ready.py]
+files: [tokenscope/cli.py, tokenscope/__init__.py, tokenscope/__main__.py, tokenscope/source_overlap.py]
+tests: [tests/test_cli_help.py, tests/test_version_flag.py, tests/test_v2.py, tests/test_review_cli.py, tests/test_context_alert.py, tests/test_release_ready.py, tests/test_source_overlap.py]
 ---
 
 # cli
@@ -30,7 +30,7 @@ Most commands are a lazy import of the module that owns them, so the parser is t
 
 ## Connected to
 
-- **owns:** `doctor`, `status`, `alert`, `handoff`, `task` wiring.
+- **owns:** `doctor`, `status`, `alert`, `handoff`, `task` wiring; `source_overlap.py` owns the read-only possible-overlap diagnostic for `doctor`.
 - **owned-by:** none.
 - **joins:** [context-alert](context-alert.md), [mcp](mcp.md), [standalone-dashboard](standalone-dashboard.md), [statusline](statusline.md), [hooks-and-init](../ingest/hooks-and-init.md).
 - **looks-like-but-is-not:** the root `__init__.py:register` is the Hermes plugin entry, not `tokenscope/__init__.py`.
