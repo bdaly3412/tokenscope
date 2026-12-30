@@ -1,0 +1,710 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/bdaly3412/tokenscope/schemas/task.json",
+  "title": "tokenscope task show --json",
+  "description": "The whole cost of one task and its subtasks across agents, printed by `tokenscope task show ID --json`.",
+  "type": "object",
+  "required": [
+    "schema",
+    "label",
+    "note",
+    "task",
+    "parent",
+    "defined",
+    "outcome",
+    "project",
+    "total",
+    "explicit",
+    "inferred",
+    "conflicting",
+    "incomplete",
+    "tasks",
+    "shared_by_subtasks",
+    "attempts",
+    "attempt_conflicts",
+    "used",
+    "version_conflicts",
+    "conflicts",
+    "outcomes",
+    "outcomes_problem",
+    "bindings",
+    "parent_loop",
+    "unavailable"
+  ],
+  "properties": {
+    "schema": {
+      "const": "tokenscope.task.v1"
+    },
+    "label": {
+      "type": "string"
+    },
+    "note": {
+      "type": "string"
+    },
+    "task": {
+      "type": "string"
+    },
+    "parent": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "defined": {
+      "type": "boolean"
+    },
+    "outcome": {
+      "enum": [
+        "passed",
+        "failed",
+        "mixed",
+        "not_recorded",
+        "unavailable"
+      ]
+    },
+    "project": {
+      "type": "object",
+      "required": [
+        "name",
+        "source",
+        "seen",
+        "sessions_without_project"
+      ],
+      "properties": {
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "enum": [
+            "explicit",
+            "inferred",
+            "unknown"
+          ]
+        },
+        "seen": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "sessions_without_project": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "total": {
+      "type": "object",
+      "required": [
+        "lower_bound",
+        "calls",
+        "failed_calls",
+        "retried_calls",
+        "unknown_usage_calls",
+        "weighted",
+        "weighted_bounds"
+      ],
+      "properties": {
+        "lower_bound": {
+          "type": "boolean",
+          "description": "The high end is not known and every call in the total is explicit."
+        },
+        "calls": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "failed_calls": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "retried_calls": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Calls made after an earlier attempt failed; null when no call says."
+        },
+        "unknown_usage_calls": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "weighted": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Sum over the calls that reported their usage; null when none did."
+        },
+        "weighted_bounds": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "prefixItems": [
+            {
+              "type": "number",
+              "minimum": 0
+            },
+            {
+              "type": [
+                "number",
+                "null"
+              ],
+              "minimum": 0
+            }
+          ],
+          "description": "What the calls can have cost; a null high end is not known."
+        }
+      }
+    },
+    "explicit": {
+      "$ref": "#/$defs/part"
+    },
+    "inferred": {
+      "$ref": "#/$defs/part"
+    },
+    "conflicting": {
+      "$ref": "#/$defs/part"
+    },
+    "incomplete": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Why calls may be missing; any entry leaves the total without a high end."
+    },
+    "tasks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "task",
+          "parent",
+          "depth",
+          "defined",
+          "project",
+          "outcome",
+          "own"
+        ],
+        "properties": {
+          "task": {
+            "type": "string"
+          },
+          "parent": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "depth": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "defined": {
+            "type": "boolean"
+          },
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "outcome": {
+            "enum": [
+              "passed",
+              "failed",
+              "mixed",
+              "not_recorded",
+              "unavailable"
+            ]
+          },
+          "own": {
+            "$ref": "#/$defs/part"
+          }
+        }
+      }
+    },
+    "shared_by_subtasks": {
+      "$ref": "#/$defs/part"
+    },
+    "attempts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "task",
+          "attempt",
+          "calls",
+          "failed_calls",
+          "retried_calls",
+          "unknown_usage_calls",
+          "weighted",
+          "weighted_bounds"
+        ],
+        "properties": {
+          "task": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "attempt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
+          },
+          "calls": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "failed_calls": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "retried_calls": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "Calls made after an earlier attempt failed; null when no call says."
+          },
+          "unknown_usage_calls": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "weighted": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "Sum over the calls that reported their usage; null when none did."
+          },
+          "weighted_bounds": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "prefixItems": [
+              {
+                "type": "number",
+                "minimum": 0
+              },
+              {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "minimum": 0
+              }
+            ],
+            "description": "What the calls can have cost; a null high end is not known."
+          }
+        }
+      }
+    },
+    "attempt_conflicts": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "used": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "profile",
+          "model",
+          "agent_version",
+          "config_version",
+          "calls",
+          "failed_calls",
+          "retried_calls",
+          "unknown_usage_calls",
+          "weighted",
+          "weighted_bounds"
+        ],
+        "properties": {
+          "profile": {
+            "type": "string"
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "agent_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "config_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "calls": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "failed_calls": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "retried_calls": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "Calls made after an earlier attempt failed; null when no call says."
+          },
+          "unknown_usage_calls": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "weighted": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "Sum over the calls that reported their usage; null when none did."
+          },
+          "weighted_bounds": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "prefixItems": [
+              {
+                "type": "number",
+                "minimum": 0
+              },
+              {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "minimum": 0
+              }
+            ],
+            "description": "What the calls can have cost; a null high end is not known."
+          }
+        }
+      }
+    },
+    "version_conflicts": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "conflicts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "tasks",
+          "in_total",
+          "calls",
+          "failed_calls",
+          "retried_calls",
+          "unknown_usage_calls",
+          "weighted",
+          "weighted_bounds"
+        ],
+        "properties": {
+          "tasks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 2
+          },
+          "in_total": {
+            "type": "boolean"
+          },
+          "calls": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "failed_calls": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "retried_calls": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "Calls made after an earlier attempt failed; null when no call says."
+          },
+          "unknown_usage_calls": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "weighted": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "Sum over the calls that reported their usage; null when none did."
+          },
+          "weighted_bounds": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "prefixItems": [
+              {
+                "type": "number",
+                "minimum": 0
+              },
+              {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "minimum": 0
+              }
+            ],
+            "description": "What the calls can have cost; a null high end is not known."
+          }
+        }
+      }
+    },
+    "outcomes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "task",
+          "id",
+          "passed",
+          "kind",
+          "score",
+          "attempt"
+        ],
+        "properties": {
+          "task": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "passed": {
+            "type": "boolean"
+          },
+          "kind": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "score": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "attempt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "outcomes_problem": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "bindings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "task",
+          "profile",
+          "session",
+          "start",
+          "end",
+          "named_calls",
+          "attempt",
+          "agent_version",
+          "config_version",
+          "calls",
+          "delegated_calls"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "task": {
+            "type": "string"
+          },
+          "profile": {
+            "type": "string"
+          },
+          "session": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "First 8 characters of a hash of the session id."
+          },
+          "start": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "end": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "named_calls": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
+          },
+          "attempt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
+          },
+          "agent_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "config_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "calls": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "delegated_calls": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "parent_loop": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "unavailable": {
+      "type": "object",
+      "required": [
+        "failed_calls",
+        "delegation"
+      ],
+      "properties": {
+        "failed_calls": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "delegation": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "description": "Profiles whose source does not record this, so no figure shows it."
+    }
+  },
+  "$defs": {
+    "part": {
+      "type": "object",
+      "required": [
+        "calls",
+        "failed_calls",
+        "retried_calls",
+        "unknown_usage_calls",
+        "weighted",
+        "weighted_bounds"
+      ],
+      "properties": {
+        "calls": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "failed_calls": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "retried_calls": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Calls made after an earlier attempt failed; null when no call says."
+        },
+        "unknown_usage_calls": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "weighted": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Sum over the calls that reported their usage; null when none did."
+        },
+        "weighted_bounds": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "prefixItems": [
+            {
+              "type": "number",
+              "minimum": 0
+            },
+            {
+              "type": [
+                "number",
+                "null"
+              ],
+              "minimum": 0
+            }
+          ],
+          "description": "What the calls can have cost; a null high end is not known."
+        }
+      }
+    }
+  }
+}

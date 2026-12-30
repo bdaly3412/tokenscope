@@ -46,5 +46,5 @@ Hermes hooks, CLI ingests and older releases share the file, so writes are short
 | Surface | Role |
 |---|---|
 | Hermes observer, SDK/ingest | writes |
-| `bind_task` callers (no CLI command) | write `task_bindings` |
+| `bind_task` callers, SDK `task_id` | write `task_bindings` |
 | reports, dashboards, statusline, alert | read |

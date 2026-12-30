@@ -1237,6 +1237,20 @@ def _prepare(path):
         raise StoreError(f'{path.parent} exists and is not a directory') from None
 
 
+def _append(path, line):
+    """Add one line to a store. The caller holds its lock."""
+    fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0), 0o600)
+    try:
+        data = (line + '\n').encode('utf-8')
+        if os.fstat(fd).st_size:
+            os.lseek(fd, -1, os.SEEK_END)
+            if os.read(fd, 1) != b'\n':  # torn last line: do not glue ours onto it
+                data = b'\n' + data
+        os.write(fd, data)
+    finally:
+        os.close(fd)
+
+
 def id_recorded(home, id_):
     return any(_line_id(x) == id_ for x in _store_lines(store_path(home)))
 
@@ -1277,16 +1291,7 @@ def record_outcome(home, id_, passed, score=None, kind=None, labels=None, sessio
             export.write_atomic(path, '\n'.join([x for x in keep if x.strip() and _line_id(x) != id_]
                                                  + [line]) + '\n', force=True)  # torn lines stay: see _damage
             return o
-        fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0), 0o600)
-        try:
-            data = (line + '\n').encode('utf-8')
-            if os.fstat(fd).st_size:
-                os.lseek(fd, -1, os.SEEK_END)
-                if os.read(fd, 1) != b'\n':  # torn last line: do not glue ours onto it
-                    data = b'\n' + data
-            os.write(fd, data)
-        finally:
-            os.close(fd)
+        _append(path, line)
     return o
 
 

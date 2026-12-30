@@ -174,6 +174,10 @@ concurrent work**; pass `--session` when you know it. If the store write fails t
 last DAYS days (store only); a `recorded_at` more than 300 s in the future is excluded and counted in `future_recorded_at`. The store is validated strictly (an invalid line is an input error naming it). JSONL `--results` files may carry the same optional `score`/`kind`/`labels`, but an invalid value there is left unset and counted in `ignored_fields` (`score`, `kind`, `labels`, `recorded_at`), so an existing runner's file keeps working. promptfoo `score` is used when numeric and within [0, 1]; otherwise it is left unset and counted in `score_out_of_range`
 (promptfoo scores can exceed 1; they are not clamped). JUnit has no score.
 
+**Tasks that span agents.** `tokenscope task show` ([v2-attribution.md](v2-attribution.md#tasks-across-agents)) lists the outcomes whose id is the task's, or whose label
+`task_id` names it (`--label task_id=ship --label attempt=2` for one attempt). It reads them beside the cost and derives neither from the
+other. `outcomes` itself still joins by session or time only, not by task bindings.
+
 ## Quality-adjusted benchmarks
 
 - `weighted_per_quality_point` = total weighted units of the tasks with calls **that have a score** / sum of their scores, with `scored_tasks`

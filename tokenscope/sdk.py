@@ -15,13 +15,13 @@ from contextlib import closing, contextmanager, suppress
 
 from . import sources
 from .core import (HEALTH_RESERVE, SPLIT_COLUMNS, TOKEN_FIELDS, LedgerTooNew, Request, _integer, _timestamp, admit, connect_writer,
-                   identifier, insert, maintain, max_ledger_bytes, model_id, retention_window, writer_transaction)
+                   identifier, insert, maintain, max_ledger_bytes, model_id, retention_window, task_name, writer_transaction)
 
 SCHEMA = 'tokenscope.usage.v1'
 IDENTIFIERS = ('event_id', 'request_id', 'provider', 'model', 'api_mode', 'session_id', 'turn_id', 'error_type',
                'finish_reason')
 FIELDS = frozenset({'schema', 'agent', 'outcome', 'kind', 'started_at', 'ended_at', 'first_chunk_at', 'retry_count',
-                    'status_code', *IDENTIFIERS, *TOKEN_FIELDS, *SPLIT_COLUMNS})
+                    'status_code', 'task_id', *IDENTIFIERS, *TOKEN_FIELDS, *SPLIT_COLUMNS})
 REQUIRED = ('agent', 'event_id', 'outcome', 'started_at')
 LEDGER_OUTCOME = {'success': 'success', 'failure': 'failed'}
 
@@ -69,6 +69,7 @@ def validate(event):
         out[name] = _get(event, name, _timestamp, 'epoch seconds')
     for name in ('retry_count', 'status_code', *TOKEN_FIELDS, *SPLIT_COLUMNS):
         out[name] = _get(event, name, _integer, 'an integer between 0 and 2147483647')
+    out['task_id'] = _get(event, 'task_id', task_name, 'an identifier that does not start with hermes:, turn: or session:')
     out['request_id'] = out['request_id'] or out['event_id']
     _check_consistent(out)
     return out
@@ -103,7 +104,7 @@ def _check_consistent(e):
 def _row(e):
     """The ``requests`` row for a normalised event, in core's column order (core.project builds the same tuple)."""
     row = Request((e['event_id'], e['request_id'], e['kind'], LEDGER_OUTCOME[e['outcome']], e['session_id'],
-                   e['turn_id'], None, e['provider'], e['model'], e['api_mode'], None, e['started_at'], e['ended_at'],
+                   e['turn_id'], e['task_id'], e['provider'], e['model'], e['api_mode'], None, e['started_at'], e['ended_at'],
                    e['retry_count'], e['error_type'], e['status_code'], *(e[k] for k in TOKEN_FIELDS)))
     if any(e[k] is not None for k in SPLIT_COLUMNS):
         row.split = tuple(e[k] for k in SPLIT_COLUMNS)
@@ -180,7 +181,12 @@ def record_many(events, home=None):
         path = ledger_path(home, agent)
         with closing(connect_writer(path, max_bytes=max_bytes, retention_seconds=retention)) as db:
             with writer_transaction(db):
-                saved = sum(insert(db, row, retention) for row in _drop_twins(db, rows))
+                saved = 0
+                for row in _drop_twins(db, rows):
+                    if insert(db, row, retention):
+                        saved += 1
+                        if row[6] is not None:  # the caller named the task: an explicit binding (core.ATTRIBUTED), not an inferred id
+                            db.execute('INSERT INTO task_bindings VALUES (?, ?) ON CONFLICT DO NOTHING', (row[6], row[6]))
                 if saved:
                     admit(db, path.resolve(), max_bytes, reserve=HEALTH_RESERVE)
             written += saved
@@ -195,6 +201,22 @@ def record(event, home=None):
     if rejected:
         raise ValueError(rejected[0][1])
     return bool(written)
+
+
+def define_task(task_id, *, parent=None, project=None, home=None, replace=False):
+    """Record a task that may span agents, with its parent task and project (docs/v2-attribution.md). True when new."""
+    from . import tasks  # local: only callers that use tasks load the reports it builds on
+
+    return tasks.define(task_id, parent, project, home, replace)
+
+
+def bind_task(task_id, profile, *, session=None, start=None, end=None, events=None, attempt=None, agent_version=None,
+              config_version=None, home=None):
+    """Tie calls of ``profile`` (``agent:<name>`` or a Hermes profile) to a task: a session, the part of one between ``start``
+    and ``end``, named event ids, or a period (inferred). Returns the binding id. An event's own ``task_id`` needs no binding."""
+    from . import tasks
+
+    return tasks.bind(task_id, profile, session, start, end, events, attempt, agent_version, config_version, home)
 
 
 @contextmanager
