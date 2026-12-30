@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from tokenscope import attrib, claudecode, codex, opencode, optimise, sdk, sources, tasks
+from tokenscope import attrib, claudecode, codex, experiment, opencode, optimise, sdk, sources, tasks
 
 FIXTURES = Path(__file__).parent / 'fixtures' / 'agents'
 TRUTH = json.loads((FIXTURES / 'truth.json').read_text(encoding='utf-8'))
@@ -121,6 +121,23 @@ def test_a_task_says_claude_code_names_no_child_sessions(tmp_path, monkeypatch):
     tasks.bind('ship', 'agent:claude-code', sid, home=home)
     r = tasks.report(home, 'ship')
     assert r['total']['calls'] and r['unavailable']['delegation'] == ['agent:claude-code']
+
+
+@pytest.mark.parametrize('agent, variable', [('codex', 'CODEX_HOME'), ('opencode', 'OPENCODE_DATA_DIR')])
+def test_finding_ids_and_monitoring_know_the_ingested_agent(tmp_path, monkeypatch, agent, variable):
+    """#141 with #139: whose tool results a finding is about is part of its id, and does not change when the agent's files
+    go. A before/after comparison can see the project of these calls, until then."""
+    root, ingest = fixture(agent, tmp_path)
+    home, name = tmp_path / 'h', f'agent:{agent}'
+    of = lambda **kw: optimise.Snapshot(home, now=NOW, **{'source': 'all', **kw}).tool_sources
+    assert of() == ('hermes',)
+    ingest(root, home, now=time.time())
+    monkeypatch.setenv(variable, str(root))
+    mix = lambda: experiment.project_mix(sources.load_attempts(home), sources.load_sessions(home), [name], 0, time.time())
+    assert set(of()) == {agent, 'hermes'} and of(only=['default']) == of(source='hermes') == ('hermes',)
+    assert len(mix()) == 1 and '' not in mix()
+    monkeypatch.setenv(variable, str(tmp_path / 'gone'))
+    assert set(of()) == {agent, 'hermes'} and mix() == {'': 100.0}
 
 
 def test_agent_files_are_read_only_for_sessions_the_ledger_holds(tmp_path):

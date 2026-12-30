@@ -56,7 +56,8 @@ def build(home, only=None, days=1, now=None, home_dir=None, calendar=False, mult
     meta = load_sessions(home, only if scope_sessions else None)  # scope_sessions: session metadata stays inside `only`
     results = [] if light else load_tool_results(home, only, since=start)  # light: the caller wants no tools/waste
     by = _weigh(cur, meta, mult)
-    proj = projects_report(cur, meta, home_dir=home_dir, top=4, multipliers=mult)  # one extra row only tells us the list was cut
+    proj = projects_report(cur, meta, home_dir=home_dir, top=None, multipliers=mult)
+    named = sorted((p for p in proj['projects'] if p['weighted'] is not None), key=lambda p: -p['weighted'])  # shares of known usage
     tools = dict(tools=[]) if light else tools_report(results, top=3)
     waste = dict(findings=[]) if light else waste_report(cur, results)  # as `waste` does: it keeps the answered calls
     total = sum(by['model'].values())
@@ -87,7 +88,7 @@ def build(home, only=None, days=1, now=None, home_dir=None, calendar=False, mult
                 uncovered_profiles=uncovered, silent_profiles=silent,
                 share_basis='known usage' if unknown else 'total',  # of by_model, by_profile and by_project
                 by_model=_shares(by['model'], 3), by_profile=_shares(by['profile'], 3),
-                by_project=[(p['project'], p['weighted']) for p in proj['projects'][:3] if p['weighted'] is not None],
+                by_project=[(p['project'], p['weighted']) for p in named[:3]],
                 truncated=dict(by_model=len(by['model']) > 3, by_profile=len(by['profile']) > 3, by_project=len(proj['projects']) > 3),
                 tools=tools['tools'], waste=waste['findings'], waste_unknown_calls=waste.get('unknown_cache_write_calls', 0),
                 # no main call is 0; main calls that all reported nothing are unknown
@@ -97,14 +98,18 @@ def build(home, only=None, days=1, now=None, home_dir=None, calendar=False, mult
 
 
 def first_action(d):
-    """One rule-based line; ranks candidate fixes by token volume (not dollars)."""
+    """One rule-based line; ranks candidate fixes by token volume (not dollars). `d`: build(), or its `waste`, `by_model`,
+    `share_basis` and `waste_unknown_calls`. A share of known usage may be any smaller share of the total, so none is tested."""
     best = max(d['waste'], key=lambda f: f['tokens'], default=None)
     if best:
         return f"{best['kind'].replace('_', ' ')} ({best['tokens']:,} tokens, worst: {best['worst']}): {best['fix']}"
-    if d['by_model'] and d['by_model'][0][1] >= 50:  # usage share alone is no evidence for a model change (optimise R05)
+    if d['by_model'] and d['by_model'][0][1] >= 50 and d.get('share_basis') != 'known usage':  # usage share alone is no evidence for a model change (optimise R05)
         model, pct = d['by_model'][0]
         return (f'{model} is {pct}% of weighted use; usage share alone does not justify a model change '
                 '(record outcomes, then run `tokenscope optimise`)')
+    if d.get('waste_unknown_calls'):
+        return (f"no waste finding in what was reported; {d['waste_unknown_calls']:,} calls did not report cache writes, "
+                'so idle rebuilds may be missing')
     return 'no waste finding in this period; nothing to change first'
 
 

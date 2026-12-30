@@ -35,7 +35,8 @@ For each rule with a per-period value (`weighted_5h`, `weighted_day`, `weighted_
 `waste_tokens_per_day`) it observes that value over rolling periods ending now across the last `--days` (default 28),
 using the same computation `check` uses, takes the `--percentile` (default 95, nearest rank), multiplies by
 `--headroom` (default 1.2) and rounds up to 2 significant figures. Periods before the ledger's first row are not covered
-and are excluded; periods whose usage is unknown are excluded and counted, never treated as 0. A rule with fewer than 7
+and are excluded; periods whose usage is unknown are excluded and counted, never treated as 0. If counting them
+at the least they surely used gives a higher percentile, that one is taken. A rule with fewer than 7
 covered periods (2 for the weekly rule), or whose percentile is 0, gets no suggestion and the reason is printed; a
 budget of 0 is never suggested. `max_context_pct` (a current reading, not a per-period value) and per-route limits are
 not suggested: add them by hand. Weighted units are a proxy, not billing. There is one `budgets.json` for the whole Hermes home:

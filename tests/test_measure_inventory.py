@@ -2,9 +2,11 @@
 
 1. The function that prices a row refuses one of unknown usage, so no report can count a missing number as 0.
 2. Every caller of it is listed below with what it does about the rows it must leave out.
-3. Hiding usage counters never gives an `optimise` finding, raises its status or raises a share it reports."""
+3. Every function that adds up token counters itself, without that price, is listed with the same answer.
+4. Hiding usage counters never gives an `optimise` finding, raises its status or raises a share it reports."""
 import ast
 import random
+import re
 from pathlib import Path
 
 import pytest
@@ -55,6 +57,162 @@ def pricing_calls():
 
 def test_every_caller_of_the_row_price_says_what_it_does_with_unknown_usage():
     assert pricing_calls() == set(CALLERS)
+
+
+# The same question for raw counters: (file, function) that adds them up, averages them, reads a missing one as 0 or does
+# either in SQL -> what happens to a counter that was not reported.
+RAW = {
+    ('alert.py', 'last_main'): 'SQL: size of one call, null when any part is',
+    ('anomalies.py', '_share_bounds'): 'an interval: a call that did not report counts at its least and at its most',
+    ('attrib.py', 'projects_report'): 'known rows only; unknown ones counted, ranked by `weighted_bounds`',
+    ('attrib.py', 'waste_report'): 'known writes only; the others are `unknown` rebuilds',
+    ('breakdown.py', '_sums'): 'a sum per counter with `unknown_rows` beside it, null when no call reported it',
+    ('breakdown.py', '_session'): 'counts rebuilds, with `cache_write_unknown_calls` beside them',
+    ('breakdown.py', 'models_report'): 'a mean prompt over the calls that reported one, `unknown_rows` beside it',
+    ('cachebust.py', 'report'): 'only pairs that reported both cache counters; the others are `cache_fields_missing`',
+    ('claudecode.py', 'combine'): 'ingest: an unknown cache part stays null; it is 0 only in the check that the known ones fit in the prompt',
+    ('compress.py', 'events'): 'null when a write is missing',
+    ('compressexp.py', '_sum4'): 'attempts that _exact() found complete; the others are intervals',
+    ('compressexp.py', '_workflow'): 'null when one attempt did not report the field',
+    ('counterfactual.py', 'units'): 'prices one known row; weighted() refuses the rest',
+    ('diagnose.py', 'diagnose'): 'known rows only; `field_coverage` and `weighted_bounds` cover the others',
+    ('evalharness.py', '_tokens'): 'null when one row did not report the field',
+    ('experiment.py', 'window_metrics'): 'known writes only; the others are counted by tally()',
+    ('gate.py', 'rebuild_count'): 'counts calls, with the number that reported; the gate turns the rest into `unknown`',
+    ('measure.py', 'bounds'): 'the contract',
+    ('measure.py', 'cache_read_known'): 'the contract',
+    ('measure.py', 'cache_read_share'): 'the contract: a rate over the calls that reported both halves',
+    ('optimise.py', '_derive'): 'known rows only; `input_whole` is null when one is missing, and shares use that',
+    ('optimise.py', '_observed'): 'measure.total: null when nothing was reported, else printed as "at least"',
+    ('optimise.py', '_r03_session'): 'sessions whose calls all have a size; thresholds use the least share',
+    ('optimise.py', '_r16_tasks'): 'null when a write is missing',
+    ('optimise.py', '_uncached'): 'gives the share that holds whatever the silent calls read',
+    ('optimise.py', 'pressure'): 'context beside a finding, labelled as known usage; no rule tests it',
+    ('optimise.py', 'project_table'): 'the least and the most each project wrote',
+    ('optimise.py', 'r03_context_growth'): 'adds what the flagged sessions reported; their share and status come from weighted_share()',
+    ('optimise.py', 'r04_cache_rebuilds'): 'known rebuilds only; unknown writes and reads are counted',
+    ('otel.py', '_input_total'): 'ingest: null when a part is missing',
+    ('prices.py', 'quote'): 'refuses a missing counter; the 0 is a missing rate for 0 tokens',
+    ('profile.py', 'usage_split'): 'known rows only; `unknown_usage_calls` and `cache_unreported_calls` beside them',
+    ('roundtrip.py', '_expose'): 'known rows only; `exposure_split_unknown` and `calls_without_input` hold the rest',
+    ('roundtrip.py', 'analyse'): 'known rows only; `follow_up_known` counts them',
+    ('routing.py', 'simulate'): 'known rows only, a labelled simulation; the others are counted as left out',
+    ('sources.py', 'unreadable'): 'SQL that only proves the ledger can be read; the sum is thrown away',
+    ('statusline.py', 'SUM_24H'): 'SQL: sums with the number of calls that reported beside them, joined by measure.total',
+    ('webdash.py', 'headline'): 'an older payload without `cache_read_share`: only models whose every call reported both',
+    ('whatif.py', '_delta'): 'gets only the sessions whatif() kept: every row known',
+}
+COUNTERS = {'input_tokens', 'output_tokens', 'cached_input_tokens', 'cache_write_tokens', 'reasoning_tokens'}
+ADDERS = {'sum', 'fsum', 'total', 'mean', 'fmean', 'median'}
+SQL_ADDS = re.compile(r'\b(sum|total|avg|coalesce|ifnull)\s*\(', re.I)
+
+
+def called(node):
+    return getattr(node.func, 'id', getattr(node.func, 'attr', None)) if isinstance(node, ast.Call) else None
+
+
+def is_text(node):
+    """Lines of a rendered report: they show figures, they do not add them."""
+    if isinstance(node, (ast.List, ast.Tuple)):
+        return any(map(is_text, node.elts))
+    if isinstance(node, (ast.ListComp, ast.GeneratorExp)):
+        return is_text(node.elt)
+    if isinstance(node, ast.BinOp):
+        return is_text(node.left) or is_text(node.right)
+    return isinstance(node, ast.JoinedStr) or isinstance(node, ast.Constant) and isinstance(node.value, str)
+
+
+def zero(node):
+    return isinstance(node, ast.Constant) and type(node.value) in (int, float) and node.value == 0
+
+
+def counter_lists(trees):
+    """Names of module constants that list counters, such as measure.COUNTERS."""
+    return {t.id for tree in trees for n in tree.body if isinstance(n, ast.Assign) and isinstance(n.value, (ast.Tuple, ast.List, ast.Set))
+            and any(isinstance(c, ast.Constant) and c.value in COUNTERS for c in ast.walk(n.value))
+            for t in n.targets if isinstance(t, ast.Name)}
+
+
+def adds_counters(function, lists):
+    """Whether a function adds up counters it reads, by name or through a variable or list that holds them. It follows
+    names inside one function only: a sum split over two functions is for the hiding tests to catch."""
+    held = set(lists)
+
+    def reads(node):
+        if isinstance(node, ast.Compare) and all(isinstance(o, (ast.Is, ast.IsNot)) for o in node.ops):
+            return False  # asks whether it was reported
+        if isinstance(node, ast.Constant):
+            return isinstance(node.value, str) and node.value in COUNTERS
+        if isinstance(node, ast.Name) and node.id in held or isinstance(node, ast.Attribute) and node.attr in lists:
+            return True
+        return any(map(reads, node.values if isinstance(node, ast.Dict) else ast.iter_child_nodes(node)))
+
+    nodes, before = list(ast.walk(function)), None
+    while before != len(held):
+        before = len(held)
+        for n in nodes:
+            source, targets = ((n.value, n.targets) if isinstance(n, ast.Assign) else
+                               (n.iter, [n.target]) if isinstance(n, (ast.For, ast.comprehension)) else
+                               (n.value, [n.target]) if isinstance(n, ast.NamedExpr) else (None, ()))
+            if source is not None and reads(source):
+                held |= {x.id for t in targets for x in ast.walk(t) if isinstance(x, ast.Name) and isinstance(x.ctx, ast.Store)}
+
+    def adds(n):
+        if isinstance(n, ast.Constant):
+            return isinstance(n.value, str) and SQL_ADDS.search(n.value) and any(c in n.value for c in COUNTERS)
+        if isinstance(n, ast.AugAssign):
+            return isinstance(n.op, ast.Add) and not is_text(n.value) and reads(n.value)
+        if isinstance(n, ast.Assign) and isinstance(n.value, ast.BinOp) and isinstance(n.value.op, ast.Add):  # t = t + x
+            return ast.unparse(n.targets[0]) in map(ast.unparse, (n.value.left, n.value.right)) and reads(n.value)
+        if isinstance(n, ast.BoolOp):
+            return isinstance(n.op, ast.Or) and zero(n.values[-1]) and reads(n.values[0])
+        return called(n) in ADDERS and any(map(reads, n.args)) or \
+            called(n) == 'get' and len(n.args) == 2 and zero(n.args[1]) and reads(n.args[0])
+
+    return any(map(adds, nodes))
+
+
+def raw_adders(sources):
+    trees = {name: ast.parse(text) for name, text in sources.items()}
+    lists, found = counter_lists(trees.values()), set()
+    for name, tree in trees.items():
+        for owner in ast.walk(tree):
+            for n in owner.body if isinstance(owner, (ast.Module, ast.ClassDef)) else ():
+                if not isinstance(n, ast.ClassDef) and adds_counters(n, lists):
+                    found.add((name, getattr(n, 'name', None) or ast.unparse(n.targets[0] if isinstance(n, ast.Assign) else n)))
+    return found
+
+
+def test_every_function_that_adds_up_raw_counters_says_what_it_does_with_unknown_usage():
+    found = raw_adders({p.relative_to(PACKAGE).as_posix(): p.read_text(encoding='utf-8') for p in PACKAGE.rglob('*.py')})
+    new, gone = sorted(found - set(RAW)), sorted(set(RAW) - found)
+    assert new == [], 'new raw sums: use tokenscope/measure.py, or list them in RAW with the answer'
+    assert gone == [], 'these no longer add up raw counters: remove them from RAW'
+
+
+@pytest.mark.parametrize('body', [
+    "return sum(r['input_tokens'] or 0 for r in rows)",
+    "return sum(r['output_tokens'] for r in rows if r['output_tokens'] is not None)",
+    "return sum(r.get('cached_input_tokens', 0) for r in rows)",
+    "t = 0\n    for r in rows:\n        t += r['input_tokens']\n    return t",
+    "t = 0\n    for r in rows:\n        t = t + r['input_tokens']\n    return t",
+    "sizes = [r['input_tokens'] for r in rows]\n    known = [s for s in sizes if s]\n    return statistics.median(known)",
+    "return {k: sum(r[k] or 0 for r in rows) for k in FIELDS}",
+    "return sum(sum(r[k] for r in rows) for k in measure.FIELDS)",
+    "return rows.execute('SELECT SUM(input_tokens) FROM requests')",
+    "return rows.execute('SELECT COALESCE(output_tokens, 0) FROM requests')"])
+def test_a_raw_sum_is_seen_however_it_is_written(body):
+    fields = "FIELDS = ('input_tokens', 'output_tokens')\n"
+    assert raw_adders({'new.py': f'{fields}def bypass(rows):\n    {body}\n'}) == {('new.py', 'bypass')}
+
+
+@pytest.mark.parametrize('body', [
+    "return sum(r['input_tokens'] is None for r in rows)",
+    "return measure.add(measure.bounds(r, w) for r in rows)",
+    "return [r['input_tokens'] for r in rows]",
+    "lines = []\n    lines += [f\"{r['input_tokens']} in\" for r in rows]\n    return lines"])
+def test_reading_counting_and_printing_are_not_raw_sums(body):
+    assert raw_adders({'new.py': f'def fine(rows):\n    {body}\n'}) == set()
 
 
 @pytest.mark.parametrize('pricer', sorted(PRICERS - {'weighted'}))

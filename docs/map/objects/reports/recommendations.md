@@ -32,7 +32,7 @@ Data is loaded once, each rule reads that snapshot, and impacts are never summed
 
 - **owns:** rule ids, finding shape, thresholds.
 - **owned-by:** [answer-a-report](../../processes/answer-a-report.md).
-- **joins:** [usage-reports](usage-reports.md), [profiler](profiler.md), [gates-outcomes](gates-outcomes.md), [cost-what-if](cost-what-if.md), [experiments](../experiments/eval-and-experiments.md).
+- **joins:** [finding-lifecycle](../experiments/finding-lifecycle.md), [usage-reports](usage-reports.md), [profiler](profiler.md), [gates-outcomes](gates-outcomes.md), [cost-what-if](cost-what-if.md), [experiments](../experiments/eval-and-experiments.md).
 - **looks-like-but-is-not:** `tokenscope/summary.py:first_action` is the one-line `FIRST:` advice in `today`/`week`/`profile`, not these rules. `route recommend` is a routing search ([what-if](cost-what-if.md)).
 
 ## If you change this

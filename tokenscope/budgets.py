@@ -16,7 +16,7 @@ from pathlib import Path
 
 from . import attrib, export, gate, sources
 from .diagnose import DEFAULT_WEIGHTS, LABEL
-from .measure import answered
+from .measure import add, answered
 
 MIN_PERIODS = {'max_weighted_5h': 7, 'max_weighted_day': 7, 'max_weighted_week': 2,
                'max_cache_rebuilds_per_day': 7, 'max_waste_tokens_per_day': 7}
@@ -40,11 +40,12 @@ def percentile(values, p):
     return xs[max(math.ceil(Fraction(str(p)) * len(xs) / 100), 1) - 1]
 
 
-def observe(home, only, now, days, multipliers=None, notes=None):
+def observe(home, only, now, days, multipliers=None, notes=None, least=None):
     """{key: (values of covered known periods, excluded_uncovered, excluded_unknown)}, from answered calls only. `check`
     also counts failed attempts, but leaving out every period with one would drop the busiest periods and bias the
     suggested limit down. A period with unanswered attempts only is unknown, not 0. `notes` receives the profiles not
-    recorded for some period and how many attempts were left out."""
+    recorded for some period and how many attempts were left out; `least`, a dict, {key: what each period counted in
+    excluded_unknown surely used}."""
     starts = sources.profile_starts(home, only)
     every = [r for r in sources.load_attempts(home, only, since=now - days * 86400) if r['started_at'] <= now]
     rows, failed, other = sources.split_answered(every)
@@ -59,7 +60,7 @@ def observe(home, only, now, days, multipliers=None, notes=None):
     results, short = None, set()
     out = {}
     for key, span in SPAN.items():
-        vals, uncovered, unknown = [], 0, 0
+        vals, uncovered, floors = [], 0, []
         for k in range(int(days * 86400 // span)):
             end = now - k * span
             if start is None or end - span < start:
@@ -68,27 +69,30 @@ def observe(home, only, now, days, multipliers=None, notes=None):
                 continue
             part = w[bisect.bisect_right(times, end - span):bisect.bisect_right(times, end)]  # (end - span, end]
             if not part and bisect.bisect_right(lost, end) > bisect.bisect_right(lost, end - span):
-                unknown += 1
+                floors.append(0)
                 continue
             if key.startswith('max_weighted'):
                 # unlike `check` (which evaluates a mixed window on its known rows), a period with any unknown row is
                 # excluded: a partial sum would bias the percentile down. An empty covered period is a genuine 0.
+                floor = add(attrib.weighted_bounds(r, DEFAULT_WEIGHTS, multipliers, meta) for r, _ in part)[0]
                 v = None if any(x is None for _, x in part) else sum(x for _, x in part)
             elif key == 'max_cache_rebuilds_per_day':
                 day = [r for r, _ in part]
-                n, known = gate.rebuild_count(day)
-                v = n if known == len(day) else None
+                floor, known = gate.rebuild_count(day)
+                v = floor if known == len(day) else None
             else:
                 if results is None:
                     results = sources.load_tool_results(home, only, since=now - days * 86400)
                 blind = any(r['cache_write_tokens'] is None for r, _ in part)  # each could be a rebuild: not a 0
-                v = None if blind else gate.waste_tokens([r for r, _ in part],
-                                                         [x for x in results if end - span < (x['ts'] or 0) <= end])
+                floor = gate.waste_tokens([r for r, _ in part], [x for x in results if end - span < (x['ts'] or 0) <= end])
+                v = None if blind else floor
             if v is None:
-                unknown += 1
+                floors.append(floor)
             else:
                 vals.append(v)
-        out[key] = (vals, uncovered, unknown)
+        out[key] = (vals, uncovered, len(floors))
+        if least is not None:
+            least[key] = floors
     if notes is not None:
         notes.update(not_recorded_profiles=sorted(short), failed_calls_left_out=failed, other_attempts_left_out=other)
     return out
@@ -96,15 +100,17 @@ def observe(home, only, now, days, multipliers=None, notes=None):
 
 def suggest(home, only, now, days, pct, headroom, multipliers=None, notes=None):
     """(budgets dict in load_budgets' schema, per-rule detail list)."""
-    budgets, detail, notes = {}, [], {} if notes is None else notes
-    for key, (vals, uncovered, unknown) in observe(home, only, now, days, multipliers, notes).items():
+    budgets, detail, notes, least = {}, [], {} if notes is None else notes, {}
+    for key, (vals, uncovered, unknown) in observe(home, only, now, days, multipliers, notes, least).items():
         d = dict(key=key, periods_used=len(vals), excluded_not_covered=uncovered, excluded_unknown=unknown,
                  percentile_value=None, limit=None, reason=None, not_recorded_profiles=notes['not_recorded_profiles'])
         unit = UNIT.get(key, 'days')
         if len(vals) < MIN_PERIODS[key]:
             d['reason'] = f'not enough history: {len(vals)} covered {unit} (need {MIN_PERIODS[key]})'
         else:
-            pv = percentile(vals, pct)
+            # over every covered period, with the unmeasured ones at the least they used: the real percentile is not below
+            # that, and a limit taken from the measured ones alone may already have been broken
+            pv = max(percentile(vals, pct), percentile(vals + least[key], pct))
             if pv <= 0 and unknown:  # only the quiet periods could be measured: that is not a 0 of use
                 d['reason'] = f'unknown: {unknown} {unit} have unknown usage and the measured ones show 0'
                 detail.append(d)
