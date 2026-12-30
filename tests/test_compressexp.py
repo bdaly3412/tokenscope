@@ -571,6 +571,19 @@ def test_exposure_gates_each_task_type_even_when_arm_passes(tmp_path, lab, expec
     assert r['exposure_by_task_type'][lab]['code']['ok'] is True
     assert r['exposure_by_task_type'][lab]['chat']['ok'] is False
     assert 'no recommendation for chat' in cx.render(r)
+    # The normal report must apply the same per-type gate to persisted evidence.
+    declaration = m['arms'][0 if lab == 'a' else 1]['exposure']
+    for f in (home / 'tokenscope' / 'eval').glob('x1.*.json'):
+        e = json.loads(f.read_text())
+        if e['label'] != lab:
+            continue
+        for a in e['attempts']:
+            a['exposure_evidence'] = cx.ev.exposure_evidence(home, a, declaration, tool_rows=rows, meta=meta)
+        f.write_text(json.dumps(e))
+    saved = cx.report(home, 'x1', resamples=300)
+    assert saved['exposure'] == r['exposure']
+    assert saved['exposure_by_task_type'] == r['exposure_by_task_type']
+    assert saved['recommendations'] == r['recommendations']
 
 
 def test_additive_saving_driven_by_big_tasks_is_not_recommended(tmp_path):
@@ -592,6 +605,16 @@ def test_old_attribution_runs_are_invalid_not_paired(tmp_path):
     assert [x['run_id'] for x in r['invalid_runs']] == ['x1.b.b0'] and 'time window (old)' in r['invalid_runs'][0]['reason']
 
 
+def _capture_fixture_exposure(home, manifest):
+    """Freeze synthetic eval attempts as the run would, before report time."""
+    for f in (home / 'tokenscope' / 'eval').glob('*.json'):
+        e = json.loads(f.read_text())
+        arm = next(a for a in manifest['arms'] if a['label'] == e['label'])
+        for a in e['attempts']:
+            a['exposure_evidence'] = cx.ev.exposure_evidence(home, a, arm['exposure'], arm.get('profiles'), meta={})
+        f.write_text(json.dumps(e))
+
+
 def test_exposure_absent_needs_tool_evidence_and_loads_per_arm_profiles(tmp_path, monkeypatch):
     home = tmp_path / 'h'
     synth(home, {'a': (SAME, 10.0), 'b': (SAME, 5.0)}, TASKS, TYPES)
@@ -608,12 +631,16 @@ def test_exposure_absent_needs_tool_evidence_and_loads_per_arm_profiles(tmp_path
         f.write_text(json.dumps(e))
     calls = []
 
-    def fake(h, only=None, since=None, big_tokens=0):
+    def fake(h, only=None, since=None, big_tokens=0, *, strict=False):
+        assert strict
         calls.append(only)
         return [dict(ts=1.5, tool='terminal', family='cce', session='s')] if only == ['on'] else []
     monkeypatch.setattr(cx.sources, 'load_tool_results', fake)
-    r = cx.report(home, 'x1', resamples=300, meta={})
-    assert sorted(calls) == [['off'], ['on']]  # one scan per profile set, each restricted
+    _capture_fixture_exposure(home, m)
+    assert len(calls) == 72 and set(map(tuple, calls)) == {('off',), ('on',)}  # capture each attempt in its own profile
+    calls.clear()
+    r = cx.report(home, 'x1', resamples=300)
+    assert calls == []  # reporting never reconstructs exposure from live history
     assert r['exposure']['b']['ok'] is True
     a = r['exposure']['a']
     assert a == dict(expect='absent', attempts=36, with_marker=0, covered=0, share=0.0, ok=False)  # silence is not evidence
@@ -778,7 +805,8 @@ def test_exposure_through_the_real_tool_result_loader(tmp_path):
                                                       ('s1', 'tool', 'x' * 400, 'c1', None, 'terminal', 1.5)])
     state('on', 'cce search "how does x work"')
     state('off', 'ls -la')
-    r = cx.report(home, 'x1', resamples=300, meta={})
+    _capture_fixture_exposure(home, m)
+    r = cx.report(home, 'x1', resamples=300)
     assert r['exposure']['b'] == dict(expect='present', attempts=36, with_marker=36, covered=36, share=1.0, ok=True)
     assert r['exposure']['a'] == dict(expect='absent', attempts=36, with_marker=0, covered=36, share=0.0, ok=True)
 

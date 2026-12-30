@@ -233,26 +233,37 @@ def latest_main(home, only=None):
     return max(latest_main_by_profile(home, only), key=lambda r: r['started_at'], default=None)
 
 
-def _each_state(home, only=None):
+def _each_state(home, only=None, *, strict=False):
     for name, d in profile_dirs(home, only, agents=False):
         p = d / 'state.db'
-        if p.exists():
-            try:
-                with closing(_ro(p)) as db:
-                    yield name, db
-            except (OSError, sqlite3.Error):
-                continue
+        try:
+            # A missing history is normal. In strict evidence capture, an
+            # existing path we cannot inspect or open is not an empty history.
+            p.stat()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            if strict:
+                raise
+            continue
+        try:
+            with closing(_ro(p)) as db:
+                yield name, db
+        except (OSError, sqlite3.Error):
+            if strict:
+                raise
+            continue
 
 
-def load_sessions(home, only=None, dirs=None):
+def load_sessions(home, only=None, dirs=None, *, strict=False):
     """session_id -> dict(profile, model, cwd, root, parent, started) merged over state.db files. Default: all profiles,
     unfiltered (delegation trees cross profiles). With `only` (profile names), just those profiles' state.db files are
     opened: the dashboard uses it so one profile's page never shows another's model or project metadata. `started` is
     the session's start time (epoch seconds), `last` when Hermes last saw it active, `calls` how many answered main calls
     Hermes itself counted in it and `messages` how many messages it holds; None when the state.db has no such column or value.
-
     Sessions of ingested agents get an entry from the agent's own files (``dirs``: {agent: directory}, else its default):
-    cwd, the parent it names, and ``parent_known`` (the files could say whether there is one). Held in memory only."""
+    cwd, the parent it names, and ``parent_known`` (the files could say whether there is one). Held in memory only.
+    Strict exposure capture reads Hermes state.db metadata only (the source of its tool rows), propagating read failures."""
     meta = {}
 
     def add(name, sid, new):
@@ -263,9 +274,11 @@ def load_sessions(home, only=None, dirs=None):
             meta[name, sid] = new
             meta[sid] = {k: v if v == new.get(k) else None for k, v in old.items()}
 
-    for name, db in _each_state(home, only):
+    for name, db in _each_state(home, only, strict=strict):
         try:
             there = {r[1] for r in db.execute('PRAGMA table_info(sessions)')}  # older Hermes versions lack some of these
+            if not there:  # readable history with no session metadata table
+                continue
             extra = ', '.join(c if c in there else 'NULL' for c in ('started_at', 'last_activity_at', 'api_call_count', 'message_count'))
             for sid, model, cwd, root, parent, started, last, calls, messages in db.execute(
                     f'SELECT id, model, cwd, git_repo_root, parent_session_id, {extra} FROM sessions'):
@@ -276,7 +289,11 @@ def load_sessions(home, only=None, dirs=None):
                            messages=messages if isinstance(messages, int) else None)
                 add(name, sid, new)
         except sqlite3.Error:
+            if strict:
+                raise
             continue
+    if strict:
+        return meta
     for agent, wanted in agent_sessions(home, only).items():
         try:
             mod = _adapter(agent)
@@ -602,14 +619,14 @@ def _sessions_since(db, since):
     return ([None] if null else []) + [r[0] for r in db.execute(_SESSIONS_SINCE, (since,))]
 
 
-def _load_tool_results(home, only=None, since=None, big_tokens=20_000, read=None):
+def _load_tool_results(home, only=None, since=None, big_tokens=20_000, read=None, *, strict=False):
     """One dict per tool result: session, tool, chars, ts, later_calls (assistant turns after it, stopping at a
     detected compression summary), bounded (such a boundary exists), path (read_file basename), unreferenced
     (heuristic, results >= big_tokens only: no later assistant text/tool args shares a distinctive identifier).
     Content is measured/compared in-process, never returned. `read`, a set, receives the profiles whose state.db was read
     in full: a missing or damaged one is skipped, and its results are then unknown, not none."""
     out = []
-    for profile, db in _each_state(home, only):
+    for profile, db in _each_state(home, only, strict=strict):
         try:
             cols = {r[1] for r in db.execute('PRAGMA table_info(messages)')}
             flag = '_compressed_summary' if '_compressed_summary' in cols else '0'
@@ -774,6 +791,8 @@ def _load_tool_results(home, only=None, since=None, big_tokens=20_000, read=None
             if read is not None:
                 read.add(profile)
         except sqlite3.Error:
+            if strict:
+                raise
             continue
     return out
 
@@ -831,10 +850,11 @@ def load_attempts(home, only=None, since=None, columns=None):
     return load_requests(home, only, since, columns, attempts=True)
 
 
-def load_tool_results(home, only=None, since=None, big_tokens=20_000, read=None):
-    """See ``_load_tool_results``; shared across concurrent callers when SCAN_TTL > 0, unless `read` is asked for."""
-    if read is not None:
-        return _load_tool_results(home, only, since, big_tokens, read)
+def load_tool_results(home, only=None, since=None, big_tokens=20_000, read=None, *, strict=False):
+    """See ``_load_tool_results``; shared across concurrent callers when SCAN_TTL > 0, unless `read` is asked for.
+    Strict evidence capture bypasses cached fail-soft scans and propagates read failures."""
+    if read is not None or strict:
+        return _load_tool_results(home, only, since, big_tokens, read, strict=strict)
     return _memo('results', home, only, since, big_tokens, lambda h, o, f: _load_tool_results(h, o, f, big_tokens), 'ts')
 
 

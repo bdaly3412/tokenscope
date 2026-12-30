@@ -116,7 +116,13 @@ range when a cost is not complete. For each non-baseline arm and task type:
   threshold check for each declared arm and task type. A comparison where the arm or baseline fails either the overall
   or the task-type check lists that arm in `exposure_failed` and is **never recommended**; exposure in one type cannot
   supply evidence for another. A type with no eligible attempts fails its check. Family names are checked against the known
-  families at load time, so a misspelt `absent` marker cannot pass vacuously.
+  families at load time, so a misspelt `absent` marker cannot pass vacuously. Exposure is captured immediately after each LLM attempt in
+  its eval manifest (only marker/coverage booleans and a declaration hash, never tool rows or content). The report does
+  not read live tool history for exposure, so pruning it or resuming a completed run cannot change the result. An unreadable existing
+  history (including session metadata) makes the observation unknown, not absent. Older or invalid observations report
+  `missing_evidence`, unknown counts and a failed exposure check; a plain resume refuses before running any pending child.
+  Use `--restart --force` to capture fresh evidence. A concurrent session starting inside an attempt can still supply a marker;
+  give each arm its own profile.
 - Runs priced by an older attribution method (eval manifests without `"attribution": "scoped-v1"`), or over a different
   profile set from the arm's `profiles` (else the suite's `config.profiles` at the first run), are listed under invalid runs. They are not paired, because that would mix
   methods across arms. `run` refuses to resume over them; use `--restart --force`.

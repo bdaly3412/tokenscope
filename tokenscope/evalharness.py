@@ -17,6 +17,7 @@ import os
 import re
 import secrets
 import signal
+import sqlite3
 import subprocess
 import sys
 import time
@@ -222,6 +223,41 @@ def scoped(rows, lo, hi, meta, key='session_id', ts='started_at'):
     return kept, excluded, unscoped
 
 
+def exposure_evidence(home, attempt, declaration, profiles=None, tool_rows=None, meta=None):
+    """Capture the two metadata-only treatment observations for this attempt now.
+
+    Scope tool results like cost: the arm's profiles, attempt window and no
+    sessions that started before it. Never retain tool result rows, arguments,
+    command text, session IDs or message contents in the eval manifest.
+    """
+    try:
+        rows = sources.load_tool_results(home, only=profiles, since=attempt['started_at'] - 1, strict=True) if tool_rows is None else tool_rows
+        meta = sources.load_sessions(home, strict=True) if meta is None else meta
+    except (OSError, sqlite3.Error):
+        # Observation failure must not lose a completed attempt or become a zero.
+        return None
+    win, _, _ = scoped(rows, attempt['started_at'], attempt['ended_at'], meta, key='session', ts='ts')
+    tools, families = set(declaration.get('tools', [])), set(declaration.get('families', []))
+    return dict(declaration_sha256=exposure_hash(declaration), covered=bool(win),
+                with_marker=any(r.get('tool') in tools or r.get('family') in families for r in win))
+
+
+def exposure_hash(declaration):
+    """Bind a saved observation to the exact marker declaration, not a later edit."""
+    return hashlib.sha256(json.dumps(declaration, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def saved_exposure(attempt, declaration):
+    """A missing, malformed or differently scoped saved observation is unknown."""
+    evidence = attempt.get('exposure_evidence')
+    if (not isinstance(evidence, dict) or set(evidence) != {'declaration_sha256', 'covered', 'with_marker'}
+            or evidence['declaration_sha256'] != exposure_hash(declaration)
+            or type(evidence['covered']) is not bool or type(evidence['with_marker']) is not bool
+            or (evidence['with_marker'] and not evidence['covered'])):
+        return None
+    return evidence
+
+
 def window_cost(a, rows, failed, meta, mult, llm=True, caps=None):
     """Cost block of one attempt from ledger `rows` (answered) with a.started_at <= started_at <= a.ended_at, minus
     rows of sessions that started before the attempt (`excluded_calls`; see `scoped`). status 'known' with weighted
@@ -306,11 +342,12 @@ def _manifest_path(home, run_id):
     return path
 
 
-def run_suite(home, suite_path, label=None, run_id=None, show=False, extra_env=None, profiles=None):
+def run_suite(home, suite_path, label=None, run_id=None, show=False, extra_env=None, profiles=None, exposure=None):
     """Run every attempt sequentially, record outcomes, write and return the manifest. SuiteError/ValueError/
     FileExistsError for bad input (before anything runs); OSError when the store cannot be written.
     `extra_env` ({NAME: str}, e.g. a compression arm) is merged over config.env and hashed into the manifest the same way.
-    `profiles` overrides config.profiles."""
+    `profiles` overrides config.profiles. `exposure` is an optional validated compression arm marker declaration;
+    its metadata-only observation is saved immediately after each LLM attempt."""
     suite = load_suite(suite_path)
     profiles = profiles if profiles is not None else suite['config'].get('profiles')
     check_profiles(profiles, 'profiles')
@@ -340,6 +377,8 @@ def run_suite(home, suite_path, label=None, run_id=None, show=False, extra_env=N
             n[task['id']] = n.get(task['id'], 0) + 1
             a = attempt(task, base, env, show)
             a['attempt'] = n[task['id']]
+            if exposure is not None and task.get('llm', True):
+                a['exposure_evidence'] = exposure_evidence(home, a, exposure, profiles)
             attempts.append(a)
             outcomes.record_outcome(home, f"{run_id}.{a['task']}.{a['attempt']}", a['passed'], kind='eval', start=a['started_at'],
                                     end=a['ended_at'], labels=dict(suite=suite['suite'], run=run_id, task=a['task'],
