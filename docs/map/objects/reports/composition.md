@@ -1,0 +1,46 @@
+---
+type: object
+universe: live
+status: verified
+verified: 2026-12-30 54e88ae
+title: composition
+description: What a request's context is made of - parts that repeat, break the cache, grow or show no use.
+files: [tokenscope/composition.py]
+tests: [tests/test_composition.py, tests/test_json_schemas.py]
+---
+
+# composition
+
+`tokenscope composition`. Not `tokenscope context` (prompt size) nor `tokenscope/context.py` (a loopback fixture).
+
+## Why this shape
+
+Provider counters and sizes of recorded text are different things, so each block carries a `basis` and the two are never added. The one figure that uses both is the unexplained remainder. A sequence is only read inside one context, because a ledger session can hold several.
+
+## Shape
+
+- `tokenscope/composition.py:load` reads rows, session files and digests; `tokenscope/composition.py:build` is pure. Sessions are read whole, not cut at the window.
+- A context is one window of one session: `tokenscope/composition.py:_owner` places a call. Claude Code calls are placed by transcript file (`tokenscope/claudecode.py:load_contexts`), since subagents share the parent's session id in the ledger.
+- `tokenscope/composition.py:_place` gives each item the span of requests that carried it: until a recorded compaction or a drop below `tokenscope/composition.py:DROP`.
+- `tokenscope/composition.py:_pair` judges one pair for a cache break, with `tokenscope/cachebust.py:classify` for the cause; `tokenscope/composition.py:_runs` finds the stretches growth is read in.
+- `tokenscope/composition.py:_never` names Claude Code listings without a recorded use; Hermes only gives a count, from `tokenscope/cachebust.py:FINGERPRINT_FIELDS` (`tool_count`).
+- `tokenscope/composition.py:_support` says per source and question what could be answered. Unavailable is `null` with a reason.
+- JSON: `schemas/composition.json:tokenscope.composition.v1`.
+
+## Connected to
+
+- **owns:** the five definitions in [docs/composition.md](../../../composition.md) and the 5,000-token threshold.
+- **owned-by:** [answer-a-report](../../processes/answer-a-report.md).
+- **joins:** [cache-analysis](cache-analysis.md), [claude-code](../ingest/claude-code.md), [loaders](../ledger/loaders.md), [measurement](measurement.md).
+- **looks-like-but-is-not:** [profiler](profiler.md) and `waste` show re-read tokens as an upper bound over a window; `waste` tests unreferenced results from 20,000 tokens.
+
+## If you change this
+
+- **Hits:** the schema, `docs/composition.md` (it states the thresholds and the table of sources) and the inventory in `tests/test_measure_inventory.py:RAW`.
+- **Does not hit:** `optimise`, `profile`, `waste` and the dashboards do not read this module.
+
+## Surfaces
+
+| Surface | Role |
+|---|---|
+| [cli](../surfaces/cli.md) | `composition` |

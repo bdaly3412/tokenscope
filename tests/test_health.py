@@ -121,7 +121,7 @@ def test_demo_home_matches_the_schema(tmp_path, capsys):
 
 
 REPORTS = [['today'], ['week'], ['models'], ['sessions'], ['trend'], ['projects'], ['waste'], ['windows'], ['tools'],
-           ['whatif'], ['compress-audit'], ['latency'], ['anomalies'], ['profile'], ['optimise'],
+           ['whatif'], ['compress-audit'], ['latency'], ['anomalies'], ['profile'], ['composition'], ['optimise'],
            ['check', '--max-day', '999999999']]
 
 

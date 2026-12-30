@@ -178,6 +178,7 @@ Missing yours? [Request an integration](https://github.com/bdaly3412/tokenscope/
 |---|---|
 | `optimise` | What should I change first? |
 | `profile` | Where did the context go, and which sessions were inefficient? |
+| `composition` | What is the context made of, and which parts repeat, break the cache or show no use? |
 | `today`, `week`, `trend`, `anomalies` | What changed, and what is unusual? |
 | `sessions`, `models`, `projects` | Which work used the most? |
 | `tools`, `waste` | Which results are large, re-sent or read repeatedly? |
