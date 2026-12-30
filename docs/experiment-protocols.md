@@ -59,10 +59,15 @@ disagree and the run-to-run cost spread, none of which is known today. These run
 passes more than 95%, the tasks are too easy to show harm: replace them first.
 
 **Decide: model and agent.** One pinned model and one agent version, for calibration and all arms. Recommended: the model used for this kind of
-work every day, through Hermes, because it is the only source here that records compressions, and transcripts do not show failed calls.
+work every day. The agent is a trade-off, because the result only speaks for the agent it ran on:
+
+- *The agent used every day* gives an answer that applies to that work. If that is Claude Code or Codex, failed calls and compressions are not
+  recorded here (`failed_calls` misses them and `compressions` is `null`), so that part of the evidence has to be added or left unknown first.
+- *Hermes* records both, but the result then speaks for Hermes. The arms of #145 and the `profiles` below are written for it and need
+  another form elsewhere.
 
 **Order and cache.** `blocks: 2`, so arm order is AB then BA; `repeats: 1`. `cooldown_s: 600` lets a five-minute cache expire between
-arm-blocks, so each starts cold and is warm inside. One run at a time, each arm in its own Hermes profile (`profiles`), nothing else running in them.
+arm-blocks, so each starts cold and is warm inside. One run at a time, each arm in its own profile (`profiles`, Hermes) or configuration, nothing else running in them.
 
 **Primary outcomes.**
 
