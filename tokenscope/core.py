@@ -611,10 +611,17 @@ def record(db_path, hook, payload):
         return saved
 
 
+RESERVED_TASKS = ('hermes:', 'turn:', 'session:')  # the names ATTRIBUTED gives to calls that nobody bound
+
+
+def task_name(value):
+    """``identifier`` for a task that a person or program names: not one of the names of unbound calls."""
+    return value if identifier(value) and not value.startswith(RESERVED_TASKS) else None
+
+
 def bind_task(db_path, hermes_task_id, task_id):
     """Explicitly attribute past and future requests under a Hermes task ID."""
-    if (identifier(hermes_task_id) is None or identifier(task_id) is None
-            or task_id.startswith(('hermes:', 'turn:', 'session:'))):
+    if identifier(hermes_task_id) is None or task_name(task_id) is None:
         raise ValueError('invalid task identifier')
     path = Path(db_path).resolve()
     max_bytes = max_ledger_bytes()
