@@ -237,3 +237,58 @@ def test_cli_exit_codes_and_dry_run(tmp_path, capsys, monkeypatch):
         assert main(['record', str(src), '--home', home]) == 2
     monkeypatch.setenv('TOKENSCOPE_MAX_BYTES', 'lots')
     assert main(['record', str(src), '--home', home]) == 3
+
+def test_measurement_health_observed_evidence(tmp_path, capsys, monkeypatch):
+    """Coverage is per observed row, not lifetime/agent liveness or an efficiency verdict."""
+    home = tmp_path / 'home'
+    sdk.record_many([ev(event_id='e1', input_tokens=0, output_tokens=0, cached_input_tokens=0, cache_write_tokens=0),
+                     ev(event_id='e2', input_tokens=10, output_tokens=5, cached_input_tokens=2),
+                     ev(event_id='e3', outcome='failure')], home=home)
+    path = sdk.ledger_path(home, 'bot')
+    # A legacy or damaged-but-readable row may contain contradictory counters;
+    # the present SDK correctly rejects such new events.
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE requests SET cached_input_tokens=11 WHERE event_id LIKE '%e2' OR request_id='e2'")
+        db.execute("INSERT OR REPLACE INTO observer_health VALUES ('dropped', 2)")
+    original = path.read_bytes()
+    evidence = sdk.measurement_health(path)
+    assert evidence['ledger'] == 'readable'
+    assert evidence['observed_rows'] == 3
+    assert evidence['counter_coverage']['input_tokens'] == {'reported': 2, 'missing': 1}
+    assert evidence['counter_coverage']['cache_write_tokens'] == {'reported': 1, 'missing': 2}
+    assert evidence['contradictory_cache_rows'] == 1
+    assert evidence['observer_counters'] == {'dropped': 2, 'duplicates': None}
+    assert evidence['active_agents'] is None and evidence['last_successful_ingestion_at'] is None
+    assert evidence['efficiency_conclusion'] == 'not_established'
+    monkeypatch.setattr('tokenscope.cli._shim_problem', lambda: None)
+    assert main(['--db', str(path), 'doctor']) == 0
+    assert json.loads(capsys.readouterr().out)['measurement_health'] == evidence
+    assert path.read_bytes() == original
+    assert 'e1' not in json.dumps(evidence) and 'e2' not in json.dumps(evidence)
+
+
+def test_measurement_health_missing_corrupt_and_empty(tmp_path, capsys, monkeypatch):
+    missing = tmp_path / 'missing.sqlite3'
+    unavailable = tmp_path / 'corrupt.sqlite3'
+    unavailable.write_bytes(b'not a database')
+    assert sdk.measurement_health(missing)['ledger'] == 'not_initialized'
+    assert sdk.measurement_health(unavailable)['ledger'] == 'unavailable'
+    assert sdk.measurement_health(missing)['observed_rows'] is None
+    assert sdk.measurement_health(unavailable)['observed_rows'] is None
+    empty = tmp_path / 'empty.sqlite3'
+    db = core.connect_writer(empty)
+    db.close()
+    evidence = sdk.measurement_health(empty)
+    assert evidence['ledger'] == 'readable' and evidence['observed_rows'] == 0
+    assert evidence['counter_coverage']['output_tokens'] == {'reported': 0, 'missing': 0}
+    assert evidence['observer_counters']['dropped'] is None
+
+
+    monkeypatch.setattr('tokenscope.cli._shim_problem', lambda: None)
+    assert main(['--db', str(unavailable), 'doctor']) == 1
+    assert json.loads(capsys.readouterr().out)['measurement_health']['ledger'] == 'unavailable'
+    with sqlite3.connect(empty) as db:
+        db.execute(f'PRAGMA user_version = {core.LEDGER_SCHEMA_VERSION + 1}')
+    assert sdk.measurement_health(empty)['ledger'] == 'unsupported_schema'
+    assert main(['--db', str(empty), 'doctor']) == 1
+    assert json.loads(capsys.readouterr().out)['measurement_health']['ledger'] == 'unsupported_schema'

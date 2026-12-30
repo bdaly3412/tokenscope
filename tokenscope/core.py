@@ -644,6 +644,42 @@ def reader(db_path):
         yield db
 
 
+def _measurement_health(db, state='not_initialized'):
+    """Evidence from retained request rows, not a claim of agent liveness or account coverage."""
+    out = {'ledger': state, 'scope': 'retained_observed_request_rows',
+           'observed_rows': None, 'counter_coverage': None, 'contradictory_cache_rows': None,
+           'observer_counters': {'dropped': None, 'duplicates': None},
+           'active_agents': None, 'last_successful_ingestion_at': None,
+           'efficiency_conclusion': 'not_established'}
+    if db is None:
+        return out
+    if db.execute('PRAGMA user_version').fetchone()[0] > LEDGER_SCHEMA_VERSION:
+        out['ledger'] = 'unsupported_schema'
+        return out
+    observed = db.execute(f"""SELECT count(*), {', '.join(f'count({key})' for key in TOKEN_FIELDS)},
+        count(CASE WHEN input_tokens IS NOT NULL AND
+            coalesce(cached_input_tokens, 0) + coalesce(cache_write_tokens, 0) > input_tokens THEN 1 END)
+        FROM requests""").fetchone()
+    count = observed[0]
+    out.update(ledger='readable', observed_rows=count,
+               counter_coverage={key: {'reported': n, 'missing': count - n}
+                                 for key, n in zip(TOKEN_FIELDS, observed[1:-1])},
+               contradictory_cache_rows=observed[-1])
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='observer_health'").fetchone():
+        out['observer_counters'].update(dict(db.execute(
+            "SELECT name, count FROM observer_health WHERE name IN ('dropped', 'duplicates')")))
+    return out
+
+
+def measurement_health(db_path):
+    """Read retained-ledger measurement evidence without changing the ledger, even when unavailable."""
+    try:
+        with reader(db_path) as db:
+            return _measurement_health(db)
+    except (OSError, sqlite3.Error):
+        return _measurement_health(None, 'unavailable')
+
+
 ATTRIBUTED = '''
 WITH attributed AS (
     SELECT r.*, CASE WHEN b.task_id IS NOT NULL THEN 'explicit'

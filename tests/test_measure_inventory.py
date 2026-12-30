@@ -74,6 +74,7 @@ RAW = {
     ('compress.py', 'events'): 'null when a write is missing',
     ('compressexp.py', '_sum4'): 'attempts that _exact() found complete; the others are intervals',
     ('compressexp.py', '_workflow'): 'null when one attempt did not report the field',
+    ('core.py', '_measurement_health'): 'SQL: known cache parts only for contradiction detection; missing counters counted separately, never added to usage totals',
     ('counterfactual.py', 'units'): 'prices one known row; weighted() refuses the rest',
     ('diagnose.py', 'diagnose'): 'known rows only; `field_coverage` and `weighted_bounds` cover the others',
     ('evalharness.py', '_tokens'): 'null when one row did not report the field',
