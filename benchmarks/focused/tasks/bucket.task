@@ -1,0 +1,120 @@
+=== prompt ===
+Fix `Bucket` in solution.py, a token bucket. `Bucket(capacity, rate, clock)` starts full and refills `rate` tokens per
+second up to `capacity`; `clock()` returns seconds. `take(n=1)` removes n tokens and returns True, or returns False and
+removes nothing. n above capacity is always False; n below 0 raises ValueError. `wait(n=1)` returns the seconds until
+take(n) would succeed, 0 if it would now, without taking anything, and raises ValueError if n can never succeed. A clock
+that goes backwards adds nothing and must not cause a later double refill.
+=== start ===
+class Bucket:
+    def __init__(self, capacity, rate, clock):
+        self.capacity, self.rate, self.clock = capacity, rate, clock
+        self.tokens, self.last = capacity, clock()
+
+    def take(self, n=1):
+        now = self.clock()
+        self.tokens += int(now - self.last) * self.rate
+        self.last = now
+        if n <= self.tokens:
+            self.tokens -= n
+            return True
+        return False
+
+    def wait(self, n=1):
+        return (n - self.tokens) / self.rate
+=== right ===
+class Bucket:
+    def __init__(self, capacity, rate, clock):
+        self.capacity, self.rate, self.clock = capacity, rate, clock
+        self.tokens, self.last = capacity, clock()
+
+    def _fill(self):
+        now = self.clock()
+        if now > self.last:
+            self.tokens = min(self.capacity, self.tokens + (now - self.last) * self.rate)
+            self.last = now
+
+    def take(self, n=1):
+        if n < 0:
+            raise ValueError(n)
+        self._fill()
+        if n > self.tokens:
+            return False
+        self.tokens -= n
+        return True
+
+    def wait(self, n=1):
+        if n < 0 or n > self.capacity:
+            raise ValueError(n)
+        self._fill()
+        return max(0.0, (n - self.tokens) / self.rate)
+=== right2 ===
+class Bucket:
+    """Keeps the time at which the bucket would be full again."""
+
+    def __init__(self, capacity, rate, clock):
+        self.capacity, self.rate, self.clock = capacity, rate, clock
+        self.high = clock()
+        self.full_at = self.high
+
+    def _now(self):
+        self.high = max(self.high, self.clock())
+        return self.high
+
+    def take(self, n=1):
+        if n < 0:
+            raise ValueError(n)
+        now = self._now()
+        later = max(self.full_at, now) + n / self.rate
+        if n > self.capacity or later - now > self.capacity / self.rate + 1e-9:
+            return False
+        self.full_at = later
+        return True
+
+    def wait(self, n=1):
+        if not 0 <= n <= self.capacity:
+            raise ValueError(n)
+        now = self._now()
+        return max(0.0, max(self.full_at, now) - now - (self.capacity - n) / self.rate)
+=== wrong ===
+class Bucket:
+    def __init__(self, capacity, rate, clock):
+        self.capacity, self.rate, self.clock = capacity, rate, clock
+        self.tokens, self.last = capacity, clock()
+
+    def _fill(self):
+        now = self.clock()
+        self.tokens = min(self.capacity, self.tokens + max(0, now - self.last) * self.rate)
+        self.last = now
+
+    def take(self, n=1):
+        if n < 0:
+            raise ValueError(n)
+        self._fill()
+        if n > self.tokens:
+            return False
+        self.tokens -= n
+        return True
+
+    def wait(self, n=1):
+        if n < 0 or n > self.capacity:
+            raise ValueError(n)
+        self._fill()
+        return max(0.0, (n - self.tokens) / self.rate)
+=== check ===
+now = [100.0]
+b = solution.Bucket(10, 2, lambda: now[0])
+assert b.take(10) and not b.take(1) and b.wait(4) == 2.0
+now[0] = 100.25
+assert not b.take(1)
+now[0] = 100.5
+assert b.take(1) and not b.take(0.5)
+now[0] = 1000.0
+assert b.wait(10) == 0 and not b.take(11) and b.take(10)
+now[0] = 990.0
+assert not b.take(1)
+now[0] = 1000.0
+assert not b.take(1)
+now[0] = 1001.0
+assert b.take(2) and not b.take(1)
+raises(ValueError, b.take, -1)
+raises(ValueError, b.wait, 11)

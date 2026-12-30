@@ -1,0 +1,104 @@
+=== prompt ===
+Fix `allowed(address, networks)` in solution.py, without using the ipaddress module. It returns True if the IPv4 address
+is inside any of the networks, written `a.b.c.d/len` or as a bare address meaning /32. An address is four decimal numbers
+0-255 in ASCII digits, with no leading zeros, signs or spaces. len is 0-32 in the same number form. A network with host
+bits set is invalid. Any invalid address or network raises ValueError, even if an earlier network already matched.
+=== start ===
+def number(a):
+    n = 0
+    for part in a.split('.'):
+        n = n * 256 + int(part)
+    return n
+
+
+def allowed(address, networks):
+    for net in networks:
+        base, _, length = net.partition('/')
+        shift = 32 - int(length or 32)
+        if number(address) >> shift == number(base) >> shift:
+            return True
+    return False
+=== right ===
+def part(text, top):
+    if not text or any(c not in '0123456789' for c in text) or (len(text) > 1 and text[0] == '0') or int(text) > top:
+        raise ValueError(text)
+    return int(text)
+
+
+def number(a):
+    parts = a.split('.')
+    if len(parts) != 4:
+        raise ValueError(a)
+    n = 0
+    for p in parts:
+        n = n * 256 + part(p, 255)
+    return n
+
+
+def allowed(address, networks):
+    ip, hit = number(address), False
+    for net in networks:
+        base, slash, length = net.partition('/')
+        shift = 32 - (part(length, 32) if slash else 32)
+        b = number(base)
+        if b & ((1 << shift) - 1):
+            raise ValueError(net)
+        hit = hit or ip >> shift == b >> shift
+    return hit
+=== right2 ===
+import re
+
+OCTET = r'(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+ADDRESS = re.compile(r'\.'.join([OCTET] * 4))
+NETWORK = re.compile(r'([0-9.]+)(?:/(3[0-2]|[12][0-9]|[0-9]))?')
+
+
+def bits(a):
+    m = ADDRESS.fullmatch(a)
+    if not m:
+        raise ValueError(a)
+    return ''.join(f'{int(g):08b}' for g in m.groups())
+
+
+def allowed(address, networks):
+    ip = bits(address)
+    hits = []
+    for net in networks:
+        m = NETWORK.fullmatch(net)
+        if not m:
+            raise ValueError(net)
+        base, n = bits(m.group(1)), int(m.group(2) or 32)
+        if '1' in base[n:]:
+            raise ValueError(net)
+        hits.append(ip[:n] == base[:n])
+    return any(hits)
+=== wrong ===
+def number(a):
+    parts = a.split('.')
+    if len(parts) != 4 or not all(p.isdigit() and int(p) <= 255 for p in parts):
+        raise ValueError(a)
+    n = 0
+    for p in parts:
+        n = n * 256 + int(p)
+    return n
+
+
+def allowed(address, networks):
+    ip = number(address)
+    for net in networks:
+        base, _, length = net.partition('/')
+        bits = int(length or 32)
+        if not 0 <= bits <= 32:
+            raise ValueError(net)
+        if ip >> (32 - bits) == number(base) >> (32 - bits):
+            return True
+    return False
+=== check ===
+assert solution.allowed('10.1.2.3', ['10.0.0.0/8'])
+assert not solution.allowed('11.0.0.1', ['10.0.0.0/8'])
+assert solution.allowed('1.2.3.4', ['1.2.3.4']) and not solution.allowed('1.2.3.5', ['1.2.3.4'])
+assert solution.allowed('255.1.1.1', ['0.0.0.0/0']) and not solution.allowed('1.1.1.1', [])
+for bad in ('1.2.3', '01.2.3.4', '1.2.3.256', ' 1.2.3.4', '1.2.3.+4', '1.2.3.4\n', '1.2.3.\u0664'):
+    raises(ValueError, solution.allowed, bad, [])
+for net in ('10.0.0.1/8', '10.0.0.0/33', '10.0.0.0/08', '10.0.0.0/', '10.0.0.0/-1', 'x'):
+    raises(ValueError, solution.allowed, '10.0.0.1', ['0.0.0.0/0', net])

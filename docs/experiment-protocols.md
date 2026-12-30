@@ -125,7 +125,18 @@ harmless and 20% cheaper. If tasks are as unsteady as 26%, 60%.
 
 **Worth running: yes.** The cost side is nearly arithmetic, so the open question is quality, which is what this size answers.
 
-**Decide:** the two profiles' exact contents. Recommended: today's normal profile against file and terminal tools with no optional skills.
+**Fixed on 2026-12-30, before any run** (the recommendations above; the owner approved starting #146):
+
+| Choice | Value |
+|---|---|
+| Claim | tasks like these |
+| Margin, smallest saving | 10 points, 20% |
+| Agent, model | Claude Code, `claude-sonnet-5-6`; the version of the first calibration run |
+| `broad` | the owner's normal setup |
+| `focused` | `--tools Read,Edit,Write,Bash,Glob,Grep --strict-mcp-config --disable-slash-commands` |
+
+The calibration tasks, graders and command are in [benchmarks/focused](../benchmarks/focused/README.md). Claude Code records no failed calls
+in transcripts, so they are not in the cost.
 
 ## #144 Tool batching
 

@@ -1,0 +1,57 @@
+=== prompt ===
+Fix `seconds(text)` in solution.py. It converts a duration such as "1d2h30m5s" to whole seconds. Units are d, h, m, s;
+each appears at most once and only in that order; at least one is present. Numbers are ASCII digits, and a number may be
+larger than the next unit ("90m" is valid). Anything else raises ValueError.
+=== start ===
+import re
+
+UNITS = {'d': 86400, 'h': 3600, 'm': 60, 's': 1}
+
+
+def seconds(text):
+    return sum(int(n) * UNITS[u] for n, u in re.findall(r'(\d+)([dhms])', text))
+=== right ===
+import re
+
+PATTERN = re.compile(r'(?:([0-9]+)d)?(?:([0-9]+)h)?(?:([0-9]+)m)?(?:([0-9]+)s)?')
+
+
+def seconds(text):
+    m = PATTERN.fullmatch(text)
+    if not m or not any(m.groups()):
+        raise ValueError(text)
+    return sum(int(n or 0) * k for n, k in zip(m.groups(), (86400, 3600, 60, 1)))
+=== right2 ===
+def seconds(text):
+    total, num, left = 0, '', [('d', 86400), ('h', 3600), ('m', 60), ('s', 1)]
+    used = False
+    for ch in text:
+        if ch in '0123456789':
+            num += ch
+            continue
+        names = [u for u, _ in left]
+        if not num or ch not in names:
+            raise ValueError(text)
+        i = names.index(ch)
+        total, num, used = total + int(num) * left[i][1], '', True
+        left = left[i + 1:]
+    if num or not used:
+        raise ValueError(text)
+    return total
+=== wrong ===
+import re
+
+UNITS = {'d': 86400, 'h': 3600, 'm': 60, 's': 1}
+
+
+def seconds(text):
+    if not re.fullmatch(r'(\d+[dhms])+', text):
+        raise ValueError(text)
+    return sum(int(n) * UNITS[u] for n, u in re.findall(r'(\d+)([dhms])', text))
+=== check ===
+assert solution.seconds('1d2h30m5s') == 95405
+assert solution.seconds('90m') == 5400
+assert solution.seconds('0s') == 0
+assert solution.seconds('2d5s') == 172805
+for bad in ('', '5', 'h', '1m1h', '1s1s', '1h 2m', '-1s', '1.5h', '1H', '1s\n', '\u0663s', 'x1s'):
+    raises(ValueError, solution.seconds, bad)
