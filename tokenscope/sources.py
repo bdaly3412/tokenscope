@@ -479,11 +479,12 @@ def _sessions_since(db, since):
     return ([None] if null else []) + [r[0] for r in db.execute(_SESSIONS_SINCE, (since,))]
 
 
-def _load_tool_results(home, only=None, since=None, big_tokens=20_000):
+def _load_tool_results(home, only=None, since=None, big_tokens=20_000, read=None):
     """One dict per tool result: session, tool, chars, ts, later_calls (assistant turns after it, stopping at a
     detected compression summary), bounded (such a boundary exists), path (read_file basename), unreferenced
     (heuristic, results >= big_tokens only: no later assistant text/tool args shares a distinctive identifier).
-    Content is measured/compared in-process, never returned."""
+    Content is measured/compared in-process, never returned. `read`, a set, receives the profiles whose state.db was read
+    in full: a missing or damaged one is skipped, and its results are then unknown, not none."""
     out = []
     for profile, db in _each_state(home, only):
         try:
@@ -647,6 +648,8 @@ def _load_tool_results(home, only=None, since=None, big_tokens=20_000):
                     row['family'] = family(fams[key]) if key in fams else (family(fams_any[cid][1]) if cid in fams_any else 'other')
             for sid in seq:
                 out.extend(built.get(sid, ()))
+            if read is not None:
+                read.add(profile)
         except sqlite3.Error:
             continue
     return out
@@ -705,8 +708,10 @@ def load_attempts(home, only=None, since=None, columns=None):
     return load_requests(home, only, since, columns, attempts=True)
 
 
-def load_tool_results(home, only=None, since=None, big_tokens=20_000):
-    """See ``_load_tool_results``; shared across concurrent callers when SCAN_TTL > 0."""
+def load_tool_results(home, only=None, since=None, big_tokens=20_000, read=None):
+    """See ``_load_tool_results``; shared across concurrent callers when SCAN_TTL > 0, unless `read` is asked for."""
+    if read is not None:
+        return _load_tool_results(home, only, since, big_tokens, read)
     return _memo('results', home, only, since, big_tokens, lambda h, o, f: _load_tool_results(h, o, f, big_tokens), 'ts')
 
 

@@ -149,7 +149,7 @@ The interval formula follows from linearity, as described above; there is no mac
 - **Lost session ids are found by time only.** When a session's start is not recorded and it lost the ids of calls more than an hour before the first call that kept one, those calls are not seen as possibly its own.
 - **A deleted call of a session without a recorded start** leaves no trace, so a task can look as if it began later than it did.
 - **Coverage has a start, not gaps.** A profile that stopped recording and one that stopped working look the same; it is named, not decided.
-- **`check` on a new ledger** can be `ok` for a week it has only partly recorded. The reason text says so; the status does not change.
+- **`check` on a new ledger** is `unknown` (`insufficient_coverage`) for a week it has only partly recorded, unless recorded use already breaches. A profile's record starts at its first call, so a profile that was simply idle before then reads the same.
 - **Calls TokenScope never saw** (a hook that did not run, a ledger that was full, rows past retention) are in no report. `tokenscope doctor` shows dropped events.
 - **Older ledger rows** keep what was recorded at the time. Nothing is rewritten.
 - **One request, two sources.** Claude Code transcripts and its OTLP export are matched on the request id. Transcript rows stored before that check existed cannot be matched.

@@ -5,6 +5,10 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 ## [Unreleased]
 
 ### Fixed
+- `check --strict` no longer passes without enough history or without a way to measure (#129). Expect exit 4 where it was 0:
+  - a rule whose window is only partly recorded is `unknown`, not `ok`: ten minutes of history passed a weekly budget. A breach on recorded use still stands;
+  - `max_waste_tokens_per_day` is `unknown` when a profile with calls that day has no readable `state.db`: it answered 0 and passed;
+  - each rule in `--json` has a `state`: `compliant`, `breach`, `insufficient_coverage` or `measurement_unavailable`. Without `--strict`, unknown still exits 0.
 - `optimise` showed 0% of input as cache reads for calls that reported cache reads but no cache writes (Codex). The share now covers consistent calls that reported the read count, and `cache_read_reported_input_tokens` gives its denominator. Contributed by KingDing (#124).
 - Claims withstand more missing or damaged evidence (#122); [docs/measurement.md](docs/measurement.md#claims) has the rules. Expect fewer verdicts:
   - a torn line or a result without `recorded_at` in the outcome store withholds every claim read from it, with the reason (`damaged` in `outcomes`, `counterfactual` and `route simulate` JSON); `outcome record --replace` no longer drops torn lines;

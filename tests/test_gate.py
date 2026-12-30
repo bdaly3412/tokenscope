@@ -1,6 +1,7 @@
 import json
 import sqlite3
 import time
+from contextlib import closing
 
 import pytest
 
@@ -18,14 +19,24 @@ def call(db, n, sid, start, inp, write=0, **extra):
                                            **extra})
 
 
-def make_home(tmp_path, rows=True):
+def state_db(folder):
+    folder.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(folder / 'state.db')) as c, c:
+        c.execute('CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id, role, content, tool_call_id, tool_calls, '
+                  'tool_name, timestamp)')
+
+
+def make_home(tmp_path, rows=True, covered=True):
     home = tmp_path / 'hermes'
     (home / 'tokenscope').mkdir(parents=True)
     if rows:
+        state_db(home)
         db = home / 'tokenscope' / 'ledger.sqlite3'
         call(db, 1, 's1', NOW - 600, 41_000, write=40_000)  # one rebuild, big context
         call(db, 2, 's1', NOW - 500, 80_000)
         call(db, 3, 's2', NOW - 400, 100, provider='other')
+        if covered:  # recorded for longer than any window
+            call(db, 0, 's0', NOW - 8 * 86400, 100)
     return home
 
 
@@ -186,3 +197,67 @@ def test_check_profile_limits_the_rows(tmp_path, capsys):
     r = by_rule(check(capsys, home, '--max-day', '1000000', '--profile', 'coder')[1])['weighted_day', None]
     assert r['observed'] == 500 + 10 * 5
     assert by_rule(check(capsys, home, '--max-day', '1000000')[1])['weighted_day', None]['observed'] > r['observed']
+
+
+# --- strict needs proof (#129) -----------------------------------------------------------------------------------
+
+def test_strict_does_not_pass_a_window_it_barely_recorded(tmp_path, capsys):
+    home = make_home(tmp_path, covered=False)  # 10 minutes of history
+    code, data, _ = check(capsys, home, '--max-week', '100000000', '--strict')
+    r = by_rule(data)['weighted_week', None]
+    assert code == 4 and (r['status'], r['state'], r['covered_hours']) == ('unknown', 'insufficient_coverage', 0.2)
+    assert 'of 168 hours' in r['reason'] and r['observed'] > 0 and r['observed_max'] is None
+    assert check(capsys, home, '--max-week', '100000000')[0] == 0  # reported, but only strict fails on it
+    code, data, _ = check(capsys, home, '--max-week', '1', '--strict')  # the missing part can only add use
+    assert code == 1 and data['rules'][0]['state'] == 'breach'
+
+
+def test_strict_needs_every_profile_recorded(tmp_path, capsys):
+    home = make_home(tmp_path)
+    call(home / 'profiles' / 'new' / 'tokenscope' / 'ledger.sqlite3', 9, 'k', NOW - 100, 500)
+    code, data, _ = check(capsys, home, '--max-day', '100000000', '--strict')
+    r = data['rules'][0]
+    assert code == 4 and r['state'] == 'insufficient_coverage' and r['partly_recorded_profiles'] == ['new']
+    code, data, _ = check(capsys, home, '--max-day', '100000000', '--strict', '--profile', 'default')
+    assert code == 0 and data['rules'][0]['state'] == 'compliant'
+
+
+def test_waste_without_tool_results_to_read_is_not_zero(tmp_path, capsys):
+    home = make_home(tmp_path)
+    waste = ('--max-waste-per-day', '100000', '--strict')
+    code, data, _ = check(capsys, home, *waste)
+    assert code == 0 and data['rules'][0]['observed'] == 0 and data['rules'][0]['state'] == 'compliant'
+    (home / 'state.db').unlink()
+    code, data, _ = check(capsys, home, *waste)
+    r = data['rules'][0]
+    assert code == 4 and (r['status'], r['state'], r['observed']) == ('unknown', 'measurement_unavailable', None)
+    assert 'state.db' in r['reason'] and 'default' in r['reason']
+    (home / 'state.db').write_bytes(b'not a database' * 100)
+    assert check(capsys, home, *waste)[0] == 4
+    # one readable state.db does not speak for a profile without one
+    (home / 'state.db').unlink()
+    state_db(home)
+    db = home / 'profiles' / 'b' / 'tokenscope' / 'ledger.sqlite3'
+    call(db, 8, 'k', NOW - 8 * 86400, 500), call(db, 9, 'k', NOW - 100, 500)
+    code, data, _ = check(capsys, home, *waste)
+    assert code == 4 and 'tool results of b' in data['rules'][0]['reason']
+
+
+def test_waste_already_over_the_limit_breaches_without_state_db(tmp_path, capsys):
+    home = tmp_path / 'hermes'
+    db = home / 'tokenscope' / 'ledger.sqlite3'
+    call(db, 1, 's', NOW - 8000, 100)
+    call(db, 2, 's', NOW - 100, 50_000, write=40_000)  # rebuilt after an idle gap
+    code, data, _ = check(capsys, home, '--max-waste-per-day', '100', '--strict')
+    assert code == 1 and data['rules'][0]['state'] == 'breach' and data['rules'][0]['observed'] == 40_000
+
+
+def test_an_unreadable_ledger_is_named_also_when_coverage_is_short(tmp_path, capsys):
+    home = make_home(tmp_path, covered=False)
+    bad = home / 'profiles' / 'bad' / 'tokenscope'
+    bad.mkdir(parents=True)
+    (bad / 'ledger.sqlite3').write_bytes(b'not a database' * 100)
+    code, data, _ = check(capsys, home, '--max-week', '100000000', '--strict')
+    r = data['rules'][0]
+    assert code == 4 and r['state'] == 'measurement_unavailable'
+    assert 'bad could not be read' in r['reason'] and 'of 168 hours' in r['reason']

@@ -618,5 +618,6 @@ def test_check_says_how_much_of_the_window_it_measured(tmp_path, capsys):
     led.ok('s', t - 2 * DAY, usage(1000)), led.ok('s', t - 60, usage(1000))
     led.write()
     day, week = cli(capsys, 'check', '--home', home, '--max-day', 5000, '--max-week', 5000, '--json')['rules']
-    assert day['status'] == week['status'] == 'ok' and 'covered_hours' not in day
+    assert (day['status'], day['state']) == ('ok', 'compliant') and 'covered_hours' not in day
+    assert (week['status'], week['state'], week['observed_max']) == ('unknown', 'insufficient_coverage', None)  # not ok (#129)
     assert week['covered_hours'] == 48 and 'covers only the last 48 of 168 hours' in week['reason']
