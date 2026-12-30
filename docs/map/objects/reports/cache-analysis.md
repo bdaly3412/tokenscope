@@ -37,7 +37,7 @@ Cache-bust has to see the request before it is sent, so it has a hook side and a
 
 ## If you change this
 
-- **Hits:** `cachebust`: CLI, the plugin's `__init__.py`, `dashboard/plugin_api.py`, `benchmarks/cachebust.py`; the row type is `tokenscope/core.py:Fingerprint`, written by the observer. `compress`: CLI, [experiment](../experiments/eval-and-experiments.md), `scripts/tokenscope_digest.py`. `cachesim`: CLI only.
+- **Hits:** `cachebust`: CLI, [composition](composition.md) (`classify`, `MIN_LOST`), the plugin's `__init__.py`, `dashboard/plugin_api.py`, `benchmarks/cachebust.py`; the row type is `tokenscope/core.py:Fingerprint`, written by the observer. `compress`: CLI, [experiment](../experiments/eval-and-experiments.md), `scripts/tokenscope_digest.py`. `cachesim`: CLI only.
 - **Does not hit:** `compressexp.py` (the paired compression experiment) does not import `compress.py`. `diagnose`'s `cache_rebuilds` (`tokenscope/diagnose.py:diagnose`) does not use `cachebust`. `tokenscope/ttlcache.py:TTLCache` is an in-memory result cache, unrelated.
 
 ## Surfaces

@@ -15,6 +15,7 @@ A catalog only: each card's **If you change this** holds the detail. If this tab
 | what belongs to a task, or its cost | [tasks](../objects/reports/tasks.md), [gates-outcomes](../objects/reports/gates-outcomes.md), [ledger](../objects/ledger/ledger.md), [measurement](../objects/reports/measurement.md) |
 | a command name, flag or JSON output | [cli](../objects/surfaces/cli.md), [mcp](../objects/surfaces/mcp.md), [agent-plugins](../objects/surfaces/agent-plugins.md), [statusline](../objects/surfaces/statusline.md) (and `schemas/`) |
 | a dashboard page | [hermes-tabs](../objects/surfaces/hermes-tabs.md), [standalone-dashboard](../objects/surfaces/standalone-dashboard.md) |
+| what a context is made of, or how calls are split into contexts | [composition](../objects/reports/composition.md), [claude-code](../objects/ingest/claude-code.md), [cache-analysis](../objects/reports/cache-analysis.md) |
 | alert thresholds or handoff files | [context-alert](../objects/surfaces/context-alert.md), [usage-reports](../objects/reports/usage-reports.md), [context-alert flow](../processes/context-alert.md) |
 | the Claude Code or Codex plugins | [agent-plugins](../objects/surfaces/agent-plugins.md), [hooks-and-init](../objects/ingest/hooks-and-init.md) |
 | versions, packaging or CI | [release-and-ci](../objects/delivery/release-and-ci.md), [release](../processes/release.md) |

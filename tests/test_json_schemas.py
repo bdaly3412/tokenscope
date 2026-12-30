@@ -254,6 +254,29 @@ def test_week_unknown_usage_is_not_zero(tmp_path):
     assert not problems, "\n".join(problems)
 
 
+def test_composition_on_demo_data_matches_its_schema(tmp_path):
+    home = tmp_path / "home"
+    write_demo(home)
+    report = run_json(home, "composition")
+    (source,) = report["sources"]
+    assert source["components"]["parts"] and source["cache_breaks"]["breaks"] and source["growth"]["top"]
+    assert source["never_used"] is None and source["support"]["never_used"]["reason"]
+    problems = check(SCHEMAS / "composition.json", report)
+    assert not problems, "\n".join(problems)
+
+
+def test_composition_without_calls_or_usage_matches_its_schema(tmp_path):
+    empty, unknown = tmp_path / "empty", tmp_path / "unknown"
+    core.connect_writer(empty / "tokenscope" / "ledger.sqlite3").close()
+    write_unknown_usage_call(unknown, time.time() - 60)
+    assert run_json(empty, "composition")["sources"] == []
+    report = run_json(unknown, "composition")
+    assert report["sources"][0]["measured"]["input_tokens"] is None
+    for doc in (run_json(empty, "composition"), report):
+        problems = check(SCHEMAS / "composition.json", doc)
+        assert not problems, "\n".join(problems)
+
+
 def test_tools_report_empty_ledger_matches_its_schema(tmp_path):
     report = run_json(tmp_path, "tools")
     assert report["tool_results"] == 0 and report["tools"] == []

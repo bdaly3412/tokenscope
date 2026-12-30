@@ -193,7 +193,7 @@ DB_COMMANDS = frozenset({'stats', 'status', 'doctor', 'diagnose', 'cachebust', '
 # Home-based reports that only read: --db may scope these to one ledger (see _scope_to_db). Commands that write
 # under the home (budgets --write) or elsewhere (ingest, alert) refuse --db rather than redirect their writes.
 DB_SCOPED = frozenset(V2 | {'profile', 'optimise', 'optimize', 'export', 'report', 'check', 'outcomes', 'counterfactual',
-                           'cache-sim'})
+                           'cache-sim', 'composition'})
 
 
 def _scope_to_db(args):
@@ -821,6 +821,14 @@ def build_parser():
                          'claude-code also limits usage to agent:claude-code')
     pf.add_argument('--claude-dir', type=Path, help='Claude Code transcripts (default: $CLAUDE_CONFIG_DIR/projects, else ~/.claude/projects)')
     pf.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
+    cp = commands.add_parser('composition', help='what the context is made of: parts that repeat, break the cache, grow or show no use (read-only)')
+    cp.add_argument('--days', type=_positive, default=7, help='sessions active in the last N days (default 7)')
+    cp.add_argument('--session', help='only this session (id or 8-character hash prefix)')
+    cp.add_argument('--top', type=_positive_int, default=5, help='rows per section (default 5)')
+    cp.add_argument('--json', action='store_true', help='tokenscope.composition.v1 JSON (schemas/composition.json)')
+    cp.add_argument('--profile', action='append', help='only these profiles, e.g. agent:claude-code (default: all)')
+    cp.add_argument('--claude-dir', type=Path, help='Claude Code transcripts (default: $CLAUDE_CONFIG_DIR/projects, else ~/.claude/projects)')
+    cp.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
     op = commands.add_parser('optimise', aliases=['optimize'],
                              help='evidence-based recommendations: what to change, why, and how to verify it (read-only)')
     op.add_argument('--days', type=_positive, default=7, help='last N days (default 7)')
@@ -1290,6 +1298,10 @@ def _main(argv, ingest_timeout):
         from . import demo, profile
 
         return {'profile': profile, 'demo': demo}[args.command].run(args)
+    if args.command == 'composition':
+        from . import composition
+
+        return composition.run(args)
     if args.command == 'init':
         from . import init
 
