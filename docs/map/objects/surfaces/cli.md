@@ -26,6 +26,7 @@ Most commands are a lazy import of the module that owns them, so the parser is t
 - The report names in `tokenscope/cli.py:V2` go through `tokenscope/cli.py:_v2`.
 - `tokenscope/cli.py:_alert` writes `alert-settings.json` and rejects `soon >= now`.
 - `doctor` reports bounded read-only possible overlaps from `tokenscope/source_overlap.py`, within the ledger and across its home's ledgers; [pairs](../../../source-overlap.md). No deduplication. A new writer or event-ID prefix needs a row there.
+- `doctor` alone of the `--db` commands finds a home without Hermes or `HERMES_HOME` (`tokenscope/cli.py:_doctor_db`, `--home`); the others use `tokenscope/cli.py:_default_db` and stop.
 - `tokenscope/cli.py:_version` reads the installed distribution (`tokenscope/cli.py:DISTRIBUTIONS`), else the `version:` line of `plugin.yaml`.
 
 ## Connected to

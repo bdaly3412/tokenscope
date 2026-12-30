@@ -4,6 +4,7 @@ import csv
 import io
 import json
 import sqlite3
+import sys
 import time
 from contextlib import closing
 from pathlib import Path
@@ -184,6 +185,29 @@ def test_last_error_is_shown_by_status_and_doctor(tmp_path, capsys, monkeypatch)
     assert main(['--db', str(path), 'doctor']) == 0
     out = json.loads(capsys.readouterr().out)
     assert out['schema_version'] == 4 and out['last_errors']['last_write_error'].startswith('OSError')
+
+
+@pytest.mark.parametrize('how', ['default', 'flag', 'TOKENSCOPE_HOME', 'HERMES_HOME'])
+def test_doctor_finds_the_hermes_home_without_hermes_home_set(tmp_path, how, capsys, monkeypatch):
+    monkeypatch.setattr(cli, '_shim_problem', lambda: None)
+    monkeypatch.setitem(sys.modules, 'hermes_constants', None)  # outside Hermes: the import fails
+    for name in ('HERMES_HOME', 'TOKENSCOPE_HOME', 'LOCALAPPDATA'):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(Path, 'home', lambda: tmp_path)
+    home = tmp_path / ('.hermes' if how == 'default' else 'elsewhere')
+    path = home / 'tokenscope' / 'ledger.sqlite3'
+    record(path, 'post_api_request', {'api_request_id': 'a', 'started_at': NOW})
+    args = ['doctor', '--home', str(home)] if how == 'flag' else ['doctor']
+    if how.endswith('_HOME'):
+        monkeypatch.setenv(how, str(home))
+    assert main(args) == 0
+    assert json.loads(capsys.readouterr().out)['db_path'] == str(path)
+
+
+def test_doctor_refuses_both_db_and_home(tmp_path, capsys):
+    with pytest.raises(SystemExit):
+        main(['--db', str(tmp_path / 'ledger.sqlite3'), 'doctor', '--home', str(tmp_path)])
+    assert 'drop --home or --db' in capsys.readouterr().err
 
 
 def test_observer_stores_the_failure_text_with_the_next_write(tmp_path):

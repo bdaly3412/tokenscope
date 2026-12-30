@@ -54,7 +54,8 @@ records the same calls through a different writer is not matched unless it was m
 
 ## What `doctor` reports
 
-Run `tokenscope --db <ledger> doctor`. Only counts leave the check, never IDs, values or agent names.
+Run `tokenscope doctor`. It checks the ledger of the running Hermes profile, else of `HERMES_HOME`, else of the default
+Hermes home; `--home`, `TOKENSCOPE_HOME` or `--db <ledger>` choose another. Only counts leave the check, never IDs, values or agent names.
 
 - `possible_source_overlap`: pairs inside the selected ledger. Counts are rows of the left-hand format with at least one
   possible match (`otlp/otlp`: rows that have a later match).
@@ -68,9 +69,17 @@ transcripts and Codex), and no known cache or reasoning counter contradicts. Acr
 also matches, without session or time, unless a known provider, model or counter contradicts. Across ledgers it is not
 deduplicated: an SDK `request_id` is chosen by the caller, so two agents can reuse one for different requests.
 
-**Limits.** In one ledger: the newest 10,000 successful main calls per format. Across ledgers: 32 ledgers and the newest
-5,000 successful calls (any kind) in each. Both stop after 100,000 candidate comparisons; `truncated` says so. `today`,
-`week` and the hooks do not run this check.
+**Limits.** In one ledger: the newest 100,000 successful main calls per format. Across ledgers: 256 ledgers and 300,000
+successful calls (any kind) between them; a small ledger is read whole and the large ones share the rest, newest first.
+Each check stops after 2,000,000 candidate comparisons. When a limit is hit, `truncated` is true, a warning says so and
+`limits_hit` lists each one:
+
+- `rows_per_format` (one ledger): `skipped` is the older rows not read, also given `by_format`.
+- `ledgers` (across): the ledgers not opened.
+- `rows` (across): the older rows not read, from `ledgers_cut` ledgers.
+- `comparisons`: the rows not fully compared, also given `by_pair` in one ledger.
+
+`today`, `week` and the hooks do not run this check.
 
 **`none_detected` is not proof of uniqueness.** It misses rows without a session, provider, model or totals and without a
 request ID (`uncomparable_rows`), a second instrumentation that names the session, provider or model differently, failed

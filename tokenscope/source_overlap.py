@@ -24,10 +24,10 @@ PAIRS = (('codex', 'otlp'), ('opencode', 'otlp'), ('claude-code', 'otlp'),
 FAMILIES = ('hermes', 'claude-code', 'codex', 'opencode', 'other-id', 'otlp')
 CROSS_PAIRS = tuple((a, b) for i, a in enumerate(FAMILIES) for b in FAMILIES[i:])
 USAGE_TIME_ONLY = ('claude-code', 'codex')  # one usage/message timestamp, not a request interval
-LEDGER_LIMIT = 32
-LEDGER_ROW_LIMIT = 5_000
-ROW_LIMIT = 10_000
-COMPARISON_LIMIT = 100_000
+LEDGER_LIMIT = 256
+CROSS_ROW_LIMIT = 300_000  # successful rows over all ledgers together; see _shares
+ROW_LIMIT = 100_000  # successful main rows per format in one ledger
+COMPARISON_LIMIT = 2_000_000  # for each of the two checks
 TIME_TOLERANCE = 2.0
 OPTIONAL_COUNTS = ('cached_input_tokens', 'cache_write_tokens', 'reasoning_tokens')
 COLUMNS = ('session_id', 'provider', 'model', 'input_tokens', 'output_tokens',
@@ -35,6 +35,7 @@ COLUMNS = ('session_id', 'provider', 'model', 'input_tokens', 'output_tokens',
 
 
 def _sample(db, source):
+    """The newest ``ROW_LIMIT`` rows of a format, and how many older ones were left out."""
     # Known prefixes use event_id primary-key ranges. Other-ID rows have no reliable producer identity.
     inside = 'event_id >= ? AND event_id < ?'
     if source == 'other-id':
@@ -43,10 +44,28 @@ def _sample(db, source):
     else:
         prefix = SOURCES[source]
         where, args = inside, [prefix, prefix[:-1] + '.']
-    return list(db.execute(
-        f"SELECT {', '.join(COLUMNS)} FROM requests WHERE {where} "
-        "AND outcome = 'success' AND kind = 'main' ORDER BY started_at DESC, event_id DESC LIMIT ?",
+    selected = f"FROM requests WHERE {where} AND outcome = 'success' AND kind = 'main'"
+    rows = list(db.execute(
+        f"SELECT {', '.join(COLUMNS)} {selected} ORDER BY started_at DESC, event_id DESC LIMIT ?",
         (*args, ROW_LIMIT + 1)))
+    if len(rows) <= ROW_LIMIT:
+        return rows, 0
+    return rows[:ROW_LIMIT], db.execute(f'SELECT count(*) {selected}', args).fetchone()[0] - ROW_LIMIT
+
+
+def _hit(limit, maximum, skipped, **detail):
+    return {'limit': limit, 'max': maximum, 'skipped': skipped, **detail}
+
+
+# What one unit of each limit is, and of what it skipped.
+LIMITS = {'rows_per_format': ('rows per format', 'older rows'), 'rows': ('rows over all ledgers', 'older rows'),
+          'ledgers': ('ledgers', 'ledgers'), 'comparisons': ('comparisons', 'rows that were not fully compared')}
+
+
+def describe_limits(report):
+    """One plain clause for each limit a check hit: what it was and what was skipped."""
+    return '; '.join(f"skipped {h['skipped']:,} {LIMITS[h['limit']][1]} (limit: {h['max']:,} {LIMITS[h['limit']][0]})"
+                     for h in report.get('limits_hit', ()))
 
 
 def _key(row):
@@ -103,12 +122,12 @@ def possible_overlap(db):
     The bounded sample considers recent successful main rows only. No IDs or values leave this function.
     """
     pairs = {left + '/' + right: 0 for left, right in PAIRS}
-    truncated, inspected, uncomparable, comparisons = False, {}, {}, 0
-    samples, indices = {}, {}
+    inspected, uncomparable, comparisons = {}, {}, 0
+    samples, indices, older, unfinished = {}, {}, {}, {}
     for source in (*SOURCES, 'other-id'):
-        rows = _sample(db, source)
-        truncated |= len(rows) > ROW_LIMIT
-        samples[source] = rows[:ROW_LIMIT]
+        samples[source], skipped = _sample(db, source)
+        if skipped:
+            older[source] = skipped
         inspected[source] = len(samples[source])
         indices[source], uncomparable[source] = _index(samples[source], source)
     for left, right in PAIRS:
@@ -124,18 +143,20 @@ def possible_overlap(db):
             lo, hi = bisect_left(times, end - TIME_TOLERANCE), bisect_right(times, end + TIME_TOLERANCE)
             for i in range(max(lo, first), hi):
                 if comparisons >= COMPARISON_LIMIT:
-                    truncated = True
+                    unfinished[left + '/' + right] = unfinished.get(left + '/' + right, 0) + 1
                     break
                 comparisons += 1
                 if _compatible(row, candidates[i], left):
                     pairs[left + '/' + right] += 1
                     break
-            if comparisons >= COMPARISON_LIMIT:
-                truncated = True
-                break
-    state = 'possible_overlap' if any(pairs.values()) else ('incomplete' if truncated else 'none_detected')
+    hits = []
+    if older:
+        hits.append(_hit('rows_per_format', ROW_LIMIT, sum(older.values()), by_format=older))
+    if unfinished:
+        hits.append(_hit('comparisons', COMPARISON_LIMIT, sum(unfinished.values()), by_pair=unfinished))
+    state = 'possible_overlap' if any(pairs.values()) else ('incomplete' if hits else 'none_detected')
     return {'state': state, 'pairs': pairs, 'rows_sampled': inspected, 'uncomparable_rows': uncomparable,
-            'truncated': truncated, 'time_tolerance_seconds': TIME_TOLERANCE,
+            'truncated': bool(hits), 'limits_hit': hits, 'time_tolerance_seconds': TIME_TOLERANCE,
             'note': 'This ledger only. Possible matching metadata only; counts are left-hand rows with a possible match, not proven duplicates '
                     'or additive across pairs. ID formats are not authenticated sources; other-id has unknown producer. '
                     'No rows removed. A negative result cannot rule out uncomparable rows or other source pairs.'}
@@ -152,10 +173,23 @@ def home_of(db_path):
     return owner.parents[1] if owner.parent.name == 'profiles' else owner
 
 
-def _ledger_rows(db):
+def _count_rows(db):
+    return db.execute("SELECT count(*) FROM requests WHERE outcome = 'success'").fetchone()[0]
+
+
+def _ledger_rows(db, limit):
     return list(db.execute(
         f"SELECT event_id, request_id, {', '.join(COLUMNS)} FROM requests WHERE outcome = 'success' "
-        'ORDER BY started_at DESC LIMIT ?', (LEDGER_ROW_LIMIT + 1,)))
+        'ORDER BY started_at DESC LIMIT ?', (limit,)))
+
+
+def _shares(counts):
+    """Split ``CROSS_ROW_LIMIT`` over ledgers: small ledgers are read whole, and what they leave goes to the large."""
+    shares, left = [0] * len(counts), CROSS_ROW_LIMIT
+    for position, i in enumerate(sorted(range(len(counts)), key=counts.__getitem__)):
+        shares[i] = min(counts[i], left // (len(counts) - position))
+        left -= shares[i]
+    return shares
 
 
 def _family(event_id, agent_ledger):
@@ -180,36 +214,43 @@ def cross_ledger_overlap(db_path):
     request would be counted twice. Two rows may match by a shared provider request id, or by the same metadata as
     the one-ledger check. Nothing is removed: across ledgers no id is proven to be provider-issued in both.
 
-    Bounded: at most ``LEDGER_LIMIT`` ledgers, ``LEDGER_ROW_LIMIT`` successful rows each, ``COMPARISON_LIMIT``
-    candidate comparisons. Only counts leave this function."""
+    Bounded: at most ``LEDGER_LIMIT`` ledgers, ``CROSS_ROW_LIMIT`` successful rows over all of them,
+    ``COMPARISON_LIMIT`` candidate comparisons; ``limits_hit`` says which were reached and what was skipped.
+    Only counts leave this function."""
     home = home_of(db_path)
     if home is None:
         return {'state': 'not_checked', 'note': 'The ledger is not inside a TokenScope home, so the other ledgers '
                                                  'its reports would sum are unknown.'}
-    rows, ledgers, unreadable, uncomparable, truncated = [], 0, 0, 0, False
+    rows, unreadable, uncomparable = [], 0, 0
     by_key, by_request = defaultdict(list), defaultdict(list)
-    for name, directory in sources.profile_dirs(home):
-        path = directory / 'tokenscope' / 'ledger.sqlite3'
-        if not path.is_file():
-            continue
-        if ledgers >= LEDGER_LIMIT:
-            truncated = True
-            break
-        ledgers += 1
+    present = [(name, directory / 'tokenscope' / 'ledger.sqlite3') for name, directory in sources.profile_dirs(home)]
+    present = [(name, path) for name, path in present if path.is_file()]
+    readable = []
+    for name, path in present[:LEDGER_LIMIT]:
         try:
             with reader(path) as db:
-                found = _ledger_rows(db)
+                readable.append((name, path, _count_rows(db)))
+        except (OSError, sqlite3.Error):
+            unreadable += 1
+    ledgers = len(present[:LEDGER_LIMIT])
+    older, older_ledgers = 0, 0
+    shares = _shares([count for _, _, count in readable])
+    for ledger, ((name, path, _), share) in enumerate(zip(readable, shares), 1):
+        try:
+            with reader(path) as db:
+                count, found = _count_rows(db), _ledger_rows(db, share)
         except (OSError, sqlite3.Error):
             unreadable += 1
             continue
-        truncated |= len(found) > LEDGER_ROW_LIMIT
-        for row in found[:LEDGER_ROW_LIMIT]:
+        if count > len(found):
+            older, older_ledgers = older + count - len(found), older_ledgers + 1
+        for row in found:
             if type(row['event_id']) is not str:
                 uncomparable += 1
                 continue
             family = _family(row['event_id'], name.startswith('agent:'))
             key, end, request = _key(row), _completion_time(row, family), _request_key(row)
-            entry = (len(rows), ledgers, family, row, end)
+            entry = (len(rows), ledger, family, row, end)
             rows.append(entry)
             if key is not None and end is not None:
                 by_key[key].append(entry)
@@ -220,7 +261,7 @@ def cross_ledger_overlap(db_path):
 
     order = {family: i for i, family in enumerate(FAMILIES)}
     matched = defaultdict(set)  # pair -> rows of its first family (of the earlier ledger, for a family with itself)
-    comparisons = 0
+    comparisons, unfinished = 0, set()
 
     def count(left, right):
         a, b = order[left[2]], order[right[2]]
@@ -238,7 +279,7 @@ def cross_ledger_overlap(db_path):
                 if timed else (0, len(group))
             for i in range(lo, hi):
                 if comparisons >= COMPARISON_LIMIT:
-                    truncated = True
+                    unfinished.add(left[0])
                     break
                 comparisons += 1
                 right = group[i]
@@ -250,16 +291,19 @@ def cross_ledger_overlap(db_path):
                         and abs(left[3]['started_at'] - right[3]['started_at']) > TIME_TOLERANCE:
                     continue
                 count(left, right)
-            if comparisons >= COMPARISON_LIMIT:
-                break
-        if comparisons >= COMPARISON_LIMIT:
-            break
 
+    hits = []
+    if len(present) > LEDGER_LIMIT:
+        hits.append(_hit('ledgers', LEDGER_LIMIT, len(present) - LEDGER_LIMIT))
+    if older:
+        hits.append(_hit('rows', CROSS_ROW_LIMIT, older, ledgers_cut=older_ledgers))
+    if unfinished:
+        hits.append(_hit('comparisons', COMPARISON_LIMIT, len(unfinished)))
     pairs = {a + '/' + b: len(matched[a + '/' + b]) for a, b in CROSS_PAIRS}
     state = 'possible_overlap' if any(pairs.values()) else (
-        'incomplete' if truncated or unreadable else 'none_detected')
+        'incomplete' if hits or unreadable else 'none_detected')
     return {'state': state, 'pairs': pairs, 'ledgers_checked': ledgers, 'unreadable_ledgers': unreadable,
-            'rows_sampled': len(rows), 'uncomparable_rows': uncomparable, 'truncated': truncated,
+            'rows_sampled': len(rows), 'uncomparable_rows': uncomparable, 'truncated': bool(hits), 'limits_hit': hits,
             'time_tolerance_seconds': TIME_TOLERANCE,
             'note': 'Rows in different ledgers that may be the same request, which reports would count twice. Not proven '
                     'duplicates, not additive across pairs, no rows removed. A negative result cannot rule out '

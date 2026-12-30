@@ -30,6 +30,17 @@ def _default_db():
     return home / 'tokenscope' / 'ledger.sqlite3'
 
 
+def _doctor_db(home=None):
+    """``doctor``'s ledger: --home, TOKENSCOPE_HOME, the profile Hermes is running, else the default home the reports
+    read. So it runs outside Hermes with no HERMES_HOME."""
+    if not home and not os.environ.get('TOKENSCOPE_HOME'):
+        with contextlib.suppress(ValueError):
+            return _default_db()
+    from . import sources
+
+    return sources.hermes_home(home) / 'tokenscope' / 'ledger.sqlite3'
+
+
 def _health(db_path, doctor=False):
     result = {'mode': 'observe', 'db_path': str(db_path), 'ledger': 'not_initialized',
               'observer_liveness': 'unknown', 'counters': {}, 'last_completion_at': None}
@@ -154,6 +165,15 @@ def _doctor_extras(db_path):
         warnings.append(f'the `tokenscope` on PATH ({shim[0]}) does not start ({shim[1]}). Fix: {FIX_SHIM}')
     out['warnings'] = warnings
     return out
+
+
+def _overlap_limit_warnings(health):
+    """One warning for each overlap check that hit a limit: which limit, and what it skipped."""
+    from .source_overlap import describe_limits
+
+    checks = (('possible_source_overlap', 'in this ledger'), ('possible_cross_ledger_overlap', 'across ledgers'))
+    return [f'the overlap check {where} was incomplete: {describe_limits(health[key])} ({key})'
+            for key, where in checks if health.get(key, {}).get('limits_hit')]
 
 
 V2 = {'tools', 'projects', 'waste', 'windows', 'today', 'week', 'context', 'whatif', 'compress-audit', 'models', 'sessions', 'trend',
@@ -699,7 +719,10 @@ def build_parser():
         ('status', 'show ledger and observer status'),
         ('doctor', 'check ledger integrity and journal mode'),
     ):
-        commands.add_parser(name, help=help_text)
+        sub = commands.add_parser(name, help=help_text)
+        if name == 'doctor':
+            sub.add_argument('--home', type=Path, help='Hermes home (default: the running Hermes profile, else HERMES_HOME, '
+                                                       'else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
     al = commands.add_parser('alert', help='show or switch the context-cost alert for the main chat (on/off/status)')
     al.add_argument('state', nargs='?', choices=('on', 'off', 'status'), default='status')
     al.add_argument('--auto-file', choices=('on', 'off'),
@@ -1362,7 +1385,12 @@ def _main(argv, ingest_timeout):
     if args.command in V2 and getattr(args, 'action', None) != 'inspect':
         return _v2(args)
     try:
-        db = args.db or _default_db()
+        if args.command == 'doctor':
+            if args.db and args.home:
+                parser.error('--db already names the ledger; drop --home or --db')
+            db = args.db or _doctor_db(args.home)
+        else:
+            db = args.db or _default_db()
         if args.command == 'stats':
             data = summary(db)
         elif args.command == 'diagnose':
@@ -1390,6 +1418,7 @@ def _main(argv, ingest_timeout):
                 if health.get('possible_cross_ledger_overlap', {}).get('state') == 'possible_overlap':
                     health['warnings'].append('some requests may be recorded in more than one ledger, so reports may count '
                                               'them twice (possible_cross_ledger_overlap; nothing was removed)')
+                health['warnings'] += _overlap_limit_warnings(health)
             print(json.dumps(health, indent=2))
             return int(args.command == 'doctor' and (health['integrity'] != 'ok' or health.get('journal_mode') != 'wal'
                                                      or health.get('schema_version', 0) > LEDGER_SCHEMA_VERSION))

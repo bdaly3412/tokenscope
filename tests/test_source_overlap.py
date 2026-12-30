@@ -112,6 +112,20 @@ def test_bounded_sample_is_explicit(tmp_path, capsys, monkeypatch):
     assert report['truncated'] is True
     assert report['state'] == 'incomplete'
     assert report['pairs']['codex/otlp'] == 0
+    assert report['limits_hit'] == [{'limit': 'rows_per_format', 'max': 1, 'skipped': 1, 'by_format': {'otlp': 1}}]
+    assert any('in this ledger was incomplete: skipped 1 older rows (limit: 1 rows per format)' in w
+               for w in doctor(db, capsys, monkeypatch)['warnings'])
+
+
+def test_one_ledger_comparison_limit_says_what_was_not_compared(tmp_path, capsys, monkeypatch):
+    home, db, row = native(tmp_path, 'codex')
+    assert otel.ingest([external_span(row, 'codex')], home=home)['written'] == 1
+    monkeypatch.setattr('tokenscope.source_overlap.COMPARISON_LIMIT', 0)
+    report = doctor(db, capsys, monkeypatch)
+    check = report['possible_source_overlap']
+    assert check['state'] == 'incomplete' and check['limits_hit'] == [
+        {'limit': 'comparisons', 'max': 0, 'skipped': 1, 'by_pair': {'codex/otlp': 1}}]
+    assert any('rows that were not fully compared (limit: 0 comparisons)' in w for w in report['warnings'])
 
 
 def test_missing_ledger_doctor_unchanged(tmp_path, capsys, monkeypatch):
@@ -356,16 +370,29 @@ def test_cross_ledger_missing_metadata_is_uncomparable(tmp_path, capsys, monkeyp
     assert report['state'] == 'none_detected' and report['uncomparable_rows'] == 1
 
 
-@pytest.mark.parametrize('limit', ['LEDGER_LIMIT', 'LEDGER_ROW_LIMIT', 'COMPARISON_LIMIT'])
-def test_cross_ledger_bounds_are_explicit(tmp_path, limit, capsys, monkeypatch):
+@pytest.mark.parametrize(('limit', 'value', 'hit'), [
+    ('LEDGER_LIMIT', 1, {'limit': 'ledgers', 'max': 1, 'skipped': 1}),
+    ('CROSS_ROW_LIMIT', 2, {'limit': 'rows', 'max': 2, 'skipped': 1, 'ledgers_cut': 1}),
+    ('COMPARISON_LIMIT', 0, {'limit': 'comparisons', 'max': 0, 'skipped': 3}),
+])
+def test_cross_ledger_bounds_are_explicit(tmp_path, limit, value, hit, capsys, monkeypatch):
     home, row = tmp_path / 'home', call()
     db = by_hermes(tmp_path, home, row)
     by_sdk(tmp_path, home, row)
     assert record_other(home, 'sdk-bot', row, event_id='second-event', request_id=None)
-    monkeypatch.setattr('tokenscope.source_overlap.' + limit, 0 if limit == 'COMPARISON_LIMIT' else 1)
-    report = cross(db, capsys, monkeypatch)
-    assert report['truncated'] is True
-    assert report['state'] == ('possible_overlap' if limit == 'LEDGER_ROW_LIMIT' else 'incomplete')
+    monkeypatch.setattr('tokenscope.source_overlap.' + limit, value)
+    out = doctor(db, capsys, monkeypatch)
+    report = out['possible_cross_ledger_overlap']
+    assert report['truncated'] is True and report['limits_hit'] == [hit]
+    assert report['state'] == ('possible_overlap' if limit == 'CROSS_ROW_LIMIT' else 'incomplete')
+    assert any(w.startswith('the overlap check across ledgers was incomplete: skipped') for w in out['warnings'])
+
+
+def test_small_ledgers_are_read_whole_and_leave_the_rest_to_large_ones(monkeypatch):
+    monkeypatch.setattr('tokenscope.source_overlap.CROSS_ROW_LIMIT', 100)
+    assert source_overlap._shares([500, 10, 500]) == [45, 10, 45]
+    assert source_overlap._shares([10, 20]) == [10, 20]
+    assert source_overlap._shares([]) == []
 
 
 def test_cross_ledger_unreadable_ledger_and_loose_file(tmp_path, capsys, monkeypatch):
