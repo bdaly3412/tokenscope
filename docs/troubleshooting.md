@@ -30,7 +30,7 @@ With Hermes, prefix each command with `hermes` (`hermes tokenscope status`). Wit
 | Leave a profile out of reports | Create an empty file at `profiles/<name>/tokenscope/exclude`. |
 | `status` shows dropped rows | The write queue was full, so rows were dropped and counted rather than blocking your chat. Rare bursts are harmless; a steady count means the disk is slow or the ledger is at its 64 MiB size budget (see [ledger-pilot.md](ledger-pilot.md)). |
 | `update` does nothing | `hermes plugins show tokenscope` says `Source: user` or you pinned `--ref`: run `hermes plugins remove tokenscope`, then install again. Your ledgers stay. |
-| Errors right after installing into a running gateway | Restart Hermes once after installing; a hot reload can briefly open the ledger twice. |
+| Errors right after installing into a running gateway | Restart Hermes once after installing; a hot reload can briefly open the ledger twice. Short writer contention should now defer harmlessly. Run `doctor` and investigate actual dropped rows, write errors or shutdown warnings; see [evidence](evidence.md#limitations). |
 | Problems after a Hermes update | `hermes plugins doctor tokenscope`. |
 
 ## OpenTelemetry
