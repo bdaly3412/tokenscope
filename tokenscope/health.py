@@ -24,8 +24,9 @@ def _ledger(directory):
 
 def trust(home, only=None, since=None):
     """What the data behind one report lacks: calls of the window (all without ``since``) with unusable usage, events the
-    observer dropped (lifetime; None when no ledger recorded a count) and ledgers that cannot be read or are too new."""
-    calls, unknown, dropped, lost, newer = 0, 0, None, [], []
+    observer dropped (lifetime; None when no ledger recorded a count) and ledgers that cannot be read or are too new.
+    Drops are a reason only when some may fall in the window: the last one is later than ``since``, or undated."""
+    calls, unknown, dropped, late, lost, newer = 0, 0, None, False, [], []
     where = " WHERE typeof(started_at) IN ('integer', 'real')" + (' AND started_at >= ?' if since is not None else '')
     for name, directory in sources.profile_dirs(Path(home), only):
         try:
@@ -44,6 +45,8 @@ def trust(home, only=None, since=None):
                     row = db.execute("SELECT count FROM observer_health WHERE name = 'dropped'").fetchone()
                     if row:
                         dropped = (dropped or 0) + row[0]
+                        last = _last_drop(db)
+                        late = late or bool(row[0]) and (since is None or last is None or last >= since)
         except (OSError, sqlite3.Error):
             lost.append(name)
     reasons = []
@@ -53,11 +56,22 @@ def trust(home, only=None, since=None):
         reasons.append(f"the ledger of {', '.join(newer)} was written by a newer tokenscope")
     if unknown:
         reasons.append(f'{unknown:,} of {calls:,} calls have missing or contradictory usage')
-    if dropped:
-        reasons.append(f'{dropped:,} events were dropped before they were recorded (at any time)')
+    if late:
+        reasons.append(f'{dropped:,} events were dropped before they were recorded, some possibly in this window')
     state = 'unreadable' if lost else 'partial' if reasons else 'no_known_gaps' if calls else 'no_data'
     return dict(state=state, calls=calls, unknown_usage_calls=unknown, dropped_events=dropped,
                 unreadable_ledgers=lost, reasons=reasons)
+
+
+def _last_drop(db):
+    """When the observer last saved a dropped event; None when that was not recorded (older ledgers)."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'ledger_meta'").fetchone():
+        return None
+    row = db.execute("SELECT value FROM ledger_meta WHERE name = 'last_dropped_at'").fetchone()
+    try:
+        return float(row[0]) if row else None
+    except (TypeError, ValueError):
+        return None
 
 
 def line(found, told=False):

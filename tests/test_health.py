@@ -164,3 +164,32 @@ def test_trust_counts_only_the_window(tmp_path):
     assert health.trust(tmp_path)['unknown_usage_calls'] == 1
     assert health.trust(tmp_path, since=time.time() - 86400) == dict(
         state='no_known_gaps', calls=1, unknown_usage_calls=0, dropped_events=None, unreadable_ledgers=[], reasons=[])
+
+
+def test_a_drop_warns_only_windows_it_may_fall_in(tmp_path):
+    sdk.record_many([ev('a', **FULL)], tmp_path)
+    now = time.time()
+
+    def reasons(since):
+        return health.trust(tmp_path, since=since)['reasons']
+
+    with closing(sqlite3.connect(sdk.ledger_path(tmp_path, 'bot'))) as db:
+        with db:
+            db.execute("INSERT INTO observer_health VALUES ('dropped', 2)")
+        assert 'dropped' in reasons(now - 3600)[0]  # an older ledger: when is unknown, so it may be now
+        with db:
+            core.set_meta(db, {'last_dropped_at': repr(now - 7200)})
+    assert reasons(now - 3600) == []
+    assert 'dropped' in reasons(now - 86400)[0] and 'dropped' in reasons(None)[0]
+    assert health.trust(tmp_path, since=now - 3600)['dropped_events'] == 2  # the count itself stays visible
+
+
+def test_the_observer_dates_its_drops(tmp_path):
+    path = tmp_path / 'tokenscope' / 'ledger.sqlite3'
+    obs = observer.Observer(path)
+    obs._counts['dropped'] += 1
+    before = time.time()
+    obs.callback('post_api_request')(api_request_id='r1', started_at=before, usage={})
+    assert obs.close()
+    with closing(sqlite3.connect(path)) as db:
+        assert float(dict(db.execute('SELECT * FROM ledger_meta'))['last_dropped_at']) >= before

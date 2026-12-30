@@ -188,6 +188,8 @@ class Observer:
             if pending:
                 add_health(self._db, pending)
                 set_meta(self._db, errors)
+                if pending.get('dropped'):  # no later than now: a report whose window starts after this lost nothing
+                    set_meta(self._db, {'last_dropped_at': repr(time.time())})
             reserve = 0 if row is None else HEALTH_RESERVE
             if fingerprint:
                 reserve += int(self._max_bytes * FINGERPRINT_DISK_HEADROOM)
