@@ -949,3 +949,29 @@ def test_one_unknown_cost_keeps_every_comparison_and_r12_from_a_verified_saving(
     c = only(cx.report(home, 'x1', resamples=300))
     assert not c['cost_change']['eligible'] and c['cost_ratio']['verdict'] == 'inconclusive'
     assert c['cost_ratio']['price_corners']['robust'] == 'unreliable' and not c['recommended'] and _r12(home) == []
+
+
+def test_plan_counts_every_block_as_a_run_and_says_what_repeats_cannot_do(tmp_path, capsys):
+    tasks = [{'id': f't{i}', 'cmd': [PY, '-c', 'pass'], 'llm': False} for i in range(10)]
+    p = setup(tmp_path, tasks, blocks=4)
+    # two arms, four blocks: each arm runs each task four times (this said 2)
+    assert sum(s['arm'] == 'full' for s in cx.schedule(exp_data(blocks=4))) == 4
+    out = cli(capsys, 'plan', p)[1]
+    assert '4 runs per arm and task' in out and 'at least 72 different tasks' in out
+    d = json.loads(cli(capsys, 'plan', p, '--json')[1])
+    assert d['min_tasks'] == 72 and d['min_paired_attempts'] == 73
+    assert d['cost_power']['detectable_saving_if_run_noise'] == round(cx.paired.detectable_saving(cx.SIGMA_PRIOR / 2, 10), 4)
+    assert [cx.min_tasks(m) for m in (0.10, 0.15)] == [36, 23]
+
+
+def test_cells_show_models_and_prompt_sizes_and_older_manifests_stay_unknown():
+    cost = dict(status='known', weighted=1.0, weighted_bounds=[1.0, 1.0], calls=1, failed_calls=0, models=['m1'],
+                first_prompt_tokens=100, peak_prompt_tokens=300, compressions=1)
+    a = dict(passed=True, started_at=0.0, ended_at=5.0, check_s=1.0, cost=cost)
+    b = dict(a, cost=dict(cost, models=['m2'], first_prompt_tokens=None))
+    cell = cx._cell([a, b])
+    assert cell['models'] == ['m1', 'm2'] and cell['per_attempt']['first_prompt_tokens'] is None
+    assert cell['per_attempt']['peak_prompt_tokens'] == 300 and cell['per_attempt']['compressions'] == 1 and cell['per_attempt']['check_s'] == 1
+    old = dict(passed=True, started_at=0.0, ended_at=5.0, cost=dict(status='known', weighted=1.0, weighted_bounds=[1.0, 1.0]))
+    cell = cx._cell([a, old])
+    assert cell['models'] is None and cell['per_attempt']['compressions'] is None and cell['per_attempt']['check_s'] is None

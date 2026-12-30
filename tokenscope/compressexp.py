@@ -264,6 +264,12 @@ def min_pairs(margin):
     return n
 
 
+def min_tasks(margin):
+    """Fewest tasks n that can speak for tasks like them: a harm that breaks a share `margin` of such tasks stays out of a
+    sample of n with a chance of at most 2.5%. Repeating the same tasks does not help."""
+    return math.ceil(math.log(0.025) / math.log(1 - margin))
+
+
 def _pct(x):
     return 'n/a' if x is None else f'{x:.0%}'
 
@@ -275,7 +281,7 @@ def power(e, suite):
     task-by-arm part, so the conservative plan counts tasks alone; `detectable_saving_if_run_noise` is the optimistic
     bound if all of σ were run noise measured at one block."""
     n, sigma = len(suite['tasks']), e.get('sigma_prior', SIGMA_PRIOR)
-    target, blocks = e.get('target_saving', TARGET_SAVING), max(1, e['blocks'] // len(e['arms']))
+    target, blocks = e.get('target_saving', TARGET_SAVING), e['blocks']  # every block runs every arm once
     det = paired.detectable_saving(sigma, n) if n >= 2 else None
     opt = paired.detectable_saving(sigma / math.sqrt(blocks), n) if n >= 2 and blocks > 1 and 'sigma_prior' not in e else None
     need = paired.pairs_needed(sigma, target)
@@ -292,16 +298,19 @@ def plan_text(e, suite, warns):
     lines += [f'warning: {w}' for w in warns]
     for b in range(e['blocks']):
         lines.append(f"block {b}: " + ' -> '.join(s['arm'] for s in schedule(e) if s['block'] == b))
-    n = min_pairs(e.get('margin', 0.05))
+    margin = e.get('margin', 0.05)
+    n = min_pairs(margin)
     lines.append(f"to show non-inferiority at margin {e.get('margin', 0.05)} with zero discordance, a task type needs about {n} paired attempts "
                  f'per arm (at least {MIN_TASKS} tasks and {MIN_PAIRS} attempts); any discordance needs more')
+    lines.append(f'  that is about these tasks only: to speak for tasks like them, a type needs at least {min_tasks(margin)} different tasks '
+                 '(docs/experiment-design.md); repeats do not replace them')
     p = power(e, suite)
     lines.append(f"cost: {p['tasks']} tasks per arm comparison; at σ {p['sigma']} of ln(cost ratio) per task ({p['sigma_source']}) "
                  f"the smallest saving this detects with 80% power is {_pct(p['detectable_saving'])}; a {_pct(p['target_saving'])} "
                  f"saving needs about {p['tasks_needed'] or 'more than 10000'} tasks")
     if p['underpowered']:
         if p['detectable_saving_if_run_noise'] is not None:
-            lines.append(f"  (if all of σ is run-to-run noise, {e['blocks'] // len(e['arms'])} runs per arm and task would "
+            lines.append(f"  (if all of σ is run-to-run noise, {e['blocks']} runs per arm and task would "
                          f"bring that to {_pct(p['detectable_saving_if_run_noise'])}; task-by-arm variation does not shrink)")
         lines.append(f"warning: underpowered for a {_pct(p['target_saving'])} saving: a 'no detectable difference' result "
                      'will not mean there is no saving. Add tasks (blocks repeat the same tasks and do not add independent pairs)')
@@ -412,7 +421,8 @@ def _workflow(attempts):
                 fresh_input_tokens=mean(fresh), cache_read_tokens=mean([c.get('cache_read_tokens') for c in cost]),
                 cache_write_tokens=mean([c.get('cache_write_tokens') for c in cost]),
                 output_tokens=mean([c.get('output_tokens') for c in cost]),
-                wall_s=mean([a['ended_at'] - a['started_at'] for a in attempts]))
+                wall_s=mean([a['ended_at'] - a['started_at'] for a in attempts]), check_s=mean([a.get('check_s') for a in attempts]),
+                **{k: mean([c.get(k) for c in cost]) for k in ('first_prompt_tokens', 'peak_prompt_tokens', 'compressions')})
 
 
 def _exact(*attempts):
@@ -433,7 +443,9 @@ def _cell(attempts):
                 cost_per_success=round(spent / kpass, 4) if kpass else None,
                 # the two figures above describe the attempts of known cost; these every attempt, for every pass
                 cost_per_attempt_bounds=public([x / n for x in span]), cost_per_success_bounds=public([x / k for x in span]) if k else None,
-                per_attempt=_workflow(attempts))
+                per_attempt=_workflow(attempts),
+                # None for manifests from before models were recorded
+                models=sorted({x for a in attempts for x in a['cost']['models']}) if all('models' in a['cost'] for a in attempts) else None)
 
 
 def _pairs(base, arm):
@@ -732,6 +744,9 @@ def render(r):
                 lines.append(f"  {'':<28}per attempt: calls {_f(w['calls'])}, failed {_f(w['failed_calls'])}, fresh {_n(w['fresh_input_tokens'])}, "
                              f"cache read {_n(w['cache_read_tokens'])}, cache write {_n(w['cache_write_tokens'])}, "
                              f"output {_n(w['output_tokens'])}, wall {_f(w['wall_s'], '.1f')} s")
+            if c['models']:
+                lines.append(f"  {'':<28}models {', '.join(c['models'])}; first prompt {_n(w['first_prompt_tokens'])}, largest {_n(w['peak_prompt_tokens'])}, "
+                             f"compressions {'unknown' if w['compressions'] is None else _f(w['compressions'])}, check {_f(w['check_s'], '.1f')} s of the wall time")
     lines.append('paired against baseline:')
     for c in r['comparisons']:
         q = 'n/a' if c['quality_difference'] is None else f"{c['quality_difference']:+.3f} (95% {c['interval95']})"
@@ -819,7 +834,8 @@ def run(args):
             total, llm = counts(e, suite)
             if args.json:
                 print(json.dumps(dict(schema=SCHEMA, experiment=e['experiment'], schedule=schedule(e), attempts=total,
-                                      llm_attempts=llm, warnings=warns, spends_quota=bool(llm)), indent=2))
+                                      llm_attempts=llm, warnings=warns, spends_quota=bool(llm), cost_power=power(e, suite),
+                                      min_paired_attempts=min_pairs(e.get('margin', 0.05)), min_tasks=min_tasks(e.get('margin', 0.05))), indent=2))
             else:
                 print(plan_text(e, suite, warns))
             return OK

@@ -162,16 +162,18 @@ def attempt(task, base, env, show):
     cwd, t = str((base / task['cwd']).resolve()) if 'cwd' in task else str(base), task.get('timeout_s', 600)
     start = time.time()
     code, why = _exec(task['cmd'], cwd, env, t, show)
-    check = None
+    check, checking = None, None
     if why is None and code == 0 and 'check' in task:
+        checking = time.time()
         check, why = _exec(task['check'], cwd, env, t, show)
         passed = why is None and check == 0
         why = why or (None if passed else 'check_failed')
     else:
         passed = why is None and code == 0
         why = why or (None if passed else 'cmd_failed')
-    return dict(task=task['id'], passed=passed, reason=why or 'passed', started_at=start, ended_at=time.time(),
-                exit_code=code, check_exit_code=check)
+    end = time.time()  # check_s: the part of ended_at - started_at that the check took, 0 when no check ran
+    return dict(task=task['id'], passed=passed, reason=why or 'passed', started_at=start, ended_at=end,
+                check_s=0.0 if checking is None else round(max(0.0, end - checking), 3), exit_code=code, check_exit_code=check)
 
 
 def _tokens(rows):
@@ -181,6 +183,18 @@ def _tokens(rows):
         return None if None in vals else sum(vals)
     return dict(input_tokens=total('input_tokens'), output_tokens=total('output_tokens'),
                 cache_read_tokens=total('cached_input_tokens'), cache_write_tokens=total('cache_write_tokens'))
+
+
+def _evidence(rows, meta):
+    """What the attempt's calls show about how it ran, for checking that an arm got its treatment and one model: models seen
+    ('unknown' for a call that names none), prompt size of the first main call and the largest one, and recorded context
+    compressions. None is unknown: no call, a size that was not reported, or calls of an agent other than Hermes, whose
+    compressions are not recorded."""
+    sizes = [r.get('input_tokens') for r in sorted(rows, key=lambda r: r['started_at']) if r.get('kind', 'main') == 'main' and answered(r)]
+    return dict(models=sorted({model_of(r, meta) or 'unknown' for r in rows}), first_prompt_tokens=sizes[0] if sizes else None,
+                peak_prompt_tokens=max(sizes) if sizes and None not in sizes else None,
+                compressions=None if not rows or any(from_transcript(r.get('event_id')) or str(r.get('profile')).startswith('agent:') for r in rows) else
+                sum(r.get('aux_task') == 'compression' and r.get('outcome') != 'failed' for r in rows))
 
 
 # How attempt cost was attributed; recorded in every manifest so experiments never mix methods. Manifests without the
@@ -268,7 +282,7 @@ def window_cost(a, rows, failed, meta, mult, llm=True, caps=None):
     inw, out, unscoped = scoped(rows, lo, hi, meta)
     lost = scoped(failed, lo, hi, meta)[0]
     block = dict(calls=len(inw), failed_calls=len(lost), ttfc_s=[], excluded_calls=len(out),
-                 unscoped_calls=unscoped, transcript_calls=sum(from_transcript(r.get('event_id')) for r in inw + lost))
+                 unscoped_calls=unscoped, transcript_calls=sum(from_transcript(r.get('event_id')) for r in inw + lost), **_evidence(inw + lost, meta))
     if not llm:
         return dict(block, status='known', reason='declared no llm', weighted=0.0, weighted_bounds=[0.0, 0.0], unknown_calls=0,
                     input_tokens=0, output_tokens=0, cache_read_tokens=0, cache_write_tokens=0)
