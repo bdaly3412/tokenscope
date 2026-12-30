@@ -9,6 +9,7 @@ import time
 import types
 from collections import Counter
 from contextlib import closing
+from pathlib import Path
 
 import pytest
 
@@ -196,7 +197,10 @@ def _writer(path, barrier, results):
     results.put((saved, refused, crashed))
 
 
-def test_parallel_writers_store_each_event_once_or_say_so(tmp_path):
+def test_parallel_writers_store_each_event_once_or_say_so(tmp_path, monkeypatch):
+    # Spawn imports this module in a fresh interpreter. Pytest may prepend the parent
+    # of a checkout named tokenscope, shadowing the inner library with the plugin entry.
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
     path, ctx = tmp_path / 'ledger.sqlite3', multiprocessing.get_context('spawn')
     barrier, results = ctx.Barrier(4), ctx.Queue()
     workers = [ctx.Process(target=_writer, args=(path, barrier, results), daemon=True) for _ in range(4)]
