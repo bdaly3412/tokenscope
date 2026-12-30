@@ -692,3 +692,5 @@ def inspect_task(db_path, task_id):
     with reader(db_path) as db:
         return [] if db is None else [dict(row) for row in db.execute(ATTRIBUTED + '''
             SELECT * FROM attributed WHERE task_id IS ? ORDER BY started_at, ended_at, event_id''', (task_id,))]
+
+# CI probe: cancelled run, never merged.
