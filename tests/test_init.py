@@ -365,3 +365,28 @@ def test_unexpected_value_in_rendering_never_fails_init(env, capsys, monkeypatch
     monkeypatch.setattr(optimise, 'build', lambda home, **kw: {'findings': [bad]})
     code, out = init(env, capsys)
     assert code == 0 and 'could not run (KeyError)' in out and 'Next' in out
+
+def test_init_opencode_explicit_database_matches_directory(env, capsys):
+    root = make_opencode(env / 'opencode')
+    path = root / 'opencode.db'
+    before = _snapshot(env)
+    code, out = init(env, capsys, '--opencode-dir', str(path), '--dry-run', '--json')
+    a = agents(out)['opencode']
+    assert (code, a['found'], a['calls'], a['ingested'], a['requests']) == (0, True, 4, None, 0)
+    assert a['path'] == str(path)
+    assert _snapshot(env) == before
+    code, out = init(env, capsys, '--opencode-dir', str(path), '--json')
+    a = agents(out)['opencode']
+    assert (code, a['found'], a['calls'], a['ingested'], a['requests']) == (0, True, 4, 4, 4)
+    assert count(env / 'h', 'opencode') == 4
+    assert agents(init(env, capsys, '--json')[1])['opencode']['ingested'] == 0
+
+
+def test_init_opencode_explicit_non_database_is_not_found(env, capsys):
+    other = env / 'unrelated.txt'
+    other.write_text('not a database', encoding='utf-8')
+    before = _snapshot(env)
+    code, out = init(env, capsys, '--opencode-dir', str(other), '--dry-run', '--json')
+    a = agents(out)['opencode']
+    assert (code, a['found'], a['calls']) == (0, False, None)
+    assert _snapshot(env) == before

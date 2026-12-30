@@ -54,6 +54,9 @@ def databases(data_dir, skipped):
     only; links and unreadable entries are counted, not followed."""
     root = Path(data_dir)
     if root.is_file() and root.name.endswith('.db'):  # --opencode-dir may point at the database file itself
+        if os.path.islink(root):
+            skipped['link'] += 1
+            return []
         return [root]
     try:
         names = sorted(os.listdir(root))

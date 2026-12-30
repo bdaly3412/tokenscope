@@ -65,7 +65,8 @@ def _hermes(home):
 def _agent(agent, root_of, files_of, ingest, home, args):
     root = root_of()
     out = _entry(agent, path=str(root))
-    files = files_of(root) if root.is_dir() else []
+    # OpenCode also accepts one explicitly selected database; use its own discovery contract.
+    files = files_of(root) if root.is_dir() or (agent == 'opencode' and root.is_file() and root.suffix == '.db') else []
     if not files:
         return out
     res = ingest(root, home, args.since, args.dry_run)
