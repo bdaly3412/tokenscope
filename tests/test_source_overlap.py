@@ -116,3 +116,102 @@ def test_missing_ledger_doctor_unchanged(tmp_path, capsys, monkeypatch):
     report = json.loads(capsys.readouterr().out)
     assert report['integrity'] == 'not_checked'
     assert 'possible_source_overlap' not in report
+
+
+
+def record_other(home, agent, row, *, request_id='independent-provider-request', **over):
+    event = dict(agent=agent, event_id='sdk-independent-event', request_id=request_id, outcome='success',
+                 started_at=row['started_at'], ended_at=row['ended_at'] or row['started_at'],
+                 **{k: row[k] for k in ('session_id', 'provider', 'model', 'input_tokens', 'output_tokens',
+                                        'cached_input_tokens', 'cache_write_tokens', 'reasoning_tokens')})
+    event.update(over)
+    return sdk.record(event, home)
+
+
+@pytest.mark.parametrize('agent', ['codex', 'opencode'])
+def test_native_and_independent_sdk_possible_overlap(tmp_path, agent, capsys, monkeypatch):
+    home, db, row = native(tmp_path, agent)
+    assert record_other(home, agent, row)
+    report = doctor(db, capsys, monkeypatch)['possible_source_overlap']
+    assert report['pairs'][agent + '/other-id'] == 1
+    assert report['state'] == 'possible_overlap'
+    with sqlite3.connect(db) as conn:
+        assert conn.execute('SELECT count(*) FROM requests').fetchone()[0] == 2
+
+
+def test_generic_sdk_and_external_genai_span(tmp_path, capsys, monkeypatch):
+    home, _, row = native(tmp_path, 'opencode')
+    agent = 'independent-sdk-agent'
+    assert record_other(home, agent, row)
+    assert otel.ingest([external_span(row, agent)], home=home)['written'] == 1
+    report = doctor(sdk.ledger_path(home, agent), capsys, monkeypatch)['possible_source_overlap']
+    assert report['pairs']['other-id/otlp'] == 1
+    assert report['state'] == 'possible_overlap'
+
+
+def test_claude_native_external_span_without_provider_id(tmp_path, capsys, monkeypatch):
+    from tokenscope import claudecode
+    from test_claudecode import asst, write
+    home = tmp_path / 'home'
+    path = write(tmp_path, [asst(0, 'm1', 'fixture-req')])
+    assert claudecode.ingest(path, home)['written'] == 1
+    db = sdk.ledger_path(home, 'claude-code')
+    with sqlite3.connect(db) as conn:
+        conn.row_factory = sqlite3.Row
+        row = dict(conn.execute('SELECT * FROM requests').fetchone())
+    assert otel.ingest([external_span(row, 'claude-code')], home=home)['written'] == 1
+    report = doctor(db, capsys, monkeypatch)['possible_source_overlap']
+    assert report['pairs']['claude-code/otlp'] == 1
+    assert report['state'] == 'possible_overlap'
+
+
+def test_claude_shared_provider_request_keeps_one_row(tmp_path, capsys, monkeypatch):
+    from tokenscope import claudecode
+    from test_claudecode import asst, write
+    home = tmp_path / 'home'
+    path = write(tmp_path, [asst(0, 'm1', 'fixture-req')])
+    assert claudecode.ingest(path, home)['written'] == 1
+    db = sdk.ledger_path(home, 'claude-code')
+    with sqlite3.connect(db) as conn:
+        conn.row_factory = sqlite3.Row
+        row = dict(conn.execute('SELECT * FROM requests').fetchone())
+    assert not record_other(home, 'claude-code', row, request_id='fixture-req')
+    with sqlite3.connect(db) as conn:
+        assert conn.execute('SELECT count(*) FROM requests').fetchone()[0] == 1
+    assert doctor(db, capsys, monkeypatch)['possible_source_overlap']['state'] == 'none_detected'
+
+
+def test_other_id_is_not_asserted_to_be_sdk_or_matched_with_itself(tmp_path, capsys, monkeypatch):
+    home, _, row = native(tmp_path, 'opencode')
+    agent = 'arbitrary-agent'
+    assert record_other(home, agent, row)
+    assert record_other(home, agent, row, event_id='another-other-id')
+    report = doctor(sdk.ledger_path(home, agent), capsys, monkeypatch)['possible_source_overlap']
+    assert report['state'] == 'none_detected'
+    assert all(v == 0 for v in report['pairs'].values())
+    assert report['rows_sampled']['other-id'] == 2
+
+
+def test_other_id_missing_end_and_mismatch_are_not_promoted(tmp_path, capsys, monkeypatch):
+    home, db, row = native(tmp_path, 'opencode')
+    assert record_other(home, 'opencode', row, ended_at=None)
+    assert record_other(home, 'opencode', row, event_id='bad-output', output_tokens=row['output_tokens']+1)
+    report = doctor(db, capsys, monkeypatch)['possible_source_overlap']
+    assert report['pairs']['opencode/other-id'] == 0
+    assert report['uncomparable_rows']['other-id'] == 1
+
+
+
+
+def test_other_id_ambiguous_same_end_different_start_is_not_flagged(tmp_path, capsys, monkeypatch):
+    home, _, row = native(tmp_path, 'opencode')
+    agent = 'independent-sdk-agent'
+    assert record_other(home, agent, row)
+    # Same counters and completion time can describe two distinct intervals.
+    span = external_span(row, agent)
+    span['resourceSpans'][0]['scopeSpans'][0]['spans'][0]['startTimeUnixNano'] = str(
+        round((row['started_at'] - 20) * 1e9))
+    assert otel.ingest([span], home=home)['written'] == 1
+    report = doctor(sdk.ledger_path(home, agent), capsys, monkeypatch)['possible_source_overlap']
+    assert report['pairs']['other-id/otlp'] == 0
+    assert report['state'] == 'none_detected'

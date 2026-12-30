@@ -25,7 +25,7 @@ Most commands are a lazy import of the module that owns them, so the parser is t
 - `--db` reads one ledger for `tokenscope/cli.py:DB_COMMANDS`; `tokenscope/cli.py:DB_SCOPED` reports map it to a home; others (except `hook` and `context inspect`) exit 2, via `tokenscope/cli.py:_scope_to_db`.
 - The report names in `tokenscope/cli.py:V2` go through `tokenscope/cli.py:_v2`.
 - `tokenscope/cli.py:_alert` writes `alert-settings.json` and rejects `soon >= now`.
-- `doctor` reports a bounded read-only possible-overlap check (Codex/OTLP, OpenCode/OTLP) from `tokenscope/source_overlap.py`; [diagnostic scope](../../../source-overlap.md). No deduplication.
+- `doctor` reports a bounded read-only possible-overlap check (tested native history, OTLP and other-ID format pairs) from `tokenscope/source_overlap.py`; [diagnostic scope](../../../source-overlap.md). No deduplication.
 - `tokenscope/cli.py:_version` reads the installed distribution (`tokenscope/cli.py:DISTRIBUTIONS`), else the `version:` line of `plugin.yaml`.
 
 ## Connected to
