@@ -52,8 +52,8 @@ What an agent does not record is named in `unavailable`:
 |---|---|---|
 | Hermes | followed through `state.db`, across profiles | recorded |
 | Claude Code | sub-agents use the session id of their parent, so they are in its cost but cannot be told apart | not in transcripts |
-| Codex | sub-agent threads are recorded without their parent: bind each thread | not in transcripts |
-| OpenCode | which session started another is not read: bind each session | recorded |
+| Codex | followed when the thread's own file names its parent and is still in `$CODEX_HOME`; otherwise bind each thread | not in transcripts |
+| OpenCode | followed when the session's `parent_id` is in the database under `$OPENCODE_DATA_DIR`; otherwise bind each session | recorded |
 | SDK | whatever you bind, or name in `task_id` | recorded if you send them |
 
 ## Data actually available

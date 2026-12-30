@@ -173,6 +173,21 @@ def test_real_exclusive_sqlite_lock_is_unknown(tmp_path):
     assert ev.exposure_evidence(tmp_path, attempt, declaration, ['locked'])['with_marker']
 
 
+def test_hermes_exposure_does_not_read_unrelated_agent_metadata(tmp_path, monkeypatch):
+    from tokenscope import evalharness as ev, sources
+
+    now = time.time()
+    _state_fixture(tmp_path, 'good', now)
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError('Hermes exposure does not use ingested agent histories')
+
+    monkeypatch.setattr(sources, 'agent_sessions', unexpected)
+    evidence = ev.exposure_evidence(tmp_path, dict(started_at=now - 1, ended_at=now + 1),
+                                    {'tools': ['read_file'], 'expect': 'present'}, ['good'])
+    assert evidence['with_marker'] and evidence['covered']
+
+
 def test_resume_preflights_all_saved_evidence_before_any_pending_child(tmp_path, capsys):
     from tokenscope import compressexp as cx, outcomes
 

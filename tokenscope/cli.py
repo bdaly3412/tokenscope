@@ -200,6 +200,8 @@ def _tool_results(args, home, only, since, big=20_000):
     out = sources.load_tool_results(home, only, since, big) if args.source in ('hermes', 'all') else []
     if args.source in ('claude-code', 'all'):
         out += claudecode.load_tool_results(claudecode.default_dir(args.claude_dir), since, big)
+    if args.source == 'all':  # Codex and OpenCode, for the sessions their ledgers hold
+        out += sources.load_agent_tool_results(home, only, since, big)
     return out
 
 
