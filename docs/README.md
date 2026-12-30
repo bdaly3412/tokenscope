@@ -21,7 +21,7 @@
 - [eval.md](eval.md): regression eval harness: run task suites, compare runs, gate CI.
 - [otel.md](otel.md): `tokenscope ingest otlp` and the loopback `otlp-receiver`: OTLP/JSON GenAI spans and Claude Code log events, mappings, privacy, Claude Code setup.
 - [latency.md](latency.md): time to first chunk, output tokens/s and duration per model; what they can and cannot separate.
-- [v2-attribution.md](v2-attribution.md): tools, projects, waste, windows, today/week, context meter, weekly digest.
+- [v2-attribution.md](v2-attribution.md): tasks across agents, tools, projects, waste, windows, today/week, context meter, weekly digest.
 - [subscription-pilot.md](subscription-pilot.md): designed, not run, not approved.
 - [directsdk-route.md](directsdk-route.md): offline DirectSDK route replay.
 - [context-attribution.md](context-attribution.md): fixture-only attribution.

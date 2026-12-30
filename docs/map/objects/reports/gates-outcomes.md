@@ -32,7 +32,7 @@ A gate must not pass or fail on missing data, so a rule is `ok`, `breach` or `un
 
 - **owns:** budgets.json rules, outcomes.jsonl format, exit codes.
 - **owned-by:** [answer-a-report](../../processes/answer-a-report.md).
-- **joins:** [usage-reports](usage-reports.md), [loaders](../ledger/loaders.md), [experiments](../experiments/eval-and-experiments.md).
+- **joins:** [tasks](tasks.md) (store helpers, `join`), [usage-reports](usage-reports.md), [loaders](../ledger/loaders.md), [experiments](../experiments/eval-and-experiments.md).
 - **looks-like-but-is-not:** `outcome` (writes) and `outcomes` (reports) are different commands. `tokenscope/lab/policy.py:inspect` budgets are unwired ([lab](../experiments/lab.md)).
 
 ## If you change this

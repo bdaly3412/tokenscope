@@ -817,6 +817,31 @@ def build_parser():
         select = task_commands.add_parser(action).add_mutually_exclusive_group(required=True)
         select.add_argument('task_id', nargs='?')
         select.add_argument('--unallocated', action='store_true')
+    home_help = 'Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)'
+    t = task_commands.add_parser('define', help='record a task, with an optional parent task and project')
+    t.add_argument('task_id')
+    t.add_argument('--parent', help='task this one is part of')
+    t.add_argument('--project', help='project identifier')
+    t.add_argument('--replace', action='store_true', help='change a recorded parent or project (exit 2 without it)')
+    t.add_argument('--home', type=Path, help=home_help)
+    t = task_commands.add_parser('bind', help='tie recorded and future calls of any agent to a task')
+    t.add_argument('task_id')
+    t.add_argument('--profile', required=True, help='where the calls are recorded, as reports name it: default, a Hermes profile or agent:NAME')
+    t.add_argument('--session', help='session id: all of it and what it delegated, or the part between --start and --end')
+    t.add_argument('--start', help='epoch or ISO-8601; without --session, --start and --end tie by time only (inferred)')
+    t.add_argument('--end', help='epoch or ISO-8601; calls that started at or after it are not included')
+    t.add_argument('--call', action='append', metavar='EVENT_ID', help='one call by its event id, as in `task export` (repeatable)')
+    t.add_argument('--attempt', type=int, metavar='N', help='which attempt at the task this was')
+    t.add_argument('--agent-version', metavar='ID', help='version identifier of the agent')
+    t.add_argument('--config-version', metavar='ID', help='identifier or hash of the configuration, never its contents')
+    t.add_argument('--home', type=Path, help=home_help)
+    t = task_commands.add_parser('unbind', help='withdraw a binding')
+    t.add_argument('binding', help='binding id, as `task show` lists it')
+    t.add_argument('--home', type=Path, help=home_help)
+    t = task_commands.add_parser('show', help='whole cost of a task with its subtasks, across agents, and its outcomes')
+    t.add_argument('task_id')
+    t.add_argument('--json', action='store_true')
+    t.add_argument('--home', type=Path, help=home_help)
     dg = commands.add_parser('diagnose', help='weighted proxy, context growth and cache-rebuild diagnostics')
     dg.add_argument('--state-db', type=Path, help='Hermes state.db (read-only) to resolve missing model names')
     dg.add_argument('--weights', type=_diagnose_weights, default={},
@@ -1212,6 +1237,13 @@ def _main(argv, ingest_timeout):
         from . import otel
 
         return otel.run_receiver(args)
+    if args.command == 'task' and args.action not in ('inspect', 'export'):
+        from . import tasks
+
+        if args.db is not None:
+            print('tokenscope task: a task spans ledgers; use --home, not --db', file=sys.stderr)
+            return 2
+        return tasks.run(args)
     if args.command == 'outcome':
         from . import outcomes
 

@@ -17,6 +17,7 @@ One JSON object per LLM call. Unknown keys are rejected. A missing field is stor
 | `kind` | no | `main` (default) or `auxiliary` |
 | `provider`, `model`, `api_mode`, `session_id`, `turn_id` | no | Identifiers (letters, digits, `_.:/@+-`, max 256, no spaces, no URLs). `model` may also end in one variant suffix such as `[1m]` |
 | `request_id` | no | Defaults to `event_id` |
+| `task_id` | no | The [task](#tasks) this call belongs to: an identifier that does not start with `hermes:`, `turn:` or `session:`. Versions before this field existed reject the event |
 | `retry_count`, `status_code` | no | Integer; `status_code` 100-599 and only with `failure` |
 | `error_type` | no | Identifier, only with `failure` |
 | `input_tokens` | no | **TOTAL prompt tokens, including cache reads and cache writes.** Not the uncached remainder |
@@ -62,6 +63,18 @@ with sdk.track('my-bot', provider='anthropic', model='claude-x') as call:
 ```
 
 `track` times the block and records `success`, or `failure` with the exception's type name (the exception is re-raised). A recording problem is logged, never raised.
+
+## Tasks
+
+A task can span agents, sessions and ledgers ([what counts and what does not](v2-attribution.md#tasks-across-agents)). A call that carries `task_id` is tied to it explicitly. The other calls of a task are tied by a binding:
+
+```python
+sdk.define_task('ship.tests', parent='ship', project='shop')   # False when already defined; FileExistsError when it differs
+sdk.record({..., 'task_id': 'ship.tests'})                     # also sdk.track('my-bot', task_id='ship.tests')
+sdk.bind_task('ship.tests', 'agent:codex', session=thread_id, attempt=2, agent_version='0.178', config_version='sha-a1')
+```
+
+`bind_task` takes `session` (optionally with `start` and `end`), `events=[event ids]`, or `start` and `end` alone, which ties by time only and is reported as inferred. `define_task` and `bind_task` write to `<home>/tokenscope/tasks.jsonl` and raise when they cannot; unlike `track`, do not call them where an exception would break the measured call. The agent and configuration versions belong to a binding, not to an event. An event that is not stored, because another source recorded the request first, does not pass on its `task_id`: bind the stored call instead.
 
 ## CLI
 

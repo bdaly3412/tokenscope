@@ -4,6 +4,9 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 
 ## [Unreleased]
 
+### Added
+- `tokenscope task define|bind|unbind|show` measures one task across agents (#138): subtasks, delegated sessions, retries, failed attempts and its recorded outcomes. A binding covers a session, part of one or single calls in any ledger; every tie is marked explicit or inferred, calls that unrelated tasks claim are listed and in neither total, and missing usage makes the cost a lower bound. SDK events accept an optional `task_id`; `sdk.define_task` and `sdk.bind_task` do the same from Python. No ledger schema change ([rules](docs/v2-attribution.md#tasks-across-agents), [schema](schemas/task.json)).
+
 ### Fixed
 - `compress-experiment report` checks declared treatment exposure both overall and for each task type before recommending an arm, so exposure on one type cannot hide a failed check on another (#135). The per-type evidence is in `exposure_by_task_type`.
 - `doctor` now reports possible independent overlap across tested native history, OTLP and other-ID format pairs in one ledger from bounded matching metadata; no rows are removed and a negative result is not proof of uniqueness. Contributed by KingDing (#136).

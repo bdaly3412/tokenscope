@@ -24,7 +24,8 @@ def test_top_level_help_explains_command(command, description):
 
 
 @pytest.mark.parametrize('command', [['counterfactual'], ['route', 'simulate'], ['route', 'recommend'], ['cache-sim'], ['compress-experiment', 'plan'], ['compress-experiment', 'run'],
-                                     ['compress-experiment', 'report'], ['compress-experiment', 'list']])
+                                     ['compress-experiment', 'report'], ['compress-experiment', 'list'],
+                                     ['task', 'define'], ['task', 'bind'], ['task', 'unbind'], ['task', 'show']])
 def test_new_command_help_renders(command):
     # argparse %-formats help strings: a bare % only fails on some Python builds, so render every new command's help
     run = subprocess.run([sys.executable, '-m', 'tokenscope', *command, '--help'],
