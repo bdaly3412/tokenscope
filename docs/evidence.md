@@ -24,6 +24,6 @@ Not established: account quota or spend, provider billing accuracy, completeness
 - Totals cover retained, successfully observed events only. They are not billing records or lifetime totals.
 - Cannot see a start with no terminal event, retries hidden inside a transport, or surfaces that bypass the hooks.
 - Hermes may report canonical zero for an omitted detail; TokenScope cannot repair that.
-- Live-tested on Windows only. Linux and macOS paths are unit-tested, not live-tested.
+- Live-tested on Windows only. Linux paths are unit-tested, not live-tested. Nothing tests macOS since 29 December 2026.
 - The known install-time hot-reload incident was fixed in [PR #15](https://github.com/bdaly3412/tokenscope/pull/15). Busy health-only writes and housekeeping now defer without counting a loss; event IDs deduplicate overlapping observers. `tests/test_plugin_reload.py` exercises the actual plugin registration and unload callbacks against a held SQLite write lock: exactly one copy of each expected event is saved, the unloaded hook stops accepting events, and the healthy ledger reports no drops or false errors. This is an offline regression, not a retest of a live Hermes gateway. A restart after installation remains the recommended setup; prolonged contention, actual dropped events or shutdown problems are not covered by this no-loss claim.
 - Pruning is not secure erasure (`TOKENSCOPE_MAX_BYTES`, `TOKENSCOPE_RETENTION_SECONDS`; see [ledger-pilot.md](ledger-pilot.md)).

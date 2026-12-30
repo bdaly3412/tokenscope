@@ -92,4 +92,4 @@ The Desktop tab shares its data and components with the dashboard tab; it is not
 
 - Integration: `ctx.register_hook` (four hooks always, `pre_api_request` only after `cachebust on`), `ctx.register_cli_command`, `ctx.on_unload`, `dashboard/manifest.json`, and `desktop/plugin.js` (plugin SDK only).
 - Evidence: the [pilot report](pilot-report.md) covers 2,214 reconciled successful main calls in eligible closed Hermes sessions on one owner's machine. It checks the ledger against Hermes' own accounting, not against provider bills.
-- Limitations: token figures are what Hermes reports; providers that omit cache counts show them as unknown, not zero. Live use has been on Windows. Linux and macOS are covered by the CI matrix only.
+- Limitations: token figures are what Hermes reports; providers that omit cache counts show them as unknown, not zero. Live use has been on Windows. Linux is covered by the CI matrix only; macOS is untested.

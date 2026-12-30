@@ -18,8 +18,8 @@ Before changing code, open [docs/map/AGENTS.md](docs/map/AGENTS.md): which files
 | `plugins/` | Claude Code and Codex plugins; edit skills in `plugins/shared-skills/`, then run the sync script |
 | `schemas/` | JSON Schemas for `--json` output, checked by `tests/test_json_schemas.py` |
 | `tests/` | pytest suite; `requirements.txt` is hash-pinned |
-| `ci/` | hash-pinned lint and release-build requirements |
-| `scripts/` | release check, skill sync, package check, benchmarks of the CLI and dashboard |
+| `ci/`, `.github/` | hash-pinned lint and release-build requirements; workflows and `ci_proof.py`, which decides what CI runs. Design: [docs/ci.md](docs/ci.md) |
+| `scripts/` | release check, skill sync, package check, CI statistics, benchmarks of the CLI and dashboard |
 | `benchmarks/` | experiment scripts and their JSON reports |
 | `docs/` | design and evidence notes; start at `docs/README.md`. Code map in `docs/map/` |
 
@@ -27,11 +27,12 @@ Before changing code, open [docs/map/AGENTS.md](docs/map/AGENTS.md): which files
 
 ```bash
 python -m pip install --require-hashes -r tests/requirements.txt
-python -m pytest -q
+python -m pytest -q -n auto
 python -m pip install --require-hashes -r ci/requirements/lint.txt
 ruff check .
 actionlint
 zizmor --offline .github/workflows
+python .github/ci_proof.py selftest
 python scripts/sync_plugin_skills.py --check
 ```
 
@@ -40,7 +41,8 @@ Try a change on synthetic data: `python -m tokenscope demo --out <dir>`, then `p
 ## Traps
 
 - `main` needs a pull request and a passing `ci-ok`. Changes under `.github/` go in their own pull request.
-- The required checks cover Linux and Windows. No workflow runs on macOS; do not add one. A local pass is not the whole answer.
+- A pull request runs a part of the matrix, chosen from the files it changes; `main` runs all of it after the merge. No workflow runs on macOS; do not add one. A local pass is not the whole answer.
+- A test that opens a documentation file needs `@pytest.mark.docs`.
 - A behaviour change needs a test and a line under `Unreleased` in `CHANGELOG.md`.
 - Versions live in several files that must agree; see "Releasing" in `CONTRIBUTING.md`.
 
