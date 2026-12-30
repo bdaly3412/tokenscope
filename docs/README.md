@@ -11,6 +11,7 @@
 - [pilot-check.md](pilot-check.md): daily reconciliation check.
 - [recommendations.md](recommendations.md): `optimise`, evidence-based recommendations: what to change, why, and how to verify it ([validation](recommendations-validation.md)).
 - [profile.md](profile.md): `profile`, the efficiency profiler report (where the context went, repeated reads, costly sessions, cost per success).
+- [composition.md](composition.md): `composition`, what a request's context is made of: parts that repeat, break the cache, grow, or were loaded without a recorded use.
 - [demo.md](demo.md): `demo`, a deterministic synthetic Hermes home for screenshots, docs and tests.
 - [history.md](history.md): `history`, daily aggregates that outlive the ledger: is my agent more efficient than last month?
 - [outcomes.md](outcomes.md): `check` budget gate and `outcomes` cost per verified success.

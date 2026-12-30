@@ -20,19 +20,24 @@ NOW = 1796119200 + 3600  # an hour after the fixtures' 2026-12-01T10:00:00Z
 TOKENS = ('input_tokens', 'cached_input_tokens', 'cache_write_tokens', 'output_tokens', 'reasoning_tokens')
 
 
-def make_opencode(root):
+def make_opencode(root, version='2.3'):
     root.mkdir(parents=True)
     with closing(sqlite3.connect(root / 'opencode.db')) as db:
-        db.executescript((FIXTURES / 'opencode-db-2.3' / 'opencode.sql').read_text(encoding='utf-8'))
+        db.executescript((FIXTURES / f'opencode-db-{version}' / 'opencode.sql').read_text(encoding='utf-8'))
     return root
 
 
 def fixture(agent, tmp_path):
-    """(data directory, adapter ingest) of an agent's fixture, copied so that nothing writes into the repository."""
-    if agent == 'opencode':
-        return make_opencode(tmp_path / 'oc'), opencode.ingest
-    name, sub, module = {'codex': ('codex-rollout-0.163', '', codex),
-                         'claude-code': ('claude-code-2.1', 'projects', claudecode)}[agent]
+    """(data directory, adapter ingest) of an agent's fixture (``agent`` or ``agent-version``), copied so that nothing
+    writes into the repository."""
+    if agent.startswith('opencode'):
+        return make_opencode(tmp_path / 'oc', agent.partition('-')[2] or '2.3'), opencode.ingest
+    if agent == 'claude-code':
+        agent_dir, name, sub, module = 'claude', 'claude-code-2.1', 'projects', claudecode
+    else:
+        agent_dir, sub, module = 'codex', '', codex
+        name = 'codex-rollout-' + (agent.partition('-')[2] or '0.163')
+    agent = agent_dir
     shutil.copytree(FIXTURES / name, tmp_path / agent)
     return tmp_path / agent / sub if sub else tmp_path / agent, module.ingest
 
@@ -52,10 +57,11 @@ def tool_rows(agent, root, home):
 
 # ---- reconciliation ----------------------------------------------------------------------------------------------
 
-@pytest.mark.parametrize('agent', ['codex', 'opencode', 'claude-code'])
-def test_fixture_reconciles_with_hand_kept_truth(tmp_path, agent):
-    root, ingest = fixture(agent, tmp_path)
-    home, truth = tmp_path / 'h', TRUTH[agent]
+@pytest.mark.parametrize('name', ['codex', 'codex-0.179', 'opencode', 'opencode-2.6', 'claude-code'])
+def test_fixture_reconciles_with_hand_kept_truth(tmp_path, name):
+    root, ingest = fixture(name, tmp_path)
+    agent = name if name == 'claude-code' else name.split('-')[0]
+    home, truth = tmp_path / 'h', TRUTH[name]
     now = time.time() + 1000  # past the Claude reader's "still streaming" window
     ingest(root, home, now=now)
     assert totals(home, agent) == truth['totals']
@@ -78,6 +84,7 @@ def test_capabilities_say_what_each_source_supports_and_nothing_private_leaves(t
     assert (cap['tool_attribution'], cap['delegation'], cap['project_attribution']) == ('available',) * 3
     assert cap['failed_calls'] == ('available' if agent == 'opencode' else 'unavailable')
     assert s.tool_input_total == TRUTH[agent]['totals']['input_tokens']
+    assert ('lower bound' in cap.get('reasons', '')) is (agent == 'opencode')
     assert optimise.coverage(s)['tool_result_input_tokens'] == s.tool_input_total
     assert s.project_of(next(iter(TRUTH[agent]['parents'])))[1] == 'inferred'
     doc = optimise.build(home, now=NOW, source='all')  # default directories are empty here (conftest)
@@ -183,6 +190,134 @@ def test_only_an_explicit_parent_counts(tmp_path):
         db.execute('ALTER TABLE session_v2 DROP COLUMN parent_id')
     meta = opencode.session_meta(root, {'ses_child'})
     assert meta['ses_child']['parent'] is None and meta['ses_child']['parent_known'] is False
+
+
+def ledger_by_session(home, agent):
+    with closing(sqlite3.connect(sdk.ledger_path(home, agent))) as db:
+        return {r[0]: list(r[1:]) for r in db.execute(
+            f"SELECT session_id, {', '.join(f'SUM({k})' for k in TOKENS)} FROM requests GROUP BY 1")}
+
+
+def change_db(root, sql, *args):
+    with closing(sqlite3.connect(root / 'opencode.db')) as db, db:
+        db.execute(sql, args)
+
+
+def rewrite(root, *swaps):
+    for path in root.rglob('*.jsonl'):
+        text = path.read_text(encoding='utf-8')
+        for old, new in swaps:
+            text = text.replace(old, new)
+        path.write_text(text, encoding='utf-8')
+
+
+def test_codex_totals_equal_the_running_total_codex_keeps(tmp_path):
+    root, ingest = fixture('codex-0.179', tmp_path)
+    home, own = tmp_path / 'h', {}
+    ingest(root, home)
+    for path in root.rglob('*.jsonl'):
+        lines = [json.loads(x)['payload'] for x in path.read_text(encoding='utf-8').splitlines()]
+        total = [x['info']['total_token_usage'] for x in lines if x.get('type') == 'token_count'][-1]
+        own[lines[0]['id']] = [total[k] for k in ('input_tokens', 'cached_input_tokens', 'cache_write_input_tokens',
+                                                  'output_tokens', 'reasoning_output_tokens')]
+    assert ledger_by_session(home, 'codex') == own
+
+
+def test_opencode_totals_equal_the_session_totals_opencode_keeps(tmp_path):
+    root, ingest = fixture('opencode-2.6', tmp_path)
+    home = tmp_path / 'h'
+    out = ingest(root, home)
+    with closing(sqlite3.connect(root / 'opencode.db')) as db:
+        own = {sid: [i + read + write, read, write, o + r, r] for sid, i, o, r, read, write in db.execute(
+            'SELECT id, tokens_input, tokens_output, tokens_reasoning, tokens_cache_read, tokens_cache_write '
+            'FROM session_v2')}
+    assert ledger_by_session(home, 'opencode') == own and out['skipped'] == {}
+    with closing(sqlite3.connect(sdk.ledger_path(home, 'opencode'))) as db:
+        assert db.execute("SELECT COUNT(*) FROM requests WHERE kind = 'auxiliary'").fetchone()[0] == 1  # the compaction
+    assert ingest(root, home)['written'] == 0 and ledger_by_session(home, 'opencode') == own
+
+
+def test_opencode_unfinished_or_countless_compaction_is_not_a_call(tmp_path):
+    root = make_opencode(tmp_path / 'oc', '2.6')
+    change_db(root, "UPDATE session_message SET data = json_set(data, '$.status', 'running') WHERE type = 'compaction'")
+    out = opencode.ingest(root, tmp_path / 'h')
+    assert (out['calls'], out['skipped']) == (4, {'in_progress': 1})
+    change_db(root, "UPDATE session_message SET data = json_remove(data, '$.tokens') WHERE type = 'compaction'")
+    out = opencode.ingest(root, tmp_path / 'h2')
+    assert (out['calls'], out['skipped']) == (4, {})
+
+
+def test_opencode_shell_family_and_part_text_are_read(tmp_path):
+    root = make_opencode(tmp_path / 'oc', '2.6')
+    shell = lambda: next(r for r in opencode.load_tool_results(root, {'ses_a'}, big_tokens=10)[0] if r['tool'] == 'shell')
+    assert shell()['family'] == 'pytest'
+    change_db(root, "UPDATE session_part SET data = json_set(data, '$.state.content[0].text', ?) WHERE call_id = 'p1'",
+              'src/alpha_one.py src/beta_two.py src/gamma_three.py ' * 2)
+    assert shell()['unreferenced'] is True
+    change_db(root, "INSERT INTO session_part VALUES ('m2', 'ses_a', 1, 'text', NULL, 0, 0, ?)",
+              json.dumps({'type': 'text', 'text': 'see beta_two.py'}))
+    assert shell()['unreferenced'] is False
+
+
+# ---- formats the readers do not know -----------------------------------------------------------------------------
+
+def test_codex_renamed_usage_record_still_counts_from_token_count(tmp_path):
+    root, ingest = fixture('codex-0.179', tmp_path)
+    rewrite(root, ('"token_usage_record"', '"usage_v9"'))
+    out = ingest(root, tmp_path / 'h')
+    assert (out['calls'], out['skipped']) == (3, {})
+
+
+def test_codex_renamed_usage_fields_are_reported_not_read_as_zero(tmp_path):
+    root, ingest = fixture('codex-0.179', tmp_path)
+    rewrite(root, ('"input_tokens"', '"in_v9"'), ('"output_tokens"', '"out_v9"'))
+    out = ingest(root, tmp_path / 'h')
+    assert (out['calls'], out['skipped']) == (0, {'no_usage': 6})  # three records, three counts
+
+
+def test_codex_renamed_usage_lines_are_reported(tmp_path):
+    root, ingest = fixture('codex-0.179', tmp_path)
+    rewrite(root, ('"token_usage_record"', '"usage_v9"'), ('"token_count"', '"count_v9"'))
+    out = ingest(root, tmp_path / 'h')
+    assert (out['calls'], out['skipped']) == (0, {'turns_without_usage_file': 1})  # only the parent ends a turn
+
+
+@pytest.mark.parametrize('change, calls, skipped', [
+    ("UPDATE session_message SET type = 'assistant_v9' WHERE type IN ('assistant', 'compaction')", 0,
+     {'session_usage_without_messages': 2}),
+    ("UPDATE session_message SET data = json_remove(json_set(data, '$.usage', json_extract(data, '$.tokens')), "
+     "'$.tokens') WHERE type = 'assistant'", 1, {'no_usage': 4}),  # the compaction still reads
+    ('ALTER TABLE session_message RENAME COLUMN data TO data_v9', 0, {'unreadable_db': 1}),
+])
+def test_opencode_newer_format_is_reported(tmp_path, change, calls, skipped):
+    root = make_opencode(tmp_path / 'oc', '2.6')
+    change_db(root, change)
+    out = opencode.ingest(root, tmp_path / 'h')
+    assert (out['calls'], out['skipped']) == (calls, skipped)
+
+
+def test_capabilities_say_exec_commands_have_no_family(tmp_path):
+    root, ingest = fixture('codex-0.179', tmp_path)
+    home = tmp_path / 'h'
+    ingest(root, home)
+    cap = optimise.capabilities(optimise.Snapshot(home, source='all', now=NOW, codex_dir=root))['codex']
+    assert 'command_families:' in cap['reasons']
+
+
+def test_compressed_rollouts_beside_the_plain_ones_are_counted(tmp_path, monkeypatch):
+    root, ingest = fixture('codex-0.179', tmp_path)
+    path = sorted(root.rglob('*.jsonl'))[0]
+    path.with_name(path.name + '.zst').write_bytes(b'unreadable here')
+    path.unlink()
+    monkeypatch.setattr(codex, 'zstd', None)
+    out = ingest(root, tmp_path / 'h')
+    assert (out['files'], out['calls'], out['skipped']) == (2, 1, {'zst_unsupported': 1})
+    home = tmp_path / 'h2'
+    sdk.record({'agent': 'codex', 'event_id': 'z', 'outcome': 'success', 'session_id': 'elsewhere', 'started_at': NOW - 5,
+                'input_tokens': 1, 'output_tokens': 1}, home)
+    cap = optimise.capabilities(optimise.Snapshot(home, source='all', now=NOW, codex_dir=root))['codex']
+    assert cap['tool_attribution'] == 'unavailable' and 'Python 3.14+' in cap['reasons']
+    assert 'R02 does not apply' in cap['reasons'] and 'project_attribution:' in cap['reasons']
 
 
 # ---- end to end: the rules that need tool results -----------------------------------------------------------------

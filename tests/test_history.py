@@ -645,6 +645,32 @@ def test_the_observer_rolls_up_before_its_first_expiry_and_a_failure_costs_only_
     assert 'history not updated: ZeroDivisionError' in caplog.text
 
 
+def test_the_off_switch_stops_every_automatic_writer_and_a_manual_update_still_writes(tmp_path, capsys, monkeypatch):
+    from tokenscope.observer import Observer
+    monkeypatch.setattr('tokenscope.cli._ingest', lambda args: 0)
+    now, ingest = time.time(), ('ingest', 'claude-code', '--claude-dir', tmp_path, '--home', tmp_path)
+
+    def automatic():
+        run(capsys, *ingest)
+        observer = Observer(ledger(tmp_path))
+        observer.callback('post_api_request')(api_request_id='o', session_id='s', started_at=now, ended_at=now, usage=SMALL)
+        assert observer.close(timeout=20)
+        with history.kept(tmp_path):  # what the OTLP receiver runs
+            time.sleep(0.3)
+    put(tmp_path, ('a', now, SMALL, 's'))
+    monkeypatch.setenv('TOKENSCOPE_HISTORY', '0')
+    automatic()
+    assert not store(tmp_path).exists()
+    run(capsys, 'history', '--home', tmp_path)  # still answers, from the ledger alone
+    assert not store(tmp_path).exists()
+    run(capsys, 'history', 'update', '--home', tmp_path)
+    assert store(tmp_path).exists()
+    store(tmp_path).unlink()
+    monkeypatch.delenv('TOKENSCOPE_HISTORY')
+    automatic()
+    assert store(tmp_path).exists()
+
+
 def test_stopping_an_experiment_keeps_its_result_beside_it_once(tmp_path, capsys):
     home, now = tmp_path / 'h', time.time()
     put(home, *[(f'b{i}', now - 3 * DAY + i * 60, LARGE, f'b{i}') for i in range(30)], *[(f'a{i}', now - DAY + i * 60, SMALL, f'a{i}') for i in range(30)])

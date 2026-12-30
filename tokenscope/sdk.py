@@ -16,7 +16,7 @@ from contextlib import closing, contextmanager, suppress
 from . import sources
 from .core import measurement_health as measurement_health
 from .core import (HEALTH_RESERVE, SPLIT_COLUMNS, TOKEN_FIELDS, LedgerTooNew, Request, _integer, _timestamp, admit, connect_writer,
-                   identifier, insert, maintain, max_ledger_bytes, model_id, retention_window, task_name, writer_transaction)
+                   identifier, insert, maintain, max_ledger_bytes, model_id, retention_window, set_meta, task_name, writer_transaction)
 
 SCHEMA = 'tokenscope.usage.v1'
 IDENTIFIERS = ('event_id', 'request_id', 'provider', 'model', 'api_mode', 'session_id', 'turn_id', 'error_type',
@@ -188,6 +188,7 @@ def record_many(events, home=None):
                         saved += 1
                         if row[6] is not None:  # the caller named the task: an explicit binding (core.ATTRIBUTED), not an inferred id
                             db.execute('INSERT INTO task_bindings VALUES (?, ?) ON CONFLICT DO NOTHING', (row[6], row[6]))
+                set_meta(db, {'last_ingest_at': repr(time.time())})  # the batch was accepted, new or already recorded
                 if saved:
                     admit(db, path.resolve(), max_bytes, reserve=HEALTH_RESERVE)
             written += saved
@@ -202,6 +203,13 @@ def record(event, home=None):
     if rejected:
         raise ValueError(rejected[0][1])
     return bool(written)
+
+
+def home_health(home=None, *, days=7):
+    """``tokenscope health`` as data (``tokenscope.health.v1``): facts and reasons over every ledger under ``home``."""
+    from . import health  # local: it loads the report modules, which a recorder does not need
+
+    return health.view(home, days=days)
 
 
 def define_task(task_id, *, parent=None, project=None, home=None, replace=False):

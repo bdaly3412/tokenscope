@@ -10,6 +10,7 @@ live in memory for one report); unreadable or unknown lines are skipped and coun
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import sys
 import time
@@ -132,13 +133,16 @@ def _split(usage):
     return [_int(cc.get(k)) for k in SPLIT] if type(cc) is dict else [None, None]
 
 
+def _event_id(rid, mid):
+    return 'cc-' + hashlib.sha256(f'{rid or ""}\n{mid or ""}'.encode()).hexdigest()[:32]
+
+
 def _event(obj, ts):
     """Partial event for an assistant line (key = (message.id, requestId)); unknown parts stay None. ``_p`` holds
     the three input parts until ``_final`` sums them."""
     msg, usage = obj['message'], obj['message']['usage']
     rid, mid = _s(obj.get('requestId')), _s(msg.get('id'))
-    digest = hashlib.sha256(f'{rid or ""}\n{mid or ""}'.encode()).hexdigest()[:32]
-    return {'event_id': f'cc-{digest}', 'request_id': sdk.request_hash(rid) if rid else None, 'model': _s(msg.get('model')), 'session_id': _s(obj.get('sessionId')),
+    return {'event_id': _event_id(rid, mid), 'request_id': sdk.request_hash(rid) if rid else None, 'model': _s(msg.get('model')), 'session_id': _s(obj.get('sessionId')),
             'started_at': ts, 'output_tokens': _int(usage.get('output_tokens')), '_p': [_int(usage.get(k)) for k in PARTS],
             '_w': _split(usage)}
 
@@ -529,3 +533,115 @@ def load_tool_results(claude_dir, since=None, big_tokens=20_000, stats=None):
             row['bounded'] = st[0] > epoch
             out.append(row)
     return out
+
+
+# --- what each context held and what was loaded into it (report time, in memory only) ------------------------------
+
+# `attachment` lines name what Claude Code added to a context. Attachment type -> (kind, names field, texts field).
+_LISTINGS = {'deferred_tools_delta': ('tools', 'addedNames', 'addedLines'),
+             'agent_listing_delta': ('agents', 'addedTypes', 'addedLines'),
+             'mcp_instructions_delta': ('mcp_servers', 'addedNames', 'addedBlocks')}
+_SKILL_LINE = re.compile(r'- ([A-Za-z0-9_.:-]{1,200})(?:: |$)')
+_COMMAND = re.compile(r'<command-name>/?([A-Za-z0-9_.:-]{1,200})</command-name>')
+_CONTEXT_KEEP = ('"assistant"', '"attachment"', COMPACT, 'isCompactSummary', '<command-name>')
+
+
+def _strs(v):
+    return [x for x in v if type(x) is str] if type(v) is list else []
+
+
+def _listed(att):
+    """(kind, characters added to the context, {name: characters}) of one attachment, or None when it is not a kind read
+    here. Memory files have no name: their paths are private."""
+    kind = _s(att.get('type'))
+    if kind in _LISTINGS:
+        what, names, texts = _LISTINGS[kind]
+        names, texts = _strs(att.get(names)), _strs(att.get(texts))
+        paired = len(names) == len(texts)
+        return what, sum(map(len, texts or names)), {n: len(texts[i]) if paired else None for i, n in enumerate(names)}
+    if kind == 'skill_listing' and _s(att.get('content')):
+        sizes, name = {}, None
+        for line in att['content'].split('\n'):
+            hit = _SKILL_LINE.match(line)
+            name = hit.group(1) if hit else name
+            if name is not None:
+                sizes[name] = sizes.get(name, 0) + len(line) + 1
+        return 'skills', len(att['content']), sizes
+    if kind == 'instructions':  # the CLAUDE.md and memory files a session starts with
+        files = att.get('files')
+        size = sum(len(_s(f.get('content')) or '') for f in files if type(f) is dict) if type(files) is list else 0
+        return ('memory_files', size, {}) if size else None
+    if kind == 'nested_memory':
+        inner = att.get('content')
+        text = _s(inner.get('content')) if type(inner) is dict else _s(inner)
+        return ('memory_files', len(text), {}) if text else None
+    return None
+
+
+def _uses(obj, used):
+    """Add to ``used`` {(kind, name)} what this line shows being used: a tool call, or a command the user typed."""
+    msg = obj.get('message')
+    content = msg.get('content') if type(msg) is dict else None
+    if obj.get('type') == 'user':
+        texts = [content] if type(content) is str else [_s(b.get('text')) or '' for b in content or () if type(b) is dict] \
+            if type(content) in (str, list) else []
+        used.update(('skills', n) for t in texts for n in _COMMAND.findall(t))
+        return
+    for b in content if type(content) is list else ():
+        if type(b) is not dict or b.get('type') != 'tool_use':
+            continue
+        name, arg = _s(b.get('name')) or '', b.get('input') if type(b.get('input')) is dict else {}
+        used.add(('tools', name))
+        if name.startswith('mcp__') and name.count('__') > 1:
+            used.add(('mcp_servers', name.split('__')[1]))
+        elif name == 'Skill':
+            used.update(('skills', n.lstrip('/')) for n in (_s(arg.get('skill')), _s(arg.get('command'))) if n)
+        elif name in ('Agent', 'Task'):
+            used.add(('agents', _s(arg.get('subagent_type')) or 'general-purpose'))
+
+
+def load_contexts(claude_dir, wanted):
+    """How the transcripts of the ``wanted`` sessions divide into contexts, and what was loaded into each. Returns
+    ``(events, contexts, used)``:
+
+    - ``events`` {event_id: contexts whose file holds that response}. The ledger gives a subagent's calls its parent's
+      session id; this says which calls belong together. A branched session's file also holds its parent's.
+    - ``contexts`` {'<sessionId>' or '<sessionId>:<agent file>': dict(session, compactions=[ts], loaded=[(kind, ts, chars,
+      {name: chars})], mixed, complete)}. ``mixed``: an older transcript that keeps subagent lines in the main file.
+      ``complete`` is False when a line could not be read, so a use may have been missed.
+    - ``used`` {sessionId: {(kind, name)}}.
+
+    Attachment lines are internal to Claude Code. All kinds but `nested_memory` were checked against one session of
+    version 2.1.358; they are read defensively, and one in another shape is left out."""
+    events, contexts, used = {}, {}, {}
+    for path in transcripts(claude_dir):
+        agent = path.stem if path.parent.name == 'subagents' else ''
+        stats, here = Counter(), set()
+        for obj in _lines(path, stats, _CONTEXT_KEEP):
+            sid = _s(obj.get('sessionId'))
+            if sid not in wanted:
+                continue
+            key = f'{sid}:{agent}' if agent else sid
+            here.add(key)
+            ctx = contexts.setdefault(key, dict(session=sid, compactions=[], loaded=[], mixed=False, complete=True))
+            kind, msg, ts = obj.get('type'), obj.get('message'), _epoch(obj.get('timestamp'))
+            if kind == 'system' and obj.get('subtype') == COMPACT or obj.get('isCompactSummary') is True:
+                if ts is not None:
+                    ctx['compactions'].append(ts)
+            elif kind == 'attachment' and type(obj.get('attachment')) is dict:
+                att, got = obj['attachment'], _listed(obj['attachment'])
+                if got and ts is not None:
+                    ctx['loaded'].append((got[0], ts, *got[1:]))
+                elif att.get('type') == 'invoked_skills' and type(att.get('skills')) is list:
+                    used.setdefault(sid, set()).update(
+                        ('skills', s['name']) for s in att['skills'] if type(s) is dict and type(s.get('name')) is str)
+            elif kind in ('assistant', 'user') and type(msg) is dict:
+                _uses(obj, used.setdefault(sid, set()))
+                rid, mid = _s(obj.get('requestId')), _s(msg.get('id'))
+                if kind == 'assistant' and (rid or mid):
+                    events.setdefault(_event_id(rid, mid), set()).add(key)
+                    ctx['mixed'] |= obj.get('isSidechain') is True and not agent
+        if any(stats[k] for k in ('corrupt_line', 'oversize_line', 'unreadable_file')):
+            for key in here:
+                contexts[key]['complete'] = False
+    return events, contexts, used

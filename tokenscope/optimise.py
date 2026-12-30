@@ -432,6 +432,12 @@ def capabilities(s):
             tools, why = _agent_tools(s, kind, sids)
             if why:
                 reasons['tool_attribution'] = why
+            if kind == 'codex':
+                reasons['repeated_reads'] = 'Codex has no whole-file read tool, so R02 does not apply'
+                if any(r.get('profile') == 'agent:codex' and r['tool'] == 'exec' for r in s.results):
+                    reasons['command_families'] = 'commands run inside the exec tool are not read'
+            elif kind == 'opencode':
+                reasons['token_usage'] = 'a lower bound: calls OpenCode does not store as messages are not counted'
             told = sum(bool(m.get('parent_known')) for m in metas)
             deleg = level(told, len(keys))
             if deleg != 'available':
@@ -448,7 +454,10 @@ def capabilities(s):
                 reasons['failed_calls'] = 'a failed Codex turn carries no usage and is not recorded as a call'
             elif kind == 'opencode':
                 reasons['failed_calls'] = 'no errored message in this window'
-        projects = level(sum(bool(m.get('cwd') or m.get('root')) for m in metas), len(keys))
+        placed = sum(bool(m.get('cwd') or m.get('root')) for m in metas)
+        projects = level(placed, len(keys))
+        if kind in sources.RESULT_AGENTS and projects != 'available':
+            reasons['project_attribution'] = f'{len(keys) - placed} of {len(keys)} sessions have no directory on record'
         out[kind] = dict(calls=len(rs), token_usage=level(len(known), len(rs)), cache_accounting=level(len(cache), len(rs)),
                          tool_attribution=tools, delegation=deleg, project_attribution=projects,
                          failed_calls=failed,
@@ -469,8 +478,10 @@ def _agent_tools(s, kind, sids):
         return 'unavailable', 'not loaded: use --source all'
     read = len(sids & cov['read']) if cov else 0
     if not read:
+        from . import codex
         where = 'CODEX_HOME' if kind == 'codex' else 'OPENCODE_DATA_DIR'
-        return 'unavailable', f'no session record found for the recorded sessions (check {where})'
+        hint = '; compressed Codex rollouts need Python 3.14+' if kind == 'codex' and codex.zstd is None else ''
+        return 'unavailable', f'no session record found for the recorded sessions (check {where}){hint}'
     if not any(r.get('profile') == f'agent:{kind}' for r in s.results):
         return 'unavailable', 'no tool result in the session records read'
     if read < len(sids) or cov['unreadable']:
@@ -2466,8 +2477,11 @@ def run(args):
         print(json.dumps(f, indent=2, allow_nan=False) if args.json else
               '\n'.join(render_group(f, doc) if f['id'].startswith('G-') else render_finding(f, full=True)))
         return 0
-    if args.json:
-        print(json.dumps(doc, indent=2, allow_nan=False))
-    else:
-        print(render(doc, args.top, args.all))
+    from . import health
+
+    only = [profile.CLAUDE_AGENT] if args.source == 'claude-code' else args.profile
+    told = any(n.startswith('INCOMPLETE') for n in doc['notes'])
+    doc, text = health.stamp(doc, None if args.json else render(doc, args.top, args.all), home, only,
+                             time.time() - args.days * 86400, told)
+    print(json.dumps(doc, indent=2, allow_nan=False) if args.json else text)
     return 0

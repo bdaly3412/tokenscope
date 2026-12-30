@@ -76,6 +76,10 @@ sdk.bind_task('ship.tests', 'agent:codex', session=thread_id, attempt=2, agent_v
 
 `bind_task` takes `session` (optionally with `start` and `end`), `events=[event ids]`, or `start` and `end` alone, which ties by time only and is reported as inferred. `define_task` and `bind_task` write to `<home>/tokenscope/tasks.jsonl` and raise when they cannot; unlike `track`, do not call them where an exception would break the measured call. The agent and configuration versions belong to a binding, not to an event. An event that is not stored, because another source recorded the request first, does not pass on its `task_id`: bind the stored call instead.
 
+## Health
+
+`sdk.home_health(home)` returns what `tokenscope health --json` prints ([rules](measurement.md#data-health)); `sdk.measurement_health(path)` covers one ledger.
+
 ## CLI
 
 ```

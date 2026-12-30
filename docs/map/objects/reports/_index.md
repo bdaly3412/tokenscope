@@ -2,9 +2,11 @@
 # reports
 
 - [cache-analysis](cache-analysis.md) - Prompt-cache busts, a semantic-cache simulation and compression audit.
+- [composition](composition.md) - What a request's context is made of - parts that repeat, break the cache, grow or show no use.
 - [cost-what-if](cost-what-if.md) - Offline estimates: policy replay, other models, routing, plus an unwired USD price sheet.
 - [export-share](export-share.md) - Offline CSV/JSONL/OTLP export of ledger rows and a paste-safe summary.
 - [gates-outcomes](gates-outcomes.md) - Budget gate for CI, budget suggestions, and pass/fail outcomes joined to cost.
+- [health](health.md) - tokenscope health and the data_trust warning that reports carry.
 - [history](history.md) - Daily aggregates that outlive the ledger, and this period against the one before.
 - [measurement](measurement.md) - What a missing number means - known usage, bounds, comparisons, session identity.
 - [profiler](profiler.md) - Context profile, latency, tool round trips and anomaly detection.
