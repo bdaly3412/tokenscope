@@ -497,7 +497,7 @@ function Usage({ res, period }) {
         h("div", null, h("dd", null, full(p.calls)), h("dt", null, "model calls")),
         h("div", null, h("dd", null, p.weighted == null ? "unknown" : compact(p.weighted)), h("dt", null, "weighted units ", h("span", { className: "ts-tag" }, "proxy, not billing"))),
         h("div", null, h("dd", { className: "ts-change" }, change),
-          h("dt", null, isNum(p.prev_weighted) && isNum(p.weighted) ? "change: " + compact(p.weighted) + " vs " + compact(p.prev_weighted) + " in " + before : isNum(p.prev_weighted) ? p.prev_covered === false ? "no change figure: " + (p.uncovered_profiles && p.uncovered_profiles.length ? p.uncovered_profiles.join(", ") + " not recorded for all of the earlier period" : "the earlier period is only partly recorded") : "no change figure: usage unknown" : "no earlier data to compare"))),
+          h("dt", null, isNum(p.change_pct) ? "change: " + compact(p.weighted) + " vs " + compact(p.prev_weighted) + " in " + before : isNum(p.prev_weighted) ? p.prev_covered === false ? "no change figure: " + (p.uncovered_profiles && p.uncovered_profiles.length ? p.uncovered_profiles.join(", ") + " not recorded for all of the earlier period" : "the earlier period is only partly recorded") : "no change figure: usage unknown" : "no earlier data to compare"))),
       p.silent_profiles && p.silent_profiles.length ? h("p", { className: "ts-fine" }, "No calls from " + p.silent_profiles.join(", ") + " in this period (stopped, or not recording).") : null,
       h("div", { className: "ts-bars-grid" },
         h(Bars, { title: "By model", rows: p.by_model || [], fmt: pctText }),

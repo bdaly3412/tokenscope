@@ -75,6 +75,13 @@ def test_web_dashboard_tab_sits_after_kanban():
     assert manifest["tab"] == {"path": "/tokenscope", "position": "after:kanban"}
 
 
+@pytest.mark.parametrize("path", ["desktop/plugin.js", "dashboard/dist/index.js"])
+def test_two_periods_are_set_side_by_side_only_with_a_change_figure(path):
+    """With usage unknown, "100 vs 2,000" reads as the drop that the withheld change figure does not claim."""
+    src = (REPO / path).read_text(encoding="utf-8")
+    assert 'isNum(p.change_pct) ? "change: " + compact(p.weighted) + " vs "' in src
+
+
 def test_safe_maps_null_and_undefined_to_empty():
     assert re.search(r'const safe = \(s\) => \{\s*const t = String\(s == null \? "" : s\)', SRC)  # == null: null AND undefined
 
