@@ -4,6 +4,8 @@ from the CLI, and every expected number is worked out by hand from the synthetic
 import json
 import time
 
+import pytest
+
 from test_measurement_integrity import DAY, Ledger, cli, usage
 
 from tokenscope.cli import main
@@ -301,6 +303,40 @@ def test_baseline_diff_is_not_a_drop_when_the_missing_usage_is_in_another_profil
     cur = summary.digest_metrics(home, None, 2, noon(0) if time.localtime().tm_hour >= 12 else time.time())
     d = summary.diff_metrics(base, cur)
     assert d['change_pct'] is None and d['unknown_usage_profiles'] == ['b'] and d['current_unknown_usage_calls'] == 20
+
+
+@pytest.mark.parametrize('unknown, answered', [(1, 0), (1, 1)])  # profile b: wholly or partly unknown
+def test_baseline_diff_shows_no_figure_that_leaves_out_part_of_the_workload(tmp_path, unknown, answered):
+    from tokenscope import summary
+
+    home = tmp_path / 'h'
+    a, b = Ledger(home), Ledger(home, 'b')
+    for led in (a, b):
+        led.ok('old', noon(9), usage(1))
+        led.ok('s', noon(3), usage(1000))
+    a.ok('s', noon(1), usage(100))
+    for i in range(unknown):
+        b.ok('s', noon(1) + i, None)
+    for i in range(answered):
+        b.ok('s', noon(1) + 60 + i, usage(10))
+    a.write(), b.write()
+    base = summary.digest_metrics(home, None, 2, noon(1))
+    cur = summary.digest_metrics(home, None, 2, noon(0) if time.localtime().tm_hour >= 12 else time.time())
+    d = summary.diff_metrics(base, cur)
+    assert d['baseline_per_day'] == 1000 and None not in d['baseline_daily_range']
+    assert d['current_per_day'] is None and d['change_pct'] is None and d['current_daily_range'] == [None, None]
+    assert d['unknown_usage_profiles' if not answered else 'partly_unknown_profiles'] == ['b']
+    # the same the other way round: an incomplete baseline is no whole either
+    d = summary.diff_metrics(cur, base)
+    assert d['baseline_per_day'] is None and d['baseline_daily_range'] == [None, None] and d['current_per_day'] == 1000
+
+
+def test_baseline_diff_shows_no_figure_for_a_side_with_an_unreadable_ledger():
+    from tokenscope import summary
+
+    doc = dict(days=2, daily_min=1, daily_max=2, profiles={'a': dict(weighted=100, calls=1, unknown_usage_calls=0)})
+    d = summary.diff_metrics(doc, {**doc, 'unreadable_ledgers': ['b']})
+    assert d['baseline_per_day'] == 50 and d['current_per_day'] is None and d['current_daily_range'] == [None, None]
 
 
 def test_baseline_diff_names_new_and_silent_profiles(tmp_path):

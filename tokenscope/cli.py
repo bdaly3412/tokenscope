@@ -51,6 +51,12 @@ def _health(db_path, doctor=False):
             result['schema_supported'] = LEDGER_SCHEMA_VERSION  # above it: a newer tokenscope wrote this ledger
             result['integrity'] = ('ok' if [row[0] for row in db.execute('PRAGMA quick_check')] == ['ok']
                                    else 'failed')
+            if result["integrity"] == "ok" and result["schema_version"] <= LEDGER_SCHEMA_VERSION:
+                from .source_overlap import possible_overlap
+                try:
+                    result["possible_source_overlap"] = possible_overlap(db)
+                except sqlite3.Error:
+                    result["possible_source_overlap"] = {"state": "unavailable", "note": "Ledger metadata could not be read."}
     return result
 
 
