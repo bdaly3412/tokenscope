@@ -6,7 +6,7 @@ verified: 2026-12-26 514bcda
 title: eval-and-experiments
 description: Before/after experiments, eval suites and paired compression experiments.
 files: [tokenscope/experiment.py, tokenscope/paired.py, tokenscope/evalharness.py, tokenscope/compressexp.py]
-tests: [tests/test_experiment.py, tests/test_experiment_quality.py, tests/test_eval.py, tests/test_compressexp.py, tests/test_paired.py, tests/test_experiment_claims.py, tests/test_eval_claims.py]
+tests: [tests/test_experiment.py, tests/test_experiment_quality.py, tests/test_eval.py, tests/test_compressexp.py, tests/test_compressexp_failed_calls.py, tests/test_paired.py, tests/test_experiment_claims.py, tests/test_eval_claims.py]
 ---
 
 # eval-and-experiments
