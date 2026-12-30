@@ -15,8 +15,9 @@ import sqlite3
 import sys
 import tempfile
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 
 from . import sdk, sources
@@ -71,24 +72,31 @@ def _usage(u):
     return out if out['input_tokens'] is not None or out['output_tokens'] is not None else None
 
 
-def _file_events(path, skipped, stats):
-    """Events of one session file (before ``since`` and validation). token_usage_record lines count. A token_count
-    line describes the response of the record just before it, so it counts only when that record is absent (older builds)
-    or the ledger would not take it. File order decides, not timestamps: they can be equal, out of order or missing."""
+def _scan(path, skipped, stats):
+    """One session file as read: its usage records, the token_count lines no record stands for, the signature of every
+    token_count that moved the running total, and the ids those paired with a record would have had. token_usage_record
+    lines count. A token_count line describes the response of the record just before it, so it counts only when that
+    record is absent (older builds) or the ledger would not take it. File order decides, not timestamps: they can be
+    equal, out of order or missing."""
     state = {'provider': 'openai', 'model': None, 'turn': None, 'session': None}
-    records, counts, last_total, covered, spare = [], [], None, False, None
+    records, counts, seen, paired, ancestors = [], [], [], set(), set()
+    last_total, covered, spare = None, False, None
     try:
         for obj in _lines(path, skipped, KEEP, _opener(path)):
             kind, p = obj.get('type'), obj.get('payload')
             if type(p) is not dict:
                 continue
             if kind == 'session_meta':
+                sid = _s(p.get('id')) or _s(p.get('session_id'))
                 if state['session'] is None:
-                    state['session'] = _s(p.get('id')) or _s(p.get('session_id'))
+                    state['session'] = sid
+                    ancestors.update((_s(p.get('forked_from_id')), _s(p.get('parent_thread_id'))))
                     if sdk.identifier(p.get('model_provider')):
                         state['provider'] = p['model_provider']
                     if type(p.get('source')) is dict:
                         stats['subagent_threads'] += 1
+                else:
+                    ancestors.add(sid)  # a fork copies its parent's lines, this one included, after its own header
             elif kind == 'turn_context':
                 state['model'] = _s(p.get('model')) or state['model']
                 state['turn'] = _s(p.get('turn_id')) or state['turn']
@@ -111,33 +119,72 @@ def _file_events(path, skipped, stats):
                 info = p.get('info')
                 total = info.get('total_token_usage') if type(info) is dict else None
                 if type(info) is dict and type(info.get('last_token_usage')) is dict and total != last_total:
+                    tot = _int(total.get('total_tokens')) if type(total) is dict else None
+                    use = _usage(info['last_token_usage'])
+                    if tot is not None and use is not None:
+                        # no cache writes: a build that added the field may write 0 into the lines it copies
+                        seen.append((tot, *(v for k, v in use.items() if k != 'cache_write_tokens')))
+                        if covered and state['session']:
+                            paired.add(_count_id(state['session'], tot))
                     if not covered:
-                        tot = total.get('total_tokens') if type(total) is dict else None
-                        counts.append((_epoch(obj.get('timestamp')), _usage(info['last_token_usage']), _int(tot),
-                                       dict(state), spare))
+                        counts.append((_epoch(obj.get('timestamp')), use, tot, dict(state), spare,
+                                       len(seen) - 1 if tot is not None and use is not None else None))
                     covered, spare = False, None  # one record stands for one response
                 last_total = total if total is not None else last_total
     except Exception:  # noqa: BLE001 - a corrupt .zst stream or similar: skip the rest of this file, never echo it
         skipped['unreadable_file'] += 1
+    ancestors -= {None, state['session']}
+    return {'session': state['session'], 'ancestors': ancestors, 'records': records, 'counts': counts, 'seen': seen,
+            'paired': paired}
+
+
+def _replayed(own, parent):
+    """How many of ``own``'s leading signatures appear, in order, in ``parent``: the history a fork copied."""
+    rest, n = iter(parent), 0
+    for signature in own:
+        if signature not in rest:  # consumes ``rest`` up to the match
+            break
+        n += 1
+    return n
+
+
+def _file_events(path, skipped, stats, related):
+    """``(events, paired)`` of one session file (before ``since`` and validation). ``related(session_id)`` gives the
+    scans of the other files of that session: a fork's copy of its parent's token_count lines is the parent's usage,
+    and a token_count that a copy of this session paired with a record is that record's response."""
+    scan = _scan(path, skipped, stats)
+    paired, replayed = set(scan['paired']), 0
+    if scan['counts']:  # only a count with no record beside it can duplicate another file's response
+        for other in related(scan['session']):
+            paired |= other['paired']
+        replayed = max((_replayed(scan['seen'], other['seen'])
+                        for sid in scan['ancestors'] for other in related(sid)), default=0)
     events = []
-    for ts, use, thread, rid, model, turn, st in records:
+    for ts, use, thread, rid, model, turn, st in scan['records']:
         if use is None or not rid or not thread:
             skipped['no_usage'] += 1
             continue
         events.append(_event(ts, _record_id(thread, rid), use, model or st['model'], thread, turn or st['turn'],
                              st['provider'], skipped))
-    for ts, use, total, st, eid in counts:
+    for ts, use, total, st, eid, at in scan['counts']:
         if use is None or total is None or not st['session']:
             skipped['no_usage'] += 1
             continue
-        digest = hashlib.sha256(f"{st['session']}\ntc\n{total}".encode()).hexdigest()[:32]
-        events.append(_event(ts, eid or f'cx-{digest}', use, st['model'], st['session'], st['turn'], st['provider'],
-                             skipped))
-    return [e for e in events if e]
+        if at is not None and at < replayed:
+            skipped['fork_replay'] += 1
+            continue
+        events.append(_event(ts, eid or _count_id(st['session'], total), use, st['model'], st['session'], st['turn'],
+                             st['provider'], skipped))
+    return [e for e in events if e], paired
 
 
 def _record_id(thread, rid):
     return 'cx-' + hashlib.sha256(f'{thread}\n{rid}'.encode()).hexdigest()[:32]
+
+
+def _count_id(session, total):
+    """Id of a response known only from a token_count line: its session and running total."""
+    return 'cx-' + hashlib.sha256(f'{session}\ntc\n{total}'.encode()).hexdigest()[:32]
 
 
 def _accepted(event):
@@ -210,7 +257,21 @@ def ingest(codex_dir, home=None, since_days=None, dry_run=False, full=False, now
         raise ReadError(type(exc).__name__) from None
     old = {} if full else _load_checkpoint(home)
     old = {k: v for k, v in old.items() if type(v) is dict}  # an old/foreign checkpoint is just a full re-read
-    new = {}
+    new, paired, scans, named = {}, set(), {}, defaultdict(list)
+    for path in files:  # Codex ends a rollout's name with its thread id: index every dash-separated ending
+        parts = path.name.split('.', 1)[0].split('-')
+        for i in range(len(parts)):
+            named['-'.join(parts[i:])].append(path)
+
+    def related(session, current):
+        """The signatures and paired ids of the other files named for ``session``."""
+        for other in named.get(session, ()):
+            if other != current:
+                if other not in scans:
+                    scan = _scan(other, Counter(), Counter())
+                    scans[other] = {'seen': scan['seen'], 'paired': scan['paired']}
+                yield scans[other]
+
     for path in files:
         try:
             st = path.stat()
@@ -226,13 +287,16 @@ def ingest(codex_dir, home=None, since_days=None, dry_run=False, full=False, now
             skipped['zst_unsupported'] += 1
             continue
         bad = skipped['unreadable_file']
-        for e in _file_events(path, skipped, stats):  # read errors inside a file are counted as unreadable_file
+        # read errors inside a file are counted as unreadable_file
+        events, described = _file_events(path, skipped, stats, partial(related, current=path))
+        paired |= described
+        for e in events:
             # one call per response, even across forked/archived copies; an unusable one never takes a usable one's place
             if e['event_id'] not in found or not _accepted(found[e['event_id']]):
                 found[e['event_id']] = e
         if skipped['unreadable_file'] == bad:  # an unreadable file is retried next run
             new[_key(path, codex_dir)] = mark
-    events = list(found.values())
+    events = [e for eid, e in found.items() if eid not in paired]  # another copy has this response's record
     if since is not None:
         kept = [e for e in events if e['started_at'] >= since]
         skipped['before_since'] = len(events) - len(kept)
