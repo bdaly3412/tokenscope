@@ -353,6 +353,7 @@ def run_experiment(home, path, confirm, restart, force, show, sleep=time.sleep, 
     arm_env = {a['label']: a.get('env', {}) for a in e['arms']}
     # the profile set that prices each arm's cost: its own, else the suite's config.profiles (None = every profile)
     arm_profiles = {a['label']: a.get('profiles') or suite['config'].get('profiles') for a in e['arms']}
+    arm_exposure = {a['label']: a['exposure'] for a in e['arms'] if 'exposure' in a}
     env_of = {k: {**cfg, **v, 'TOKENSCOPE_ARM': k} for k, v in arm_env.items()}
     ran = False
     for s in sched:
@@ -366,7 +367,7 @@ def run_experiment(home, path, confirm, restart, force, show, sleep=time.sleep, 
             sleep(e['cooldown_s'])
         log(f"run  {rid} (block {s['block']}, arm {s['arm']})")
         ev.run_suite(home, sp, label=s['arm'], run_id=rid, show=show, extra_env={**arm_env[s['arm']], 'TOKENSCOPE_ARM': s['arm']},
-                     profiles=arm_profiles.get(s['arm']))
+                     profiles=arm_profiles.get(s['arm']), **({'exposure': arm_exposure[s['arm']]} if s['arm'] in arm_exposure else {}))
         ran = True
         m['runs'][rid] = 'complete'
     m['status'] = 'complete'
@@ -535,39 +536,33 @@ def _cost_ratio(pairs, target):
 
 
 def _exposure(m, by, home, tool_rows=None, meta=None):
-    """Per arm with a declared exposure: how many of its attempts show the marker (a tool name or a terminal command
-    family) among the tool results in the attempt's window, scoped like cost (sessions older than the attempt are left
-    out; with arm `profiles`, only those profiles' state.db are read). Sessions that start during the attempt still
-    count, so a concurrent chat can supply a marker: give each arm its own profile.
+    """Per-arm exposure from metadata captured in the eval manifest at execution time.
 
-    'present' passes when at least MIN_EXPOSED of the attempts show it. 'absent' needs evidence, not silence: at least
-    MIN_EXPOSED of the attempts must have tool results at all (`covered`), and at most 1 - MIN_EXPOSED the marker.
-    `tool_rows` (tests) replaces the state.db scan for every arm."""
+    'present' passes when at least MIN_EXPOSED of the attempts show the marker;
+    'absent' needs coverage as well as absence. An old run, missing observation,
+    or changed declaration cannot pass. Explicit `tool_rows` is a test seam;
+    a normal report never scans live tool history to reconstruct exposure.
+    """
     decl = {a['label']: a['exposure'] for a in m['arms'] if 'exposure' in a}
     if not decl:
         return {}
-    prof = {a['label']: tuple(sorted(p)) for a in m['arms'] if (p := a.get('profiles') or m.get('suite_profiles'))}
-    starts = [a['started_at'] for v in by.values() for a in v.values()]
-    cache = {}
-
-    def rows_for(lab):
-        if tool_rows is not None:
-            return tool_rows
-        key = prof.get(lab)
-        if key not in cache:
-            cache[key] = sources.load_tool_results(home, only=list(key) if key else None, since=min(starts) - 1) if starts else []
-        return cache[key]
-    meta = sources.load_sessions(home) if meta is None else meta
     out = {}
+    if tool_rows is not None and meta is None:
+        meta = sources.load_sessions(home)
     for lab, x in decl.items():
-        tools, fams = set(x.get('tools', [])), set(x.get('families', []))
-        # attempts of tasks declared llm:false never call a model: they can neither show a marker nor be covered
+        # Attempts of tasks declared llm:false can neither show a marker nor be covered.
         att = [a for a in by.get(lab, {}).values() if (a.get('cost') or {}).get('reason') != 'declared no llm']
-        rows = rows_for(lab)
-        win = [ev.scoped(rows, a['started_at'], a['ended_at'], meta, key='session', ts='ts')[0] for a in att]
-        hit = sum(any(r.get('tool') in tools or r.get('family') in fams for r in w) for w in win)
-        covered = sum(bool(w) for w in win)
+        evidence = [ev.saved_exposure(a, x) if tool_rows is None else ev.exposure_evidence(home, a, x, tool_rows=tool_rows, meta=meta)
+                    for a in att]
         n = len(att)
+        missing = sum(item is None for item in evidence)
+        if missing:
+            # Counts/shares of the whole arm are unknown, not observed zero.
+            out[lab] = dict(expect=x['expect'], attempts=n, with_marker=None, covered=None,
+                            share=None, ok=False, missing_evidence=missing)
+            continue
+        hit = sum(item['with_marker'] for item in evidence)
+        covered = sum(item['covered'] for item in evidence)
         if not n:
             ok = False
         elif x['expect'] == 'present':
@@ -595,7 +590,7 @@ def _scoping_warnings(m, by):
 
 
 def report(home, name, resamples=2000, seed=0, tool_rows=None, meta=None):
-    """tool_rows / meta: tool results and session metadata for the exposure check (tests); None loads them."""
+    """tool_rows / meta: explicit exposure fixtures for tests; normal reports use saved evidence."""
     m = load_manifest(home, name)
     by = {}  # arm -> {(block, task, attempt): attempt}
     missing, invalid = [], []
@@ -724,10 +719,14 @@ def render(r):
         if c.get('batched') is False:
             lines.append('    batching check: this arm did not make fewer calls than the baseline; not recommended')
         if c.get('exposure_failed'):
-            lines.append(f"    exposure check failed for {', '.join(c['exposure_failed'])}: the arm did not run as declared; not recommended")
+            lines.append(f"    exposure check failed for {', '.join(c['exposure_failed'])}: the declared exposure was not verified; not recommended")
     for lab, x in r.get('exposure', {}).items():
-        lines.append(f"exposure {lab}: marker in {x['with_marker']}/{x['attempts']} attempts, tool results in {x['covered']} "
-                     f"(expected {x['expect']}) -> " + ('ok' if x['ok'] else 'FAILED'))
+        if x.get('missing_evidence'):
+            lines.append(f"exposure {lab}: stored evidence missing or invalid for {x['missing_evidence']}/{x['attempts']} attempts; "
+                         "re-run the experiment to capture it -> FAILED")
+        else:
+            lines.append(f"exposure {lab}: marker in {x['with_marker']}/{x['attempts']} attempts, tool results in {x['covered']} "
+                         f"(expected {x['expect']}) -> " + ('ok' if x['ok'] else 'FAILED'))
     for t, rec in r['recommendations'].items():
         lines.append(f"recommendation for {t}: " + (f"{rec['arm']} (non-inferior, cost down; eligible {rec['eligible']})" if rec
                                                     else f'no recommendation for {t}'))

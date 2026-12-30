@@ -114,7 +114,11 @@ range when a cost is not complete. For each non-baseline arm and task type:
   and with arm `profiles` only those profiles are read. Attempts of tasks declared `llm: false` are not counted (they never call a model). `present` passes at 80% or more. `absent` needs evidence, not
   silence: at least 80% covered and at most 20% with the marker. A comparison where the arm or the baseline fails its
   check lists it in `exposure_failed` and is **never recommended**. Family names are checked against the known
-  families at load time, so a misspelt `absent` marker cannot pass vacuously.
+  families at load time, so a misspelt `absent` marker cannot pass vacuously. Exposure is captured immediately after each LLM attempt in
+  its eval manifest (only marker/coverage booleans and a declaration hash, never tool rows or content). The report does
+  not read live tool history for exposure, so pruning it or resuming a completed run cannot change the result. Older or
+  invalid observations report `missing_evidence`, unknown counts and a failed exposure check; re-run with `--restart --force`
+  to capture fresh evidence. A concurrent session starting inside an attempt can still supply a marker; give each arm its own profile.
 - Runs priced by an older attribution method (eval manifests without `"attribution": "scoped-v1"`), or over a different
   profile set from the arm's `profiles` (else the suite's `config.profiles` at the first run), are listed under invalid runs. They are not paired, because that would mix
   methods across arms. `run` refuses to resume over them; use `--restart --force`.
