@@ -425,7 +425,9 @@ def _trim(db, now, max_bytes=None):
 
 def roll(ledger, *, max_age=0, now=None, timeout=1.0):
     """Bring the history beside `ledger` up to date. False when there is nothing to do: no ledger, or a roll younger than
-    `max_age` seconds. Raises HistoryError, sqlite3.Error or OSError; the store is then as it was. Not for a request path."""
+    `max_age` seconds, or automatic updates (`max_age` above 0) switched off with TOKENSCOPE_HISTORY=0. Raises HistoryError, sqlite3.Error or OSError; the store is then as it was. Not for a request path."""
+    if max_age and os.environ.get('TOKENSCOPE_HISTORY') == '0':  # the user keeps none; asking for an update by hand still works
+        return False
     ledger = Path(ledger).resolve()
     if not ledger.is_file():
         return False

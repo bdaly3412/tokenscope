@@ -10,6 +10,7 @@ Export these variables in the environment that starts the **isolated pilot profi
 | --- | ---: | ---: |
 | `TOKENSCOPE_QUEUE_CAPACITY` | 512 pending rows per observer | 1–8,192 |
 | `TOKENSCOPE_MAX_BYTES` | 67,108,864 bytes (64 MiB) | 262,144–1,099,511,627,776 bytes |
+| `TOKENSCOPE_HISTORY` | on: [daily sums](history.md) are kept for up to 400 days | `0` switches it off |
 | `TOKENSCOPE_RETENTION_SECONDS` | 604,800 (7 days) | 1–315,360,000 seconds |
 | `TOKENSCOPE_WRITE_RETRIES` | 3 retries per item | 0–5 |
 

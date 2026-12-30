@@ -36,7 +36,9 @@ A day is written again from its rows while they all exist, so late calls and com
 
 **Limits.** 400 days and 32 MB per ledger. Above either, the oldest whole days are deleted and then read "not recorded", not 0. A day with over 5,000 groups keeps its sums but no sessions, and cannot be compared. A comparison reads at most 300,000 calls.
 
-**Privacy.** No prompts, paths, task text or ids are stored. Session ids and project names are stored as short SHA-256 hashes without a key: someone who can guess a project name can check the guess. Model names and the allowlisted Hermes settings are stored as they are. Delete the file to forget the history.
+**Privacy.** No prompts, paths, task text or ids are stored. Session ids and project names are stored as short SHA-256 hashes without a key: someone who can guess a project name can check the guess. Model names and the allowlisted Hermes settings are stored as they are. 
+
+**To keep none,** set `TOKENSCOPE_HISTORY=0` where your agents and ingests run, then delete the file. Without the setting it is made again from the calls still in the ledger. `history update` by hand still writes.
 
 ## When it is updated
 
