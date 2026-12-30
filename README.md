@@ -179,6 +179,7 @@ Missing yours? [Request an integration](https://github.com/bdaly3412/tokenscope/
 | `optimise` | What should I change first? |
 | `profile` | Where did the context go, and which sessions were inefficient? |
 | `today`, `week`, `trend`, `anomalies` | What changed, and what is unusual? |
+| `history` | Is my agent more efficient than last month? |
 | `sessions`, `models`, `projects` | Which work used the most? |
 | `tools`, `waste` | Which results are large, re-sent or read repeatedly? |
 | `context` | How full is the latest Hermes chat? |

@@ -20,7 +20,7 @@ Cost alone rewards doing the job badly, so savings are gated on quality. TokenSc
 ## Shape
 
 - `experiment.py`: record a lever change, compare before vs after: `tokenscope/experiment.py:start`, `tokenscope/experiment.py:report`, `tokenscope/experiment.py:quality`, `tokenscope/experiment.py:gated`.
-- Its store is outside the Hermes home, in Documents: `tokenscope/experiment.py:STORE`.
+- Its store is outside the Hermes home, in Documents: `tokenscope/experiment.py:STORE`. `stop` keeps the result there: `tokenscope/experiment.py:keep_result`.
 - `evalharness.py`: runs a suite's commands, records outcomes, writes a manifest without prompts or output, compares two runs: `tokenscope/evalharness.py:run_suite`, `tokenscope/evalharness.py:compare_runs`. Cost is attributed by time window, so concurrent activity is included; unknown is None.
 - `compressexp.py`: order-balanced arms, each block one eval run; the arm is applied by your command via env: `tokenscope/compressexp.py:run_experiment`, `tokenscope/compressexp.py:report`. LLM attempts need `--confirm-spend`.
 - Directions in `experiment` and `eval` cost come from `tokenscope/claims.py:cheaper`, with missing numbers set against them: `tokenscope/experiment.py:compare`, `tokenscope/evalharness.py:cost_bounds`. In paired arms one pair of unknown cost leaves no direction: `tokenscope/paired.py:left_out`. Nor does one scheduled pair that is missing: `tokenscope/compressexp.py:_scheduled`.
@@ -37,7 +37,7 @@ Cost alone rewards doing the job badly, so savings are gated on quality. TokenSc
 
 ## If you change this
 
-- **Hits:** `experiment`: eval (imports it for the bootstrap, the claim check and the source check), CLI, `scripts/tokenscope_digest.py`. `evalharness`: `compressexp`, `benchmarks/attribution_check.py`. `compressexp.report`: [recommendations](../reports/recommendations.md) reads its verdicts. `paired`: `compressexp` and `benchmarks/`.
+- **Hits:** `experiment`: [history](../reports/history.md) (its verdict), eval (imports it for the bootstrap, the claim check and the source check), CLI, `scripts/tokenscope_digest.py`. `evalharness`: `compressexp`, `benchmarks/attribution_check.py`. `compressexp.report`: [recommendations](../reports/recommendations.md) reads its verdicts. `paired`: `compressexp` and `benchmarks/`.
 - **Does not hit:** `paired.py` does not drive `experiment` or `eval compare` (their intervals are bootstrap/Newcombe). `tokenscope/outcomes.py:paired` is another function.
 
 ## Surfaces

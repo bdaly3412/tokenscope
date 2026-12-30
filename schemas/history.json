@@ -1,0 +1,166 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/bdaly3412/tokenscope/schemas/history.json",
+  "title": "tokenscope history --json",
+  "description": "Daily aggregates that outlive the ledger's rows, and whether the last days were more efficient than the days before. Null means unknown, never zero.",
+  "type": "object",
+  "required": ["schema", "label", "question", "answer", "reasons", "verdict", "days", "day_basis", "profiles", "periods", "cost", "quality",
+    "changes", "experiments", "notes", "daily", "store"],
+  "properties": {
+    "schema": { "const": "tokenscope.history.v1" },
+    "label": { "type": "string" },
+    "question": { "type": "string" },
+    "answer": { "enum": ["yes", "no", "cannot_tell"] },
+    "reasons": { "type": "array", "items": { "type": "string" }, "description": "Why the answer is what it is." },
+    "verdict": { "type": ["string", "null"], "description": "The verdict of `experiment report` over the two periods. Null when either is not wholly recorded." },
+    "days": { "type": "integer", "minimum": 7 },
+    "day_basis": { "type": "string" },
+    "profiles": { "type": "array", "items": { "type": "string" } },
+    "periods": {
+      "type": "object",
+      "required": ["before", "after"],
+      "properties": { "before": { "$ref": "#/$defs/period" }, "after": { "$ref": "#/$defs/period" } }
+    },
+    "cost": {
+      "oneOf": [
+        { "type": "null" },
+        { "type": "object",
+          "required": ["verdict", "note", "diff", "rel", "interval_rel"],
+          "properties": {
+            "verdict": { "type": "string" },
+            "note": { "type": "string" },
+            "diff": { "type": ["number", "null"] },
+            "rel": { "type": ["number", "null"], "description": "Change in weighted units per answered main call that reported; -0.1 is 10% less." },
+            "interval_rel": { "type": ["array", "null"], "items": { "type": "number" }, "minItems": 2, "maxItems": 2 }
+          } }
+      ]
+    },
+    "quality": {
+      "oneOf": [
+        { "type": "null" },
+        { "type": "object", "required": ["status", "reason", "diff", "interval", "cost_per_accepted", "skipped"],
+          "properties": { "status": { "type": "string" }, "reason": { "type": ["string", "null"] } } }
+      ]
+    },
+    "changes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["day", "profile", "what", "name", "before", "after"],
+        "properties": {
+          "day": { "type": "string" },
+          "profile": { "type": "string" },
+          "what": { "enum": ["setting", "model", "profile"] },
+          "name": { "type": "string" },
+          "before": { "type": ["string", "null"] },
+          "after": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "experiments": {
+      "type": "array",
+      "description": "Results kept by `experiment stop`, of experiments on this home stopped since the earlier period began.",
+      "items": {
+        "type": "object",
+        "required": ["name", "lever", "profiles", "started_at", "stopped_at", "state", "verdict", "rel", "interval_rel", "quality", "cost_per_accepted"],
+        "properties": {
+          "name": { "type": "string" },
+          "state": { "enum": ["verified", "rejected", "unconfirmed", "inconclusive"] },
+          "verdict": { "type": "string" },
+          "rel": { "type": ["number", "null"] }
+        }
+      }
+    },
+    "notes": { "type": "array", "items": { "type": "string" } },
+    "daily": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["day", "calls", "weighted", "weighted_bounds", "unknown_usage_calls", "partly_recorded"],
+        "properties": {
+          "day": { "type": "string" },
+          "calls": { "type": ["integer", "null"], "minimum": 0, "description": "Null when nothing was recorded that day; 0 when it was recorded and there was no call." },
+          "weighted": { "type": ["integer", "null"], "minimum": 0 },
+          "weighted_bounds": { "$ref": "#/$defs/bounds" },
+          "unknown_usage_calls": { "type": ["integer", "null"], "minimum": 0 },
+          "partly_recorded": { "type": "object", "additionalProperties": { "type": "array", "items": { "type": "string" } } }
+        }
+      }
+    },
+    "store": {
+      "type": "object",
+      "required": ["max_days", "max_bytes", "profiles"],
+      "properties": {
+        "max_days": { "type": "integer" },
+        "max_bytes": { "type": "integer" },
+        "profiles": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["profile", "stored", "bytes", "first_day", "days", "usable"],
+            "properties": {
+              "profile": { "type": "string" },
+              "stored": { "type": "boolean" },
+              "bytes": { "type": ["integer", "null"] },
+              "first_day": { "type": ["string", "null"] },
+              "days": { "type": "integer", "minimum": 0 },
+              "usable": { "type": "boolean" }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "bounds": { "type": ["array", "null"], "items": { "type": ["integer", "null"] }, "minItems": 2, "maxItems": 2,
+      "description": "[low, high]. A null high end means there is no upper limit: some usage was not reported, or the time was not wholly recorded." },
+    "counter": {
+      "type": "object",
+      "required": ["reported", "calls_reporting", "calls_not_reporting"],
+      "properties": {
+        "reported": { "type": ["integer", "null"], "minimum": 0, "description": "Sum over the calls that reported it. Null when none did." },
+        "calls_reporting": { "type": "integer", "minimum": 0 },
+        "calls_not_reporting": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "period": {
+      "type": "object",
+      "required": ["first_day", "last_day", "days", "days_wholly_recorded", "profiles", "calls", "answered_calls", "failed_calls", "auxiliary_calls",
+        "weighted", "weighted_bounds", "unknown_usage_calls", "tokens", "cache_read_share", "cache_read_share_calls", "may_be_missing_calls",
+        "partly_recorded", "comparison", "outcomes", "tasks"],
+      "properties": {
+        "first_day": { "type": "string" },
+        "last_day": { "type": "string" },
+        "days": { "type": "integer" },
+        "days_wholly_recorded": { "type": "integer", "minimum": 0 },
+        "profiles": { "type": "array", "items": { "type": "string" } },
+        "calls": { "type": ["integer", "null"], "minimum": 0, "description": "Calls that are recorded. With partly_recorded there may have been more. Null when no day of the period is recorded." },
+        "answered_calls": { "type": ["integer", "null"], "minimum": 0 },
+        "failed_calls": { "type": ["integer", "null"], "minimum": 0 },
+        "auxiliary_calls": { "type": ["integer", "null"], "minimum": 0 },
+        "weighted": { "type": ["integer", "null"], "minimum": 0, "description": "Weighted units of the calls that reported all their usage." },
+        "weighted_bounds": { "$ref": "#/$defs/bounds" },
+        "unknown_usage_calls": { "type": ["integer", "null"], "minimum": 0 },
+        "tokens": {
+          "oneOf": [{ "type": "null" }, { "type": "object", "additionalProperties": { "$ref": "#/$defs/counter" } }]
+        },
+        "cache_read_share": { "type": ["number", "null"] },
+        "cache_read_share_calls": { "type": ["integer", "null"], "minimum": 0 },
+        "may_be_missing_calls": {
+          "type": "object",
+          "required": ["pruned", "replaced", "dropped"],
+          "additionalProperties": { "type": "integer", "minimum": 0 },
+          "description": "Calls the ledger counted and lost over a time that touches this period. They may belong to it or to the days beside it."
+        },
+        "partly_recorded": {
+          "type": "object",
+          "description": "{profile: {reason: [days]}} for the days not wholly recorded.",
+          "additionalProperties": { "type": "object", "additionalProperties": { "type": "array", "items": { "type": "string" } } }
+        },
+        "comparison": { "type": ["object", "null"] },
+        "outcomes": { "type": ["object", "null"], "description": "{task kind: accepted and rejected results recorded in the period}. Null when the outcomes cannot be read." },
+        "tasks": { "type": ["object", "null"] }
+      }
+    }
+  }
+}

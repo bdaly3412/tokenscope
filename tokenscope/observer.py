@@ -27,6 +27,8 @@ logger = logging.getLogger(__name__)
 # so an idle observer does not take the ledger's write lock every second.
 MAINTAIN_BUSY_S = 1.0
 MAINTAIN_IDLE_S = 60.0
+# The daily history (history.py) is brought up to date this often, and before the first expiry of a process.
+HISTORY_S = 3600.0
 # At shutdown, wait at most this long for another writer to release the lock so the health counters
 # (including `dropped`) are saved rather than discarded. Always within the close() timeout.
 FINAL_FLUSH_S = 2.0
@@ -65,6 +67,8 @@ class Observer:
         self._purge_failures = 0
         self._purge_retry_at = 0.0
         self._swept = True  # set False on each new writer connection; the timing sweep then runs once
+        self._history_at = 0.0  # writer thread only: when the history is next brought up to date
+        self._history_warned = False
         self._purged = set()  # writer thread only: key ids purged, so a fingerprint queued after its purge is dropped
         try:
             self.queue = queue.Queue(maxsize=capacity or runtime_setting('TOKENSCOPE_QUEUE_CAPACITY', 512, 1, 8192))
@@ -262,11 +266,29 @@ class Observer:
                 self._warned = True
                 return True
 
+    def _roll_history(self):
+        """Add the ledger's rows to the daily history before they expire. On the writer thread, never a hook's; a failure costs
+        only the history, which then marks the days that lost rows."""
+        if self._stop.is_set() or time.monotonic() < self._history_at:
+            return
+        every = min(HISTORY_S, self._retention / 2)
+        self._history_at = time.monotonic() + every
+        try:
+            from . import history  # local and guarded: an error there must not stop request rows being recorded
+            history.roll(self.db_path, max_age=every)
+        except Exception as error:
+            if _busy(error):  # another process is doing it
+                self._history_at = time.monotonic() + MAINTAIN_IDLE_S
+            elif not self._history_warned:
+                self._history_warned = True
+                logger.warning('TokenScope history not updated: %s; `tokenscope history` says why', type(error).__name__)
+
     def _maintain(self):
         """Run housekeeping; return True if more is likely due soon."""
         if self._db is None:
             return False
         wrote, self._wrote = self._wrote, False
+        self._roll_history()
         if not self._swept:  # once per connection: timing rows an older release orphaned. Best effort and tried
             self._swept = True  # once, so a failing sweep can never hold back pruning or the size cap below
             with suppress(OSError, sqlite3.Error):

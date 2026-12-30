@@ -472,6 +472,12 @@ def _experiment(args, parser):
             _concluded(o)
             if not o and damaged:
                 print(f'note: {damaged}. If this experiment was recorded against a finding, its result was not', file=sys.stderr)
+            if 'result' not in e:  # kept with the experiment: the ledger will lose the calls behind it (`tokenscope history`)
+                data = None if o else findings.Data(home, e['stopped_at'])
+                if data and data.blind:
+                    print(f'note: {data.blind}; the result was not kept. Run the same command again once it can be read', file=sys.stderr)
+                else:
+                    ex.keep_result(args.store, e['name'], home, o or ex.summary(data.report(e)))
         elif args.action == 'list':
             exps = ex.load(args.store)
             print(json.dumps(exps, indent=2) if args.json else ex.render_list(exps))
@@ -585,6 +591,13 @@ def _days_arg(text):
     value = _positive_int(text)
     if value > 90:
         raise argparse.ArgumentTypeError('must be an integer 1-90')
+    return value
+
+
+def _history_days(text):
+    value = _positive_int(text)
+    if not 7 <= value <= 180:
+        raise argparse.ArgumentTypeError('must be an integer 7-180')
     return value
 
 
@@ -838,6 +851,14 @@ def build_parser():
                          'transcripts only when this home has ingested Claude Code, or with --claude-dir)')
     op.add_argument('--claude-dir', type=Path, help='Claude Code transcripts (default: $CLAUDE_CONFIG_DIR/projects, else ~/.claude/projects)')
     op.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
+    hs = commands.add_parser('history', help='is the agent more efficient than before? daily aggregates that outlive the ledger (read-only; `update` writes them)')
+    hs.add_argument('action', nargs='?', choices=('update',), help='bring the daily aggregates up to date now (they also are when the plugin or an ingest runs)')
+    hs.add_argument('--days', type=_history_days, default=28, help='compare the last N whole days with the N before (default 28, 7-180)')
+    hs.add_argument('--daily', action='store_true', help='also list each day')
+    hs.add_argument('--json', action='store_true')
+    hs.add_argument('--profile', action='append', help='only these profiles (default: all)')
+    hs.add_argument('--store', type=Path, help='experiments.json with the results to list (default ~/Documents/TokenScope-Reports/experiments.json)')
+    hs.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
     dm = commands.add_parser('demo', help='write a deterministic, clearly synthetic Hermes home (for screenshots, docs, tests)')
     dm.add_argument('--out', type=Path, required=True, help='directory to write (must be empty, or a previous demo with --force)')
     dm.add_argument('--seed', type=int, default=7)
@@ -1187,6 +1208,20 @@ def _parse(parser, argv):
         return None
 
 
+def _roll_history(args):
+    """An ingest prunes expired rows, so the daily history takes them in first. It never stops the ingest."""
+    if getattr(args, 'dry_run', False):
+        return
+    from . import history, sources
+
+    try:
+        lost = history.failed(history.update(sources.hermes_home(args.home), max_age=history.MAX_AGE))
+    except Exception as error:  # noqa: BLE001
+        lost = [('history', type(error).__name__)]
+    for name, what in lost:
+        print(f'tokenscope: the history of {name} was {what}', file=sys.stderr)
+
+
 def _ingest(args):
     if args.source == 'opencode':
         from . import opencode
@@ -1290,9 +1325,14 @@ def _main(argv, ingest_timeout):
         from . import demo, profile
 
         return {'profile': profile, 'demo': demo}[args.command].run(args)
+    if args.command == 'history':
+        from . import history
+
+        return history.run(args)
     if args.command == 'init':
         from . import init
 
+        _roll_history(args)
         return init.run(args)
     if args.command == 'share':
         from . import share
@@ -1313,15 +1353,17 @@ def _main(argv, ingest_timeout):
 
         return compressexp.run(args)
     if args.command == 'ingest':
+        _roll_history(args)
         previous, core.WRITER_TIMEOUT = core.WRITER_TIMEOUT, ingest_timeout  # a person is waiting: outwait a background ingest
         try:
             return _ingest(args)
         finally:
             core.WRITER_TIMEOUT = previous
     if args.command == 'otlp-receiver':
-        from . import otel
+        from . import history, otel, sources
 
-        return otel.run_receiver(args)
+        with history.kept(sources.hermes_home(args.home)):
+            return otel.run_receiver(args)
     if args.command == 'task' and args.action not in ('inspect', 'export'):
         from . import tasks
 
