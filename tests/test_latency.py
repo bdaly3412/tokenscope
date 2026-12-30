@@ -249,3 +249,26 @@ def test_failing_timing_sweep_never_blocks_pruning(tmp_path, monkeypatch):
     obs.callback('post_api_request')(api_request_id='x', session_id='s', started_at=T0, ended_at=T0 + 1)
     assert obs.close(timeout=15)
     assert calls.count('sweep') == 1 and 'maintain' in calls  # tried once, and housekeeping still ran
+
+def test_retry_request_identity_is_scoped_to_profile(tmp_path):
+    home = tmp_path / 'hermes'
+    a = home / 'profiles' / 'a' / 'tokenscope' / 'ledger.sqlite3'
+    b = home / 'profiles' / 'b' / 'tokenscope' / 'ledger.sqlite3'
+    a.parent.mkdir(parents=True)
+    b.parent.mkdir(parents=True)
+    call(a, T0, first=T0 + 1, end=T0 + 3)
+    rid = f'r{N[0]}'
+    # A distinct profile happens to use the same session/request identifiers.
+    assert record(b, 'api_request_error', {'api_request_id': rid, 'session_id': 's', 'started_at': T0,
+                                            'ended_at': T0 + 0.5, 'model': 'm1', 'status_code': 500})
+    loaded = sources.load_latency_rows(home)
+    assert len(loaded) == 2 and {r['profile'] for r in loaded} == {'a', 'b'}
+    total = latency.report(loaded, {})['total']
+    assert total['timing']['ok'] == 1 and total['timing']['retried'] == 0
+    assert total['duration_s'] == {'n': 1, 'p50': 3.0, 'p95': 3.0}
+    # A genuine failed attempt in the same profile still excludes the success.
+    assert record(a, 'api_request_error', {'api_request_id': rid, 'session_id': 's', 'started_at': T0,
+                                            'ended_at': T0 + 0.5, 'model': 'm1', 'status_code': 500})
+    total = latency.report(sources.load_latency_rows(home), {})['total']
+    assert total['timing']['ok'] == 0 and total['timing']['retried'] == 1
+    assert total['duration_s']['n'] == 0

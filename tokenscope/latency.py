@@ -4,7 +4,7 @@ or profile, with the weighted cost per call beside them. Read-only.
 What the numbers can and cannot separate (docs/latency.md): `first_chunk_at` is stamped by Hermes on the client when the
 first stream chunk arrives, so time to first chunk (TTFC) = network + provider queueing + prefill, not separable from
 here. Hermes stamps `started_at` once before its retry loop, so a retried call's TTFC includes the failed attempts:
-a success whose request id also has a failed attempt in the ledger (`api_request_error`, same session) is reported
+a success whose request id also has a failed attempt in the ledger (`api_request_error`, same profile and session) is reported
 apart and never mixed into the clean figures. `post_api_request` itself carries no retry count. Unknown is not zero: calls without timing are counted
 by reason and left out."""
 
@@ -14,6 +14,7 @@ from collections import defaultdict
 from .attrib import weighted_or_none
 from .breakdown import _model
 from .diagnose import DEFAULT_WEIGHTS, LABEL
+from .measure import session_key
 
 MIN_RELIABLE_N = 30  # rule of thumb for the small-sample flag, not a statistical test
 MIN_GEN_S = 0.2  # a shorter stream gives a throughput dominated by timer and chunking noise
@@ -93,7 +94,7 @@ def _group(rs, meta, mult, failed_ids):
         if r['outcome'] != 'success':
             other += 1
             continue
-        st, ttfc, gen = classify(r, r.get('request_id') is not None and (r.get('session_id'), r['request_id']) in failed_ids)
+        st, ttfc, gen = classify(r, r.get('request_id') is not None and (*session_key(r), r['request_id']) in failed_ids)
         status[st] += 1
         if st != 'retried' and r.get('ended_at') is not None and r['ended_at'] >= r['started_at']:
             durations.append(r['ended_at'] - r['started_at'])  # a retried call's start predates its failed attempts
@@ -139,7 +140,7 @@ def report(rows, meta, by='model', multipliers=None, days=None):
     """rows: sources.load_latency_rows output (main calls)."""
     if by not in GROUPS:
         raise ValueError(f'by must be one of {GROUPS}')
-    failed_ids = {(r.get('session_id'), r['request_id']) for r in rows
+    failed_ids = {(*session_key(r), r['request_id']) for r in rows
                   if r['outcome'] == 'failed' and r.get('request_id') is not None}
     groups = defaultdict(list)
     for r in rows:
@@ -152,7 +153,7 @@ def report(rows, meta, by='model', multipliers=None, days=None):
                 thresholds=dict(min_reliable_n=MIN_RELIABLE_N, min_generation_s=MIN_GEN_S, warm_cache_share=WARM_SHARE),
                 notes=['time to first chunk = network + provider queueing + prefill, measured on the client; not '
                        'separable here',
-                       'a call with a failed attempt under the same request id carries the first attempt\'s start, so it is '
+                       'a call with a failed attempt under the same profile, session and request id carries the first attempt\'s start, so it is '
                        'reported apart',
                        'output tokens/s = output tokens / (end - first chunk); includes reasoning and tool-call tokens',
                        'calls without timing are counted by reason and left out, never 0',
