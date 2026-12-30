@@ -59,7 +59,8 @@ MAX_EXPERIMENT_READS = 25 # total manifests inspected, including incomplete or u
 DEFAULT_TOP = 5
 # R02/R15: tools whose results can change a file or run arbitrary commands (a re-read after one is a legitimate re-read).
 # Edit targets are not recorded in tool results, so any such call between two reads counts, whichever file it touched.
-WRITE_TOOLS = frozenset({'write_file', 'patch', 'edit_file', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'apply_patch'})
+WRITE_TOOLS = frozenset({'write_file', 'patch', 'edit_file', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'apply_patch', 'write', 'edit',
+                         'multiedit'})
 READONLY_FAMILIES = frozenset({'cat', 'ls', 'dir', 'type', 'head', 'tail', 'wc', 'rg', 'grep', 'find', 'pwd', 'which', 'where',
                                'get-content', 'get-childitem', 'select-string', 'cce', 'diff', 'echo'})
 DISCOVERY_TOOLS = frozenset({'search_files', 'Grep', 'Glob', 'grep', 'glob'})
@@ -132,7 +133,7 @@ class Snapshot:
     """Everything the rules read, loaded once for one bounded window. Rows are the ledger's successful calls."""
 
     def __init__(self, home, only=None, days=7, now=None, source='hermes', claude_dir=None, multipliers=None,
-                 scope_sessions=False, *, include_shared_evidence=True):
+                 scope_sessions=False, *, include_shared_evidence=True, codex_dir=None, opencode_dir=None):
         self.home, self.days, self.source = Path(home), _bound_days(days), source
         days = self.days
         self.now = now or time.time()
@@ -162,7 +163,9 @@ class Snapshot:
         self.unanswered = [r for r in recent if not answered(r)]
         del recent
         self.rows = [r for r in self.all_rows if r['started_at'] >= self.since]
-        self.meta = sources.load_sessions(self.home, self.only if scope_sessions and source != 'claude-code' else None)
+        dirs = {k: v for k, v in (('claude-code', claude_dir), ('codex', codex_dir), ('opencode', opencode_dir)) if v}
+        self.meta = sources.load_sessions(self.home, self.only if scope_sessions and source != 'claude-code' else None,
+                                          **({'dirs': dirs} if dirs else {}))
         self.results = list(sources.load_tool_results(self.home, self.only, self.since)) if source in ('hermes', 'all') else []
         self.hermes_results = len(self.results)
         # --home does not move Claude Code's transcripts, so 'all' reads them only for a home that records Claude Code (or
@@ -172,6 +175,10 @@ class Snapshot:
         if wanted and (not self.only or profile.CLAUDE_AGENT in self.only):
             from . import claudecode
             self.results += claudecode.load_tool_results(claudecode.default_dir(claude_dir), self.since)
+        self.agent_coverage = {}  # Codex and OpenCode: their own files, only for the sessions this home's ledgers hold
+        if source == 'all':
+            self.results += sources.load_agent_tool_results(self.home, self.only, self.since, dirs=dirs,
+                                                            covered=self.agent_coverage)
         self.latency_rows = [_sane(r) for r in sources.load_latency_rows(self.home, self.only, self.since)]  # one read: failed calls and R13 timing
         self.failed = [r for r in self.latency_rows if r['outcome'] == 'failed']
         self.starts = sources.profile_starts(self.home, self.only)
@@ -201,7 +208,7 @@ class Snapshot:
         s.attempts = s.all_rows + [r for r in s.failed if r.get('event_id')]
         s.unanswered, s.starts = list(s.failed), None  # in-memory data: one start for every profile
         s.latency_rows = [_sane(r) if isinstance(r, dict) else r for r in latency_rows] if latency_rows is not None else [r for r in s.rows if r['kind'] == 'main'] + s.failed
-        s.hermes_results = len(s.results)
+        s.hermes_results, s.agent_coverage = len(s.results), {}
         s.start = start if start is not None else min((r['started_at'] for r in s.all_rows), default=None)
         s.limits = limits or dict(cap=summary.CAP, soon=summary.SOON, now=summary.NOW)
         s.mult, s.route_limits = mult or {}, route_limits or {}
@@ -228,13 +235,14 @@ class Snapshot:
         self.input_total = sum(r['input_tokens'] for r in known)
         # Tool-result shares (R01/R02/R15) are divided by the input of the profiles whose tool results this run read, so
         # usage from an agent with no tool data here (Codex, OpenCode, OTLP) cannot dilute them below a threshold.
-        self.tool_input_total = sum(r['input_tokens'] for r in known if _reads_tools(self.source, r.get('profile')))
+        self.tool_profiles = {f'agent:{a}' for a, c in self.agent_coverage.items() if c['read']}
+        self.tool_input_total = sum(r['input_tokens'] for r in known if self.reads_tools(r.get('profile')))
         self.weighted_total = sum(v for v in self.w.values() if v is not None)
         # A share is of everything in the window. A total with calls left out is only a lower bound, and a share of it
         # would be too high: unreported usage must never create a finding or raise its status (docs/measurement.md).
         self.input_whole = self.input_total if len(known) == len(self.rows) else None
         self.tool_input_whole = (self.tool_input_total if all(tokens_known(r) for r in self.rows
-                                                              if _reads_tools(self.source, r.get('profile'))) else None)
+                                                              if self.reads_tools(r.get('profile'))) else None)
         self.spans = {id(r): attrib.weighted_bounds(r, DEFAULT_WEIGHTS, self.mult, self.meta) for r in self.rows}
         self.by_session = defaultdict(list)
         for r in self.rows:
@@ -246,6 +254,10 @@ class Snapshot:
         self._calls_ix = None
         self._row_ix = None
         self._proj = {}
+
+    def reads_tools(self, prof):
+        """True when this run read the tool results behind a ledger row's profile."""
+        return prof in self.tool_profiles or _reads_tools(self.source, prof)
 
     def weighted_share(self, rows):
         """(share, least) of the window's weighted units used by `rows`. `share` is None unless every call of the window
@@ -357,8 +369,8 @@ def coverage(s):
     gaps = [b - a for a, b in zip(ts, ts[1:]) if b - a > 12 * 3600]
     known = sum(tokens_known(r) for r in s.rows)
     _, failed, other = sources.split_answered(r for r in s.unanswered if r['started_at'] >= s.since)
-    tool_rows = sum(_reads_tools(s.source, r.get('profile')) for r in s.rows)
-    tool_known = sum(tokens_known(r) and _reads_tools(s.source, r.get('profile')) for r in s.rows)
+    tool_rows = sum(s.reads_tools(r.get('profile')) for r in s.rows)
+    tool_known = sum(tokens_known(r) and s.reads_tools(r.get('profile')) for r in s.rows)
     return dict(
         requested_days=s.days, window_start=_iso(s.since), window_end=_iso(s.now), ledger_start=_iso(start),
         covered_days=covered, retention_limited=bool(start is not None and start > s.since + 3600),
@@ -382,32 +394,77 @@ def coverage(s):
 
 def capabilities(s):
     """Per source present in the window: what this run could actually read. Data-driven: 'unavailable' means none
-    was found here, not that the source can never provide it."""
+    was found here, not that the source can never provide it. ``reasons`` says why a level is not 'available'."""
     out = {}
     lat = latency_availability(s)
+    level = lambda n, d: 'unavailable' if not n else 'available' if n == d else 'partial'  # noqa: E731
+    failed_by = {_source_of(str(r.get('profile') or '')) for r in s.failed}
     for kind in sorted({_source_of(r['profile']) for r in s.rows}):
         rs = [r for r in s.rows if _source_of(r['profile']) == kind]
         known = [r for r in rs if tokens_known(r)]
         cache = [r for r in known if r['cached_input_tokens'] is not None and r['cache_write_tokens'] is not None]
-        level = lambda n, d: 'unavailable' if not n else 'available' if n == d else 'partial'  # noqa: E731
+        # recorded ids: the ones the session metadata and the adapters know
+        keys = {(r['profile'], r['session_id']) for r in getattr(s, 'recorded', (s.rows,))[0]
+                if r['session_id'] and _source_of(r['profile']) == kind}
+        sids = {sid for _, sid in keys}
+        metas = [s.meta.get((prof, sid)) or s.meta.get(sid) or {} for prof, sid in keys]
+        reasons = {}
         if kind == 'hermes':
             tools = 'available' if s.hermes_results else 'unavailable'
             deleg = 'available' if any(r['session_id'] in s.meta for r in rs) else 'unavailable'
         elif kind == 'claude-code':
-            tools = 'available' if len(s.results) > s.hermes_results else ('not loaded: pass --source claude-code or all'
-                                                                           if s.source == 'hermes' else 'unavailable')
+            tools = 'available' if any(r.get('profile') is None for r in s.results[s.hermes_results:]) else (
+                'not loaded: pass --source claude-code or all' if s.source == 'hermes' else 'unavailable')
             deleg = 'unavailable'
+            reasons['delegation'] = 'subagent calls are recorded under their parent session, so there is no child session'
+        elif kind in sources.RESULT_AGENTS:
+            tools, why = _agent_tools(s, kind, sids)
+            if why:
+                reasons['tool_attribution'] = why
+            told = sum(bool(m.get('parent_known')) for m in metas)
+            deleg = level(told, len(keys))
+            if deleg != 'available':
+                reasons['delegation'] = f'{len(keys) - told} of {len(keys)} sessions have no record that can name a parent'
         else:
             tools, deleg = 'unavailable', 'unavailable'
+        if kind == 'hermes':
+            failed = 'available' if s.failed else 'none recorded (observer hook)'
+        elif kind == 'opencode' and kind in failed_by:
+            failed = 'available'
+        else:
+            failed = 'unavailable'
+            if kind == 'codex':
+                reasons['failed_calls'] = 'a failed Codex turn carries no usage and is not recorded as a call'
+            elif kind == 'opencode':
+                reasons['failed_calls'] = 'no errored message in this window'
+        projects = level(sum(bool(m.get('cwd') or m.get('root')) for m in metas), len(keys))
         out[kind] = dict(calls=len(rs), token_usage=level(len(known), len(rs)), cache_accounting=level(len(cache), len(rs)),
-                         tool_attribution=tools, delegation=deleg,
-                         failed_calls=(('available' if s.failed else 'none recorded (observer hook)') if kind == 'hermes' else 'unavailable'),
+                         tool_attribution=tools, delegation=deleg, project_attribution=projects,
+                         failed_calls=failed,
                          verified_outcomes=('available' if s.tasks else 'not recorded' if getattr(s, 'shared_evidence', True)
                                             else 'not shown: the shared outcome store has no profile owner'),
                          provider_billing='not established',
                          **lat.get(kind, dict(request_timing='unavailable', pre_generation_delay='unavailable',
                                               decode_throughput='unavailable', total_duration='unavailable', tool_time='unavailable')))
+        if reasons:
+            out[kind]['reasons'] = '; '.join(f'{k}: {v}' for k, v in reasons.items())
     return out
+
+
+def _agent_tools(s, kind, sids):
+    """(level, reason) of Codex/OpenCode tool attribution for the sessions of the window."""
+    cov = s.agent_coverage.get(kind)
+    if s.source != 'all':
+        return 'unavailable', 'not loaded: use --source all'
+    read = len(sids & cov['read']) if cov else 0
+    if not read:
+        where = 'CODEX_HOME' if kind == 'codex' else 'OPENCODE_DATA_DIR'
+        return 'unavailable', f'no session record found for the recorded sessions (check {where})'
+    if not any(r.get('profile') == f'agent:{kind}' for r in s.results):
+        return 'unavailable', 'no tool result in the session records read'
+    if read < len(sids) or cov['unreadable']:
+        return 'partial', f"{len(sids) - read} of {len(sids)} sessions without a record, {cov['unreadable']} results of unknown size"
+    return 'available', None
 
 
 # ---- finding constructor -------------------------------------------------------------------------------------------

@@ -85,6 +85,10 @@ this can over-report), `Bash`/`PowerShell` get command families from a fixed all
   has not been checked against a live export. Transcript rows stored before this version, and rows without a request id,
   cannot be matched, so one source per agent is still safer.
 
+## Projects and child sessions
+
+Reports take a session's project from the `cwd` of its main transcript (base name only, `inferred`), read at report time for the sessions the ledger holds. Subagent calls carry their parent's session id in the ledger, so Claude Code has no child sessions there and R06 (delegation) does not apply.
+
 ## Privacy
 
 Only token counts, model, session id and timestamps are written, to `<home>/tokenscope/agents/claude-code/`. Prompts,

@@ -86,7 +86,7 @@ def _no_real_agent_data(monkeypatch, tmp_path_factory):
     """`--home` only moves the Hermes home: reports also read the transcripts of other agents from their own default folders.
     A test must not depend on, or print, what the person running it has there."""
     empty = tmp_path_factory.getbasetemp() / 'no-agent-data'
-    for name in ('CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'XDG_DATA_HOME'):
+    for name in ('CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'OPENCODE_DATA_DIR', 'XDG_DATA_HOME'):
         monkeypatch.setenv(name, str(empty))
 
 

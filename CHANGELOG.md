@@ -4,6 +4,9 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 
 ## [Unreleased]
 
+### Added
+- Codex and OpenCode reach more of `optimise` (#139): their tool results (R01, R02 for OpenCode, R15), project directory names and explicit child sessions (R06) are read from their own files at report time, for the sessions the ledger holds, and Claude Code sessions get a project name. `capabilities` says per source what is `available`, `partial` or `unavailable`, with reasons. Re-running `ingest codex` or `ingest opencode` now fills counters a stored call did not know, without lowering any. The tool and parent fields are not yet checked against real sessions ([table](docs/recommendations.md#source-capabilities)).
+
 ### Fixed
 - `compress-experiment report` checks declared treatment exposure both overall and for each task type before recommending an arm, so exposure on one type cannot hide a failed check on another (#135). The per-type evidence is in `exposure_by_task_type`.
 - `doctor` now reports possible independent overlap across tested native history, OTLP and other-ID format pairs in one ledger from bounded matching metadata; no rows are removed and a negative result is not proof of uniqueness. Contributed by KingDing (#136).

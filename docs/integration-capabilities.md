@@ -33,6 +33,10 @@
 
 **Other-agent retrieval notes:** Direct body retrieval of the Claude Code monitoring, Codex non-interactive, and OpenCode server plugin pages returned Exa 429s on retry; the cited official index excerpts support the table. The extracted [`rust-v0.163.0` JSONL event source](https://raw.githubusercontent.com/openai/codex/rust-v0.163.0/codex-rs/exec/src/exec_events.rs) confirms `turn.completed.usage` carries `input_tokens`, `cached_input_tokens`, `cache_write_input_tokens` (defaulted on deserialization), `output_tokens`, and `reasoning_output_tokens`. The same schema has only an error field on `turn.failed`; do not count those failed turns as zero cost. The tag does not validate runtime delivery or coverage.
 
+## What is implemented
+
+This survey predates the adapters. What each one can support today, and which fields are unchecked against a real session, is in [recommendations.md, "Source capabilities"](recommendations.md#source-capabilities).
+
 ## Proposed adapter contract
 
 - **Normalize at the observation boundary.** Keep agent/version, provider/model, event origin and schema, session/turn/request/tool IDs where available, attempt and timestamps, outcome, scope (request/turn/snapshot), raw unit semantics, normalized token buckets and cost provenance. Keep missing fields null. Avoid claiming request precision from turn/session-only totals.

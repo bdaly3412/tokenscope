@@ -8,6 +8,7 @@ import os
 import re
 import shlex
 import sqlite3
+from collections import Counter
 from contextlib import closing
 from pathlib import Path
 
@@ -15,7 +16,7 @@ from .core import reader
 from .measure import answered
 from .ttlcache import TTLCache
 
-READ_TOOLS = frozenset({'read_file', 'Read'})  # whole-file reads (attrib, optimise): the only results whose path is read
+READ_TOOLS = frozenset({'read_file', 'Read', 'read'})  # whole-file reads (attrib, optimise): the only results whose path is read
 EXCLUDE_MARKER = 'exclude'  # an empty <profile>/tokenscope/exclude file leaves that profile out of reports
 
 
@@ -243,13 +244,25 @@ def _each_state(home, only=None):
                 continue
 
 
-def load_sessions(home, only=None):
+def load_sessions(home, only=None, dirs=None):
     """session_id -> dict(profile, model, cwd, root, parent, started) merged over state.db files. Default: all profiles,
     unfiltered (delegation trees cross profiles). With `only` (profile names), just those profiles' state.db files are
     opened: the dashboard uses it so one profile's page never shows another's model or project metadata. `started` is
     the session's start time (epoch seconds), `last` when Hermes last saw it active, `calls` how many answered main calls
-    Hermes itself counted in it and `messages` how many messages it holds; None when the state.db has no such column or value."""
+    Hermes itself counted in it and `messages` how many messages it holds; None when the state.db has no such column or value.
+
+    Sessions of ingested agents get an entry from the agent's own files (``dirs``: {agent: directory}, else its default):
+    cwd, the parent it names, and ``parent_known`` (the files could say whether there is one). Held in memory only."""
     meta = {}
+
+    def add(name, sid, new):
+        old = meta.setdefault(sid, new)
+        if old != new:  # one id, two profiles: a field they disagree on is unknown, not the first one read
+            if old['profile'] is not None:  # None: the entry already merged from two profiles
+                meta.setdefault((old['profile'], sid), old)  # each owner's own entry: measure.session_meta
+            meta[name, sid] = new
+            meta[sid] = {k: v if v == new.get(k) else None for k, v in old.items()}
+
     for name, db in _each_state(home, only):
         try:
             there = {r[1] for r in db.execute('PRAGMA table_info(sessions)')}  # older Hermes versions lack some of these
@@ -261,15 +274,125 @@ def load_sessions(home, only=None):
                            last=last if isinstance(last, (int, float)) else None,
                            calls=calls if isinstance(calls, int) else None,
                            messages=messages if isinstance(messages, int) else None)
-                old = meta.setdefault(sid, new)
-                if old != new:  # one id, two profiles: a field they disagree on is unknown, not the first one read
-                    if old['profile'] is not None:  # None: the entry already merged from two profiles
-                        meta.setdefault((old['profile'], sid), old)  # each owner's own entry: measure.session_meta
-                    meta[name, sid] = new
-                    meta[sid] = {k: v if v == new[k] else None for k, v in old.items()}
+                add(name, sid, new)
         except sqlite3.Error:
             continue
+    for agent, wanted in agent_sessions(home, only).items():
+        try:
+            mod = _adapter(agent)
+            found = mod.session_meta(mod.default_dir((dirs or {}).get(agent)), wanted)
+        except (OSError, sqlite3.Error, ValueError):
+            continue
+        name = f'agent:{agent}'
+        for sid, m in found.items():
+            add(name, sid, dict(profile=name, model=None, cwd=m['cwd'], root=None, parent=m['parent'], started=None,
+                                last=None, calls=None, messages=None, parent_known=m['parent_known']))
     return meta
+
+
+# ---- ingested agents: what their own files say, read at report time, never stored ----------------------------------
+
+AGENT_READERS = ('claude-code', 'codex', 'opencode')
+RESULT_AGENTS = ('codex', 'opencode')  # Claude Code transcripts keep their own loader (claudecode.load_tool_results)
+
+
+def _adapter(agent):
+    from . import claudecode, codex, opencode  # they import this module
+
+    return {'claude-code': claudecode, 'codex': codex, 'opencode': opencode}[agent]
+
+
+def agent_sessions(home, only=None, agents=AGENT_READERS):
+    """{agent: session ids in its ledger}. An agent's files are read only for these: a separate home (``demo``, a test)
+    never picks up sessions it did not ingest."""
+    out = {}
+    for name, d in profile_dirs(Path(home), only):
+        agent = name.removeprefix('agent:')
+        if name == agent or agent not in agents:
+            continue
+        try:
+            with reader(d / 'tokenscope' / 'ledger.sqlite3') as db:
+                if db is None:
+                    continue
+                ids = {r[0] for r in db.execute('SELECT DISTINCT session_id FROM requests') if isinstance(r[0], str)}
+        except (OSError, sqlite3.Error):
+            continue
+        if ids:
+            out[agent] = ids
+    return out
+
+
+def load_agent_tool_results(home, only=None, since=None, big_tokens=20_000, dirs=None, covered=None):
+    """Codex and OpenCode tool results in the ``load_tool_results`` shape, for the sessions their ledgers hold.
+    ``covered``, a dict, receives per agent ``dict(read=session ids whose records were read, unreadable=results whose
+    size could not be told)``."""
+    out = []
+    for agent, wanted in agent_sessions(home, only, RESULT_AGENTS).items():
+        stats, read = Counter(), set()
+        try:
+            mod = _adapter(agent)
+            rows, read = mod.load_tool_results(mod.default_dir((dirs or {}).get(agent)), wanted, since, big_tokens, stats)
+        except (OSError, sqlite3.Error, ValueError):
+            rows = []
+        out += [dict(r, profile=f'agent:{agent}') for r in rows]
+        if covered is not None:
+            covered[agent] = dict(read=read, unreadable=stats['unreadable_result'])
+    return out
+
+
+def tool_name(v):
+    """A tool name as recorded, or 'unknown' when it is not a plain identifier (file values are untrusted)."""
+    return v if type(v) is str and _PLAIN_ID.fullmatch(v) else 'unknown'
+
+
+class ToolContext:
+    """One context window of one session, in file order: its tool results, the model calls after each and compaction
+    boundaries. Result text is measured and compared here and never kept."""
+
+    def __init__(self, big_tokens):
+        self.big, self.epoch, self.calls, self._rows, self._pending = big_tokens, 0, Counter(), [], []
+
+    def result(self, session, tool, text, ts, path=None, family=None, keep=True):
+        """The row (None unless ``keep``), so a caller can set ``skip``: calls counted later that did not follow it."""
+        if not keep:
+            return None
+        row = dict(session=session, tool=tool, chars=len(text), ts=ts, later_calls=0, bounded=False, path=path)
+        if family is not None:
+            row['family'] = family
+        if len(text) // 4 >= self.big:
+            ids = set(distinctive(text))
+            row['unreferenced'] = None
+            if len(ids) >= 3:
+                self._pending.append([row, ids, False])
+        self._rows.append((row, self.epoch, self.calls[self.epoch]))
+        return row
+
+    def later_text(self, text):
+        """Assistant text or tool input that came after the results already seen."""
+        if not self._pending:
+            return
+        words = _words(text.replace('\\\\', '/').replace('\\', '/').lower())
+        for item in list(self._pending):
+            item[2] = True
+            if item[1] & words:
+                item[0]['unreferenced'] = False
+                self._pending.remove(item)
+
+    def call(self):
+        self.calls[self.epoch] += 1
+
+    def compact(self):
+        self.epoch += 1
+
+    def close(self):
+        for row, _, seen in self._pending:
+            row['unreferenced'] = True if seen else None
+        out = []
+        for row, epoch, at in self._rows:
+            row['later_calls'] = max(self.calls[epoch] - at - row.pop('skip', 0), 0)
+            row['bounded'] = self.epoch > epoch
+            out.append(row)
+        return out
 
 
 _ENV = re.compile(r'[A-Za-z_]\w*=\S*$')

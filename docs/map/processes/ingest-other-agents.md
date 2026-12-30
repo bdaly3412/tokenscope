@@ -24,7 +24,7 @@ Writing rows straight from an adapter would skip validation, retention and the d
 1. Trigger: `tokenscope/cli.py:_ingest` (under a 10 s busy wait set by `tokenscope/cli.py:main`), `tokenscope/init.py:collect`, `tokenscope/hookrun.py:trigger`, or `tokenscope/otel.py:run_receiver`.
 2. Read and map: `tokenscope/claudecode.py:ingest`, `tokenscope/codex.py:ingest`, `tokenscope/opencode.py:ingest`, `tokenscope/otel.py:ingest`.
 3. `tokenscope/sdk.py:record_many` validates (`tokenscope/sdk.py:validate`), builds rows (`tokenscope/sdk.py:_row`) and inserts into `tokenscope/sdk.py:ledger_path`; repeats are no-ops.
-4. Claude Code only: `tokenscope/claudecode.py:_upgrade` completes rows stored mid-stream.
+4. Rows already stored are completed: Claude Code by `tokenscope/claudecode.py:_upgrade`, Codex and OpenCode by `tokenscope/claudecode.py:complete`.
 5. Codex only: the checkpoint is saved after a successful write without `--since`.
 6. `tokenscope/sources.py:profile_dirs` includes the agent ledger in reports.
 
@@ -32,7 +32,7 @@ Writing rows straight from an adapter would skip validation, retention and the d
 
 - **Hits:** event-id recipes (re-inserts history), and `tokenscope/sdk.py:validate` for every source. Rows expire by receipt time, so a re-read after pruning stores them again.
 - **A new agent** also needs `tokenscope/cli.py:_ingest` and its `ingest` subparser, `tokenscope/init.py:AGENTS` and `tokenscope/init.py:collect`, `tokenscope/share.py:AGENTS`, `tokenscope/optimise.py:NAMED_AGENTS` (unlisted agents show as `sdk`), `tokenscope/mcpserver.py:AGENTS` and `tokenscope/mcpserver.py:COMPARED`, a card for its module and a page in `docs/`.
-- **Does not hit:** Hermes capture ([observe-a-call](observe-a-call.md)) shares only the ledger code. Claude Code tool results are not ingested; reports read transcripts live (`tokenscope/claudecode.py:load_tool_results`).
+- **Does not hit:** Hermes capture ([observe-a-call](observe-a-call.md)) shares only the ledger code. Tool results, projects and child sessions are not ingested; reports read the agents' files live (`tokenscope/claudecode.py:load_tool_results`, `tokenscope/sources.py:load_agent_tool_results`, `tokenscope/sources.py:load_sessions`).
 
 ## See
 
