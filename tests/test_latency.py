@@ -249,3 +249,42 @@ def test_failing_timing_sweep_never_blocks_pruning(tmp_path, monkeypatch):
     obs.callback('post_api_request')(api_request_id='x', session_id='s', started_at=T0, ended_at=T0 + 1)
     assert obs.close(timeout=15)
     assert calls.count('sweep') == 1 and 'maintain' in calls  # tried once, and housekeeping still ran
+
+def test_retry_request_identity_is_scoped_to_profile(tmp_path):
+    home = tmp_path / 'hermes'
+    a = home / 'profiles' / 'a' / 'tokenscope' / 'ledger.sqlite3'
+    b = home / 'profiles' / 'b' / 'tokenscope' / 'ledger.sqlite3'
+    a.parent.mkdir(parents=True)
+    b.parent.mkdir(parents=True)
+    call(a, T0, first=T0 + 1, end=T0 + 3)
+    rid = f'r{N[0]}'
+    # A distinct profile happens to use the same session/request identifiers.
+    assert record(b, 'api_request_error', {'api_request_id': rid, 'session_id': 's', 'started_at': T0,
+                                            'ended_at': T0 + 0.5, 'model': 'm1', 'status_code': 500})
+    loaded = sources.load_latency_rows(home)
+    assert len(loaded) == 2 and {r['profile'] for r in loaded} == {'a', 'b'}
+    total = latency.report(loaded, {})['total']
+    assert total['timing']['ok'] == 1 and total['timing']['retried'] == 0
+    assert total['duration_s'] == {'n': 1, 'p50': 3.0, 'p95': 3.0}
+    # A genuine failed attempt in the same profile still excludes the success.
+    assert record(a, 'api_request_error', {'api_request_id': rid, 'session_id': 's', 'started_at': T0,
+                                            'ended_at': T0 + 0.5, 'model': 'm1', 'status_code': 500})
+    total = latency.report(sources.load_latency_rows(home), {})['total']
+    assert total['timing']['ok'] == 0 and total['timing']['retried'] == 1
+    assert total['duration_s']['n'] == 0
+
+@pytest.mark.parametrize('first,status', [(..., 'not_recorded'), (None, 'not_streamed')])
+@pytest.mark.parametrize('explicit_retry', [True, False])
+def test_retry_without_first_chunk_not_clean_duration(tmp_path, first, status, explicit_retry):
+    db = tmp_path / 'hermes' / 'tokenscope' / 'ledger.sqlite3'
+    db.parent.mkdir(parents=True)
+    call(db, T0, first=first, end=T0 + 3)  # a clean observed duration without first chunk
+    call(db, T0 + 10, first=first, end=T0 + 40, retry=int(explicit_retry))
+    if not explicit_retry:
+        assert record(db, 'api_request_error', {'api_request_id': f'r{N[0]}', 'session_id': 's',
+                                                'started_at': T0 + 10, 'ended_at': T0 + 20,
+                                                'model': 'm1', 'status_code': 500})
+    total = latency.report(sources.load_latency_rows(db.parent.parent), {})['total']
+    # Missing first chunks remain visible as missing, not measured zero or a retried TTFC.
+    assert total['timing'][status] == 2 and total['retried_ttfc_s']['n'] == 0
+    assert total['duration_s'] == {'n': 1, 'p50': 3.0, 'p95': 3.0}
