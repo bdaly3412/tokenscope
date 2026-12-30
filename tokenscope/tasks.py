@@ -482,7 +482,8 @@ def report(home, task, multipliers=None):
         parent_loop=loop,
         unavailable=dict(  # what the sources do not record, so no figure above can show it
             failed_calls=sorted({k[0] for k in every if from_transcript(k[1])}),
-            delegation=[p for p in agents if not any(session_meta(meta, (p, part.rows[k]['session_id']), ()) for k in every if k[0] == p)]))
+            delegation=[p for p in agents if not all((session_meta(meta, (p, part.rows[k]['session_id']), ()) or {}).get('parent_known')
+                                                     for k in every if k[0] == p)]))
 
 
 def _line(p):
@@ -542,7 +543,7 @@ def render(r):
     if missing['failed_calls']:
         lines.append(f"not available: failed calls of {', '.join(missing['failed_calls'])} (its transcripts do not show them)")
     if missing['delegation']:
-        lines.append(f"not available: which session started which in {', '.join(missing['delegation'])}; bind a sub-agent's own session to count it")
+        lines.append(f"not available: which session started which, for some or all of {', '.join(missing['delegation'])}; bind a sub-agent's own session to count it")
     return '\n'.join(lines + [_binding_text(b) for b in r['bindings']])
 
 
