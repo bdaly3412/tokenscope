@@ -12,11 +12,11 @@ Moved from the README at v0.2.0. Hermes versions are those tested at the time; v
 | Pilot reconciliation check | [pilot-check.md](pilot-check.md), `tests/test_pilot_check.py` | Offline against fixtures; it has not been run on a live pilot |
 | DirectSDK route | [directsdk-route.md](directsdk-route.md) | Offline replay only |
 | Per-turn attempt ceiling and operator stop rule for a pinned pilot profile | [pilot-check.md](pilot-check.md#volume-limit-analysis), `tests/test_attempt_bound.py` (11 offline cases; the loopback upstream's own request count is the truth) | An arithmetic upper bound, not an attempt count; it holds only while the profile keeps the pins; read from one Hermes revision |
-| Live pilot (all profiles, 2026-12-02 to 04) | [pilot-report.md](pilot-report.md) | **PASS**: 2,214/2,214 accounted successful main calls, 0.00% error on all token classes. Claude route verified; Codex calls in reconciled sessions matched; OpenCode Go observed but not reconcilable. One open install-time race. |
+| Live pilot (all profiles, 2026-12-02 to 04) | [pilot-report.md](pilot-report.md) | **PASS**: 2,214/2,214 accounted successful main calls, 0.00% error on all token classes. Claude route verified; Codex calls in reconciled sessions matched; OpenCode Go observed but not reconcilable. One install-time contention incident, fixed after the pilot (offline regression only). |
 
 Latency results come from a synthetic loopback fixture timing two real `run_conversation` calls, alternating Observe off/on, 240 paired trials after one warm-up. The repeat run ([report](../benchmarks/reports/observe-loopback-idle-240-repeat.json)) gave a median paired change of +0.33% (95% bootstrap interval -0.53% to +1.29%). That host was not idle (85 of 192 CPU windows at or above 15%). A second repeat on an idle host ([report](../benchmarks/reports/observe-loopback-idle-240-repeat2.json)) **passed the predeclared gate**: +0.28% (95% interval -0.30% to +1.57%), with CPU mean 9.5% and 0 of 179 five-minute windows at or above 15%. The earlier 240-pair run gave +0.69% (-0.73% to +1.77%) on a non-idle host. Runs are recorded separately and not pooled. These figures do not describe live provider-path latency.
 
-Not established: account quota or spend, provider billing accuracy, completeness of failed-attempt records, auxiliary-call coverage, multi-writer or gateway behaviour, CCE provenance, non-Chat transports.
+Not established: account quota or spend, provider billing accuracy, completeness of failed-attempt records, auxiliary-call coverage, live multi-writer or gateway behaviour after the contention fix, CCE provenance, non-Chat transports.
 
 ## Limitations
 
@@ -25,5 +25,5 @@ Not established: account quota or spend, provider billing accuracy, completeness
 - Cannot see a start with no terminal event, retries hidden inside a transport, or surfaces that bypass the hooks.
 - Hermes may report canonical zero for an omitted detail; TokenScope cannot repair that.
 - Live-tested on Windows only. Linux and macOS paths are unit-tested, not live-tested.
-- Open: a hot-reload race when installing into an already-running gateway. Restarting Hermes after install avoids it.
+- The known install-time hot-reload incident was fixed in [PR #15](https://github.com/bdaly3412/tokenscope/pull/15). Busy health-only writes and housekeeping now defer without counting a loss; event IDs deduplicate overlapping observers. `tests/test_plugin_reload.py` exercises the actual plugin registration and unload callbacks against a held SQLite write lock: exactly one copy of each expected event is saved, the unloaded hook stops accepting events, and the healthy ledger reports no drops or false errors. This is an offline regression, not a retest of a live Hermes gateway. A restart after installation remains the recommended setup; prolonged contention, actual dropped events or shutdown problems are not covered by this no-loss claim.
 - Pruning is not secure erasure (`TOKENSCOPE_MAX_BYTES`, `TOKENSCOPE_RETENTION_SECONDS`; see [ledger-pilot.md](ledger-pilot.md)).
