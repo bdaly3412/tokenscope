@@ -24,6 +24,6 @@ Not established: account quota or spend, provider billing accuracy, completeness
 - Totals cover retained, successfully observed events only. They are not billing records or lifetime totals.
 - Cannot see a start with no terminal event, retries hidden inside a transport, or surfaces that bypass the hooks.
 - Hermes may report canonical zero for an omitted detail; TokenScope cannot repair that.
-- Live-tested on Windows only. Linux and macOS paths are unit-tested, not live-tested.
+- Live-tested on Windows only. Linux paths are unit-tested, not live-tested. Nothing tests macOS since 29 December 2026.
 - Open: a hot-reload race when installing into an already-running gateway. Restarting Hermes after install avoids it.
 - Pruning is not secure erasure (`TOKENSCOPE_MAX_BYTES`, `TOKENSCOPE_RETENTION_SECONDS`; see [ledger-pilot.md](ledger-pilot.md)).
