@@ -46,9 +46,8 @@ def price_factor(model, multipliers):
 def units(row, factor, ratio=1.0, cold=False):
     """Weighted units of one ledger row priced at `factor`. cold: the prompt prefix is new to the model, so tokens read
     from cache are written instead (a model switch cannot hit the previous model's cache)."""
-    if cold:
-        read = row.get('cached_input_tokens') or 0
-        row = dict(row, cached_input_tokens=0, cache_write_tokens=(row.get('cache_write_tokens') or 0) + read)
+    if cold and usage_known(row):  # an unknown row stays as it is, for weighted() to refuse
+        row = dict(row, cached_input_tokens=0, cache_write_tokens=row['cache_write_tokens'] + row['cached_input_tokens'])
     return sum(weighted(row, DEFAULT_WEIGHTS, factor).values()) * ratio
 
 

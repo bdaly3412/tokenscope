@@ -17,7 +17,7 @@ import bisect
 import heapq
 from collections import defaultdict
 
-from . import attrib, diagnose
+from . import attrib, diagnose, measure
 from .measure import separate_sessions
 
 SMALL_RESULT = 500  # est. tokens: at or below this, the call that carries the result costs more than the result
@@ -193,8 +193,11 @@ def analyse(rows, results, weights=None, multipliers=None, top=20):
             no_session += len(rs)
     for sid, calls in sessions.items():
         for c in calls:
-            p = profiles.setdefault(c.get('profile') or 'unknown', dict(_group(), calls=0, units=0.0, units_unknown=0))
+            p = profiles.setdefault(c.get('profile') or 'unknown', dict(_group(), calls=0, units=0.0, units_unknown=0,
+                                                                       least=0.0, most=0.0))
             p['calls'] += 1
+            lo, hi = measure.bounds(c, weights, diagnose._multiplier(c['model'], multipliers))
+            p['least'], p['most'] = p['least'] + lo, p['most'] + hi
             if diagnose.usage_known(c):
                 p['units'] += sum(diagnose.weighted(c, weights, diagnose._multiplier(c['model'], multipliers)).values())
             else:
@@ -226,6 +229,7 @@ def analyse(rows, results, weights=None, multipliers=None, top=20):
             run_sessions.add(sid)
             run_list.append((tool, sid, len(ks)))
     window = sum(p['units'] for p in profiles.values())
+    least, most = (sum(p[k] for p in profiles.values()) for k in ('least', 'most'))
     main_calls = sum(p['calls'] for p in profiles.values())
     unknown = sum(p['units_unknown'] for p in profiles.values())
     exposure = sum(e['exposure_tokens'] for e in groups.values())
@@ -240,7 +244,7 @@ def analyse(rows, results, weights=None, multipliers=None, top=20):
             exposure=dict(tokens=round(e['exposure_tokens']), cache_read=round(e['exposure_cache_read']),
                           cache_write=round(e['exposure_cache_write']), fresh=round(e['exposure_fresh']),
                           split_unknown=round(e['exposure_split_unknown'])),
-            batching=_batching(e, window)))
+            batching=_batching(e, least, most)))
     tools.sort(key=lambda t: (-(t['batching']['known_units'] or 0), -t['follow_up_calls'], t['tool']))
     total = _group()
     for e in groups.values():
@@ -253,24 +257,26 @@ def analyse(rows, results, weights=None, multipliers=None, top=20):
         window_units=round(window), calls_unknown_usage=unknown,
         exposure=dict(tokens=round(exposure), input_tokens=totals['input_tokens'], share_of_input=share(exposure, totals['input_tokens']),
                       calls_capped=totals['calls_capped'], calls_without_input=totals['calls_without_input']),
-        batching=dict(_batching(total, window), sessions=len(run_sessions), small_result_tokens=SMALL_RESULT, min_run=MIN_RUN),
+        batching=dict(_batching(total, least, most), sessions=len(run_sessions), small_result_tokens=SMALL_RESULT, min_run=MIN_RUN),
         tools=tools[:top], tools_not_listed=max(len(tools) - top, 0),
         profiles=[dict(profile=n, main_calls=p['calls'], follow_up_calls=round(p['follow_up_calls']), units=round(p['units']),
-                       calls_unknown_usage=p['units_unknown'], batching=_batching(p, p['units']))
+                       calls_unknown_usage=p['units_unknown'], batching=_batching(p, p['least'], p['most']))
                   for n, p in sorted(profiles.items(), key=lambda kv: (-kv[1]['resent_units'], kv[0]))],
         _runs=run_list)
 
 
-def _batching(e, window):
+def _batching(e, least, most):
     """Candidate runs. `known_units` sums the calls that reported cache fields; `ceiling_units` is the same figure only
-    when every one did, because a sum with parts missing is not an upper bound."""
+    when every one did, because a sum with parts missing is not an upper bound. The window used between `least` and
+    `most` (measure.bounds): `known_share` is of the most, so unreported usage cannot raise it, and None when the most has no
+    end; `ceiling_share` is of the least."""
     known = e['avoidable_calls'] - e['resent_unknown']
     units = e['resent_units'] if known or not e['avoidable_calls'] else None
-    part = round(units / window, 4) if units is not None and window else None
+    of = lambda total: round(units / total, 4) if units is not None and total else None
     return dict(runs=e['runs'], steps=e['run_steps'], avoidable_calls=e['avoidable_calls'], calls_unknown=e['resent_unknown'],
-                known_units=None if units is None else round(units), known_share=part,
+                known_units=None if units is None else round(units), known_share=None if most == measure.UNBOUNDED else of(most),
                 ceiling_units=None if units is None or e['resent_unknown'] else round(units),
-                ceiling_share=None if e['resent_unknown'] else part)
+                ceiling_share=None if e['resent_unknown'] else of(least))
 
 
 def public(report):

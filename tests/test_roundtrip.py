@@ -103,6 +103,16 @@ def test_a_partial_sum_is_never_called_a_ceiling():
     assert 'not counting 1 calls' in roundtrip.render(d)
 
 
+def test_calls_of_unknown_usage_cannot_raise_a_share_of_the_window():
+    """The run re-sends 2,000 units. A call that reported nothing may have used any amount: no share is known to be
+    that large. One that reported its prompt but no cache counters used at most 1,250 more than its output."""
+    calls, results = [call(k, 1000) for k in range(5)], [res(0, 10), res(1, 11), res(2, 10)]
+    assert run(calls, results)['batching']['known_share'] == round(2000 / 5250, 4)
+    b = run(calls[:4] + [call(4, None, out=None)], results)['batching']
+    assert (b['known_units'], b['known_share']) == (2000, None) and b['ceiling_share'] == round(2000 / 4200, 4)
+    assert run(calls[:4] + [call(4, 1000, read=None, write=None)], results)['batching']['known_share'] == round(2000 / 5500, 4)
+
+
 def test_sources_without_tool_results_do_not_dilute_the_follow_up_share():
     d = run([call(0, 1000), call(1, 1000)] + [call(k, 1000, sid='codex') for k in range(8)], [res(0, 10)])
     assert (d['main_calls'], d['calls_in_sessions_with_results'], d['follow_up_share']) == (10, 2, 0.5)

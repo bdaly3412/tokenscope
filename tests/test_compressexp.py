@@ -901,3 +901,23 @@ def test_a_missing_run_of_another_arm_touches_no_pair_and_blocks_nothing(tmp_pat
     r = cx.report(home, 'x1', resamples=300)
     assert only(r) == before and before['recommended'] and not only(r, arm='c')['recommended']
     assert r['recommendations']['code'] == {'arm': 'b', 'eligible': ['b']}
+
+
+FAILED_BLIND = dict(failed_calls=1, failed_unknown_calls=1, weighted_bounds=[5.0, 1_570_005.0])  # one call that reported nothing
+NOT_REPORTED = dict(status='unknown', weighted=None)
+
+
+@pytest.mark.parametrize('unknown', [FAILED_BLIND, NOT_REPORTED], ids=['failed call', 'attempt'])
+def test_one_unknown_cost_keeps_every_comparison_and_r12_from_a_verified_saving(tmp_path, unknown):
+    """#128, through to R12: the additive change, the paired ratio and the price corners each need every pair exact."""
+    home = tmp_path / 'h'
+    synth(home, {'a': (SAME, 10.0), 'b': (SAME, 5.0)}, TASKS, TYPES)
+    _with_tokens(home, lambda arm: (1000, 600, 100, 100) if arm == 'a' else (500, 300, 50, 50))
+    c = only(cx.report(home, 'x1', resamples=300))
+    assert c['cost_change']['eligible'] and c['cost_ratio']['verdict'] == c['cost_ratio']['price_corners']['robust'] == 'saves'
+    (f,) = _r12(home)
+    assert f['evidence_level'] == 'experimentally_verified'
+    _costs(home, 'b', lambda i, b: unknown if i == b == 0 else None)
+    c = only(cx.report(home, 'x1', resamples=300))
+    assert not c['cost_change']['eligible'] and c['cost_ratio']['verdict'] == 'inconclusive'
+    assert c['cost_ratio']['price_corners']['robust'] == 'unreliable' and not c['recommended'] and _r12(home) == []
