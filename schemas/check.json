@@ -26,11 +26,11 @@
   "$defs": {
     "rule": {
       "type": "object",
-      "required": ["rule", "route", "limit", "observed", "status", "reason"],
+      "required": ["rule", "route", "limit", "observed", "status", "state", "reason"],
       "properties": {
         "unknown_usage_calls": { "type": "integer", "minimum": 0 },
         "observed_max": { "type": ["number", "null"], "minimum": 0,
-          "description": "The most it could be. Null when missing usage leaves no upper limit." },
+          "description": "The most it could be. Null when missing usage or an unrecorded part of the window leaves no upper limit." },
         "headroom_per_unknown_call": { "type": ["number", "null"], "minimum": 0,
           "description": "What each unreported call may have used without breaking the limit." },
         "rule": { "type": "string" },
@@ -40,7 +40,9 @@
         "route": { "type": ["string", "null"] },
         "limit": { "type": ["number", "null"], "minimum": 0 },
         "observed": { "type": ["number", "null"], "minimum": 0 },
-        "status": { "type": "string" },
+        "status": { "type": "string", "enum": ["ok", "breach", "unknown"] },
+        "state": { "type": "string", "enum": ["compliant", "breach", "insufficient_coverage", "measurement_unavailable"],
+          "description": "Why the rule has its status. The last two are the two kinds of unknown; neither passes --strict." },
         "reason": { "type": "string" }
       }
     }

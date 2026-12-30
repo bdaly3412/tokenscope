@@ -15,7 +15,7 @@ tests: [tests/test_gate.py, tests/test_budgets.py, tests/test_outcomes.py, tests
 
 ## Why this shape
 
-A gate must not pass or fail on missing data, so a rule is `ok`, `breach` or `unknown`, and `--strict` turns unknown into a failure.
+A gate must not pass or fail on missing data, so a rule is `ok`, `breach` or `unknown`, and `--strict` turns unknown into a failure. `state` splits unknown into too little history and could not be measured.
 
 ## Shape
 

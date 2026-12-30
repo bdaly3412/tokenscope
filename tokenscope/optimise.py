@@ -22,7 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import anomalies, attrib, breakdown, hermesconfig, latency, measure, modelcaps, outcomes, profile, roundtrip, sources, summary
-from .diagnose import DEFAULT_WEIGHTS, LABEL, tokens_known, usage_known
+from .diagnose import DEFAULT_WEIGHTS, LABEL, tokens_known
 from .measure import answered, figure, separate_sessions
 
 SCHEMA = 'tokenscope.recommendations.v1'
@@ -230,6 +230,12 @@ class Snapshot:
         # usage from an agent with no tool data here (Codex, OpenCode, OTLP) cannot dilute them below a threshold.
         self.tool_input_total = sum(r['input_tokens'] for r in known if _reads_tools(self.source, r.get('profile')))
         self.weighted_total = sum(v for v in self.w.values() if v is not None)
+        # A share is of everything in the window. A total with calls left out is only a lower bound, and a share of it
+        # would be too high: unreported usage must never create a finding or raise its status (docs/measurement.md).
+        self.input_whole = self.input_total if len(known) == len(self.rows) else None
+        self.tool_input_whole = (self.tool_input_total if all(tokens_known(r) for r in self.rows
+                                                              if _reads_tools(self.source, r.get('profile'))) else None)
+        self.spans = {id(r): attrib.weighted_bounds(r, DEFAULT_WEIGHTS, self.mult, self.meta) for r in self.rows}
         self.by_session = defaultdict(list)
         for r in self.rows:
             if r['session_id']:
@@ -240,6 +246,15 @@ class Snapshot:
         self._calls_ix = None
         self._row_ix = None
         self._proj = {}
+
+    def weighted_share(self, rows):
+        """(share, least) of the window's weighted units used by `rows`. `share` is None unless every call of the window
+        could be weighed; `least` holds whatever the others used, and is what a threshold is tested against."""
+        mine = {id(r) for r in rows}
+        part = measure.add(self.spans[i] for i in mine)[0]
+        total = part + measure.add(v for i, v in self.spans.items() if i not in mine)[1]
+        least = part / total if total else 0.0
+        return (round(least, 4) if total and None not in self.w.values() else None), least
 
     def calls_index(self):
         """{session: ([started_at], [main call])}: built once, shared by every rule that joins results to calls."""
@@ -536,7 +551,8 @@ def usage_context(s):
         label, attr = s.project_of(sid)
         if attr != 'unavailable' and any(s.w[id(r)] is not None for r in s.by_session[sid]):
             proj[label] += w
-    top = max(sorted(proj.items()), key=lambda kv: kv[1], default=None)
+    whole = None if None in s.w.values() else s.weighted_total  # see Snapshot: a share of a partial total is too high
+    top = max(sorted(proj.items()), key=lambda kv: kv[1], default=None) if whole else None
     tied = outcomes.report(s.tied, resamples=0)  # tasks that reported nothing stay in it: the figure is then a minimum
     cost = (tied['total_weighted'] / tied['accepted_with_calls']
             if len(s.tied) >= MIN_TASKS and tied['accepted_with_calls'] and tied['total_weighted'] is not None else None)
@@ -550,9 +566,9 @@ def usage_context(s):
                       uncovered_profiles=[clean(p) for p in uncovered], silent_profiles=[clean(p) for p in silent],
                       basis=f'your own active days in the {anomalies.BASELINE_DAYS} days before this window (same profiles), answered calls only; needs {BASELINE_MIN_DAYS}+ active days'
                             + ''.join(f'; {w}' for w in why)),
-        concentration=dict(sessions=len(sw), top_session_share_of_weighted=_share(max(sw.values(), default=0), s.weighted_total) if len(sw) > 1 else None,
-                           top_project=clean(top[0]) if top else None, top_project_share_of_weighted=_share(top[1], s.weighted_total) if top else None,
-                           attributed_share_of_weighted=_share(sum(proj.values()), s.weighted_total)),
+        concentration=dict(sessions=len(sw), top_session_share_of_weighted=_share(max(sw.values(), default=0), whole) if len(sw) > 1 else None,
+                           top_project=clean(top[0]) if top else None, top_project_share_of_weighted=_share(top[1], whole) if top else None,
+                           attributed_share_of_weighted=_share(sum(proj.values()), whole)),
         verified=dict(joined_tasks=len(s.tied), min_tasks=MIN_TASKS,
                       partially_unknown_tasks=sum(t['cost'] is None or bool(t.get('unknown_rows')) for t in s.tied),
                       unjoined_tasks=len(s.joined_all) - len(s.tied), inferred_tasks=sum(t['link'] == 'window' for t in s.tied),
@@ -741,7 +757,7 @@ def r01_tool_output(s):
         by[attrib.tool_group(r['tool'])].append(r)
     all_reread = sum(r['chars'] // 4 * r['later_calls'] for r in s.rs)
     reread_of = {t: sum(r['chars'] // 4 * r['later_calls'] for r in rs) for t, rs in by.items()}
-    volume = [t for t, rs in by.items() if len(rs) >= R01_VOLUME_MIN_N and s.tool_input_total and reread_of[t] >= R01_INPUT_SHARE * s.tool_input_total
+    volume = [t for t, rs in by.items() if len(rs) >= R01_VOLUME_MIN_N and s.tool_input_whole and reread_of[t] >= R01_INPUT_SHARE * s.tool_input_whole
               and sum(r['chars'] // 4 for r in rs) / len(rs) >= R01_MEAN_MIN]
     volume = set(sorted(volume, key=lambda t: (-reread_of[t], t))[:R01_MAX_VOLUME])
     out = []
@@ -754,7 +770,7 @@ def r01_tool_output(s):
         exposure = sum(r['chars'] // 4 * r['later_calls'] for r in focus)
         upper = any(not r['bounded'] for r in focus)
         unref = [r for r in big if r.get('unreferenced')]
-        share = _share(exposure, s.tool_input_total)
+        share = _share(exposure, s.tool_input_whole)
         out.append(finding(
             'R01', tool, category='tool_output',
             title=f'Large results from {clean(tool)}' if len(big) >= R01_MIN_BIG else f'{clean(tool)} output is a large share of re-sent context',
@@ -872,7 +888,7 @@ def r02_repeated_reads(s):
         return []
     extra = sum(r['chars'] // 4 for r in same)
     exposure = sum(r['chars'] // 4 * r['later_calls'] for r in same)
-    share = _share(exposure, s.tool_input_total)
+    share = _share(exposure, s.tool_input_whole)
     worst = max(sorted(files), key=lambda k: len(groups[k]))  # sorted first: ties resolve the same way every run
     # Exact verification is never possible (content is not stored). The strongest case: enough identical-size repeats with
     # no command-running tool between them. If most could follow a shell command that may have changed the file, the
@@ -911,11 +927,30 @@ def _main_calls(rows):
                   key=lambda r: (r['started_at'] or 0, r['ended_at'] or 0))
 
 
+def _unbroken(rows):
+    """One session's main calls by time, cut wherever one did not report its prompt size: the calls on either side of it
+    are not neighbours, and comparing them could show a rebuild or growth that did not happen."""
+    runs = [[]]
+    for r in sorted((r for r in rows if r['kind'] == 'main'), key=lambda r: (r['started_at'] or 0, r['ended_at'] or 0)):
+        if r['input_tokens'] is None:
+            runs.append([])
+        else:
+            runs[-1].append(r)
+    return [c for c in runs if c]
+
+
+def _uncached(calls):
+    """(share, least): uncached share of the input over the calls that report cache reads, and the share that holds
+    however much of the other calls' input was read from cache."""
+    said = [r for r in calls if r['cached_input_tokens'] is not None]
+    part = sum(r['input_tokens'] - r['cached_input_tokens'] for r in said)
+    return _share(part, sum(r['input_tokens'] for r in said)), _share(part, sum(r['input_tokens'] for r in calls))
+
+
 def _r03_session(calls, caps, soon):
     """Per-call metrics for one session; capacity and pressure are resolved per call (model switches, capacity changes)."""
     res = [modelcaps.resolve(caps, r['model']) for r in calls]
     pressure = [r['input_tokens'] / c if c else None for r, (c, _) in zip(calls, res)]
-    cached = [r for r in calls if r['cached_input_tokens'] is not None]
     drops, flags = 0, []
     for a, b in zip(calls, calls[1:]):
         drops += b['input_tokens'] < DROP * a['input_tokens']
@@ -925,42 +960,43 @@ def _r03_session(calls, caps, soon):
                      if b['cached_input_tokens'] is None else b['cached_input_tokens'] < 0.5 * a['input_tokens'])
     rebuilds, unknown = measure.tally(flags)
     n, first, last = len(calls), calls[0]['input_tokens'], calls[-1]['input_tokens']
-    tot = sum(r['input_tokens'] for r in cached)
+    uncached, least_uncached = _uncached(calls)
     m = dict(calls=n, first_input=first, peak_input=max(r['input_tokens'] for r in calls), last_input=last,
              growth_per_call=round((last - first) / (n - 1)), drops=drops, rebuilds=rebuilds, rebuilds_unknown=unknown,
              rebuild_rate=None if rebuilds is None else round(rebuilds / (n - 1), 3),
-             uncached_share=_share(sum(r['input_tokens'] - r['cached_input_tokens'] for r in cached), tot),
+             uncached_share=uncached,
              cache_write_tokens=measure.total(r['cache_write_tokens'] for r in calls),
              peak_pressure=max((p for p in pressure if p is not None), default=None),
              capacity_sources=sorted({lab for _, lab in res}))
     hot = [r for r, p in zip(calls, pressure) if p is not None and p >= R03_PRESSURE]
     over = [r for r in calls if r['input_tokens'] >= soon]
-    unc = lambda rs: _share(sum(r['input_tokens'] - r['cached_input_tokens'] for r in rs if r['cached_input_tokens'] is not None),
-                            sum(r['input_tokens'] for r in rs if r['cached_input_tokens'] is not None))
+    unc = lambda rs: _uncached(rs)[1]
     trig = []
     if len(hot) >= R03_MIN_CALLS and (unc(hot) or 0) >= R03_UNCACHED:
         trig.append('pressure_uncached')  # >= 10 calls at >= 50% of their own model's capacity, mostly uncached
-    if (m['uncached_share'] or 0) >= R03_UNCACHED and (m['rebuild_rate'] or 0) >= R03_REBUILD_RATE \
+    if (least_uncached or 0) >= R03_UNCACHED and (m['rebuild_rate'] or 0) >= R03_REBUILD_RATE \
             and last >= R03_GROWTH_RATIO * first and m['growth_per_call'] >= R03_MIN_GROWTH:
         trig.append('growth_rewrites')  # growing fast while the cached prefix keeps breaking; independent of capacity
     if not trig and len(over) >= R03_MIN_CALLS and any(lab == modelcaps.UNKNOWN for _, lab in res) \
             and (unc(over) or 0) >= R03_UNCACHED:
         trig.append('configured_threshold_only')  # capacity unknown: weaker evidence, labelled as such
-    m.update(pressure_calls=len(hot), threshold_calls=len(over), uncached_share_pressure_calls=unc(hot))
+    m.update(pressure_calls=len(hot), threshold_calls=len(over), uncached_share_pressure_calls=_uncached(hot)[0])
     return m, trig, over
 
 
 def r03_context_growth(s):
     soon, cap = s.limits['soon'], s.limits['cap']
-    hits, weights, carried_tok, read_tok, read_of, nover = [], [], 0, 0, 0, 0
+    hits, weights, flagged, carried_tok, read_tok, read_of, nover = [], [], [], 0, 0, 0, 0
     for sid, rs in s.by_session.items():
         calls = _main_calls(rs)
-        if len(calls) < R03_MIN_CALLS:
+        # growth and rewrites are read from the whole run of calls: a session with a prompt of unknown size is left out
+        if len(calls) < R03_MIN_CALLS or len(calls) != sum(r['kind'] == 'main' for r in rs):
             continue
         m, trig, over = _r03_session(calls, s.caps, soon)
         if not trig:
             continue
         weights += [s.w[id(r)] for r in calls]
+        flagged += calls
         carried_tok += sum(r['input_tokens'] for r in over)
         read_tok += sum(r['cached_input_tokens'] for r in over if r['cached_input_tokens'] is not None)
         read_of += sum(r['input_tokens'] for r in over if r['cached_input_tokens'] is not None)
@@ -972,7 +1008,7 @@ def r03_context_growth(s):
         return []
     hits.sort(key=lambda h: (h['triggers'] == ['configured_threshold_only'], -(h['rebuilds'] or 0), h['session']))
     carried_w = measure.total(weights)
-    share = _share(carried_w, s.weighted_total)
+    share, least = s.weighted_share(flagged)
     profiles = sorted({h['profile'] for h in hits})
     done = [e for e in s.experiments if e[1] and any(c.get('recommended') for c in e[1]['comparisons'])]
     counts = {t: sum(t in h['triggers'] for h in hits) for t in ('pressure_uncached', 'growth_rewrites', 'configured_threshold_only')}
@@ -980,7 +1016,7 @@ def r03_context_growth(s):
     return [finding(
         'R03', 'context', category='context_growth',
         title='Context is growing or being re-sent uncached' if not weak else 'Large uncached context, capacity unknown (configured threshold only)',
-        status=_tier_by_share(share), level='inferred' if weak else 'observed', scope=dict(source=s.source, profiles=profiles),
+        status=_tier_by_share(least), level='inferred' if weak else 'observed', scope=dict(source=s.source, profiles=profiles),
         observation=dict(sessions=len(hits), triggers=counts, capacity_sources={
                              lab: sum(lab in h['capacity_sources'] for h in hits) for lab in (modelcaps.EXPLICIT, modelcaps.RECORDED, modelcaps.UNKNOWN)},
                          trigger_basis='the metric that fired is in each top session\'s `triggers`; absolute token count alone never fires',
@@ -1018,8 +1054,7 @@ def r04_cache_rebuilds(s):
     groups = dict(idle=[], model_switch=[], context_drop=[], context_rewrite=[], unexplained=[], gap_unknown=[], large_append=[],
                   read_unknown=[])
     unknown_writes = 0
-    for sid, rs in s.by_session.items():
-        calls = _main_calls(rs)
+    for sid, calls in ((sid, c) for sid, rs in s.by_session.items() for c in _unbroken(rs)):
         unknown_writes += sum(c['cache_write_tokens'] is None for c in calls[1:])
         groups['read_unknown'] += [(sid, c['cache_write_tokens']) for c in calls[1:] if profile.read_unknown(c)]  # may be rebuilds
         for i, gap, idle in profile._rebuilds(calls):
@@ -1064,7 +1099,7 @@ def r04_cache_rebuilds(s):
         if len(g) < R04_MIN_REBUILDS:
             continue
         tok = sum(t for _, t in g)
-        share = _share(tok, s.input_total)
+        share = _share(tok, s.input_whole)
         out.append(finding(
             'R04', kind, category='cache_rebuilds', title=title, status=_tier_by_share(share),
             level='observed' if kind == 'idle' else 'inferred', scope=dict(source=s.source, association=kind),
@@ -1102,17 +1137,20 @@ def _r04_settings(s, kind, sids):
 
 
 def r05_model_allocation(s):
-    by = defaultdict(float)
+    by, rows = defaultdict(float), defaultdict(list)
     for r in s.rows:
+        rows[breakdown._model(r, s.meta)].append(r)
         if s.w[id(r)] is not None:
             by[breakdown._model(r, s.meta)] += s.w[id(r)]
     if not by or not s.weighted_total:
         return []
-    model, w = max(sorted(by.items()), key=lambda kv: kv[1])
-    share = w / s.weighted_total
-    if share < 0.5:
+    model = max(sorted(rows), key=lambda m: measure.add(s.spans[id(r)] for r in rows[m])[0])
+    w = by.get(model)  # None: none of its calls could be weighed, though their bounds still place it
+    used = None if w is None else round(w)
+    share, least = s.weighted_share(rows[model])
+    if least < 0.5:
         return []
-    obs = dict(dominant_model=clean(model), share_of_weighted=round(share, 4), models=len(by),
+    obs = dict(dominant_model=clean(model), share_of_weighted=share, models=len(by),
                outcome_tasks_joined=len(s.tied), min_tasks=MIN_TASKS, window_days=s.days)
     common = dict(category='model_allocation', scope=dict(source=s.source, model=clean(model)),
                   inspect=['tokenscope counterfactual --help', 'tokenscope route simulate --help', 'tokenscope route recommend --help'])
@@ -1123,7 +1161,7 @@ def r05_model_allocation(s):
     if len(s.joined) < MIN_TASKS:
         return [finding('R05', model, title=f'{clean(model)} carries most usage; no quality evidence to change it',
                         status='collect_evidence', level='insufficient_evidence', observation=obs,
-                        impact=dict(metric='weighted_units', value=round(w), qualifier='observed', share_of_window_weighted=round(share, 4),
+                        impact=dict(metric='weighted_units', value=used, qualifier='observed', share_of_window_weighted=share,
                                     basis='usage share only; says nothing about whether another model would do the work as well'),
                         action='Do not change routing on this evidence. Record task outcomes, then run counterfactual and route recommend.',
                         reason=f'Only {len(s.joined)} verified tasks joined to reported usage (need {MIN_TASKS})',
@@ -1138,7 +1176,7 @@ def r05_model_allocation(s):
     if not cheaper:
         return [finding('R05', model, title=f'{clean(model)} carries most usage; outcome data shows no bounded cheaper alternative',
                         status='observation', level='insufficient_evidence', observation=dict(obs, counterfactual_targets=len((cf or {}).get('targets', []))),
-                        impact=dict(metric='weighted_units', value=round(w), qualifier='observed', share_of_window_weighted=round(share, 4),
+                        impact=dict(metric='weighted_units', value=used, qualifier='observed', share_of_window_weighted=share,
                                     basis='usage share; counterfactual ranges overlap or quality is unknown'),
                         action='Keep the current allocation; a controlled experiment is needed before any change.',
                         reason=s.damaged or 'No target model is cheaper per verified success with bounded intervals',
@@ -1163,15 +1201,16 @@ def r05_model_allocation(s):
 
 
 def r06_delegation(s):
-    child_w, parents, n = 0.0, defaultdict(int), 0
+    child_w, children, parents, n = 0.0, [], defaultdict(int), 0
     for sid, rs in s.by_session.items():
         parent = (s.meta.get(sid) or {}).get('parent')
         if parent:
             n += 1
             parents[parent] += 1
             child_w += sum(s.w[id(r)] or 0 for r in rs)
-    share = _share(child_w, s.weighted_total)
-    if n < R06_MIN_CHILDREN or (share or 0) < R06_MIN_SHARE:
+            children += rs
+    share, least = s.weighted_share(children)
+    if n < R06_MIN_CHILDREN or least < R06_MIN_SHARE:
         return []
     return [finding(
         'R06', 'delegation', category='delegation', title='Delegated subagent sessions carry a large share of usage',
@@ -1548,7 +1587,7 @@ def _batching_candidate(s):
         observation=dict(runs=b['runs'], sessions=b['sessions'], calls_in_runs=b['steps'], avoidable_calls_at_most=b['avoidable_calls'],
                          tools=top, small_result_est_tokens=b['small_result_tokens'], own_experiment=None if tested is None else dict(outcome=tested[0], name=tested[1]), window_days=s.days),
         impact=dict(metric='weighted_units_resent', value=b['known_units'], qualifier='estimate' if b['calls_unknown'] else 'upper_bound',
-                    share_of_window_weighted=b['known_share'],
+                    share_of_window_weighted=None if None in s.w.values() else b['known_share'],
                     basis='prompt re-sent by all but the last call of each detected run; not savings, and not a bound on batching in general'),
         action='Do not change anything on this alone: your own batching experiment did not support it.' if failed else
         'Test asking for independent commands in one call on your own tasks before adopting it.',
@@ -1561,7 +1600,7 @@ def _batching_candidate(s):
 
 
 def _candidate(s, key, title, rs, exposure, obs, action, lims):
-    share = _share(exposure, s.tool_input_total)
+    share = _share(exposure, s.tool_input_whole)
     bounded_all = all(r['bounded'] for r in rs)
     return finding(
         'R15', key, category='tool_candidates', title=title, status='observation', level='inferred',
@@ -1755,12 +1794,18 @@ def project_table(s):
             un['calls'] += 1
             un['sessions'].add(r['session_id'])
             continue
-        t = tab.setdefault(label, dict(attribution=attr, sessions=set(), calls=0, input=0, cache_write=0, results=0, result_tokens=0))
+        t = tab.setdefault(label, dict(attribution=attr, sessions=set(), calls=0, input=0, cache_write=0, most_write=0, unsized=0,
+                                     results=0, result_tokens=0))
         t['sessions'].add(r['session_id'])
         t['calls'] += 1
-        if usage_known(r):
-            t['input'] += r['input_tokens']
-            t['cache_write'] += r['cache_write_tokens'] or 0
+        size, read, write = r['input_tokens'], r['cached_input_tokens'], r['cache_write_tokens']
+        if size is None:
+            t['unsized'] += 1
+        else:  # `cache_write` is the least this project wrote, `most_write` the most the calls allow
+            said = write is not None and (read or 0) + write <= size
+            t['input'] += size
+            t['cache_write'] += write if said else 0
+            t['most_write'] += write if said else size if write is not None else max(size - (read or 0), 0)
         if attr == 'inferred':
             t['attribution'] = 'inferred'  # a project is only as well attributed as its weakest session
     for r in s.rs:
@@ -1788,12 +1833,13 @@ def r14_project(s, name):
                 attributed_share_of_calls=_share(attributed, total), unallocated_calls=un['calls'], window_days=s.days)
     out, sess = [], list(me['sessions'])
     med = lambda xs: sorted(xs)[len(xs) // 2] if len(xs) % 2 else sum(sorted(xs)[len(xs) // 2 - 1:len(xs) // 2 + 1]) / 2  # noqa: E731
-    if len(comps) >= R14_MIN_COMPARABLE and me['input']:
+    # the comparison must hold with every missing number against it: this project's least rate against the others' most
+    if len(comps) >= R14_MIN_COMPARABLE and me['input'] and not me['unsized']:
         rate = me['cache_write'] / me['input']
-        crates = [t['cache_write'] / t['input'] for t in comps.values() if t['input']]
+        crates = [1.0 if t['unsized'] else t['most_write'] / t['input'] for t in comps.values() if t['input'] or t['unsized']]
         if len(crates) >= R14_MIN_COMPARABLE and rate >= R14_MIN_WRITE_RATE and me['cache_write'] >= R14_MIN_WRITE_TOKENS \
                 and rate >= R14_RATIO * max(med(crates), 1e-9):
-            share = _share(me['cache_write'], s.input_total)
+            share = _share(me['cache_write'], s.input_whole)
             out.append(finding(
                 'R14', ('cache_writes', label), category='project', title=f'Project {clean(label)} writes the cache disproportionately often',
                 status=_tier_by_share(share), level=level, scope=dict(source=s.source, project=clean(label), project_attribution=me['attribution']),

@@ -435,6 +435,13 @@ def _pairs(base, arm):
     return out  # task -> [(base attempt, arm attempt)]
 
 
+def _scheduled(m, by):
+    """Every (block, task, attempt) that each arm was scheduled to run. Repeats per task are not in the experiment
+    manifest: any run that has an attempt shows that all of them should."""
+    each = {(t, 1) for t in m['task_types']} | {k[1:] for v in by.values() for k in v}
+    return {(b, *k) for b in {s['block'] for s in m['schedule']} for k in each}
+
+
 def _newcombe_paired(a, b, c, d):
     """Newcombe (1998) method 10 95% interval for p_arm - p_base over paired attempts. a both pass, b arm only,
     c base only, d both fail. Treats attempts as independent, so it is the optimistic side of the hull."""
@@ -451,7 +458,9 @@ def _newcombe_paired(a, b, c, d):
             dd + math.sqrt(max(0.0, hi[0] ** 2 + hi[1] ** 2 - 2 * phi * hi[0] * hi[1])))
 
 
-def _compare(pairs, margin, seed, reps, tag, target=TARGET_SAVING):
+def _compare(pairs, margin, seed, reps, tag, target=TARGET_SAVING, unpaired=0):
+    """Arm against baseline over `pairs`. `unpaired` scheduled pairs are not in it, because a run is missing or invalid:
+    the figures describe the others and no verdict gives a direction, since those may have been the ones against it."""
     nt, npair = len(pairs), sum(len(v) for v in pairs.values())
     both = sum(b['passed'] and a['passed'] for v in pairs.values() for b, a in v)
     neither = sum(not b['passed'] and not a['passed'] for v in pairs.values() for b, a in v)
@@ -459,7 +468,7 @@ def _compare(pairs, margin, seed, reps, tag, target=TARGET_SAVING):
     base_only = sum(b['passed'] and not a['passed'] for v in pairs.values() for b, a in v)
     out = dict(paired_tasks=nt, paired_attempts=npair, both_pass=both, both_fail=neither, arm_only_pass=arm_only,
                base_only_pass=base_only, quality_difference=None, interval95=None, cost_change=None, cost_ratio=None,
-               verdict='too little data')
+               unpaired_attempts=unpaired, verdict='too little data')
     if not npair:  # no paired attempt at all (pairs only holds tasks with at least one pair)
         return out
     q = [(sum(a['passed'] - b['passed'] for b, a in v), len(v)) for v in pairs.values()]
@@ -477,12 +486,13 @@ def _compare(pairs, margin, seed, reps, tag, target=TARGET_SAVING):
         diff = sum(u[0] for u in cu) / n
         rel = (lambda x: round(x / bm, 4)) if bm else (lambda x: None)
         out['cost_change'] = dict(known_pairs=n, total_pairs=npair, known_tasks=len(cu), total_tasks=nt,
-                                  eligible=nt >= MIN_TASKS and n == npair,  # a pair left out may have been the dear one
+                                  eligible=nt >= MIN_TASKS and n == npair and not unpaired,  # a pair left out may have been the dear one
                                   mean_difference=round(diff, 4), interval95=[round(clo, 4), round(chi, 4)],
                                   relative_change=rel(diff), relative_interval95=[rel(clo), rel(chi)])
-    out['cost_ratio'] = _cost_ratio(pairs, target)
+    out['cost_ratio'] = _cost_ratio(pairs, target, unpaired)
     if nt >= MIN_TASKS and npair >= MIN_PAIRS:
-        out['verdict'] = 'quality cost detected' if hi < 0 else 'non-inferior within margin' if lo >= -margin else 'inconclusive'
+        out['verdict'] = ('inconclusive' if unpaired else 'quality cost detected' if hi < 0
+                          else 'non-inferior within margin' if lo >= -margin else 'inconclusive')
     return out
 
 
@@ -490,12 +500,13 @@ def _sum4(attempts):
     return {k: sum(a['cost'][k] for a in attempts) for k in paired.COMPONENTS}
 
 
-def _cost_ratio(pairs, target):
+def _cost_ratio(pairs, target, unpaired=0):
     """Paired cost ratio arm/base with the task as the unit: per task, ln(sum of arm units / sum of base units) over the
     task's pairs with known cost; geometric mean over tasks with a Student-t 95% interval (benchmarks/paired_intervals.py),
     an exact sign-flip p, the observed σ (the planning input for the next run), the smallest saving this many tasks
     detects, and the same analysis at every price corner (paired.CORNERS) from the token counts. The figures describe the
-    pairs of known cost; with an unknown pair (`unknown_pairs`) the verdict gives no direction."""
+    pairs of known cost; with an unknown pair (`unknown_pairs`) or a scheduled pair that is
+    not there (`unpaired`) the verdict gives no direction."""
     d, four, unreported, unknown, lopsided = [], [], False, 0, 0
     for _, v in sorted(pairs.items()):
         kv = [(b, a) for b, a in v if _exact(b, a)]
@@ -510,7 +521,7 @@ def _cost_ratio(pairs, target):
     iv = paired.ratio_interval(d)
     out = dict(unit='task', tasks=len(d), method='paired log ratio, Student-t 95%', ratio=None, interval95=None,
                sd_log_ratio=None, signflip_p=None, detectable_saving=None, tasks_needed=None, target_saving=target,
-               verdict=paired.verdict(iv, unknown=unknown + lopsided), unknown_pairs=unknown, price_corners=None)
+               verdict=paired.verdict(iv, unknown=unknown + lopsided + unpaired), unknown_pairs=unknown, price_corners=None)
     if iv is None:
         return out
     var = not iv['degenerate']
@@ -519,10 +530,11 @@ def _cost_ratio(pairs, target):
                sd_log_ratio=round(iv['sd_log_ratio'], 4), signflip_p=round(paired.signflip_p(d), 4),
                detectable_saving=None if det is None else round(det, 4),
                tasks_needed=paired.pairs_needed(iv['sd_log_ratio'], target) if var else None)
-    if unreported or unknown:
+    if unreported or unknown or unpaired:
         out['price_corners'] = dict(robust='unreliable', corners=[],
                                     reason='some calls did not report cache reads or writes: the token split is unknown' if unreported
-                                    else f'{unknown} pairs have an unknown cost')
+                                    else f'{unknown} pairs have an unknown cost' if unknown
+                                    else f'{unpaired} scheduled pairs are missing')
     elif len(four) == len(d):
         # priced() takes input_tokens as the whole prompt (cache reads and writes inside it). A sum that is smaller than
         # its own cache tokens means the source reports input without cache, and every corner would be wrong.
@@ -646,16 +658,17 @@ def report(home, name, resamples=2000, seed=0, tool_rows=None, meta=None):
             at = [a for k, a in by.get(lab, {}).items() if types.get(k[1]) == t]
             if at:
                 arms[lab]['types'][t] = _cell(at)
-    recs = {}
+    recs, sched = {}, _scheduled(m, by)
     for t in tnames:
         eligible = []
+        due = {k for k in sched if types.get(k[1]) == t}
         for lab in labels:
             if lab == m['baseline']:
                 continue
             base = {k: a for k, a in by.get(m['baseline'], {}).items() if types.get(k[1]) == t}
             arm = {k: a for k, a in by.get(lab, {}).items() if types.get(k[1]) == t}
             c = dict(arm=lab, task_type=t, **_compare(_pairs(base, arm), m['margin'], seed, resamples, f'{lab}:{t}',
-                                                      m.get('target_saving', TARGET_SAVING)))
+                                                      m.get('target_saving', TARGET_SAVING), len(due - (base.keys() & arm.keys()))))
             cc = c['cost_change']
             # A passing aggregate cannot supply treatment evidence for a type where the marker was absent.
             bad = [x for x in (m['baseline'], lab) if x in expo and (not expo[x]['ok'] or not expo_by_type[x][t]['ok'])]
@@ -672,6 +685,7 @@ def report(home, name, resamples=2000, seed=0, tool_rows=None, meta=None):
             # typical task (paired log-ratio t interval). Requiring both (an intersection-union rule) cannot raise the
             # false-claim rate above the t interval's; it costs power. The t interval is what holds the rate near 5%: the
             # additive percentile bootstrap alone claimed ~10% two-sided at 12 tasks (benchmarks/reports/paired-intervals.json)
+            # A scheduled pair that is not there leaves both verdicts inconclusive (_compare), so it blocks this too (#133).
             # A saving that holds only at some assumed prices is not a verdict: when the token split is known, the ratio
             # must say 'saves' at every price corner too (paired.CORNERS); without a split the corners cannot be run.
             pc = None if cr is None else cr['price_corners']
@@ -734,6 +748,9 @@ def render(r):
                          f"{_pct(cr['target_saving'])} needs ~{cr['tasks_needed'] or ('?' if cr['verdict'] == 'no variation' else '>10000')} tasks"
                          + (f"; across price corners: {pc['robust']}" if pc else '')
                          + (f"; {cr['unknown_pairs']} of {c['paired_attempts']} pairs have an unknown cost" if cr['unknown_pairs'] else ''))
+        if c['unpaired_attempts']:
+            lines.append(f"    {c['unpaired_attempts']} of {c['paired_attempts'] + c['unpaired_attempts']} scheduled pairs are missing "
+                         'and may have gone the other way: no verdict, not recommended')
         if c.get('recorded_differently'):
             lines.append(f"    not recorded the same way: {c['recorded_differently']}; not recommended")
         if c.get('batched') is False:

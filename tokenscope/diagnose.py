@@ -64,13 +64,14 @@ def _multiplier(model, multipliers):
 
 
 def weighted(row, weights, mult=1.0, ttl_split=False):
-    """Weighted units per bucket of a row with known usage (measure.usage_known; otherwise use measure.bounds: here a
-    missing counter would count as 0). Cache writes are one flat weight unless ``ttl_split`` is set and the row's 5m/1h split
+    """Weighted units per bucket of a row with known usage (measure.usage_known). Any other row raises: a missing counter
+    would count as 0 here, so it has no one price, only measure.bounds. Cache writes are one flat weight unless ``ttl_split`` is set and the row's 5m/1h split
     is known: then the 1h part weighs TTL_1H_WEIGHT. A row with an unknown split stays flat either way."""
-    n = lambda k: row[k] or 0
-    read, write = n('cached_input_tokens'), n('cache_write_tokens')
-    parts = {'uncached': max(n('input_tokens') - read - write, 0), 'cache_read': read,
-             'cache_write': write, 'output': n('output_tokens')}
+    if not usage_known(row):
+        raise ValueError('a row of unknown usage has no one weighted cost: use measure.bounds')
+    read, write = row['cached_input_tokens'], row['cache_write_tokens']
+    parts = {'uncached': row['input_tokens'] - read - write, 'cache_read': read,
+             'cache_write': write, 'output': row['output_tokens']}
     out = {k: v * weights[k] * mult for k, v in parts.items()}
     if ttl_split:
         five, hour = row.get('cache_write_5m_tokens'), row.get('cache_write_1h_tokens')

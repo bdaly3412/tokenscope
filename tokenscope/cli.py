@@ -51,6 +51,12 @@ def _health(db_path, doctor=False):
             result['schema_supported'] = LEDGER_SCHEMA_VERSION  # above it: a newer tokenscope wrote this ledger
             result['integrity'] = ('ok' if [row[0] for row in db.execute('PRAGMA quick_check')] == ['ok']
                                    else 'failed')
+            if result["integrity"] == "ok" and result["schema_version"] <= LEDGER_SCHEMA_VERSION:
+                from .source_overlap import possible_overlap
+                try:
+                    result["possible_source_overlap"] = possible_overlap(db)
+                except sqlite3.Error:
+                    result["possible_source_overlap"] = {"state": "unavailable", "note": "Ledger metadata could not be read."}
     return result
 
 
@@ -825,7 +831,8 @@ def build_parser():
                     help='previously cached tokens a call must fail to read to count as a bust (default 1024)')
     ck = commands.add_parser('check', help='budget gate for CI/cron: exit 0 ok, 1 breach, 3 config error, 4 unknown with --strict')
     ck.add_argument('--json', action='store_true')
-    ck.add_argument('--strict', action='store_true', help='exit 4 when nothing breached but a rule is unknown')
+    ck.add_argument('--strict', action='store_true',
+                    help='exit 4 when nothing breached but a rule is unknown (too little history, or something could not be measured)')
     ck.add_argument('--context-max-age-hours', type=_positive, default=24,
                     help='context rule is unknown when the latest main call is older than this (default 24)')
     ck.add_argument('--profile', action='append', help='only these profiles (default: all)')

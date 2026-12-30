@@ -6,7 +6,7 @@ verified: 2026-12-26 1aedf4e
 title: measurement
 description: What a missing number means - known usage, bounds, comparisons, session identity.
 files: [tokenscope/measure.py, tokenscope/claims.py]
-tests: [tests/test_measurement_integrity.py, tests/test_claims.py]
+tests: [tests/test_measurement_integrity.py, tests/test_claims.py, tests/test_measure_inventory.py]
 ---
 
 # measurement
@@ -31,7 +31,7 @@ Reports used to decide for themselves, and disagreed: a missing cache counter wa
 - **owns:** the meaning of missing usage.
 - **owned-by:** [answer-a-report](../../processes/answer-a-report.md).
 - **joins:** [usage-reports](usage-reports.md), [gates-outcomes](gates-outcomes.md), [eval-and-experiments](../experiments/eval-and-experiments.md).
-- **looks-like-but-is-not:** `tokenscope/diagnose.py:weighted` prices a known row; on an unknown one it would count the missing part as 0.
+- **looks-like-but-is-not:** `tokenscope/diagnose.py:weighted` prices a known row and raises on any other. A new caller has to be listed in `tests/test_measure_inventory.py`.
 
 ## If you change this
 

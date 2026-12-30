@@ -41,6 +41,10 @@ One ledger row is one **attempt**. Main-call retries are separate rows, one for 
 - **Totals** (`today`, `week`, `models`, `sessions`, `projects`, `trend`, `windows`, `check`, `outcomes`, `experiment`, `diagnose`, MCP usage) cover every attempt. Failed calls usually report no usage, so they make a total a lower bound.
 - **Reports about answers** (latency, prompt size, cache behaviour, `optimise` rules, `anomalies`) cover answered calls only.
 
+## Shares
+
+A share of the window is "part of everything used". When a call cannot be counted, the counted total is only a lower bound, and a share of it would be too high. So in `optimise` a share of window input or weighted units is `null` unless every call of the window reported what the total needs (the largest project is then not named either), and a threshold on such a share is tested against the least it can be: the part against the most the other calls allow (`measure.bounds`). A comparison of rates between groups is made with this group's least against the others' most. Sequence rules (context growth, cache rebuilds) do not compare two calls across one whose prompt size is unknown. `tests/test_measure_inventory.py` checks on synthetic workloads that hiding counters never adds a finding, raises its status or raises a share, and lists every caller of the row price with what it does about unknown rows.
+
 ## Identity
 
 A session is `(profile, session id)`. Ids are not assumed unique across profiles. Delegation and task outcomes are recorded with the bare id, so when several profiles share one, TokenScope does not guess: those sessions stay out of delegation trees and those tasks are unjoined. Project and model come from the session's own `state.db` when an id is shared.
@@ -149,11 +153,11 @@ The interval formula follows from linearity, as described above; there is no mac
 - **Lost session ids are found by time only.** When a session's start is not recorded and it lost the ids of calls more than an hour before the first call that kept one, those calls are not seen as possibly its own.
 - **A deleted call of a session without a recorded start** leaves no trace, so a task can look as if it began later than it did.
 - **Coverage has a start, not gaps.** A profile that stopped recording and one that stopped working look the same; it is named, not decided.
-- **`check` on a new ledger** can be `ok` for a week it has only partly recorded. The reason text says so; the status does not change.
+- **`check` on a new ledger** is `unknown` (`insufficient_coverage`) for a week it has only partly recorded, unless recorded use already breaches. A profile's record starts at its first call, so a profile that was simply idle before then reads the same.
 - **Calls TokenScope never saw** (a hook that did not run, a ledger that was full, rows past retention) are in no report. `tokenscope doctor` shows dropped events.
 - **Older ledger rows** keep what was recorded at the time. Nothing is rewritten.
 - **One request, two sources.** Claude Code transcripts and its OTLP export are matched on the request id. Transcript rows stored before that check existed cannot be matched.
-- **Codex files that mix both formats.** A `token_count` line is taken to describe the `token_usage_record` just before it. A build that wrote them in the other order would be counted wrongly. A repeated count between a record and the next one does not release the record, so in a file that mixes both formats a later call could be missed. If one copy of a session has lost a `token_usage_record` that another copy still has, its `token_count` gets a different id and the call is counted twice.
-- **Forked Codex sessions from old builds** may replay the parent's `token_count` lines, which would count them again. Builds that write `token_usage_record` are not affected.
+- **Codex files that mix both formats.** A `token_count` line is taken to describe the `token_usage_record` just before it. A build that wrote them in the other order would be counted wrongly. A repeated count between a record and the next one does not release the record, so in a file that mixes both formats a later call could be missed. If a copy of a session that has lost a `token_usage_record` is read before any copy that has it, the call is counted twice.
+- **Forked Codex sessions** copy the parent's `token_count` lines. They are recognised only while the parent's file can be read ([codex.md](codex.md#field-mapping)); otherwise they are counted again. Rows stored by an earlier version stay.
 - **Codex builds that do not report cache writes** give an interval, not a number.
 - **Codex and Claude Code transcripts** record responses, not failed requests, so failures from those sources are not visible.
