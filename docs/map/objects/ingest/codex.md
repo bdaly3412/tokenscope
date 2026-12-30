@@ -21,7 +21,8 @@ Histories are large and forked or archived copies repeat responses, so unchanged
 
 - `--codex-dir`, `CODEX_HOME`, `~/.codex` (`tokenscope/codex.py:default_dir`); `sessions/` and `archived_sessions/` (`tokenscope/codex.py:session_files`).
 - Lines are prefiltered by substring (`tokenscope/codex.py:KEEP`): a new record type is invisible until listed there.
-- `token_usage_record` is preferred; older `token_count` lines count only before a file's first record, identified by cumulative total (`tokenscope/codex.py:_file_events`).
+- `token_usage_record` is preferred; older `token_count` lines count only before a file's first record, identified by cumulative total (`tokenscope/codex.py:_scan`).
+- A fork's leading `token_count` lines that match its parent's are not counted, nor is a count that a copy of the session paired with a record (`tokenscope/codex.py:_file_events`). Those other files are found by the thread id in their name, so one file is not read in isolation.
 - Codex `input_tokens` is taken as the total, not summed (`tokenscope/codex.py:FIELDS`).
 - `.zst` needs Python 3.14, else counted `zst_unsupported` (`tokenscope/codex.py:ingest`).
 - Checkpoint `codex-checkpoint.json` sits beside the agent ledger: path hash to size and mtime (`tokenscope/codex.py:_checkpoint_path`, `tokenscope/codex.py:_key`).
@@ -38,7 +39,7 @@ Histories are large and forked or archived copies repeat responses, so unchanged
 
 ## If you change this
 
-- **Hits:** the `event_id` recipe (`tokenscope/codex.py:_file_events`) re-inserts history. A parsing fix does not reach checkpointed files without `--full`. `tokenscope/init.py:collect` uses `default_dir`, `session_files` and positional `ingest`.
+- **Hits:** the `event_id` recipe (`tokenscope/codex.py:_record_id`, `tokenscope/codex.py:_count_id`) re-inserts history. A parsing fix does not reach checkpointed files without `--full`. `tokenscope/init.py:collect` uses `default_dir`, `session_files` and positional `ingest`.
 - **Does not hit:** file walking and line reading live in `tokenscope/claudecode.py:transcripts` and `tokenscope/claudecode.py:_lines`, not here; editing them changes [claude-code](claude-code.md) too. `plugins/codex/` only runs the hook.
 
 ## Surfaces

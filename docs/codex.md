@@ -33,6 +33,13 @@ Prompts, replies, tool calls and their output, reasoning, instructions, `cwd`, g
 
 `event_id` is `cx-` + a hash of thread id and response id, so re-ingesting counts a response once. Files from older builds have no `token_usage_record`; `token_count` events (`info.last_token_usage`) are used there, and where the record just before one has no usable usage; repeated emissions with an unchanged cumulative total are dropped, and the id is a hash of the session and the cumulative total. A response is never counted from both sources: a `token_count` line is taken to describe the record just before it (true of all 1,146 such lines in the 41 real files checked). Values that break the ledger rules (for example cached above input) are skipped as `rejected_invalid`.
 
+Copies and forks are matched across files:
+
+- A fork's file starts with its own header and then holds its parent's lines. Records keep the parent's ids. The leading `token_count` lines that also appear, in order, in the parent's file are the parent's calls and are not counted again (`skipped.fork_replay`). The parent is found by its thread id in the file name, from `forked_from_id`, `parent_thread_id` or the copied `session_meta`.
+- A `token_count` that another copy of the session holds beside a `token_usage_record` is that record's call.
+
+If the parent's file is gone, or is a `.zst` this Python cannot read, the copied lines are counted under the fork. Rows stored by an earlier version are not removed. This handling is tested on synthetic files; forked sessions written by a real Codex build have not been checked.
+
 Subagent threads (`session_meta.source` is an object) are recorded as `main` under their own thread id and counted as `subagent_threads`. Turns that ended in an error carry no usage; they are counted as `failed_turns` (and `usage_limit_turns` for `usage_limit_exceeded`) and never recorded as zero rows.
 
 ## Incremental runs
