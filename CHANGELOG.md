@@ -17,6 +17,7 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 - `compress-experiment plan` says how many different tasks a quality claim needs, has the power figures in `--json`, and no longer understates the runs per arm. `eval` manifests and the report also record models, prompt sizes, compressions and check time ([protocols](docs/experiment-protocols.md) for #144, #145, #146).
 
 ### Fixed
+- First-run `init --opencode-dir` accepts an explicitly selected OpenCode database just like `ingest opencode`, including dry runs; direct file discovery now applies the same no-link rule as directory discovery (#176).
 - Real Codex and OpenCode data (#139): compressed rollouts under `sessions/` are no longer skipped silently; OpenCode compaction calls are recorded, its `shell` commands get a family and its message text counts when judging whether a large result was used; usage in an unrecognised format is reported.
 - `compress-experiment` captures exposure marker and tool-result coverage metadata during each attempt, not when a report is read. Pruning history no longer changes its exposure verdict; older runs without saved evidence cannot pass. An unreadable source is unknown, and a resume over missing evidence refuses before running pending children (#134).
 - The remaining reports follow [the measurement rules](docs/measurement.md#shares) when a call did not report its usage (#131), and a new report that adds up raw counters fails a test until it says how. Expect some figures to be withheld or to read `at least`:

@@ -225,3 +225,17 @@ def test_non_finite_and_non_string_values_do_not_crash(tmp_path):
     r = rows(tmp_path / 'h')[0]
     assert (r['input_tokens'], r['output_tokens'], r['model'], r['provider']) == (None, 5, None, 'p')
     assert SECRET.encode() not in sdk.ledger_path(tmp_path / 'h', 'opencode').read_bytes()
+
+def test_explicit_database_link_is_not_followed(tmp_path, monkeypatch):
+    from collections import Counter
+    from pathlib import Path
+    import os
+
+    path = tmp_path / 'opencode.db'
+    make_db(path, [assistant('msg_1', 1)])
+    actual = os.path.islink
+    # Exercise Windows hosts without file-link creation privileges as well.
+    monkeypatch.setattr(os.path, 'islink', lambda p: Path(p) == path or actual(p))
+    skipped = Counter()
+    assert opencode.databases(path, skipped) == []
+    assert skipped['link'] == 1
