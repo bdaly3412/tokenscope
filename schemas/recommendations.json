@@ -138,9 +138,54 @@
       "type": "array",
       "items": { "type": "object", "required": ["rule", "error"], "properties": { "rule": { "type": "string" }, "error": { "type": "string" } } }
     },
-    "notes": { "type": "array", "items": { "type": "string" } }
+    "notes": { "type": "array", "items": { "type": "string" } },
+    "lifecycle": {
+      "description": "Additive within v1. Absent where the shared stores are not read (dashboard). The findings log, and findings it knows that this report does not list: below its thresholds now, or found with other options.", "type": "object", "required": ["log", "damaged", "not_in_report"], "additionalProperties": false,
+      "properties": {
+        "log": {"enum": ["none", "ok", "damaged"]},
+        "damaged": {"type": ["string", "null"]},
+        "not_in_report": {"type": "array", "items": {"type": "object", "required": ["id", "rule", "title", "view", "lifecycle"], "additionalProperties": false, "properties": {"id": {"type": "string", "pattern": "^R[0-9]{2}-[0-9a-f]{6}$", "description": "Finding id."}, "rule": {"type": "string"}, "title": {"type": "string"}, "view": {"type": "object", "description": "The options it was found with: profiles, project, source."}, "lifecycle": {"$ref": "#/$defs/lifecycle"}}}}
+      }
+    }
   },
   "$defs": {
+    "lifecycle": {
+      "description": "Additive within v1. What was tried against this finding and what came of it. It never changes the finding's own `status` or `evidence_level`.", "type": "object", "required": ["state", "meaning", "next", "experiments"], "additionalProperties": false,
+      "properties": {
+        "state": {"enum": ["needs_evidence", "observation", "open", "planned", "running", "inconclusive", "unconfirmed", "rejected", "verified", "no_longer_holds", "withheld"], "description": "Of the newest experiment linked to the finding (repeats of a suite aside); without one, from the finding itself. `verified` needs `experiment report` = `improved`, or an `eval` or `compress-experiment` result that shows a lower cost with quality held. `unconfirmed`: cheaper on one measure only. `withheld`: a record cannot be read."},
+        "meaning": {"type": "string"},
+        "next": {"type": "object", "required": ["text", "command"], "additionalProperties": false, "properties": {"text": {"type": "string"}, "command": {"type": ["string", "null"], "description": "A tokenscope command; <placeholders> are values to fill in."}}},
+        "discovered": {"type": "object", "description": "The finding as it was when the first experiment was recorded.", "required": ["status", "evidence_level", "metric", "value", "qualifier", "share", "days", "recorded_at"], "properties": {"status": {"type": "string"}, "evidence_level": {"type": "string"}, "metric": {"type": "string"}, "value": {"type": ["number", "null"]}, "qualifier": {"type": "string"}, "share": {"type": ["number", "null"]}, "days": {"type": "number"}, "recorded_at": {"type": "number"}}},
+        "experiments": {"type": "array", "items": {"$ref": "#/$defs/experiment"}}
+      }
+    },
+    "experiment": {
+      "type": "object", "required": ["name", "kind", "basis", "state", "verdict", "reason", "linked_at", "started_at", "linked_after_start"], "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string"},
+        "kind": {"enum": ["period", "eval", "paired"]},
+        "basis": {"type": "string"},
+        "state": {"enum": ["needs_evidence", "observation", "open", "planned", "running", "inconclusive", "unconfirmed", "rejected", "verified", "no_longer_holds", "withheld"]},
+        "verdict": {"type": ["string", "null"], "description": "In the words of the command that decides it: experiment report, eval compare or compress-experiment report. Null when there is none, or it is withheld."},
+        "reason": {"type": ["string", "null"]},
+        "linked_at": {"type": "number"},
+        "started_at": {"type": ["number", "null"]},
+        "stopped_at": {"type": ["number", "null"]},
+        "linked_after_start": {"type": "boolean", "description": "The experiment had already begun when it was recorded against the finding, so its numbers could already be seen."},
+        "lever": {"type": "string"},
+        "profiles": {"type": "array", "items": {"type": "string"}},
+        "base": {"type": "string"},
+        "head": {"type": "string"},
+        "recheck_of": {"type": "string", "description": "The same suite and change as this earlier experiment, run again."},
+        "rel": {"type": ["number", "null"]},
+        "interval_rel": {"type": ["array", "null"], "items": {"type": ["number", "null"]}, "minItems": 2, "maxItems": 2},
+        "sessions": {"type": "array", "items": {"type": "integer"}},
+        "quality": {"type": "string"},
+        "outcomes": {"type": "array", "items": {"type": "integer"}},
+        "warnings": {"type": "array", "items": {"type": "string"}},
+        "monitoring": {"type": "object", "description": "Only for a verified improvement. `holds` and `no_longer_holds` both need evidence; everything else is `cannot_tell`.", "required": ["result", "reason"], "additionalProperties": false, "properties": {"result": {"enum": ["holds", "no_longer_holds", "cannot_tell"]}, "reason": {"type": "string"}, "notes": {"type": "array", "items": {"type": "string"}}, "comparison": {"type": "string"}, "compared_from": {"type": "number"}, "compared_to": {"type": "number"}, "sessions": {"type": "array", "items": {"type": "integer"}}, "rel": {"type": ["number", "null"]}, "interval_rel": {"type": ["array", "null"], "items": {"type": ["number", "null"]}, "minItems": 2, "maxItems": 2}, "cost": {"type": "string"}, "quality": {"type": "string"}}}
+      }
+    },
     "group": {
       "type": "object",
       "required": ["id", "title", "kind", "primary", "members", "findings", "scope", "evidence_level", "mechanism_status", "possible_mechanism",
@@ -208,7 +253,7 @@
       "required": ["id", "rule", "priority", "category", "title", "status", "evidence_level", "scope", "observation", "impact",
                    "recommendation", "verification", "limitations", "inspect", "overlaps_with"],
       "properties": {
-        "id": { "type": "string", "pattern": "^R[0-9]{2}-[0-9a-f]{6}$", "description": "Stable for the same rule and subject." },
+        "id": { "type": "string", "pattern": "^R[0-9]{2}-[0-9a-f]{6}$", "description": "Stable for the same rule and subject: tool, model, project, the profiles asked for and whose tool results were read. Dates, the window, row order and sizes do not change it." },
         "rule": { "type": "string", "pattern": "^R[0-9]{2}$" },
         "priority": { "type": "integer", "minimum": 1 },
         "category": {
@@ -222,6 +267,7 @@
         "possible_cause": { "type": "string", "description": "Additive. A hypothesis unless the rule's data supports it; may say the cause is not identified." },
         "alternative_explanations": { "type": "array", "items": { "type": "string" }, "description": "Additive." },
         "intervention_risk": { "enum": ["low", "medium", "high"], "description": "Additive. Declared per rule; used as a ranking tie-break, not a score." },
+        "lifecycle": { "$ref": "#/$defs/lifecycle" },
         "group": { "type": "string", "pattern": "^G-[0-9a-f]{6}$", "description": "Additive. Id of the group this finding belongs to." },
         "group_relation": { "enum": ["primary", "confirmed_common_mechanism", "likely_associated", "shared_observation", "independent"], "description": "Additive. Relation to the group's primary; `independent` = alone in its group." },
         "evidence_level": { "enum": ["experimentally_verified", "observed", "inferred", "simulated", "insufficient_evidence"] },
