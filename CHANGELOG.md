@@ -5,6 +5,7 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 ## [Unreleased]
 
 ### Fixed
+- A baseline comparison no longer reads as a drop when usage is missing (#130). The weekly digest withheld `change_pct` but still printed the current per-day figure and daily range without the profile or calls of unknown usage, next to a whole baseline; a period with missing usage or an unreadable ledger now has `null` for both. The daily range is also `null` when it covers a profile the other run did not look at. The desktop tab no longer prints "change: X vs Y" when there is no change figure.
 - `optimise` showed 0% of input as cache reads for calls that reported cache reads but no cache writes (Codex). The share now covers consistent calls that reported the read count, and `cache_read_reported_input_tokens` gives its denominator. Contributed by KingDing (#124).
 - Claims withstand more missing or damaged evidence (#122); [docs/measurement.md](docs/measurement.md#claims) has the rules. Expect fewer verdicts:
   - a torn line or a result without `recorded_at` in the outcome store withholds every claim read from it, with the reason (`damaged` in `outcomes`, `counterfactual` and `route simulate` JSON); `outcome record --replace` no longer drops torn lines;

@@ -266,7 +266,8 @@ def _recorded(doc, profile):
 def diff_metrics(base, cur):
     """Compare weighted units per covered day over every profile both digests looked at; report interval of the baseline
     days. A profile is in the figure whatever it reported: missing usage, a profile not recorded for either whole period,
-    or an unreadable ledger withhold the change figure and are named."""
+    or an unreadable ledger withhold the change figure and are named. A side with missing usage or an unreadable ledger
+    also has no per-day figure or daily range: what is left of it covers less than the other side."""
     active_b, active_c = set(base['profiles']), set(cur['profiles'])
     # a digest looked at the profiles it was asked for; one it could have seen and did not list had no calls
     looked = lambda d, p: p in d['profiles'] or d.get('selected') is None or p in d['selected']
@@ -281,10 +282,17 @@ def diff_metrics(base, cur):
     uncovered = [p for p in included if p in active_c and not (_recorded(base, p) and _recorded(cur, p))]
     ub, uc = base.get('uncovered_days', 0), cur.get('uncovered_days', 0)
 
+    def short(doc, figures):
+        return bool(doc.get('unreadable_ledgers')) or any(
+            x['weighted'] is None or x.get('unknown_usage_calls') for x in figures)
+
     def per_day(doc, side, skipped):
         n = doc['days'] - skipped
-        known = [x['weighted'] for x in side if x['weighted'] is not None]
-        return sum(known) / n if n and known else None
+        return sum(x['weighted'] for x in side) / n if n and side and not short(doc, side) else None
+
+    def daily_range(doc):  # taken over every profile of the digest, so also none when some of them are not compared
+        comparable = not short(doc, doc['profiles'].values()) and set(doc['profiles']) <= set(included)
+        return [doc['daily_min'], doc['daily_max']] if comparable else [None, None]
 
     b, c = per_day(base, sides[0], ub), per_day(cur, sides[1], uc)
     lost = sorted(set(base.get('unreadable_ledgers', ())) | set(cur.get('unreadable_ledgers', ())))
@@ -298,5 +306,4 @@ def diff_metrics(base, cur):
                 partly_unknown_profiles=partly,
                 change_pct=round(100 * (c - b) / b)
                 if b and c is not None and not (ub or uc or partly or unknown or uncovered or lost) else None,
-                baseline_daily_range=[base['daily_min'], base['daily_max']],
-                current_daily_range=[cur['daily_min'], cur['daily_max']])
+                baseline_daily_range=daily_range(base), current_daily_range=daily_range(cur))
