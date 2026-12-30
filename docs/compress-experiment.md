@@ -55,7 +55,8 @@ Optional, for cost power and treatment checks (see [experiment design](experimen
 alternate AB, BA, AB), the total attempts and how many are LLM attempts (tasks not declaring `"llm": false`). It runs
 nothing and states that running spends model quota. It also prints the fewest paired attempts per arm at which a result with
 zero discordance can show non-inferiority at the configured margin (73 at the default 0.05; the Newcombe half of the
-interval is the binding one), and any discordance needs more.
+interval is the binding one), and any discordance needs more. Those attempts speak for the tasks you ran. `plan` also prints how many *different* tasks
+are needed to speak for tasks like them (72 at 0.05, 36 at 0.10): repeats cannot replace them.
 
 It also prints **cost power**: the smallest cost saving the suite can detect with 80% power at `sigma_prior`, and how
 many tasks `target_saving` needs. When the suite has fewer tasks than that, `plan` warns that it is underpowered.
@@ -89,15 +90,17 @@ new generation of run ids (skipping any id that already owns recorded outcomes) 
 
 `compress-experiment report ID [--resamples 2000] [--seed 0] [--json]`. Per arm and task type: attempts, pass rate
 (Wilson 95%), cost per attempt (known attempts only, unknown counted), cost per verified success (**undefined** when
-there are zero passes). `cost_per_attempt_bounds` and `cost_per_success_bounds` cover every attempt; the text shows the
+there are zero passes). `models` lists the models seen, and `per_attempt` holds the means of calls, tokens, wall time, the part of it the check took (`check_s`),
+first and largest prompt and recorded compressions; `null` when an attempt did not record one. `cost_per_attempt_bounds` and `cost_per_success_bounds` cover every attempt; the text shows the
 range when a cost is not complete. For each non-baseline arm and task type:
 
 - Attempts are **paired** by (block, task, attempt). Discordant counts (arm-only pass, baseline-only pass) are shown.
 - Quality difference = arm pass rate - baseline pass rate over the pairs. Its 95% interval is the **hull** (the wider
   of each end) of a seeded bootstrap that resamples *tasks* (all of a task's pairs together) and the Newcombe (1998,
   method 10) interval for a paired difference of proportions computed from the discordant counts. The Newcombe part
-  treats attempts as independent, the bootstrap respects task clustering; the hull is deliberately conservative, so a
-  run with no discordance at all still has a wide interval unless there are many attempts.
+  treats attempts as independent, the bootstrap respects task clustering. A run with no discordance at all still has a wide
+  interval unless there are many attempts. **It is an interval for these tasks.** With few tasks and many repeats it is too narrow for tasks like them:
+  an arm that breaks one task in twenty gets `non-inferior` from 10 tasks x 8 runs 60% of the time ([why](experiment-design.md#4-quality-no-worse-and-both-at-once)).
 - Cost change = mean paired difference in weighted units over pairs where both attempts have known cost, with a seeded
   bootstrap over tasks. Unknown cost is never 0. The report shows known pairs/total pairs and known tasks/total tasks;
   with no known pair, cost change is absent.

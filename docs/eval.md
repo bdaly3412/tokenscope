@@ -50,7 +50,7 @@ completion, whatever passed; 3 on a bad suite or unusable store.
 `suite`, `run`, `task`, `attempt`, `config`, plus the attempt's time window), so `tokenscope outcomes --group-by label:config`
 works on eval data; and a manifest `<home>/tokenscope/eval/<run_id>.json` with the suite name, the suite sha256 (canonical
 JSON without `config`), the label, env **keys with the sha256 of each value** (unsalted: a low-entropy value can be confirmed by guessing, so do not put secrets in `config.env`), times, and per attempt: task, attempt, pass,
-reason, exit codes, and the cost block. **Never stored:** prompts, responses, child output, env values.
+reason, exit codes, the seconds the check took (`check_s`, part of the wall time), and the cost block. **Never stored:** prompts, responses, child output, env values.
 
 ## Cost per attempt
 
@@ -61,6 +61,8 @@ joined to the attempt and weighted with the existing proxy (`diagnose.DEFAULT_WE
 - **Any row without reported usage: cost is unknown** and the rows are counted (`unknown_calls`).
 - Failed calls in the window are counted (`failed_calls`) and priced when they reported usage.
 - `weighted_bounds` is the least and the most the attempt can have used (`null` = no upper end). `compare` uses it.
+- `models`, `first_prompt_tokens`, `peak_prompt_tokens` (main calls) and `compressions` (recorded compression calls) show how the attempt ran.
+  `null` is unknown: an unreported size, no calls, or (for compressions) any agent but Hermes.
 - Token totals are given for known attempts only; TTFC samples come from recorded `first_chunk_at`.
 
 **Scoping.** Rows of a session that started before the attempt (or was delegated from one) cannot belong to it and are

@@ -8,6 +8,7 @@ from tokenscope import outcomes, sources
 from tokenscope.cli import main
 from tokenscope.core import record
 from tokenscope.diagnose import DEFAULT_WEIGHTS
+from tokenscope.measure import TRANSCRIPTS
 
 PY = sys.executable
 SENTINEL = 'SENTINEL-9f3a'
@@ -462,3 +463,26 @@ def test_profiles_restrict_cost_to_named_ledgers(tmp_path, capsys):
     m = ev.run_suite(home, write(tmp_path, suite([task()], profiles=['arm'])), run_id='r1')
     assert m['profiles'] == ['arm']
     assert 'profiles' not in ev.run_suite(home, write(tmp_path, suite([task()]), name='s2.json'), run_id='r2')
+
+
+def test_attempt_time_shows_what_the_check_took(tmp_path, capsys):
+    slow = [sys.executable, '-c', 'import time; time.sleep(0.3)']
+    _, m = run_manifest(tmp_path, capsys, [task('t', check=slow, llm=False), task('n', llm=False)])
+    a, b = m['attempts']
+    assert 0.3 <= a['check_s'] <= a['ended_at'] - a['started_at'] + 0.001 and b['check_s'] == 0
+
+
+def test_window_cost_records_models_prompt_sizes_and_compressions():
+    def row(n, size, **kw):
+        return dict(dict(event_id=f'e{n}', kind='main', outcome='success', session_id='s', profile='p', model='m1', aux_task=None, started_at=100.0 + n,
+                         input_tokens=size, output_tokens=1, cached_input_tokens=0, cache_write_tokens=0), **kw)
+    rows = [row(2, 900), row(1, 400), row(3, 50, kind='auxiliary', aux_task='compression', model='m2'), row(4, 300)]
+    keys = ('models', 'first_prompt_tokens', 'peak_prompt_tokens', 'compressions')
+    get = lambda rows, failed=(): tuple(ev.window_cost(attempt(100, 110), rows, list(failed), {}, {})[k] for k in keys)
+    assert get(rows) == (['m1', 'm2'], 400, 900, 1)
+    lost = row(5, None, kind='auxiliary', aux_task='compression', outcome='failed', model=None)
+    assert get(rows, [lost]) == (['m1', 'm2', 'unknown'], 400, 900, 1)  # a failed compression did not compress
+    assert get([row(1, None), row(2, 900)]) == (['m1'], None, None, 0)  # an unreported size is unknown, not left out
+    assert get([]) == ([], None, None, None)
+    assert get([row(1, 400, event_id=TRANSCRIPTS[0] + 'x')]) == (['m1'], 400, 400, None)  # transcripts never show a compression
+    assert get([row(1, 400, profile='agent:opencode')]) == (['m1'], 400, 400, None)  # nor does any agent but Hermes

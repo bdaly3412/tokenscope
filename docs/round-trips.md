@@ -102,6 +102,8 @@ and synthetic, and one model and one agent were tested. Arm order was not fully 
 differ between arms. The `bugs` and `rename` checks would not catch a hard-coded answer or a hidden alias. A first run was stopped after 8 attempts because the fixture itself
 tripped the guard; the fixture was changed, the run restarted under a new name, and none of those attempts are counted.
 
+What a real test would take, and why these tasks cannot show a 20% saving: [experiment-protocols.md](experiment-protocols.md#144-tool-batching).
+
 ## Limits
 
 - Tool results exist for Hermes and Claude Code only. Codex, OpenCode and OTLP calls appear in no tool figure.

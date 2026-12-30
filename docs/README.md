@@ -20,6 +20,8 @@
 - [statusline.md](statusline.md): `tokenscope statusline`: a one-line Claude Code status bar (context, cache, model, tokens in 24 h; unreleased).
 - [sdk.md](sdk.md): `tokenscope.sdk` and `tokenscope record`: record usage from any agent (schema, token semantics, storage).
 - [eval.md](eval.md): regression eval harness: run task suites, compare runs, gate CI.
+- [experiment-design.md](experiment-design.md): what the paired experiments can show: attribution, exposure, sample sizes for cost and quality.
+- [experiment-protocols.md](experiment-protocols.md): protocols for the batching, compression and focused-agent experiments; not run, awaiting approval.
 - [otel.md](otel.md): `tokenscope ingest otlp` and the loopback `otlp-receiver`: OTLP/JSON GenAI spans and Claude Code log events, mappings, privacy, Claude Code setup.
 - [latency.md](latency.md): time to first chunk, output tokens/s and duration per model; what they can and cannot separate.
 - [v2-attribution.md](v2-attribution.md): tasks across agents, tools, projects, waste, windows, today/week, context meter, weekly digest.
