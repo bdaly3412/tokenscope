@@ -38,7 +38,9 @@ An output whose size cannot be told is left out and makes tool attribution `part
 | `source.subagent.thread_spawn.parent_thread_id` (6 threads, each parent present) | 0.178.0-alpha.5, 0.179.0 |
 | usage records add up to the session's final `total_token_usage` | all 49 files |
 
-**Not checked**, because none of those sessions holds one: `compacted` and `context_compacted`, `local_shell_call`, and any call named `shell`, `exec_command` or `shell_command`. Commands there ran inside the `exec` tool's script, which is not parsed, so real Codex results had **no command family**. The content of compressed rollouts was not inspected.
+**Not checked**, because none of those sessions holds one: `compacted` and `context_compacted`, `local_shell_call`, and any call named `shell`, `exec_command` or `shell_command`. Commands there ran inside the `exec` tool's script, which is not parsed, so real Codex results had **no command family**. Compressed rollouts were only used to check usage (below), so how their tool results and compactions read is not checked.
+
+**Usage in compressed rollouts** (December 2026, same machine, 608 files from CLI 0.89 to 0.178, Python 3.14, counts only): all were readable. 590 keep a running total of their own. The ledger equals it in 541 and is lower in 13 forks, whose own total starts with the parent's use. It is higher in 36: in 23 Codex's total leaves out some usage records (22 of these sessions were compacted), in 11 it restarts part-way and the parts add up to the ledger, and 2 are unexplained.
 
 ## What is never stored
 
@@ -65,7 +67,7 @@ Copies and forks are matched across files:
 - A fork's file starts with its own header and then holds its parent's lines. Records keep the parent's ids. The leading `token_count` lines that also appear, in order, in the parent's file are the parent's calls and are not counted again (`skipped.fork_replay`). The parent is found by its thread id in the file name, from `forked_from_id`, `parent_thread_id` or the copied `session_meta`.
 - A `token_count` that another copy of the session holds beside a `token_usage_record` is that record's call.
 
-If the parent's file is gone, or is a `.zst` this Python cannot read, the copied lines are counted under the fork. Rows stored by an earlier version are not removed. This handling is tested on synthetic files. Six real subagent threads (0.178.0-alpha.5 and 0.179.0) are forks that copy the parent's header and none of its usage lines; a fork that copies usage lines has not been seen.
+If the parent's file is gone, or is a `.zst` this Python cannot read, the copied lines are counted under the fork. Rows stored by an earlier version are not removed. This handling is tested on synthetic files. Six real subagent threads (0.178.0-alpha.5 and 0.179.0) are forks that copy the parent's header and none of its usage lines; an ingest that included the compressed sessions skipped 97 copied lines (`fork_replay`); those were not checked one by one.
 
 Subagent threads (`session_meta.source` is an object) are recorded as `main` under their own thread id and counted as `subagent_threads`. Turns that ended in an error carry no usage; they are counted as `failed_turns` (and `usage_limit_turns` for `usage_limit_exceeded`) and never recorded as zero rows.
 
