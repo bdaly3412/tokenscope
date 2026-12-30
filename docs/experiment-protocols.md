@@ -73,7 +73,7 @@ arm-blocks, so each starts cold and is warm inside. One run at a time, each arm 
 
 1. *Quality*: per task, the arm's pass rate minus the baseline's. The `guarded` rule: Student-t interval over tasks with one added
    task in which the arm loses everything; the lower end must be at or above the margin. Computed by `guarded()` in
-   `benchmarks/noninferiority_power.py` from the eval manifests. **Not** the report's `non-inferior` verdict, which is too lenient for this claim.
+   `compressexp.py` and applied by the report's `non-inferior` verdict (`quality_bound` in JSON).
 2. *Cost*: `cost_ratio` and `cost_change` of `compress-experiment report`, weighted units per attempt, failed attempts included. Both must be
    below no change, and the ratio at every price corner.
 
@@ -178,7 +178,7 @@ experiment (240 runs) is the honest smaller version. All open compression bugs i
 
 | Needed | State | Where |
 |---|---|---|
-| A quality verdict that treats tasks as the sample | the shipped one counts attempts; `guarded` exists only in the benchmark script, and the report gives no per-task differences | `compressexp.py:_compare` |
+| Per-task differences in the report | the verdict treats tasks as the sample, but each task's own difference is not shown | `compressexp.py:_compare` |
 | Balanced order with one run per task | order changes per block, never per task, so 2 runs per arm is the minimum | `compressexp.py:schedule` |
 | Exposure from compressions, prompt size or number of calls | recorded, but only tool names and command families can be declared and block a recommendation; `batched` passes on any drop | `compressexp.py:_check_exposure`, `report` |
 | Retries apart from failures | one count of failed calls; none from Claude Code or Codex transcripts | `evalharness.py:window_cost` |

@@ -257,9 +257,10 @@ def test_end_to_end_report_from_stub_run(tmp_path, capsys):
 
 # ---- report on synthetic manifests -----------------------------------------------------------------------------------
 
-def synth(home, spec, tasks, types, blocks=3, margin=0.2, name='x1'):
+def synth(home, spec, tasks, types, blocks=3, margin=0.35, name='x1'):
     """spec: arm -> (pass_fn(task_index, block) -> bool, cost). cost is a number, None (unknown) or a function of the
-    task index returning a number or None. Writes the experiment manifest and eval manifests directly."""
+    task index returning a number or None. Writes the experiment manifest and eval manifests directly. The default
+    margin needs 9 different tasks, so these small suites can show quality held; the rule itself is tested on its own."""
     arms = list(spec)
     sched = [dict(block=b, arm=a, run_id=f'{name}.{a}.b{b}') for b in range(blocks) for a in arms]
     m = dict(schema=cx.SCHEMA, experiment=name, experiment_sha256='0' * 64, suite_sha256='1' * 64, generation=0, baseline=arms[0],
@@ -318,7 +319,7 @@ def test_zero_discordance_is_not_enough_with_little_data_or_tight_margin(tmp_pat
     few = TASKS[:5]
     r = rep(tmp_path / 'few', {'a': (SAME, 10.0), 'b': (SAME, 5.0)}, tasks=few, types={t: 'code' for t in few}, blocks=3)
     assert only(r)['verdict'] == 'too little data' and r['recommendations']['code'] is None
-    # 12 tasks x 3 blocks, no discordance at all: the Newcombe side of the hull is still wider than a 0.05 margin
+    # 12 tasks x 3 blocks, no discordance at all: a 0.05 margin needs 72 different tasks
     r = rep(tmp_path / 'tight', {'a': (SAME, 10.0), 'b': (SAME, 5.0)}, margin=0.05)
     c = only(r)
     assert c['verdict'] == 'inconclusive' and c['interval95'][0] < -0.05 and r['recommendations']['code'] is None
@@ -450,14 +451,28 @@ def test_plan_states_minimum_pairs_and_default_margin_can_recommend(tmp_path, ca
     p = setup(tmp_path)
     out = cli(capsys, 'plan', p)[1]
     n = cx.min_pairs(0.05)
-    assert n == 73 and f'about {n} paired attempts per arm' in out and 'margin 0.05' in out
-    assert cx.min_pairs(0.2) < n
-    # at the default margin 0.05, 12 tasks x 8 blocks = 96 pairs, no discordance: non-inferior and cheaper -> recommended
-    r = rep(tmp_path / 'big', {'a': (SAME, 10.0), 'b': (SAME, 5.0)}, blocks=8, margin=0.05)
-    assert only(r)['paired_attempts'] == 96 and only(r)['verdict'] == 'non-inferior within margin'
-    assert r['recommendations']['code'] == {'arm': 'b', 'eligible': ['b']}
-    r = rep(tmp_path / 'edge', {'a': (SAME, 10.0), 'b': (SAME, 5.0)}, blocks=6, margin=0.05)  # 72 pairs < 73
-    assert only(r)['verdict'] == 'inconclusive'
+    assert n == 72 and f'at least 72 different tasks and {n} paired attempts per arm' in out and 'margin 0.05' in out
+    assert cx.min_pairs(0.2) == cx.MIN_PAIRS
+    # at the default margin 0.05, 72 tasks, no discordance: non-inferior and cheaper -> recommended
+    tasks = [f't{i}' for i in range(72)]
+    r = rep(tmp_path / 'big', {'a': (SAME, 10.0), 'b': (SAME, 5.0)}, tasks, {t: 'code' for t in tasks}, blocks=1, margin=0.05)
+    assert only(r)['paired_attempts'] == 72 and only(r)['verdict'] == 'non-inferior within margin'
+    assert only(r)['quality_bound'] >= -0.05 and r['recommendations']['code'] == {'arm': 'b', 'eligible': ['b']}
+    r = rep(tmp_path / 'edge', {'a': (SAME, 10.0), 'b': (SAME, 5.0)}, tasks[:71], {t: 'code' for t in tasks[:71]}, blocks=2, margin=0.05)
+    assert only(r)['verdict'] == 'inconclusive' and 'needs at least 72 different tasks, has 71' in cx.render(r)
+
+
+def test_repeating_few_tasks_does_not_show_quality_held(tmp_path):
+    """12 tasks x 8 blocks, 96 clean pairs: the hull is inside the margin, but these tasks cannot speak for tasks like them."""
+    r = rep(tmp_path, {'a': (SAME, 10.0), 'b': (SAME, 5.0)}, blocks=8, margin=0.05)
+    c = only(r)
+    assert c['paired_attempts'] == 96 and c['interval95'][0] >= -0.05
+    assert c['verdict'] == 'inconclusive' and not c['recommended'] and r['recommendations'] == {'code': None}
+
+
+def test_quality_bound_counts_one_added_lost_task():
+    # by hand: 36 tasks with no difference and one at -1; mean -1/37, standard error 1/37, t(0.975, 36) = 2.02809
+    assert cx.quality_bound([0.0] * 36) == pytest.approx(-(1 + 2.02809) / 37, abs=1e-5)
 
 
 def test_compare_returns_early_without_pairs():
@@ -959,7 +974,7 @@ def test_plan_counts_every_block_as_a_run_and_says_what_repeats_cannot_do(tmp_pa
     out = cli(capsys, 'plan', p)[1]
     assert '4 runs per arm and task' in out and 'at least 72 different tasks' in out
     d = json.loads(cli(capsys, 'plan', p, '--json')[1])
-    assert d['min_tasks'] == 72 and d['min_paired_attempts'] == 73
+    assert d['min_tasks'] == 72 and d['min_paired_attempts'] == 72
     assert d['cost_power']['detectable_saving_if_run_noise'] == round(cx.paired.detectable_saving(cx.SIGMA_PRIOR / 2, 10), 4)
     assert [cx.min_tasks(m) for m in (0.10, 0.15)] == [36, 23]
 
