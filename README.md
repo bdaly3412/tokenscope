@@ -155,7 +155,7 @@ Both execute commands you supply, which can call models and spend quota. `compre
 - Agreement with provider billing or account quota, or capture of calls an agent does not record.
 - Live behaviour beyond Windows. CI tests Linux and Windows; macOS is untested.
 
-TokenScope is pre-1.0. Known measurement gaps are tracked in the [1.0 issue](https://github.com/bdaly3412/tokenscope/issues/147), including [`check --strict` passing on a partly recorded period](https://github.com/bdaly3412/tokenscope/issues/129).
+TokenScope is pre-1.0. Known measurement gaps are tracked in the [1.0 issue](https://github.com/bdaly3412/tokenscope/issues/147).
 
 ## Supported agents
 

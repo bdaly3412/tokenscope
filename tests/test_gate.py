@@ -26,17 +26,18 @@ def state_db(folder):
                   'tool_name, timestamp)')
 
 
-def make_home(tmp_path, rows=True, covered=True):
+def make_home(tmp_path, rows=True, covered=True, now=None):
+    now = NOW if now is None else now
     home = tmp_path / 'hermes'
     (home / 'tokenscope').mkdir(parents=True)
     if rows:
         state_db(home)
         db = home / 'tokenscope' / 'ledger.sqlite3'
-        call(db, 1, 's1', NOW - 600, 41_000, write=40_000)  # one rebuild, big context
-        call(db, 2, 's1', NOW - 500, 80_000)
-        call(db, 3, 's2', NOW - 400, 100, provider='other')
+        call(db, 1, 's1', now - 600, 41_000, write=40_000)  # one rebuild, big context
+        call(db, 2, 's1', now - 500, 80_000)
+        call(db, 3, 's2', now - 400, 100, provider='other')
         if covered:  # recorded for longer than any window
-            call(db, 0, 's0', NOW - 8 * 86400, 100)
+            call(db, 0, 's0', now - 8 * 86400, 100)
     return home
 
 
@@ -202,7 +203,8 @@ def test_check_profile_limits_the_rows(tmp_path, capsys):
 # --- strict needs proof (#129) -----------------------------------------------------------------------------------
 
 def test_strict_does_not_pass_a_window_it_barely_recorded(tmp_path, capsys):
-    home = make_home(tmp_path, covered=False)  # 10 minutes of history
+    # 10 minutes of history, timed from now: NOW is set at collection, and covered_hours follows the real clock
+    home = make_home(tmp_path, covered=False, now=time.time())
     code, data, _ = check(capsys, home, '--max-week', '100000000', '--strict')
     r = by_rule(data)['weighted_week', None]
     assert code == 4 and (r['status'], r['state'], r['covered_hours']) == ('unknown', 'insufficient_coverage', 0.2)
