@@ -110,7 +110,8 @@ idempotent: the original profile label and both deterministic trace/span IDs mus
 Such rows are counted as duplicates (`skipped: duplicate in source ledger`), even with `--agent` specified, rather than
 creating a second agent copy in reports. Fresh-home import remains supported; distinct event IDs are never matched by
 timestamps or token counts. If the source has been pruned, excluded or cannot be read, identity cannot be proven and
-normal import behaviour applies. This does not reconcile other overlapping external instrumentation or all agent sources.
+normal import behaviour applies. Other overlapping instrumentation is not removed: `doctor` reports possible overlaps, within one ledger and across
+ledgers ([source-overlap.md](source-overlap.md)).
 
 **Assumption (unverified).** Log events keyed by `request_id` are assumed to carry one `request_id` per API request, so an
 exporter retry of the same batch dedupes. If Claude Code reused a `request_id` across its own client-side retries of one

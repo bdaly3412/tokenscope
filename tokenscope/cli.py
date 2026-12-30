@@ -52,11 +52,15 @@ def _health(db_path, doctor=False):
             result['integrity'] = ('ok' if [row[0] for row in db.execute('PRAGMA quick_check')] == ['ok']
                                    else 'failed')
             if result["integrity"] == "ok" and result["schema_version"] <= LEDGER_SCHEMA_VERSION:
-                from .source_overlap import possible_overlap
+                from .source_overlap import cross_ledger_overlap, possible_overlap
                 try:
                     result["possible_source_overlap"] = possible_overlap(db)
                 except sqlite3.Error:
                     result["possible_source_overlap"] = {"state": "unavailable", "note": "Ledger metadata could not be read."}
+                try:
+                    result["possible_cross_ledger_overlap"] = cross_ledger_overlap(db_path)
+                except (OSError, sqlite3.Error):
+                    result["possible_cross_ledger_overlap"] = {"state": "unavailable", "note": "The home could not be read."}
     return result
 
 
@@ -1297,6 +1301,9 @@ def _main(argv, ingest_timeout):
             health = _health(db, doctor=args.command == 'doctor')
             if args.command == 'doctor':
                 health.update(_doctor_extras(db))
+                if health.get('possible_cross_ledger_overlap', {}).get('state') == 'possible_overlap':
+                    health['warnings'].append('some requests may be recorded in more than one ledger, so reports may count '
+                                              'them twice (possible_cross_ledger_overlap; nothing was removed)')
             print(json.dumps(health, indent=2))
             return int(args.command == 'doctor' and (health['integrity'] != 'ok' or health.get('journal_mode') != 'wal'
                                                      or health.get('schema_version', 0) > LEDGER_SCHEMA_VERSION))
