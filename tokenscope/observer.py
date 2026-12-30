@@ -183,6 +183,8 @@ class Observer:
                 with self._lock:
                     self._counts['duplicates'] += 1
                 return
+            if row is not None and not fingerprint:  # read back by `tokenscope health`; on this thread, never the hook
+                set_meta(self._db, {'last_ingest_at': repr(time.time())})
             if pending:
                 add_health(self._db, pending)
                 set_meta(self._db, errors)

@@ -193,16 +193,21 @@ The interval formula follows from linearity, as described above; there is no mac
 - **Codex builds that do not report cache writes** give an interval, not a number.
 - **Codex and Claude Code transcripts** record responses, not failed requests, so failures from those sources are not visible.
 
-### Retained-ledger health evidence
+## Data health
 
-`tokenscope --db PATH doctor` includes `measurement_health`; SDK callers can read the same
-evidence with `tokenscope.sdk.measurement_health(path)`. Each counter has a reported and
-missing row count (a reported zero is not missing), alongside the number of rows where known
-cache parts exceed total input. The dropped/duplicate counts are persisted observer counters
-when available, not an estimate of events absent from the ledger. A missing, unreadable or
-unsupported ledger has unknown coverage rather than zero observed rows. A readable empty
-ledger has zero retained rows.
+`tokenscope health` (`--json`: [schema](../schemas/health.json); SDK: `tokenscope.sdk.home_health(home)`) shows every ledger of a home. It gives facts and reasons, no score.
 
-These are retained observed rows only, not total account activity. Current agent liveness and
-actual ingestion timestamps are not established by a ledger completion timestamp; both
-remain unknown. Coverage alone establishes no efficiency conclusion.
+| It says | It means | It does not mean |
+|---|---|---|
+| calls in the last 24h, last recorded call | calls that *started* then are in the ledger | that the agent is running now (`agent_liveness` is always `unknown`) |
+| last successful ingestion | when the Hermes observer, an `ingest` run or the SDK last had a write accepted, new or already recorded | that everything was read. A run that found nothing to write is not recorded. Unknown for older ledgers and `demo` data |
+| missing counters, contradictory cache rows | retained rows | anything about calls that never reached the ledger |
+| dropped, duplicates refused, pruned | counts the observer saved; `null` means no count was recorded | zero |
+| possible double counting | the [overlap check](source-overlap.md) | proof either way |
+| capabilities | what `optimise` can read in the window | what a source can never provide |
+
+**Reports.** `today`, `week`, `models`, `sessions`, `trend`, `projects`, `waste`, `windows`, `tools`, `whatif`, `compress-audit`, `latency`, `anomalies`, `profile`, `optimise`, `check` and `outcomes` carry `data_trust` in `--json`: `state` is `no_known_gaps`, `partial`, `unreadable` or `no_data`, with `reasons`. Text output adds one `DATA ...` line only when there is a reason: an unreadable or newer ledger, a call of the window with missing or contradictory usage, or an event the observer ever dropped. Not covered: `context`, `statusline`, `diagnose`, `stats`, `status`, `report` (HTML), `export`, `share`, `counterfactual`, `route`, `experiment`, `eval`, `compress-experiment`, `cachebust`, `cache-sim`, `task`, the dashboards and MCP. The line does not look for double counting; `health` does.
+
+**Efficiency conclusion.** `health` never says yes: a claim is decided per comparison ([Claims](#claims)). It says `blocked` and why when a ledger cannot be read, no call is recorded, or the outcome store is damaged; otherwise `not_established`, with the limits that apply. A block for an unreadable ledger is about `outcomes`, `experiment report`, `counterfactual` and `route`, which read every ledger.
+
+`tokenscope --db PATH doctor` gives the same retained-row evidence for one ledger as `measurement_health`, also `tokenscope.sdk.measurement_health(path)`. A missing, unreadable or newer ledger has unknown coverage, not zero rows.

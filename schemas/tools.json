@@ -16,6 +16,7 @@
     "tools"
   ],
   "properties": {
+    "data_trust": {"type": "object", "description": "Whether the data behind this report has known gaps (docs/measurement.md, \"Data health\").", "required": ["state", "calls", "unknown_usage_calls", "dropped_events", "unreadable_ledgers", "reasons"], "additionalProperties": false, "properties": {"state": {"enum": ["no_known_gaps", "partial", "unreadable", "no_data"]}, "calls": {"type": "integer", "minimum": 0}, "unknown_usage_calls": {"type": "integer", "minimum": 0}, "dropped_events": {"type": ["integer", "null"], "minimum": 0}, "unreadable_ledgers": {"type": "array", "items": {"type": "string"}}, "reasons": {"type": "array", "items": {"type": "string"}}}},
     "cce_calls": { "type": "integer", "minimum": 0 },
     "cce_calls_terminal": { "type": "integer", "minimum": 0 },
     "cce_calls_mcp": { "type": "integer", "minimum": 0 },

@@ -668,6 +668,13 @@ def _measurement_health(db, state='not_initialized'):
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='observer_health'").fetchone():
         out['observer_counters'].update(dict(db.execute(
             "SELECT name, count FROM observer_health WHERE name IN ('dropped', 'duplicates')")))
+    # set by the observer and the SDK writer when a write is accepted; absent in older ledgers: unknown
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='ledger_meta'").fetchone():
+        row = db.execute("SELECT value FROM ledger_meta WHERE name='last_ingest_at'").fetchone()
+        try:
+            out['last_successful_ingestion_at'] = _timestamp(float(row[0])) if row else None
+        except (TypeError, ValueError):
+            pass
     return out
 
 
