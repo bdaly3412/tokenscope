@@ -20,6 +20,9 @@ that is 0 as well the baseline is flat and **no score** is given. A value is fla
 - **Days**: for each covered UTC day (`--local`: local day) in the last `--days` (default 28, ending yesterday; today is
   partial and not scored), weighted units, call count and cache-read share are each compared with the previous 28
   calendar days that the ledger covers (the ledger's first, partial day is neither baseline nor scored; JSON `excluded.partial_start_day`). Fewer than `--min-baseline` (default 7) baseline values: `not enough history`, no score.
+  A day is compared only with days that every profile active on it was already recorded for: JSON `days[].uncovered_profiles`
+  names a profile whose start shortened the baseline, `days[].silent_profiles` one that the baseline has and the day does not.
+  `summary.days_flagged` and `sessions_flagged` are `null` when nothing could be scored because usage is unknown.
 - **Sessions**: sessions with a call in the last `--recent-days` (default 7) are compared with every session that
   started in the window (8-character ids, as in `sessions`) on weighted units, peak prompt tokens and call count; only
   `high` outliers are listed. Session usage is heavy-tailed (it spans orders of magnitude), so these three are scored
@@ -82,6 +85,16 @@ side: `pass rate lower than baseline` if the whole interval is below 0, `pass ra
 intervals not to overlap would be a much stricter, roughly 99%, test, so it is not used.) It never says quality held:
 `no detectable change` is absence of evidence, with the sample sizes shown. JSON `outcomes`: tasks loaded, joined,
 unjoined (unjoined tasks are not counted). Association, not cause.
+If a ledger cannot be read, no day, session or project is flagged and `days_flagged` and `sessions_flagged` are `null`: its
+calls belong in every baseline. The reason is `a ledger could not be read`. Leave it out with `--profile` to judge the rest alone;
+quality verdicts are then still `record incomplete`, because its calls can move a task to another day or remove it.
+Lost calls, session ids or links can also move a task. `unplaced_tasks` counts the tasks that may have begun on another
+day; a verdict is given only if it holds wherever they belong, without a difference, and is `record incomplete` otherwise.
+
+Sessions work the same way: `calls_without_a_session` counts calls without a session id (auxiliary calls, which routinely
+have none, are left out), and a session is flagged only if
+it stays unusual wherever they belong. With `--by-project`, calls without a project are set against project-day flags.
+The reason is then `too uncertain: calls without a session or project`.
 
 ## Alerting
 

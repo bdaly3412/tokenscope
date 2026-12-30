@@ -12,6 +12,7 @@ from contextlib import closing
 from pathlib import Path
 
 from .core import reader
+from .measure import answered
 from .ttlcache import TTLCache
 
 READ_TOOLS = frozenset({'read_file', 'Read'})  # whole-file reads (attrib, optimise): the only results whose path is read
@@ -50,15 +51,24 @@ def agent_dir(home, agent):
     return Path(home).joinpath(*AGENTS_DIR, agent)
 
 
+def shown(name):
+    """A directory name as reports use it: what a terminal would act on or cannot print is escaped, and so is a backslash, so
+    two directories never share a name."""
+    return ''.join('\\\\' if c == '\\' else c if c.isprintable() else c.encode('unicode_escape', 'surrogatepass').decode('ascii') for c in name)
+
+
 def profile_dirs(home, only=None, agents=True):
     """[(profile name, dir)]: 'default' is the home itself; others live in home/profiles/<name>. With `agents`,
     SDK agents follow as 'agent:<name>' (a colon cannot occur in a Hermes profile name). Hermes-specific callers
     (state.db, config, chat context) pass agents=False."""
-    out = [('default', home)] + [(p.name, p) for p in sorted((home / 'profiles').glob('*')) if p.is_dir()]
+    out = [('default', home)] + [(shown(p.name), p) for p in sorted((home / 'profiles').glob('*')) if p.is_dir()]
     if agents:
         out += [(f'agent:{p.name}', p) for p in sorted(home.joinpath(*AGENTS_DIR).glob('*'))
                 if p.is_dir() and valid_agent(p.name)]
-    return [(n, d) for n, d in out if not (d / 'tokenscope' / EXCLUDE_MARKER).exists() and (not only or n in only)]
+    if only:  # by the name shown; a directory's own name works too when no other is shown by it
+        names = {n for n, _ in out}
+        out = [(n, d) for n, d in out if n in only or n == shown(d.name) and d.name in set(only) - names]
+    return [(n, d) for n, d in out if not (d / 'tokenscope' / EXCLUDE_MARKER).exists()]
 
 
 OK_ROWS = "outcome = 'success' AND "
@@ -144,21 +154,59 @@ def require_readable(home, only=None):
         raise sqlite3.DatabaseError(f"the ledger of {', '.join(lost)} could not be read, so its calls would be missing")
 
 
-def ledger_start(home, only=None):
-    """Epoch of the earliest ledger row (any outcome) across the profiles, or None when there is no readable ledger.
-    Days before it are not covered by the ledger: report them as unknown, never as zero."""
-    starts = []
-    for _name, d in profile_dirs(home, only):
+def profile_starts(home, only=None):
+    """{profile: epoch of its first ledger row (any outcome)}. A profile's record starts there: before it its use is
+    unknown, not 0 (docs/measurement.md, "Coverage is per profile"). No readable row, no entry."""
+    starts = {}
+    for name, d in profile_dirs(home, only):
         try:
             with reader(d / 'tokenscope' / 'ledger.sqlite3') as db:
                 if db is None:
                     continue
                 v = db.execute('SELECT MIN(started_at) FROM requests').fetchone()[0]
-                if v is not None:
-                    starts.append(v)
+                if isinstance(v, (int, float)):
+                    starts[name] = v
         except (OSError, sqlite3.Error):
             continue
-    return min(starts, default=None)
+    return starts
+
+
+def ledger_start(home, only=None):
+    """Epoch of the earliest row across the profiles, or None. For "when does the record begin"; whether a period is
+    covered is decided per profile (`unrecorded`), never from this."""
+    return min(profile_starts(home, only).values(), default=None)
+
+
+def unrecorded(starts, profiles, since):
+    """The `profiles` (those with calls) whose record does not reach back to `since`."""
+    return sorted(p for p in set(profiles) if not (p in starts and starts[p] <= since))
+
+
+def change_coverage(starts, earlier, later, since):
+    """The one rule for a figure that compares two periods; `since` is where the earlier one begins, `earlier` / `later`
+    the profiles with calls in each. -> (uncovered, silent): with any `uncovered` profile there is no change figure;
+    `silent` ones (calls before, none now) are named beside it."""
+    return unrecorded(starts, later, since), sorted(set(earlier) - set(later))
+
+
+def split_answered(rows):
+    """(answered rows, failed attempts, other unanswered attempts): a report about answers uses the first and names how
+    many of the others it leaves out."""
+    kept, failed, other = [], 0, 0
+    for r in rows:
+        if answered(r):
+            kept.append(r)
+        elif r.get('outcome') == 'failed':
+            failed += 1
+        else:
+            other += 1
+    return kept, failed, other
+
+
+def left_out_text(failed, other):
+    """What a report about answers says it leaves out."""
+    return (f'answered calls only: {failed:,} failed attempts left out'
+            + (f', {other:,} other attempts without an answer' if other else ''))
 
 
 def latest_main_by_profile(home, only=None):
@@ -199,23 +247,28 @@ def load_sessions(home, only=None):
     """session_id -> dict(profile, model, cwd, root, parent, started) merged over state.db files. Default: all profiles,
     unfiltered (delegation trees cross profiles). With `only` (profile names), just those profiles' state.db files are
     opened: the dashboard uses it so one profile's page never shows another's model or project metadata. `started` is
-    the session's start time (epoch seconds) or None when the state.db has no such column or value."""
+    the session's start time (epoch seconds), `last` when Hermes last saw it active, `calls` how many answered main calls
+    Hermes itself counted in it and `messages` how many messages it holds; None when the state.db has no such column or value."""
     meta = {}
     for name, db in _each_state(home, only):
-        for q in ('SELECT id, model, cwd, git_repo_root, parent_session_id, started_at FROM sessions',
-                  'SELECT id, model, cwd, git_repo_root, parent_session_id, NULL FROM sessions'):
-            try:
-                for sid, model, cwd, root, parent, started in db.execute(q):
-                    new = dict(profile=name, model=model, cwd=cwd, root=root, parent=parent,
-                               started=started if isinstance(started, (int, float)) else None)
-                    old = meta.setdefault(sid, new)
-                    if old != new:  # one id, two profiles: a field they disagree on is unknown, not the first one read
+        try:
+            there = {r[1] for r in db.execute('PRAGMA table_info(sessions)')}  # older Hermes versions lack some of these
+            extra = ', '.join(c if c in there else 'NULL' for c in ('started_at', 'last_activity_at', 'api_call_count', 'message_count'))
+            for sid, model, cwd, root, parent, started, last, calls, messages in db.execute(
+                    f'SELECT id, model, cwd, git_repo_root, parent_session_id, {extra} FROM sessions'):
+                new = dict(profile=name, model=model, cwd=cwd, root=root, parent=parent,
+                           started=started if isinstance(started, (int, float)) else None,
+                           last=last if isinstance(last, (int, float)) else None,
+                           calls=calls if isinstance(calls, int) else None,
+                           messages=messages if isinstance(messages, int) else None)
+                old = meta.setdefault(sid, new)
+                if old != new:  # one id, two profiles: a field they disagree on is unknown, not the first one read
+                    if old['profile'] is not None:  # None: the entry already merged from two profiles
                         meta.setdefault((old['profile'], sid), old)  # each owner's own entry: measure.session_meta
-                        meta[name, sid] = new
-                        meta[sid] = {k: v if v == new[k] else None for k, v in old.items()}
-                break
-            except sqlite3.Error:
-                continue
+                    meta[name, sid] = new
+                    meta[sid] = {k: v if v == new[k] else None for k, v in old.items()}
+        except sqlite3.Error:
+            continue
     return meta
 
 

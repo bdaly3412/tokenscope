@@ -11,8 +11,8 @@ F2 one stratum, 40 tasks at ~10K then 40 at ~30K, all pass: exactly one R16 find
 F3 same shape with 20 + 20 tasks: no drift finding (the difference may be real, n is below the minimum); one
    evidence_collection finding, insufficient_evidence, saying '20 of 30 joined outcomes in the earlier period, 20 of 30 in the later'.
 F4 only 10 tasks: evidence_collection naming '5 of 30 joined outcomes in the earlier period'; no performance claim.
-F5 F2 plus 15 tasks whose calls have unknown usage and 3 tasks with one unknown call of two: still one finding;
-   excluded.unknown_usage == 15 and partially_unknown_usage == 3; they never count as zero cost (the interval is unchanged).
+F5 F2 plus 15 tasks whose calls have unknown usage and 3 tasks with one unknown call of two: they ran in this stratum and
+   may have cost anything, so no direction is claimed; excluded.unknown_usage == 15 and partially_unknown_usage == 3.
 F6 mixed profiles: a coder stratum (F2 shape), a research stratum (40 tasks, 50x the cost, flat) and 12 tasks whose calls
    are split 50/50 between the two profiles: the finding is for coder only; research is never compared with coder
    (no finding names it, research is a separate stratum below the minimum or flat); excluded.mixed_profile_or_model == 12.
@@ -41,7 +41,7 @@ def stratum(name, n, prompts, passed=lambda i: True, project='alpha', profile='c
         sid = f'{name}{i}'
         rows.append(dict(row(sid, 0, start + i * 60, prompts(i), profile=profile, model=model, known=known), prompt='SECRET-PROMPT-TEXT'))
         if with_meta:
-            meta[sid] = dict(model=model, cwd=None, root=f'/repos/{project}', parent=None)
+            meta[sid] = dict(model=model, cwd=None, root=f'/repos/{project}', parent=None, started=start + i * 60)
         tasks.append(outcomes._task(f't-{sid}', passed(i), sid=sid, labels=labels))
     return rows, meta, tasks
 
@@ -109,20 +109,21 @@ def test_no_outcomes_is_left_to_r10():
     assert r16(snap(rows=stratum('a', 3, lambda i: 1000)[0])) == []
 
 
-def test_f5_unknown_usage_is_excluded_and_counted_never_zero():
+def test_f5_unknown_usage_is_counted_and_stops_the_comparison():
     base = drift()
     unknown = stratum('u', 15, lambda i: 0, known=False)
     partial_rows, partial_meta, partial_tasks = [], {}, []
     for i in range(3):  # one task = two calls, one of which has unknown usage: a lower bound, so the task is left out
         sid = f'p{i}'
         partial_rows += [row(sid, 0, T0 + i, 10_000), row(sid, 1, T0 + i + 1, 0, known=False)]
-        partial_meta[sid] = dict(model='m', cwd=None, root='/repos/alpha', parent=None)
+        partial_meta[sid] = dict(model='m', cwd=None, root='/repos/alpha', parent=None, started=T0 + i)
         partial_tasks.append(outcomes._task(f't-{sid}', True, sid=sid))
-    with_unknown = r16(combine(*base, unknown, (partial_rows, partial_meta, partial_tasks)))
-    (f,) = with_unknown
+    (f,) = r16(combine(*base, unknown, (partial_rows, partial_meta, partial_tasks)))
     (g,) = r16(combine(*base))
     assert f['observation']['excluded']['unknown_usage'] == 15 and f['observation']['excluded']['partially_unknown_usage'] == 3
-    assert f['observation']['earlier'] == g['observation']['earlier'] and f['observation']['later'] == g['observation']['later']
+    # the 18 belong to the stratum and may have cost anything: without them it rose, with them nothing is known
+    assert g['observation']['direction'] == 'higher' and f['status'] == 'collect_evidence' and 'direction' not in f['observation']
+    assert 'the cost of 18 tasks is not fully known' in f['recommendation']['reason']
 
 
 def test_f6_mixed_profiles_never_pooled_or_compared():
@@ -130,8 +131,8 @@ def test_f6_mixed_profiles_never_pooled_or_compared():
     for i in range(12):  # one task whose calls are split between two profiles: a session and the child it delegated to
         sid = f'm{i}'
         mixed_rows += [row(sid, 0, T0 + i, 10_000, profile='coder'), row(f'{sid}-child', 1, T0 + i + 1, 10_000, profile='research')]
-        mixed_meta[f'{sid}-child'] = dict(model='m', cwd=None, root='/repos/alpha', parent=sid)
-        mixed_meta[sid] = dict(model='m', cwd=None, root='/repos/alpha', parent=None)
+        mixed_meta[f'{sid}-child'] = dict(model='m', cwd=None, root='/repos/alpha', parent=sid, started=T0 + i + 1)
+        mixed_meta[sid] = dict(model='m', cwd=None, root='/repos/alpha', parent=None, started=T0 + i)
         mixed_tasks.append(outcomes._task(f't-{sid}', True, sid=sid))
     research = stratum('r', 40, lambda i: 500_000 + (i % 5) * 1_000, profile='research')
     fs = r16(combine(*drift(), (mixed_rows, mixed_meta, mixed_tasks), research))
@@ -141,7 +142,8 @@ def test_f6_mixed_profiles_never_pooled_or_compared():
 
 
 def test_f7_no_recorded_project_is_excluded_not_assigned():
-    s = combine(stratum('n', 80, lambda i: 10_000 + i, with_meta=False))
+    old = ([row('old', 0, T0 - 86400, 10, profile='coder', model='m')], {}, [])  # the record began long before these sessions
+    s = combine(old, stratum('n', 80, lambda i: 10_000 + i, with_meta=False))
     (f,) = r16(s)
     assert f['status'] == 'collect_evidence' and f['observation']['excluded']['no_project'] == 80
     assert f['observation']['strata'] == 0
@@ -249,3 +251,18 @@ def test_commands_that_run_things_need_owner_approval_and_nothing_runs_automatic
     run = [p for p in d['command_plan'] if p['command'].startswith('tokenscope eval run')]
     assert run and all(p['requires_owner_approval'] and p['approval_reason'] for p in run) and d['requires_owner_approval'] is True
     assert all(p['automatic'] is False for p in d['command_plan'])
+
+
+def test_hiding_usage_never_creates_or_flips_a_direction():
+    """Later half: 40 tasks at ~5K and 40 at ~100K, against 80 at ~10K: dearer. Hide the usage of the dear 40 and only
+    the cheap ones are left, which used to read as 'lower' (docs/measurement.md, "Claims")."""
+    def case(known):
+        early = stratum('a', 80, lambda i: 10_000 + (i % 5) * 100)
+        cheap = stratum('b', 40, lambda i: 5_000 + (i % 5) * 100, start=T0 + 10_000)
+        dear = stratum('c', 40, lambda i: 100_000 + (i % 5) * 100, start=T0 + 20_000, known=known)
+        return r16(combine(early, cheap, dear))
+    full, = case(True)
+    assert full['observation']['direction'] == 'higher'
+    hidden, = case(False)
+    assert hidden['status'] == 'collect_evidence' and 'direction' not in hidden['observation']
+    assert '40 tasks' in hidden['recommendation']['reason']

@@ -83,6 +83,7 @@ def _group(rs, meta, mult, failed_ids):
     failed = dict(attempts=0, rate_limited=0, server_error=0, other=0)
     tps, too_short, out_unknown, durations, weights, w_unknown = [], 0, 0, [], [], 0
     by_prompt = defaultdict(list)
+    other = 0  # neither an answer nor a recorded failure (a stream handed off): left out, and said
     for r in rs:
         if r['outcome'] == 'failed':  # one row per failed attempt; a 429 or 5xx is provider-side pressure
             code = r.get('status_code')
@@ -90,6 +91,7 @@ def _group(rs, meta, mult, failed_ids):
             failed['rate_limited' if code == 429 else 'server_error' if code and code >= 500 else 'other'] += 1
             continue
         if r['outcome'] != 'success':
+            other += 1
             continue
         st, ttfc, gen = classify(r, r.get('request_id') is not None and (r.get('session_id'), r['request_id']) in failed_ids)
         status[st] += 1
@@ -115,7 +117,7 @@ def _group(rs, meta, mult, failed_ids):
             tps.append(out / gen)
     calls = sum(status.values())
     ttfc_d = _dist(ok)
-    return dict(calls=calls, timing=dict(ok=status['ok'], retried=status['retried'],
+    return dict(calls=calls, other_attempts=other, timing=dict(ok=status['ok'], retried=status['retried'],
                                          not_recorded=status['not_recorded'], not_streamed=status['not_streamed'],
                                          invalid=status['invalid']),
                 ttfc_s=ttfc_d, small_sample=ttfc_d['n'] < MIN_RELIABLE_N,
@@ -184,7 +186,8 @@ def render(d):
                      f"{'unknown' if g['weighted_per_call'] is None else format(g['weighted_per_call'], ',.0f')} "
                      f"(n {g['calls'] - g['weighted_unknown_calls']})"
                      + (f"  failed attempts {fa['attempts']} (429 {fa['rate_limited']}, 5xx {fa['server_error']})"
-                        if fa['attempts'] else ''))
+                        if fa['attempts'] else '')
+                     + (f"  other attempts without an answer {g['other_attempts']}" if g['other_attempts'] else ''))
         cells = [f"{b['prompt']}/{b['cache']} {_s(b['p50'])} (n {b['n']})" for b in g['ttfc_by_prompt']]
         if cells:
             lines.append('    TTFC p50 by prompt/cache: ' + ', '.join(cells))

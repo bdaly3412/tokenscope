@@ -261,7 +261,7 @@ def _v2(args):
             data = bd.sessions_report([r for r in rows if r['started_at'] >= since], meta, mult, args.top, args.tree)
         else:
             data = bd.trend_report(rows, meta, int(args.days), now, mult, args.local,
-                                covered_from=sources.ledger_start(home, only))
+                                covered_from=sources.profile_starts(home, only))
         text = getattr(bd, f'render_{args.command}')(data)
     elif args.command == 'anomalies':
         from . import anomalies, gate, outcomes
@@ -276,13 +276,18 @@ def _v2(args):
             print('tokenscope anomalies: config error: input nested too deeply', file=sys.stderr)
             return gate.CONFIG
         reach = anomalies.SEASONAL_WEEKS * 7 if args.seasonal else anomalies.BASELINE_DAYS
-        rows = sources.load_requests(home, only, now - (args.days + reach + 2) * 86400)
+        oldest = now - (args.days + reach + 2) * 86400
+        every = sources.load_attempts(home, None if tasks else only, None if tasks else oldest)  # the report keeps the answers
+        rows = [r for r in every if r['started_at'] >= oldest and (not only or r['profile'] in only)]
         data = anomalies.report(rows, sources.load_sessions(home), now, args.days, mult, args.local,
-                                covered_from=sources.ledger_start(home, only),
+                                covered_from=sources.profile_starts(home, only),
                                 threshold=args.threshold or cfg.get('threshold', 3.5),
                                 min_baseline=args.min_baseline or cfg.get('min_baseline'), recent_days=args.recent_days,
-                                seasonal=args.seasonal, by_project=args.by_project, project_cfg=cfg, tasks=tasks,
-                                include_projects=args.include_projects)
+                                seasonal=args.seasonal, by_project=args.by_project, project_cfg=cfg, tasks=tasks, task_rows=every,
+                                include_projects=args.include_projects, lost=lost)
+        for q in (x['quality'] for x in data['days'] if (lost or tasks and sources.unreadable(home)) and 'quality' in x):
+            q.pop('difference', None), q.pop('difference_ci95', None)  # lost calls move or remove tasks: no comparison
+            q['verdict'] = 'record incomplete'
         text = anomalies.render(data)
         if lost:
             data, text = incomplete(data, lost), f"INCOMPLETE: the ledger of {', '.join(lost)} could not be read and was not assessed\n{text}"
@@ -311,7 +316,7 @@ def _v2(args):
                          [f"  tree {t['tree']}  sessions {t['sessions']}  weighted {figure(t['weighted'], t['unknown_usage_rows'])}"
                           + _left_out(t['unknown_usage_rows']) for t in data['delegation_trees']])
     elif args.command == 'waste':
-        rows = sources.load_requests(home, only, since, columns=attrib.WASTE_COLUMNS)
+        rows = sources.load_attempts(home, only, since, columns=attrib.WASTE_COLUMNS)
         if args.source == 'claude-code':  # request findings must describe the same source as the tool findings
             rows = [r for r in rows if r['profile'] == 'agent:claude-code']
         data = attrib.waste_report(rows, _tool_results(args, home, only, since, args.threshold),
@@ -319,7 +324,9 @@ def _v2(args):
         text = '\n'.join([f"{w['kind']}: {w['count']} x, {w['tokens']:,} tokens (est.), worst {w['worst']} -> {w['fix']}"
                           for w in data['findings']]
                          + ([f"{data['unknown_cache_write_calls']:,} calls did not report cache writes, so rebuilds may be missing here"]
-                            if data['unknown_cache_write_calls'] else []) + [data['heuristic_note']])
+                            if data['unknown_cache_write_calls'] else [])
+                         + [sources.left_out_text(data['failed_calls_left_out'], data['other_attempts_left_out']),
+                            data['heuristic_note']])
     else:
         limits = {k: v for k, v in (('5h', args.limit_5h), ('week', args.limit_week)) if v}
         data = attrib.windows_report(sources.load_attempts(home, only, now - 7 * 86400), now, limits, multipliers=mult,
@@ -391,11 +398,10 @@ def _experiment(args, parser):
         else:
             home, e = sources.hermes_home(args.home), ex.find(args.store, args.name)
             now = time.time()
-            lo = ex.lower_bound(e, now)
             cfg = sources.load_config(home)
-            tasks, why = ex.load_outcomes(home, args.results)
+            tasks, why = ex.load_outcomes(home, args.results, ex.window_start(e, now))
             sources.require_readable(home)
-            r = ex.report(e, sources.load_attempts(home, None, lo), sources.load_sessions(home),
+            r = ex.report(e, sources.load_attempts(home), sources.load_sessions(home),
                           cfg.get('multipliers') or {}, home, control=args.control, now=now, tasks=tasks, outcomes_reason=why)
             print(json.dumps(r, indent=2) if args.json else ex.render(r))
     except (ValueError, sqlite3.DatabaseError) as error:
@@ -630,7 +636,7 @@ def _version():
 
 
 def build_parser():
-    parser = argparse.ArgumentParser(prog='tokenscope')
+    parser = Parser(prog='tokenscope')
     parser.add_argument('--db', type=Path, help='override profile ledger path')
     parser.add_argument('--version', action='version', version=f'tokenscope {_version()}')
     commands = parser.add_subparsers(dest='command', required=True)
@@ -1078,8 +1084,45 @@ def _ingest(args):
     return otel.run_ingest(args)
 
 
+class Parser(argparse.ArgumentParser):
+    """Python 3.14 colours help and usage errors. That text is argparse's own, so it goes past _Plain; only the message of an
+    error can hold recorded or typed text, and is escaped first."""
+
+    def error(self, message):
+        super().error(core.plain(message))
+
+    def _print_message(self, message, file=None):
+        file = file or sys.stderr
+        super()._print_message(message, getattr(file, '_stream', file))
+
+
+class _Plain:
+    """A text stream for a terminal: recorded names (models, tasks, profiles) can hold characters a terminal would act on, so
+    whatever is not printable is written as \\uXXXX, which JSON reads as the same character. Everything else is the stream's."""
+
+    def __init__(self, stream):
+        self._stream = stream
+
+    def write(self, text):
+        self._stream.write(core.plain(text))
+        return len(text)
+
+    def writelines(self, lines):
+        for line in lines:
+            self.write(line)
+
+    def __getattr__(self, name):
+        return getattr(self._stream, name)
+
+
 def main(argv=None, *, ingest_timeout=10.0):
     """``ingest_timeout``: seconds an ingest waits for a busy ledger. The hook's child passes the short default."""
+    wrap = lambda s: s and _Plain(s)  # None under pythonw
+    with contextlib.redirect_stdout(wrap(sys.stdout)), contextlib.redirect_stderr(wrap(sys.stderr)):
+        return _main(argv, ingest_timeout)
+
+
+def _main(argv, ingest_timeout):
     argv = sys.argv[1:] if argv is None else list(argv)
     if argv[:1] == ['statusline']:  # runs on every Claude Code prompt: skip the ~80 ms full parser build
         from . import statusline

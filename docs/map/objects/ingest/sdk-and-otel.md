@@ -22,6 +22,7 @@ Every non-Hermes source is validated by the same rules and lands in the same `re
 - `tokenscope/sdk.py:validate`: unknown keys are rejected (`tokenscope/sdk.py:FIELDS`), identifiers only, token and split consistency in `tokenscope/sdk.py:_check_consistent`; errors never echo values.
 - `tokenscope/sdk.py:_row` must build the same tuple as `tokenscope/core.py:project`.
 - `tokenscope/sdk.py:record_many`: one transaction per agent, so a later failure keeps earlier agents; then best-effort pruning.
+- An answered request that a transcript, OTLP or an SDK event already recorded for the agent is not stored again: `tokenscope/sdk.py:_drop_twins`.
 - `tokenscope/sdk.py:track` wraps a caller's code: it re-raises the caller's exception and only logs recording failures.
 - OTLP reads allowlisted attributes only (`tokenscope/otel.py:SPAN_KEYS`, `tokenscope/otel.py:LOG_KEYS`); JSON, no protobuf.
 - Span agent is `--agent` or `service.name` (`tokenscope/otel.py:ingest`); logs default to `claude-code` (`tokenscope/otel.py:map_log`). Log time is treated as request end.

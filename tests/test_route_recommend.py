@@ -18,6 +18,7 @@ def build(tmp_path, n_small_pass=40, n_small=40, days_ago=3600):
     home = tmp_path / 'hermes'
     db = home / 'tokenscope' / 'ledger.sqlite3'
     t, n = time.time() - days_ago, 0
+    call(db, 'old', 'old', t - 30 * 86400, t - 30 * 86400 + 1, 10, out=1, model='big')  # recorded since long before
     for j in range(12):
         call(db, n, f'b{j}', t, t + 1, 1000, out=100, model='big')
         n += 1
@@ -30,7 +31,7 @@ def build(tmp_path, n_small_pass=40, n_small=40, days_ago=3600):
     store.mkdir(parents=True, exist_ok=True)
     with open(store / 'outcomes.jsonl', 'w', encoding='utf-8') as f:
         for j in range(n_small):
-            f.write(json.dumps(dict(id=f'sm{j}', passed=j < n_small_pass, session_id=f'sm{j}', kind='test')) + '\n')
+            f.write(json.dumps(dict(id=f'sm{j}', passed=j < n_small_pass, session_id=f'sm{j}', kind='test', recorded_at=t + 60)) + '\n')
     return home
 
 
@@ -61,6 +62,7 @@ def run_rec(rows, tasks, args=None, mult=None, now=1e6 + 1000, small_at=1e6, sma
     mult = mult or {'big': 2.0, 'small': 0.5}
     srows = [dict(profile='p', event_id=f'o{i}', kind='main', session_id=f't{i}', started_at=small_at + i, model=small, input_tokens=500,
                   cached_input_tokens=0, cache_write_tokens=0, output_tokens=50, aux_task=None) for i in range(len(tasks))]
+    srows.append(dict(srows[0] if srows else rows[0], event_id='old', session_id='old', started_at=small_at - 86400))  # the record is older
     return rr.recommend(rows + srows, {}, mult, tasks, args or A(days=1), now)
 
 
@@ -206,7 +208,8 @@ def test_sessions_spanning_the_cut_are_in_neither_gate():
     train = [small_row(i, 1e6 + k) for i in range(40) for k in range(2)]
     hold = [small_row(100 + i, 1e6 + 800 + i) for i in range(40)]
     ts = tasks_for(40, 40) + [outcomes._task(f't{100 + i}', False, f't{100 + i}') for i in range(40)]
-    d = rr.recommend(rows + train + hold, {}, {'big': 2.0, 'small': 0.5}, ts, HOLD, 1e6 + 1000)
+    old = [small_row(999, 1e6 - 86400, 'old')]  # the record is older: none of these sessions can have begun before it
+    d = rr.recommend(old + rows + train + hold, {}, {'big': 2.0, 'small': 0.5}, ts, HOLD, 1e6 + 1000)
     q = d['out_of_sample']['quality']
     assert d['admissible_targets'] == ['small'] and q['required'] is False and q['by_model']['small']['tasks'] == 40
     assert not d['recommended'] and any('contradict the quality target' in r for r in d['reasons'])

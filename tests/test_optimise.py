@@ -370,7 +370,7 @@ def test_cache_read_share_reports_coverage_and_preserves_unknown():
     assert '25.0% of input with valid cache-read counts' in op.render(d)
     d = doc_of(snap(rows=[unknown, invalid], source='all'))
     assert d['observed']['cache_read_share_of_input'] is None
-    assert d['observed']['cache_read_reported_input_tokens'] == 0
+    assert d['observed']['cache_read_reported_input_tokens'] is None
     zero = row('z', 0, T0, 100, read=0, write=None, profile='agent:codex')
     assert doc_of(snap(rows=[zero], source='all'))['observed']['cache_read_share_of_input'] == 0.0
 

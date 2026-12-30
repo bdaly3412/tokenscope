@@ -27,6 +27,7 @@ def call(db, n, sid, model, start=NOW, out=1000, usage_known=True):
 def home(tmp_path):
     h = tmp_path / 'hermes'
     db = h / 'tokenscope' / 'ledger.sqlite3'
+    call(db, 0, 'old', 'big', NOW - 86400)  # recorded since the day before: no session below began earlier
     call(db, 1, 's1', 'big', NOW + 10)
     call(db, 2, 's2', 'small', NOW + 20)
     call(db, 3, 's3', 'big', NOW + 30)
@@ -186,12 +187,13 @@ def test_group_by_model_mixed_unjoined_and_unknown(home, tmp_path, capsys):
                                  {'id': 'u', 'passed': True, 'session_id': 's4'},  # usage unknown
                                  {'id': 'n', 'passed': True}])
     g = groups(report(capsys, '--results', f, '--home', home, '--group-by', 'model')[1])
-    assert set(g) == {'big', 'small', 'mixed', 'unjoined', 'unknown usage'}
+    assert set(g) == {'big', 'small', 'mixed', 'unjoined'}
     assert g['big']['weighted_per_success'] == U and g['big']['joined_successes'] == 1
-    assert g['small']['joined_successes'] == 0 and g['small']['weighted_per_success'] is None  # undefined, not 0
+    # `u` ran on small only, so it belongs there whatever it reported: b's cost over u's success, a lower bound
+    assert g['small']['tasks'] == 2 and g['small']['unknown_usage'] == 1 and g['small']['unjoined'] == 0
+    assert g['small']['weighted_per_success'] == U and g['small']['lower_bound'] and g['small']['weighted_per_success_text'].startswith('at least')
     assert g['mixed']['tasks'] == 1 and g['mixed']['joined'] == 1
     assert g['unjoined']['tasks'] == 1 and g['unjoined']['joined'] == 0 and g['unjoined']['weighted_per_success'] is None
-    assert g['unknown usage']['tasks'] == 1 and g['unknown usage']['unknown_usage'] == 1 and g['unknown usage']['unjoined'] == 0
     assert report(capsys, '--results', f, '--home', home, '--group-by', 'model')[1]['group_by']['mixed_share_threshold'] == 0.8
     main(['outcomes', '--results', str(f), '--home', str(home), '--group-by', 'model'])
     out = capsys.readouterr().out
@@ -220,7 +222,8 @@ def test_group_by_kind_counts_unjoined_tasks_in_their_group(home, tmp_path, caps
         g = groups(report(capsys, '--results', f, '--home', home, '--group-by', by)[1])
         r = g.get('review') or g['x']
         assert (r['tasks'], r['joined'], r['unjoined'], r['unknown_usage']) == (3, 1, 1, 1)
-        assert r['pass_rate'] == round(2 / 3, 4) and r['joined_successes'] == 1 and r['weighted_per_success'] == U
+        # c was accepted and has calls, so it counts as accepted: at least one known U over two accepted tasks
+        assert r['pass_rate'] == round(2 / 3, 4) and r['joined_successes'] == 1 and r['weighted_per_success'] == U / 2 and r['lower_bound']
         assert 'unjoined' not in g
 
 
@@ -336,13 +339,14 @@ def test_replace_keeps_private_mode(home, capsys):
     assert out_file(home).stat().st_mode & 0o777 == 0o600
 
 
-def test_torn_store_line_is_skipped_counted_and_dropped_on_replace(home, capsys):
+def test_torn_store_line_is_skipped_counted_and_kept_on_replace(home, capsys):
     out_file(home).write_text('{"id":"torn","pas')
     assert rec(capsys, home, '--id', 'n', '--passed')[0] == 0
     code, d, _ = report(capsys, '--home', home)
     assert code == 0 and d['unreadable_lines'] == 1
     assert rec(capsys, home, '--id', 'n', '--failed', '--replace')[0] == 0
-    assert [json.loads(x)['id'] for x in out_file(home).read_text().splitlines()] == ['n']
+    torn, kept = out_file(home).read_text().splitlines()  # the torn line is evidence of damage: it survives
+    assert torn == '{"id":"torn","pas' and json.loads(kept)['id'] == 'n' and not json.loads(kept)['passed']
 
 
 def test_run_child_never_sees_yolo_mode(home, monkeypatch):

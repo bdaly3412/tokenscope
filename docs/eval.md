@@ -59,7 +59,8 @@ joined to the attempt and weighted with the existing proxy (`diagnose.DEFAULT_WE
 
 - **No rows in the window: cost is unknown** (`null`), not 0, unless the task has `"llm": false`.
 - **Any row without reported usage: cost is unknown** and the rows are counted (`unknown_calls`).
-- Failed main calls in the window are counted separately (`failed_calls`), not priced.
+- Failed calls in the window are counted (`failed_calls`) and priced when they reported usage.
+- `weighted_bounds` is the least and the most the attempt can have used (`null` = no upper end). `compare` uses it.
 - Token totals are given for known attempts only; TTFC samples come from recorded `first_chunk_at`.
 
 **Scoping.** Rows of a session that started before the attempt (or was delegated from one) cannot belong to it and are
@@ -80,6 +81,10 @@ chat you open in another window, are counted towards it. Measured on the 2026-12
 
 With time-window attribution, the direction of the result flipped. Use `profiles`, or run on an otherwise idle home.
 
+**Known limit:** a call with no recorded session start (the sources that do not write Hermes' `state.db`, or damaged
+metadata) counts towards the attempt's least cost too, so another agent's calls can support a verdict. Check
+`unscoped_calls` in the manifest before trusting one.
+
 ## Compare
 
 ```
@@ -94,14 +99,22 @@ unless `--allow-suite-change`.
 | Metric | Method |
 |---|---|
 | `pass_rate` | difference head - base with a Newcombe 95% interval (`anomalies.newcombe`) |
-| `cost_per_attempt` | bootstrap 90% interval (`experiment.bootstrap`) of the mean weighted units over attempts with known cost; unknown attempts are excluded and reported (`unknown_excluded`) |
-| `wall_time_s` | same bootstrap on attempt durations; medians shown |
-| `ttfc_s` | same, on time-to-first-chunk samples when latency rows exist; `not measured` otherwise |
+| `cost_per_accepted` | everything the run used, rejected attempts included, per accepted attempt |
+| `cost_per_attempt` | the same per attempt; the median, mean change and interval describe the attempts of known cost |
+| `wall_time_s` | bootstrap 90% interval (`experiment.bootstrap`) on attempt durations; medians shown |
+| `ttfc_s` | same, on time-to-first-chunk samples; `not measured` without them, inconclusive when a streamed answer has none |
+
+Both cost verdicts follow the claim rules in [measurement.md](measurement.md). Every attempt is a unit, whether or not its
+cost is known, and `change_pct_bounds` is the range the change must lie in. An attempt of unknown cost has no upper end, so
+one of them on the cheaper side makes the metric inconclusive.
+
+`overall` is one word for the comparison: `regression` if any metric regressed, else what `pass_rate` and
+`cost_per_accepted` say. Cheaper attempts alone are not an improvement, because fewer of them may have been accepted.
 
 Verdict per metric: **regression** / **improvement** when the interval excludes 0 and the change is material (pass rate
 10 points; cost, wall time, TTFC 10% of the base mean); **no detectable change** otherwise (this includes a statistically clear change below the materiality threshold); **inconclusive** when either
-side has fewer than 10 samples, more than 20% of attempts have unknown cost, or the estimate is material but its interval
-spans 0. Per-task pass rates are listed (and `regressed_tasks`) but are informational: many tasks means many comparisons.
+side has fewer than 10 samples, missing numbers could overturn the change, the two runs were recorded by different kinds of
+source (transcripts never show failed calls), or the estimate is material but its interval spans 0. Per-task pass rates are listed (and `regressed_tasks`) but are informational: many tasks means many comparisons.
 Intervals are fixed by the shared helpers (95% / 90%).
 
 Exit codes: **0** no regression, **1** any metric regressed, **3** input/config error (unreadable manifest, suite hash

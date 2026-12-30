@@ -19,6 +19,8 @@ from pathlib import Path
 
 from .core import (Fingerprint, LedgerTooNew, _has_table, connect_writer, identifier, reader,
                    writer_transaction)
+from .measure import tally
+from .sources import left_out_text
 
 TOO_NEW = 'ledger written by a newer tokenscope'
 
@@ -553,12 +555,14 @@ def report(db_path, ttl=TTL_S, min_lost=MIN_LOST, limit=50):
                 FROM requests r {join}
                 WHERE r.kind = 'main' AND r.outcome = 'success' AND r.session_id IS NOT NULL
                 ORDER BY r.started_at, r.ended_at, r.event_id''')]
+        left = dict(db.execute("SELECT outcome IS 'failed', COUNT(*) FROM requests "
+                               "WHERE kind = 'main' AND outcome IS NOT 'success' GROUP BY 1").fetchall())
     sessions = {}
     for r in rows:
         sessions.setdefault(r['session_id'], []).append(r)
     by_cause = {c: {'calls': 0, 'write_tokens': 0} for c in CAUSES}
     skipped = {'no_previous_call': 0, 'no_cache_read_before': 0, 'cache_fields_missing': 0, 'below_threshold': 0}
-    busts, pairs = [], 0
+    busts, pairs, flags = [], 0, []  # flags: per pair a bust, not one, or None = the counters do not say
     for sid, calls in sessions.items():
         skipped['no_previous_call'] += 1
         for a, b in zip(calls, calls[1:]):
@@ -566,7 +570,10 @@ def report(db_path, ttl=TTL_S, min_lost=MIN_LOST, limit=50):
             if None in (a['cached_input_tokens'], a['cache_write_tokens'], b['cached_input_tokens'],
                         b['cache_write_tokens']):
                 skipped['cache_fields_missing'] += 1
+                # a first call known to have read nothing cannot lose a prefix, whatever else is missing
+                flags.append(False if a['cached_input_tokens'] == 0 else None)
                 continue
+            flags.append(False)
             if a['cached_input_tokens'] <= 0:
                 skipped['no_cache_read_before'] += 1
                 continue
@@ -574,6 +581,7 @@ def report(db_path, ttl=TTL_S, min_lost=MIN_LOST, limit=50):
             if b['cache_write_tokens'] <= 0 or lost < min_lost:
                 skipped['below_threshold'] += 1
                 continue
+            flags[-1] = True
             cause, also, gap = classify(a, b, ttl)
             used_ttl, longest_ttl, ttl_source = cache_ttl(a, b, ttl)
             by_cause[cause]['calls'] += 1
@@ -593,19 +601,27 @@ def report(db_path, ttl=TTL_S, min_lost=MIN_LOST, limit=50):
                           'lost_read_tokens': lost,
                           'cache_write_tokens': b['cache_write_tokens'], 'tool_diff': diff})
     busts.sort(key=lambda x: -x['cache_write_tokens'])
+    count, unknown = tally(flags)
+    if count is None:
+        by_cause = {c: {'calls': None, 'write_tokens': None} for c in CAUSES}
     return {'label': 'diagnosis from keyed hashes; a cause is named only with evidence',
             'ttl_s': ttl, 'min_lost_tokens': min_lost, 'sessions': len(sessions),
             'fingerprint_rows': sum(r['key_id'] is not None for r in rows), 'main_calls': len(rows),
-            'consecutive_pairs': pairs, 'busts': sum(c['calls'] for c in by_cause.values()),
+            'consecutive_pairs': pairs, 'busts': count, 'busts_unknown': unknown,
+            'failed_calls_left_out': left.get(1, 0), 'other_attempts_left_out': left.get(0, 0),
             'by_cause': by_cause, 'not_a_bust': skipped, 'top': busts[:limit]}
 
 
 def render(data):
     if data.get('ledger') == 'not_initialized':
         return 'cachebust: ledger not initialized'
-    lines = [f"cache busts: {data['busts']} in {data['consecutive_pairs']} call pairs "
-             f"({data['fingerprint_rows']}/{data['main_calls']} calls fingerprinted; default ttl {data['ttl_s']}s)"]
-    lines += [f"  {c:<16} calls {v['calls']:>4}  write {v['write_tokens']:>10,}" for c, v in data['by_cause'].items()]
+    busts = 'unknown' if data['busts'] is None else data['busts']
+    lines = [f"cache busts: {busts} in {data['consecutive_pairs']} call pairs "
+             f"({data['fingerprint_rows']}/{data['main_calls']} calls fingerprinted; default ttl {data['ttl_s']}s)"
+             + (f"; {data['busts_unknown']:,} pairs did not report cache use" if data['busts_unknown'] else ''),
+             f"  {left_out_text(data['failed_calls_left_out'], data['other_attempts_left_out'])}"]
+    if data['busts'] is not None:
+        lines += [f"  {c:<16} calls {v['calls']:>4}  write {v['write_tokens']:>10,}" for c, v in data['by_cause'].items()]
     lines += [f"  {b['session']} {b['cause']:<15} lost~{b['lost_read_tokens']:,} write {b['cache_write_tokens']:,}"
               f"{' also ' + ','.join(b['also_changed']) if b['also_changed'] else ''}" for b in data['top'][:10]]
     if not data['fingerprint_rows']:

@@ -86,6 +86,11 @@ def _label(profile):
     return profile[6:] if profile.startswith('agent:') else 'hermes'
 
 
+def _agents(profiles):
+    """Profile names as the agent names this server uses (a Hermes profile name is not sent)."""
+    return sorted({_label(p) for p in profiles})
+
+
 def _agg(home, only, days, now):
     """Aggregate of the requests in the window: calls, weighted, unknown counts, token sums, cache share, latency."""
     since = now - days * 86400
@@ -97,6 +102,7 @@ def _agg(home, only, days, now):
     lat = [r['ended_at'] - r['started_at'] for r in rows if answered(r) and r['ended_at'] is not None and r['ended_at'] >= r['started_at']]
     out = dict(calls=len(rows), failed_calls=breakdown._failed(rows), weighted=None if w is None else round(w),
                 weighted_bounds=public(span), unknown_usage_calls=w_unknown, **sums,
+                unrecorded_profiles=_agents(sources.unrecorded(sources.profile_starts(home, only), {r['profile'] for r in rows}, since)),
                 unknown_rows=unknown, cache_read_share=breakdown._cache_share(rows), latency_p50_s=breakdown._pct(lat, 0.5))
     return incomplete(out, sources.unreadable(home, only, since))
 
@@ -118,19 +124,26 @@ def _pct(v):
     return 'unknown' if v is None else f'{v * 100:.0f}%'
 
 
+def _new(d):
+    """Said beside a total whose period began before a profile's record did."""
+    names = d['unrecorded_profiles']
+    return f" ({', '.join(names)} not recorded for all of this period)" if names else ''
+
+
 def usage_summary(home, a, now):
     only = _only(home, a['agent'])
     total = _agg(home, only, a['days'], now)
     models = dd.models(home, only, a['days'], now)['models'][:10]
     trend = dd.trend(home, only, a['days'], now)
-    days = [{k: b[k] for k in ('day', 'covered', 'calls', 'weighted', 'weighted_unknown_rows', 'input_tokens', 'output_tokens')} for b in trend['buckets']]
+    days = [{k: b[k] for k in ('day', 'covered', 'calls', 'weighted', 'weighted_unknown_rows', 'input_tokens', 'output_tokens')}
+            | {'unrecorded_profiles': _agents(b.get('unrecorded_profiles', ()))} for b in trend['buckets']]
     out = dict(days=a['days'], agent=a['agent'], note=NOTE, totals=total,
                by_agent=_by_agent(home, a['days'], now) if a['agent'] == 'all' else None,
                by_model=[{k: m[k] for k in ('model', 'calls', 'weighted', 'weighted_unknown_rows', 'share_pct', 'input_tokens', 'output_tokens')} for m in models],
                by_day=days)
     text = (f"Last {a['days']} days ({a['agent']}): {total['calls']:,} calls, {_units(total)} weighted units "
             f"({total['unknown_usage_calls']} calls with unknown usage). " +
-            ('; '.join(f"{_scrub(m['model'])} {_units(m)}" for m in models[:3]) or 'No model data.') + f' {NOTE}')
+            ('; '.join(f"{_scrub(m['model'])} {_units(m)}" for m in models[:3]) or 'No model data.') + _new(total) + f' {NOTE}')
     return text, out
 
 
@@ -210,7 +223,7 @@ def compare_agents(home, a, now):
                             has_data=v['calls'] > 0)
     out = dict(days=a['days'], note=NOTE + ' Agents report different fields, so compare shares, not absolute totals.', agents=agents)
     text = (f"Last {a['days']} days: " + '; '.join(f"{n} {v['calls']:,} calls, {_units(v)} units, cache {_pct(v['cache_read_share'])}"
-                                                  for n, v in agents.items()) + '. Transcript sources (Claude Code, Codex) have no latency.')
+                                                  f"{_new(v)}" for n, v in agents.items()) + '. Transcript sources (Claude Code, Codex) have no latency.')
     return text, out
 
 

@@ -12,6 +12,7 @@ call that moves, a call that returns to its recorded model after a moved call, a
 model that was already in the recording is not charged. A prompt size the ledger did not record matches no size rule.
 Quality: never simulated. The report shows, beside the cost, what the recorded outcomes say about each target model."""
 
+import bisect
 import json
 import re
 import sqlite3
@@ -21,8 +22,9 @@ from collections import defaultdict
 
 from . import outcomes, sources
 from .core import base_model, identifier, model_id
-from .counterfactual import DEFAULT_BAND, InputError, _in, _p, _rate, _wilson, parse_band, price_factor, units
-from .diagnose import usage_known
+from .counterfactual import DEFAULT_BAND, InputError, _in, _p, _rate, by_model, parse_band, price_factor, rate_ends, units
+from .diagnose import DEFAULT_WEIGHTS, usage_known
+from .measure import UNBOUNDED, answered, bounds, claim_bounds, public
 
 SCHEMA = 'tokenscope.route.v1'
 LABEL = 'SIMULATION, bounded by stated assumptions; weighted proxy units, not money; quality NOT simulated'
@@ -36,7 +38,7 @@ HINDSIGHT = re.compile(r'output|reason|duration|latency|elapsed|ended|outcome|er
 CAVEATS = (
     'quality is not simulated: the quality block shows only recorded outcomes on each target model, which ran different tasks',
     'the penalty applies to a call that moves, to a call that returns to its recorded model after a moved one, and to a moved auxiliary call; a cache still warm on the new model is ignored',
-    'call_index counts successful main calls from the start of the recorded session; calls without a session id count as index 0',
+    'call_index counts successful main calls from the start of the recorded session; a call that has no session id, or may follow one that has none, has no certain index: where that decides its route or its cache, no saving is claimed from it',
     'a row whose recorded model is already the routed model is left as recorded',
 )
 
@@ -162,8 +164,34 @@ def _same(a, b):
     return bool(a and b and (a in b or b in a))
 
 
-def simulate(rows, meta, multipliers, policy, since=None, band=DEFAULT_BAND, switch_penalty=True):
-    """rows: every successful ledger row (call_index needs each session from its first call); `since` limits which are priced."""
+def _spots(marks, least, most):
+    """The places in its session, from `least` to `most`, that rules with the limits `marks` can tell apart."""
+    return sorted({least} | ({x for m in marks for x in (m - 1, m) if least < x <= most} if most > least else set()))
+
+
+def _possible_targets(policy, row, model, index):
+    """Where a call without usage may have been sent. Its prompt size may be missing too, though a router would have known it:
+    then a rule that only fails on size might have applied."""
+    out = set()
+    for x in policy['rules']:
+        if _matches(x['when'], row, model, index):
+            return out | {x['route_to']}
+        if row.get('input_tokens') is None and _matches({k: v for k, v in x['when'].items() if not k.startswith('input_tokens')}, row, model, index):
+            out.add(x['route_to'])
+    return out | {policy['default']}
+
+
+SLOW_START_S = 30  # without Hermes' own call count, a first call this long after its session began may not be the first
+
+
+def simulate(rows, meta, multipliers, policy, since=None, band=DEFAULT_BAND, switch_penalty=True, made=None, lost=None, silent=None):
+    """rows: every attempt in the ledger (call_index needs each session from its first call); `since` limits which are priced.
+    A call without usage is in neither total. `saving_established`: the high end is below the recorded cost even if every such
+    call the policy affects used the least it can have on its own model and the most on the new one. The same goes for a call
+    whose place in its session is not certain, because it or an earlier call of its profile has no session id or because calls
+    of its session are missing, when that decides where it is sent or whether it finds a warm cache. And for main calls that
+    are not in the ledger at all, if the policy could move one: it may have cost anything there. `made`, `lost`,
+    `silent`: outcomes.count_main, lost_calls and not_recorded of the whole ledger, when `rows` is only a part of it."""
     targets = sorted({r['route_to'] for r in policy['rules']} | ({policy['default']} if policy['default'] else set()))
     for t in targets:
         f = price_factor(t, multipliers)
@@ -171,44 +199,98 @@ def simulate(rows, meta, multipliers, policy, since=None, band=DEFAULT_BAND, swi
             raise PolicyError(f'no multiplier configured for {t!r}: cannot price it (pass --multipliers \'{{"{t}": <factor>}}\' or set it in limits.json)')
     factor = {t: price_factor(t, multipliers) for t in targets}
     rows = sorted(rows, key=lambda r: (r['started_at'] or 0, r['event_id']))
+    lost = outcomes.lost_calls(rows, meta) if lost is None else lost
+    silent = outcomes.not_recorded(rows, meta) if silent is None else silent
+    made, first = outcomes.count_main(rows) if made is None else made, {}  # first: session -> time of its first call seen
     last, count = {}, defaultdict(int)  # session -> (previous simulated model, was it moved, its recorded model) / main calls so far
+    marks = {x['when'][k] for x in policy['rules'] for k in ('call_index_lt', 'call_index_gte') if k in x['when']}
+    mains, loose, strays = defaultdict(int), defaultdict(list), defaultdict(dict)  # per profile; strays: {(model, moved): last time}
+    follows = defaultdict(bool)  # has a call of this profile moved
+    seen, unsure_of, unplaced = {}, set(), 0  # session -> time of its last call / sessions whose last model is uncertain
     per, left_out, assumed, assumed_moved, priced, back = {}, 0, 0, 0, 0, 0
     totals = dict(actual=0.0, sim=[0.0, 0.0, 0.0], penalty=0.0)
-    by_model = defaultdict(lambda: dict(calls=0, prompt_tokens=0, actual=0.0))
+    failed, unseen = 0, [0, 0.0, 0.0]  # calls without usage that the policy affects: how many, least recorded, most simulated
+    routed = defaultdict(lambda: dict(calls=0, prompt_tokens=0, actual=0.0))
     lo, hi = band
+    missing = sum(lost.values()) if policy['default'] or any(x['when'].get('kind') != 'auxiliary' and 'aux_task' not in x['when'] for x in policy['rules']) else 0
+    if missing:
+        unseen[0], unseen[2] = missing, UNBOUNDED
     since_ts = since if since is not None else float('-inf')
     for r in rows:
-        main = r['kind'] == 'main'
+        main, ok = r['kind'] == 'main', answered(r)
         sid = r.get('session_id')
         model = (r.get('model') or (meta.get(sid) or {}).get('model')) if sid else r.get('model')
-        index = None
+        who, at, spots, began, gone = r['profile'], r['started_at'] or 0, [None], float('-inf'), 0
+        sid = sid and (who, sid)  # an id is one session per profile
         if main:
-            index = count[sid] if sid else 0
-            if sid:
-                count[sid] += 1
+            began = outcomes._started(meta, sid) if sid else None
+            if sid:  # how many of its calls the ledger may lack
+                first.setdefault(sid, at)
+                short = outcomes.calls_missing(meta, sid, made[sid])
+                gone = (outcomes._recorded(meta, sid, 'calls') - made[sid] if short else
+                        float('inf') if short is None and began is not None and first[sid] - began > SLOW_START_S else 0)
+            began = float('-inf') if began is None else began
+            most = gone + count[sid] + len(loose[who]) - bisect.bisect_left(loose[who], began) if sid else mains[who]
+            spots = _spots(marks, count[sid] if sid else 0, most)
+            if ok:
+                mains[who] += 1
+                if sid:
+                    count[sid] += 1
         # The routing decision uses only what a router knows before sending, so it does not wait for usage to be recorded
-        rule = next((x for x in policy['rules'] if _matches(x['when'], r, model, index)), None)
+        rules = [next((x for x in policy['rules'] if _matches(x['when'], r, model, i)), None) for i in spots]
+        rule = rules[0]
         target = rule['route_to'] if rule else policy['default']
         rid = rule['id'] if rule else 'default'
         moves = target is not None and not _same(target, model)
         effective = target if moves else model
+        sent = {None if t is None or _same(t, model) else t for t in (x['route_to'] if x else policy['default'] for x in rules)}  # None: stays
+        since_last = seen.get(sid, began)
+        unsure = bool(switch_penalty and main and (  # it may follow a call on another model that nothing ties to its session
+            sid in unsure_of or gone and (gone != float('inf') or sid not in seen) or any(t >= since_last and (not _same(e, effective) if moves else m) for (e, m), t in strays[who].items())))
+        if main and ok and sid:
+            seen[sid] = at
+            (unsure_of.add if len(sent) > 1 else unsure_of.discard)(sid)
+        elif main and ok:
+            loose[who].append(at)
         if main and sid:  # state follows every earlier call, in the window or not; None = first call of the session
             prev, prev_moved, prev_rec = last.get(sid, (None, False, None))
-            last[sid] = (effective, moves, model)
+            if ok:
+                last[sid] = (effective, moves, model)
             # a call on a model the session was not on just before cannot read that model's cache: moving away, and moving
             # back to the model a moved call left. A model change that is already in the recording is not charged.
             cold = switch_penalty and ((prev is None and moves) or (prev is not None and not _same(prev, effective) and (moves or (prev_moved and _same(prev_rec, model)))))
         else:  # auxiliary or sessionless: nothing carries over, so a moved call starts cold
             cold = switch_penalty and moves
+        unsure = unsure or bool(switch_penalty and main and not sid and not moves and follows[who])
+        if main and ok:  # after the checks above: a call does not follow itself
+            follows[who] = follows[who] or sent != {None}  # a call without a session id may continue this one
+            if not sid:
+                strays[who].update({(t or model, t is not None): at for t in sent})
         if (r['started_at'] or 0) < since_ts:
             continue
+        unsure = unsure and not cold
         if not usage_known(r):
-            left_out += 1
+            left_out, failed = left_out + ok, failed + (not ok)
+            ends = [t for t in set().union(*(_possible_targets(policy, r, model, i) for i in spots)) if t is not None and not _same(t, model)]
+            if ends or cold or unsure:
+                own = price_factor(model, multipliers)
+                worst = dict(r, cached_input_tokens=None, cache_write_tokens=None)  # on a cold cache any of it may be a write
+                unseen[0] += 1
+                unseen[1] += bounds(r, DEFAULT_WEIGHTS, 1.0 if own is None else own)[0]
+                unseen[2] += claim_bounds(worst, DEFAULT_WEIGHTS, max([factor[t] for t in ends] or [1.0 if own is None else own]))[1] * (hi if ends else 1.0)
             continue
         f_act = price_factor(model, multipliers)
         if f_act is None:
             f_act, assumed = 1.0, assumed + 1
         actual = units(r, f_act)
+        if len(sent) > 1 or unsure:
+            worst = max(units(r, factor[t] if t else f_act, 1.0, switch_penalty) * (hi if t else 1.0) for t in sent)
+            now = units(r, factor[target] if moves else f_act, 1.0, cold) * (hi if moves else 1.0)
+            if len(sent) > 1 or worst > now:
+                unplaced += 1
+                unseen[0], unseen[1], unseen[2] = unseen[0] + 1, unseen[1] + actual, unseen[2] + worst
+                assumed_moved += price_factor(model, multipliers) is None
+                continue
         priced += 1
         totals['actual'] += actual
         if not moves:
@@ -228,7 +310,7 @@ def simulate(rows, meta, multipliers, policy, since=None, band=DEFAULT_BAND, swi
             totals['sim'][i] += raw * ratio
         p['penalty'] += raw - plain
         totals['penalty'] += raw - plain
-        m = by_model[target]
+        m = routed[target]
         m['calls'] += 1
         m['prompt_tokens'] += r['input_tokens']
         m['actual'] += actual
@@ -236,47 +318,75 @@ def simulate(rows, meta, multipliers, policy, since=None, band=DEFAULT_BAND, swi
     rounded = lambda xs: [round(x, 2) for x in xs]
     rules = [dict(rule=p['rule'], route_to=p['route_to'], calls_moved=p['calls'], actual_units=round(p['actual'], 2),
                   simulated_units=rounded(p['sim']), switch_penalty_units=round(p['penalty'], 2)) for p in per.values()]
-    change = lambda s: None if not totals['actual'] else round((s / totals['actual'] - 1) * 100, 1)
+    change = lambda s: None if not totals['actual'] or unseen[0] else round((s / totals['actual'] - 1) * 100, 1)
     # simulated_units / change_pct are ordered (token-ratio low, 1.0, token-ratio high)
     return dict(schema=SCHEMA, label=LABEL, policy=policy['name'], token_ratio_band=list(band), switch_penalty=switch_penalty,
-                calls_priced=priced, calls_unknown_usage_left_out=left_out, calls_moved=sum(p['calls'] for p in per.values()),
+                calls_priced=priced, calls_of_unknown_position=unplaced, calls_not_in_ledger=missing, profiles_not_recorded=silent,
+                calls_unknown_usage_left_out=left_out, failed_calls_left_out=failed,
+                unknown_moved=dict(calls=unseen[0], recorded_at_least=public((unseen[1], UNBOUNDED))[0], simulated_at_most=public((0, unseen[2]))[1]),
+                saving_established=not assumed_moved and totals['sim'][2] + unseen[2] < totals['actual'] + unseen[1], calls_moved=sum(p['calls'] for p in per.values()),
                 actual_assumed_multiplier_calls=assumed, moved_calls_with_assumed_baseline=assumed_moved, actual_units=round(totals['actual'], 2),
                 simulated_units=rounded(totals['sim']), change_pct=[change(s) for s in totals['sim']],
                 share_of_actual_units_moved=None if not totals['actual'] else round(moved / totals['actual'], 4),
                 switch_penalty_units=round(totals['penalty'], 2), unmoved_calls_on_a_cold_cache=back, rules=rules,
                 routed_models={m: dict(calls=v['calls'], prompt_tokens=v['prompt_tokens'], actual_units_moved=round(v['actual'], 2),
-                                       multiplier=factor[m]) for m, v in sorted(by_model.items())},
+                                       multiplier=factor[m]) for m, v in sorted(routed.items())},
                 targets=targets)
 
 
-def quality_evidence(tasks, rows, meta, multipliers, targets, quality_target=None, window_profiles=None):
-    """What recorded outcomes say about each target model (tasks it carried >= 80% of): observed, never simulated."""
-    joined = [t for t in outcomes.join(tasks, rows, meta, multipliers, window_profiles) if t['cost'] is not None]
-    for t in joined:
-        t['_model'] = outcomes._dominant(t, 0, base_model)
+def quality_evidence(tasks, rows, meta, multipliers, targets, quality_target=None, window_profiles=None, damaged=None):
+    """What recorded outcomes say about each target model (tasks it carried >= 80% of): observed, never simulated. Tasks whose
+    model is not established widen every interval, so they can only take a verdict away, as does a `damaged` store
+    (outcomes.load_store). 'may_contradict': with those tasks' rejections on the model, it could be below the target."""
+    joined, loose = by_model(tasks, rows, meta, multipliers, window_profiles)
     out = {}
     for m in targets:
         ts = [t for t in joined if _in(t['_model'], m)]
         k, n = sum(bool(t['passed']) for t in ts), len(ts)
-        w = _wilson(k, n)
+        w = rate_ends(ts, loose)
         verdict = ('no recorded tasks on this model' if not n else
                    'no quality target set' if quality_target is None else
                    'meets target' if w[0] >= quality_target else 'below target' if w[1] < quality_target else 'unclear')
+        if damaged:
+            w, verdict = w and [0.0, 1.0], f'no verdict: {damaged}'
         out[m] = dict(tasks=n, passed=k, pass_rate=_rate(k, n), wilson95=w, small_sample=n < outcomes.MIN_RELIABLE_N, verdict=verdict)
+        firm = [t for t in ts if t['link'] == 'session']
+        passes, fails = sum(bool(t['passed']) for t in firm), sum(not t['passed'] for t in loose)
+        if quality_target is not None and fails and outcomes.wilson(passes, len(firm) + fails)[1] < quality_target:
+            out[m]['may_contradict'] = True
     gate = ('no outcome data' if not tasks else 'not verified: no quality target set' if quality_target is None else
             'verified' if out and all(v['verdict'] == 'meets target' for v in out.values()) else 'not verified')
-    return dict(by_model=out, tasks_loaded=len(tasks), tasks_joined=len(joined), quality_target=quality_target, gate=gate)
+    return dict(by_model=out, **({'damaged': damaged} if damaged else {}), tasks_loaded=len(tasks), tasks_joined=len(joined), tasks_without_a_known_model=len(loose), quality_target=quality_target, gate=gate)
+
+
+def unseen_text(d):
+    """One line about the calls a policy affects that are in neither total."""
+    u = d['unknown_moved']
+    most = 'any amount' if u['simulated_at_most'] is None else f"up to {u['simulated_at_most']:,} units"
+    what = ' or '.join(['did not report their usage'] + ['cannot be placed in a session'] * bool(d['calls_of_unknown_position'])
+                       + ['are missing from the ledger'] * bool(d['calls_not_in_ledger']))
+    return (f"{u['calls']:,} calls this policy affects {what} and could cost {most} on the new model: "
+            + ('the saving holds even then' if d['saving_established'] else 'no saving is established'))
+
+
+def not_recorded_text(names):
+    """One line about profiles a report over all profiles says nothing about (outcomes.not_recorded)."""
+    return f"no calls of {', '.join(names)} are in the ledger, though Hermes counted some: this says nothing about {'them' if len(names) > 1 else 'it'}"
 
 
 def render(d):
     q = d['quality']
     cell = lambda x: 'unknown' if x is None else f'{x:+.1f}%'
     lines = [f"tokenscope route simulate: policy {d['policy']!r} ({d['label']})",
-             f"calls priced {d['calls_priced']:,} (unknown usage left out {d['calls_unknown_usage_left_out']:,}); moved {d['calls_moved']:,} "
+             f"calls priced {d['calls_priced']:,} (left out: {d['calls_unknown_usage_left_out']:,} answers with unknown usage, {d['failed_calls_left_out']:,} failed calls); moved {d['calls_moved']:,} "
              f"= {_p(d['share_of_actual_units_moved'])} of actual units; switch penalty {'on' if d['switch_penalty'] else 'off'} "
              f"({d['switch_penalty_units']:,.0f} units)",
              f"actual {d['actual_units']:,.0f} units -> simulated {d['simulated_units'][1]:,.0f} ({cell(d['change_pct'][1])}; "
              f"band {d['simulated_units'][0]:,.0f}-{d['simulated_units'][2]:,.0f}, {cell(d['change_pct'][0])} to {cell(d['change_pct'][2])})"]
+    if d['unknown_moved']['calls']:
+        lines.append(unseen_text(d))
+    if d['profiles_not_recorded']:
+        lines.append(not_recorded_text(d['profiles_not_recorded']))
     if d['unmoved_calls_on_a_cold_cache']:
         lines.append(f"{d['unmoved_calls_on_a_cold_cache']:,} calls that stay on their recorded model follow a moved call and pay the cache penalty")
     if d['moved_calls_with_assumed_baseline']:
@@ -286,6 +396,10 @@ def render(d):
         lines.append(f"  {r['rule']:<14} -> {r['route_to']:<22} moved {r['calls_moved']:>6,}  actual {r['actual_units']:>11,.0f}  "
                      f"simulated {r['simulated_units'][1]:>11,.0f}  (penalty {r['switch_penalty_units']:,.0f})")
     lines.append('recorded quality on each target model (different tasks than the ones re-routed):')
+    if q.get('damaged'):
+        lines.append(f"  {q['damaged']}")
+    if q['tasks_without_a_known_model']:
+        lines.append(f"  {q['tasks_without_a_known_model']} tasks may have run on any model; they widen the ranges below")
     for m, v in q['by_model'].items():
         ci = '' if not v['wilson95'] else f" [{_p(v['wilson95'][0])}-{_p(v['wilson95'][1])}]"
         lines.append(f"  {m}: {v['passed']}/{v['tasks']} passed{ci}" + (' (small sample)' if v['tasks'] and v['small_sample'] else '')
@@ -303,12 +417,12 @@ def run(args):
             raise InputError('--since filters the outcome store; it cannot be combined with --results')
         mult = {**(sources.load_config(home).get('multipliers') or {}), **(args.multipliers or {})}
         sources.require_readable(home)
-        rows, meta = sources.load_requests(home, args.profile), sources.load_sessions(home)
+        all_rows, meta = sources.load_attempts(home), sources.load_sessions(home)  # outcome joins follow delegation across every profile
+        rows = [r for r in all_rows if not args.profile or r['profile'] in args.profile]
         try:
-            tasks = (outcomes.load_tasks(args.results, args.format) if args.results else outcomes.load_store(home, args.since)[0])
-        except outcomes.NoOutcomes:
-            tasks = []
-        all_rows = sources.load_requests(home)  # outcome joins follow delegation across every profile
+            tasks, stats = (outcomes.load_tasks(args.results, args.format), {}) if args.results else outcomes.load_store(home, args.since)
+        except outcomes.NoOutcomes as e:
+            tasks, stats = [], dict(damaged=e.damaged)
     except (InputError, outcomes.InputError) as e:
         print(f'tokenscope route: {e}', file=sys.stderr)
         return 3
@@ -316,8 +430,11 @@ def run(args):
         print(f'tokenscope route: could not read the ledger or state ({type(e).__name__})', file=sys.stderr)
         return 3
     try:
-        sim = simulate(rows, meta, mult, policy, time.time() - args.days * 86400, band, not args.no_switch_penalty)
-        sim['quality'] = quality_evidence(tasks, all_rows, meta, mult, sim['targets'], args.quality_target, args.profile)
+        now = time.time()
+        sim = simulate(rows, meta, mult, policy, now - args.days * 86400, band, not args.no_switch_penalty,
+                       lost=outcomes.lost_calls(all_rows, meta, args.profile, now), silent=outcomes.not_recorded(all_rows, meta, args.profile))
+        sim['quality'] = quality_evidence(tasks, all_rows, meta, mult, sim['targets'], args.quality_target, args.profile,
+                                          stats.get('damaged'))
     except (InputError, outcomes.InputError) as e:
         print(f'tokenscope route: {e}', file=sys.stderr)
         return 3

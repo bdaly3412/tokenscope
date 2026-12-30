@@ -5,8 +5,8 @@ from pathlib import Path
 
 from .diagnose import DEFAULT_WEIGHTS, LABEL, _bucket, _multiplier, usage_known
 from .diagnose import weighted as _weighted
-from .measure import add, bounds, model_of, public, session_key, session_meta, shared_ids
-from .sources import READ_TOOLS, sid8
+from .measure import add, bounds, claim_bounds, model_of, public, session_key, session_meta, shared_ids, tally
+from .sources import READ_TOOLS, sid8, split_answered
 
 TOOL_NOTE = ('result tokens = chars/4 (estimate); re-read = result tokens x later assistant turns, counted only up to '
              'a detected compression summary; where none is detectable it is an upper bound')
@@ -60,6 +60,13 @@ def weighted_or_none(row, weights, multipliers=None, meta=None):
 def weighted_bounds(row, weights, multipliers=None, meta=None):
     """(lo, hi) weighted units the row's counters allow (measure.bounds) with the row's model multiplier."""
     return bounds(row, weights, _multiplier(model_of(row, meta), multipliers))
+
+
+def task_bounds(row, weights, multipliers=None, meta=None):
+    """(lo, hi, hi in a claim) of the row: measure.bounds, plus the upper end measure.claim_bounds assumes for a failed call."""
+    mult = _multiplier(model_of(row, meta), multipliers)
+    lo, hi = bounds(row, weights, mult)
+    return lo, hi, claim_bounds(row, weights, mult)[1]
 
 
 def project_key(meta, home_dir):
@@ -149,11 +156,13 @@ HEURISTIC_NOTE = ('unreferenced large results are a heuristic: no later assistan
                   'shared a file name or id-like token with the result; results without such tokens are not judged')
 
 
-# the only ledger columns waste_report reads: callers can load just these (sources.load_requests(columns=...))
-WASTE_COLUMNS = ('kind', 'session_id', 'cache_write_tokens', 'started_at', 'ended_at')
+# the only ledger columns waste_report reads: callers can load just these (sources.load_attempts(columns=...))
+WASTE_COLUMNS = ('kind', 'outcome', 'session_id', 'cache_write_tokens', 'started_at', 'ended_at')
 
 
 def waste_report(rows, results, threshold_tokens=20_000, rebuild_min=30_000):
+    """A report about answered calls: pass every attempt and the others are counted as left out."""
+    rows, failed, other = split_answered(rows)
     findings = []
     reads = defaultdict(list)
     for r in results:
@@ -181,6 +190,7 @@ def waste_report(rows, results, threshold_tokens=20_000, rebuild_min=30_000):
                              worst=max(by, key=by.get), heuristic=True,
                              fix='do not fetch whole large outputs speculatively; narrow the query first'))
     idle = defaultdict(lambda: [0, 0])
+    rebuilt = []  # per call after a session's first: an idle-gap rebuild, not one, or None = it does not say
     sessions = defaultdict(list)
     for r in rows:
         if r['kind'] == 'main' and r['session_id']:
@@ -188,18 +198,23 @@ def waste_report(rows, results, threshold_tokens=20_000, rebuild_min=30_000):
     unknown_writes = 0  # a missing cache-write count could be a rebuild: counted, never read as "no rebuild"
     for calls in sessions.values():
         for a, b in zip(calls, calls[1:]):
-            unknown_writes += b['cache_write_tokens'] is None
-            if b['cache_write_tokens'] is not None and b['cache_write_tokens'] >= rebuild_min and a['ended_at'] and b['started_at']:
-                gap = _bucket(b['started_at'] - a['ended_at'])
-                if gap != '<=5min':
-                    idle[gap][0] += 1
-                    idle[gap][1] += b['cache_write_tokens']
+            write = b['cache_write_tokens']
+            unknown_writes += write is None
+            gap = _bucket(b['started_at'] - a['ended_at']) if a['ended_at'] and b['started_at'] else 'unknown'
+            flag = None if write is None else False if write < rebuild_min or gap == '<=5min' else None if gap == 'unknown' else True
+            rebuilt.append(flag)
+            if flag:
+                idle[gap][0] += 1
+                idle[gap][1] += write
     if idle:
         findings.append(dict(kind='idle_gap_cache_rebuilds', count=sum(v[0] for v in idle.values()),
                              tokens=sum(v[1] for v in idle.values()), worst=max(idle, key=lambda k: idle[k][1]),
                              fix='hand off / batch work so the session does not sit idle past the cache lifetime'))
     findings.sort(key=lambda f: -f['tokens'])
+    idle_rebuilds, idle_unknown = tally(rebuilt)
     return {'findings': findings, 'unknown_cache_write_calls': unknown_writes,
+            'idle_gap_rebuilds': idle_rebuilds, 'idle_gap_rebuilds_unknown': idle_unknown,
+            'failed_calls_left_out': failed, 'other_attempts_left_out': other,
             'heuristic_note': HEURISTIC_NOTE}
 
 
@@ -245,7 +260,8 @@ def windows_report(rows, now, limits=None, reserve=0.25, weights=None, multiplie
                                used_bounds=public(span_sum),
                                # no known call in the loaded data but unknown ones: the peak is unknown, not 0
                                peak_in_data=None if not pts and unknown_ts else round(peak), limit=lim if lim else 'unknown',
-                               pct_of_peak=round(100 * used / peak, 1) if ok and peak else 'unknown',
+                               # with calls of unknown size in the data, used and peak are both lower bounds: no ratio
+                               pct_of_peak=round(100 * used / peak, 1) if ok and peak and not unknown_ts else 'unknown',
                                pct_of_limit=round(100 * used / lim, 1) if ok and lim else 'unknown',
                                background_budget_pct=round(100 * used / (lim * (1 - reserve)), 1) if ok and lim else 'unknown')
         out[route] = entry

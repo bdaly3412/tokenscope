@@ -40,8 +40,9 @@ def test_self_contained_and_accessible(home):
 
 def test_uncovered_days_are_unknown_not_zero(home):
     out = page(home)
-    # ledger starts 3 days before T0: 14-day window has 10 uncovered days, each an 'unknown' table row
-    assert out.count('<td class="mute" colspan="5">not covered by the ledger \u2014 unknown</td>') == 10  # one muted cell per row
+    # `coder` starts 3 days before T0, `default` today: of the 14 days, 10 are before both records and the 2 days without
+    # calls after that are before `default`'s, so their total is unknown too. One 'unknown' table row each
+    assert out.count('<td class="mute" colspan="5">not covered by the ledger \u2014 unknown</td>') == 12  # one muted cell per row
     assert 'Ledger coverage starts' in out and 'class="mark"' in out  # a covered day has calls with unknown usage
     assert 'unknown' in out
 
@@ -55,7 +56,7 @@ def test_kpis_are_scoped_to_covered_calls(home):
     assert re.search(r'recorded calls since ledger start \(\d{4}-\d\d-\d\d \d\d:\d\d UTC\)', out)
     assert 'calls in window' not in out and 'weighted units, known usage (same period)' in out
     assert re.search(r'of the [\d,]+ recorded calls have unknown usage, left out', out)
-    assert '<dd>10 of 14</dd>' in out and 'days not covered by the ledger (unknown, not zero)' in out
+    assert '<dd>12 of 14</dd>' in out and 'days not covered by the ledger (unknown, not zero)' in out
 
 
 def test_uncovered_days_are_a_background_band_not_value_bars(home):
@@ -73,7 +74,7 @@ def test_uncovered_days_are_a_background_band_not_value_bars(home):
 def test_partial_days_in_chart_table_and_legend(home):
     out = page(home)
     assert out.count('<td>partial: from ') == 1 and out.count('<td>partial: to 12:00 UTC</td>') == 1  # same day rule as trend_report
-    assert out.count('<td>covered</td>') == 2
+    assert out.count('<td>covered</td>') == 0 and 'default not recorded' in out  # no day is whole for both profiles
     svg = svg_chart(out)
     assert svg.count('>partial</text>') == 2 and svg.count('<rect class="part"') == 2 and 'not a full day' in svg
     assert 'partial day (' in out.split('<ul class="legend">')[1].split('</ul>')[0]

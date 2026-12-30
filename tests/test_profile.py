@@ -109,7 +109,7 @@ def test_cli_exit_3_without_ledger(tmp_path, capsys):
 
 def test_unreported_cache_is_not_summed_as_zero():  # review #2
     u = profile.usage_split([row('a', 0, T0, 10_000, None, None)])
-    assert u['cache_unreported_calls'] == 1 and u['parts']['uncached']['tokens'] == 0
+    assert u['cache_unreported_calls'] == 1 and u['parts']['uncached']['tokens'] is None
     assert u['parts']['cache_unreported']['tokens'] == 10_000 and u['cache_read_share_of_input_pct'] is None
     assert 'cache not reported' in profile.render(profile.build([row('a', 0, T0, 10_000, None, None)], {}, []))
 
@@ -186,10 +186,10 @@ def test_timeline_elision(monkeypatch):  # review #10
 def test_outcome_store_absent_is_silent_but_errors_are_not(tmp_path):  # review #9
     import types
     args = types.SimpleNamespace(results=None, days=7)
-    assert profile._load_outcomes(tmp_path, args, [], {}, {}) == (None, None)
+    assert profile._load_outcomes(tmp_path, args) == (None, None)
     (tmp_path / 'tokenscope').mkdir()
     (tmp_path / 'tokenscope' / 'outcomes.jsonl').write_text('{"id": 1, "passed": "maybe"}\n', encoding='utf-8')
-    _, note = profile._load_outcomes(tmp_path, args, [], {}, {})
+    _, note = profile._load_outcomes(tmp_path, args)
     assert note and note.startswith('outcomes unavailable')
 
 
@@ -220,7 +220,7 @@ def test_profile_reads_only_its_columns_with_identical_output(tmp_path, capsys, 
     assert main(['demo', '--out', str(out), '--now', '1780000000', '--days', '3']) == 0
     monkeypatch.setattr(profile.time, 'time', lambda: 1780000000 + 3600)
     accessed, full = set(), [False]
-    real = sources.load_requests
+    real = sources.load_attempts
 
     class Rec(dict):  # records every key a consumer looks at, including .get() fallbacks that would hide a missing column
         def __getitem__(self, k):
@@ -244,7 +244,7 @@ def test_profile_reads_only_its_columns_with_identical_output(tmp_path, capsys, 
         assert full[0] or columns == profile.COLUMNS
         return [Rec(r) for r in real(home, only, since, columns=None if full[0] else columns)]
 
-    monkeypatch.setattr(profile.sources, 'load_requests', spy)
+    monkeypatch.setattr(profile.sources, 'load_attempts', spy)
 
     def run(*argv):
         capsys.readouterr()

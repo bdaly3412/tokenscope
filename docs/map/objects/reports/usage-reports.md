@@ -24,7 +24,8 @@ One formula and one usage rule, so reports agree. Weighted units are a proxy, no
 - `breakdown.py`: models, sessions, daily trend: `tokenscope/breakdown.py:models_report`, `tokenscope/breakdown.py:sessions_report`, `tokenscope/breakdown.py:trend_report`.
 - `summary.py`: today/week, context meter, digest metrics: `tokenscope/summary.py:build`, `tokenscope/summary.py:context_meter`, `tokenscope/summary.py:digest_metrics`.
 - `report.py`: one self-contained HTML file (the only writer here, at `--out`), escaped, no JavaScript; session ids and project names are opt-in: `tokenscope/report.py:build`.
-- Days before the ledger's first row are not covered (None), not zero: `tokenscope/breakdown.py:trend_report`.
+- Coverage is per profile: a profile's record starts at its own first row (`tokenscope/sources.py:profile_starts`), and every figure that compares periods or fills a day with 0 goes through `tokenscope/sources.py:change_coverage` or `tokenscope/sources.py:unrecorded`. Days not covered are None, not zero: `tokenscope/breakdown.py:trend_report`.
+- A report about answered calls names what it leaves out: `tokenscope/sources.py:split_answered`.
 - `--json` shapes: `schemas/today.json:unknown_usage_calls`, `schemas/week.json:change_pct`, `schemas/models.json:weighted_unknown_rows`, `schemas/sessions.json:total_sessions`, `schemas/tools.json:terminal_families`, `schemas/waste.json:heuristic_note`.
 - Totals cover every attempt (`tokenscope/sources.py:load_attempts`); latency and prompt sizes cover answered calls only (`tokenscope/measure.py:answered`).
 

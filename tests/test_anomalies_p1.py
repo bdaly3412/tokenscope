@@ -2,12 +2,14 @@
 import datetime
 import json
 import sqlite3
+from contextlib import closing
 
 import pytest
 
 from test_anomalies import DAY, NOW, add
 from tokenscope import anomalies, outcomes, sources
 from tokenscope.cli import main
+from tokenscope.core import connect_writer, insert, project, writer_transaction
 
 
 def weekday(k):
@@ -62,7 +64,7 @@ def test_unknown_usage_day_is_not_baseline_and_not_zero_in_seasonal(tmp_path):
     db = home / 'tokenscope' / 'ledger.sqlite3'
     add(db, k0 + 7, 0, usage={'input_tokens': 5000})  # a same-weekday baseline day gains a call with no usage
     d = rep(home, days=k0, seasonal=True)
-    assert entry(d, k0)['baseline_days'] == 7  # that day has no weighted value: left out, not 0
+    assert entry(d, k0)['baseline_days'] == 8  # that day stays as 'at least what was reported': not 0, not dropped
     unk = rep(home, days=k0 + 7)['days']
     assert next(x for x in unk if x['day'] == iso(k0 + 7))['metrics']['weighted_units']['reason'] == 'unknown usage'
 
@@ -201,6 +203,21 @@ def test_quality_only_on_high_flagged_days_and_cli(tmp_path, capsys):
     assert 'tokenscope anomalies' in capsys.readouterr().err
 
 
+def test_an_unreadable_ledger_withholds_the_quality_verdict(tmp_path, capsys):
+    """Tasks whose calls are in the lost ledger drop out of a day or move to another: no comparison of pass rates (#122)."""
+    home, f = quality_home(tmp_path, 10, True, lambda i: False)
+    broken = home / 'profiles' / 'other' / 'tokenscope' / 'ledger.sqlite3'
+    broken.parent.mkdir(parents=True)
+    broken.write_bytes(b'not a database' * 100)
+    assert main(['anomalies', '--home', str(home), '--outcomes', str(f), '--json']) == 0
+    d = json.loads(capsys.readouterr().out)
+    q = next(x for x in d['days'] if x['day'] == iso(1))['quality']
+    assert d['unreadable_ledgers'] == ['other'] and q['verdict'] == 'record incomplete' and 'difference' not in q and 'difference_ci95' not in q
+    assert main(['anomalies', '--home', str(home), '--outcomes', str(f)]) == 0
+    out = capsys.readouterr().out
+    assert 'INCOMPLETE' in out and 'whether a day or session is unusual is unknown' in out and 'lower than baseline' not in out
+
+
 def test_weekly_project_is_not_flagged_every_use_but_a_10x_day_is(tmp_path):
     def build(root, spike):
         home = root / 'hermes'
@@ -254,3 +271,19 @@ def test_active_baseline_days_ignores_a_trailing_idle_day(tmp_path):
         c.executemany('INSERT INTO sessions VALUES (?,?,?,?,?)', [(s, None, None, 'C:/work/weekly', None) for s in sids])
     p = rep(home, by_project=True)['projects'][0]
     assert p['active_baseline_days'] == 4 and p['idle_days'] > 20
+
+
+def test_a_task_whose_calls_all_failed_counts_on_its_day(tmp_path, capsys):
+    """10 tasks pass on the flagged day and 10 more are rejected because every call failed: 50%, not 100%."""
+    home, f = quality_home(tmp_path, 10, True, lambda i: True)
+    with closing(connect_writer(home / 'tokenscope' / 'ledger.sqlite3', retention_seconds=400 * DAY)) as db, writer_transaction(db):
+        for i in range(10):
+            insert(db, project('api_request_error', dict(api_request_id=f'lost{i}', session_id=f'lost{i}', started_at=NOW - DAY + i, ended_at=NOW - DAY + i + 1,
+                                                         provider='p', model='m', error_type='Timeout')), 400 * DAY)
+    with f.open('a', encoding='utf-8') as out:
+        out.write(''.join('\n' + json.dumps(dict(id=f'lost{i}', passed=False, session_id=f'lost{i}')) for i in range(10)))
+    assert main(['anomalies', '--home', str(home), '--outcomes', str(f), '--json']) == 0
+    d = json.loads(capsys.readouterr().out)
+    q = next(x for x in d['days'] if x['day'] == iso(1))['quality']
+    assert (q['tasks'], q['passed'], q['verdict']) == (20, 10, 'pass rate lower than baseline')
+    assert d['outcomes']['unjoined'] == 0

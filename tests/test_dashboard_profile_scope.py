@@ -10,6 +10,7 @@ import importlib.util
 import json
 import sqlite3
 import sys
+import time
 import types
 
 import pytest
@@ -182,7 +183,8 @@ def test_optimise_omits_unowned_evidence_across_profile_switches_and_cache_hits(
                                 start=NOW - 601 + i * 10, end=NOW - 598 + i * 10)
 
     # Confirm the shared fixtures produce a named finding and cost attribution in the local CLI engine.
-    cli = optimise.build(root, [A], now=NOW)
+    # `now` is read here: outcomes are stamped with the real time, and NOW dates from when the suite imported test_v2
+    cli = optimise.build(root, [A], now=time.time())
     assert any(f["scope"].get("experiment") == name for f in cli["findings"])
     assert cli["coverage"]["outcomes"]["joined"] == 2
 
@@ -211,3 +213,15 @@ def test_optimise_omits_unowned_evidence_across_profile_switches_and_cache_hits(
     with pytest.raises(ValueError, match="shared evidence"):
         optimise.build(root, [A], now=NOW, snap=optimise.Snapshot(root, [A], now=NOW), include_shared_evidence=False)
     assert optimise.build(root, [A], now=NOW, snap=held_back, include_shared_evidence=False)["coverage"]["outcomes"]["joined"] == 0
+
+
+def test_outcomes_do_not_widen_the_profiles_of_a_report(world):
+    """With tasks recorded the whole ledger is read once; the report's own rows stay those of the asked profile."""
+    root = world.state.homes["default"]
+    now = time.time()  # the outcome is stamped with the real time, and NOW dates from when the suite imported test_v2
+    plain = optimise.Snapshot(root, [A], now=now)
+    assert outcomes.record_outcome(root, "t1", True, session=f"{B}-s0") is not False
+    tasked = optimise.Snapshot(root, [A], now=now)
+    assert tasked.tasks and {r["profile"] for r in tasked.attempts} > {A}
+    for name in ("all_rows", "rows", "unanswered"):
+        assert getattr(tasked, name) == getattr(plain, name), name

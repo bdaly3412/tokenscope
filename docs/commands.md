@@ -6,6 +6,8 @@ In Hermes the commands are `hermes tokenscope <command>`. Standalone they are `t
 
 All commands are read-only and cover every profile. Add `--json` for machine-readable output, or `--profile <name>` to narrow to one profile.
 
+Each profile's record starts at its own first row ([who is counted](measurement.md#who-is-counted)). A change figure is withheld, and the profile named, when a profile with calls now was not recorded for the whole earlier period; a profile that had calls then and none now is named beside the figure. Reports about answered calls say how many failed and other unanswered attempts they leave out. `null` means unknown.
+
 | Command | Answers |
 | --- | --- |
 | `hermes tokenscope today` / `week` | One-screen summary: model, profile and project mix, waste, and the **first thing to change** |

@@ -92,10 +92,23 @@ expat-level handler), as is any declared encoding other than UTF-8 or ASCII.
 profiles). A task with a time window costs every call whose start falls inside it (all profiles, or `--profile`;
 `--profile` limits only window joins, a session join always follows delegation across profiles). A task that cannot be
 tied (no key, session without ledger rows, empty window) is **unjoined**: counted and listed with a reason, never given
-a cost. A call's weighted units are known only when all four token counters are reported. Calls without are left
-out and never added as 0: a task with no known call is unjoined (`usage not reported`), and tasks with some are counted
-in `partially_unknown`, and `lower_bound` is true: every cost is then "at least". Failed attempts count as calls. A task on a
-session id that several profiles use is unjoined.
+a cost. `links` counts the tasks tied by session, by time only, and not at all. A link by time is inferred: another agent's
+calls fit the window too. A call's weighted units are known only when all four token counters are reported; without them
+the call is never added as 0. A task with some such calls is counted in `partially_unknown`, one with no other calls in
+`unknown_usage`. Both stay in the group, `lower_bound` is true, and every cost is then "at least" (not when it holds calls
+tied by time only: see [measurement.md](measurement.md#tasks)). Failed attempts count as
+calls. A task on a session id that several profiles use (in their ledgers or their `state.db` files) is unjoined.
+
+**Coverage.** A task that began before its profile's first ledger row (also because retention removed its first calls), or
+that includes a recorded session without rows, is a lower bound (`partly_recorded_tasks`). Session starts come from
+`state.db`; transcript and SDK sessions have none, so such tasks are counted in `start_not_recorded_tasks`. If such a session
+is first seen within an hour of its profile's first row, it may have begun before it (`maybe_started_before_record_tasks`): its
+cost has no upper end, so it cannot support a claim of being cheaper. The same holds for every task when a call other than an
+auxiliary one without a session id was made at any time after they began (`tasks_beside_sessionless_calls`). By model or profile, such tasks
+and partly recorded ones are not placed (`unknown usage`). Calls made after
+a task's result was recorded are counted in its cost and shown in `after_result`: whether they were still that task is not
+recorded. A hand-over to another agent is followed only if a parent session was recorded. Codex names the parent of a
+subagent's thread, but the ledger has no column for it: that use shows up as tied to no task.
 
 **Overlap.** Tasks that share calls (the same session twice, a task on a session and another on its delegated child, or
 overlapping windows) are counted in `overlapping_tasks`. Each ledger call counts once in `total_weighted` and in weighted
@@ -103,15 +116,25 @@ per success, but each task's own cost (mean per task) includes the shared calls.
 would not describe the deduplicated total, so when any tasks overlap no interval is reported
 (`weighted_per_success_ci95: null`, text `no interval: tasks share calls`).
 
-**Report.** Tasks, passed, failed, unjoined; total and mean weighted units over joined tasks; **weighted per verified
-success = total / successes**, which is `null` with text `undefined: 0 joined successes` when there are none (the same
-holds for an interval); a 95% percentile bootstrap interval of that ratio (resample joined tasks with replacement,
-`random.Random(seed)`, resamples where the ratio is undefined are skipped and counted, no interval with fewer than 2
-joined tasks); a Wilson 95% interval for the pass rate over all tasks. Same inputs and seed give identical output.
+**Report.** In this order ([measurement.md](measurement.md), "Tasks"): total; **per accepted task** (`weighted_per_success` =
+total / accepted tasks that have calls); per attempted task; acceptance rate with a Wilson 95% interval; per answered
+response and per attempt, which are diagnostic. A single number describes the tasks that have calls, and the same line says
+how many have none. Its `_bounds` describe the whole group: a task without calls, or tied by time only, costs from 0 up with
+no upper end. `null` with text `undefined: 0 joined successes` means no accepted task has calls. The 95% percentile bootstrap
+interval (resample tasks with replacement, `random.Random(seed)`, undefined resamples skipped and counted) is given only when
+every cost is known, every task is tied by session, no tasks share calls and there are at least 2. Not recorded, and never
+derived: whether a rejected task was completed, and human correction time. Same inputs and seed give identical output.
 
-**`--baseline`.** A second result set (joined against the same ledger). Over task ids joined in both it reports the
-difference in weighted per success (current minus baseline; `no paired tasks` when no task id is joined in both) with a paired bootstrap interval (pairs resampled together).
-It is an association, not proof: nothing else is held fixed.
+**All use.** `use` splits everything recorded, in every profile, into use tied to these tasks (each call once, `--baseline`
+tasks included) and use tied to none. With `--since` it covers calls from that time on.
+
+**`--baseline`.** A second result set (joined against the same ledger). Over the task ids in both sets it reports the
+difference in cost per accepted task (current minus baseline; `no paired tasks` without a common id). If any of these tasks
+has unknown usage, no calls, or is recorded only in part, the difference is `not known`: the pairs that reported are never
+compared alone. `difference_bounds` say what it can be. `direction` is `lower` or `higher` only when that holds whatever the
+missing numbers were (`claims.cheaper`) and both sides were recorded the same way: Claude Code and Codex transcripts never
+show failed calls. There is also no direction with fewer than two independent units on a side, or when a task is in one set
+only (then no interval either). It is an association, not proof: nothing else is held fixed.
 
 Exit 0 on a report, 3 on unreadable or invalid input (stderr has the reason).
 
@@ -139,8 +162,8 @@ last DAYS days (store only); a `recorded_at` more than 300 s in the future is ex
 
 ## Quality-adjusted benchmarks
 
-- `weighted_per_quality_point` = total weighted units of joined tasks **that have a score** / sum of their scores, with `scored_tasks`
-  and a bootstrap interval (same machinery; withheld when tasks share calls). `null` with text `undefined: no scored tasks` or
+- `weighted_per_quality_point` = total weighted units of the tasks with calls **that have a score** / sum of their scores, with `scored_tasks`
+  and a bootstrap interval (same machinery, withheld in the same cases). `null` with text `undefined: no scored tasks` or
   `undefined: scores sum to 0`. Unscored tasks are neither in the numerator nor the denominator.
 - `small_sample: true` (and a printed WARNING) when fewer than `MIN_RELIABLE_N = 30` tasks joined. A rule of thumb, not a test:
   the numbers are still shown. Every cost ratio is printed beside its sample size.
@@ -148,9 +171,9 @@ last DAYS days (store only); a `recorded_at` more than 300 s in the future is ex
 ## Grouping: `--group-by model|profile|kind|label:KEY`
 
 Each group gets tasks, passed, joined / unjoined / unknown-usage counts, joined successes, pass rate with Wilson interval (over **all** the group's tasks), weighted per success and per quality
-point with intervals, and `small_sample`. A task's model (or profile) is the one carrying the largest share of its known weighted
-units; below a 0.8 share the task goes to `mixed`. For model/profile, tasks with no call joined go to `unjoined` and tasks joined only to calls with unknown usage go to `unknown usage` (counted, no cost).
-For kind and label every task is grouped by its kind/label whether joined or not: pass rate covers all of them, cost metrics only the joined ones (each beside its n). A missing kind is `unspecified`, a missing label `(none)`. A call whose model is not recorded counts as model `unknown`. Unknown usage is never
+point with intervals, and `small_sample`. A task's model (or profile) is the one that carries at least 0.8 of its weighted
+units whatever its unreported calls used; when none can, the task goes to `mixed`. For model/profile, tasks without calls go to `unjoined` and tasks whose model depends on calls without usage go to `unknown usage`. Both may belong to any other group, so they widen its intervals (`unplaced_tasks`).
+For kind and label every task is grouped by its kind/label whether joined or not: pass rate covers all of them, cost metrics only those with calls (each beside its n). A missing kind is `unspecified`, a missing label `(none)`. A call whose model is not recorded counts as model `unknown`. Unknown usage is never
 summed as 0. **Cost per accepted change** = `--group-by kind`, the `review` group (its weighted per success, over its joined tasks; read it with the group's joined/unjoined counts).
 
 ## Limitations

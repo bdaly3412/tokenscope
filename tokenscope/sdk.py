@@ -116,8 +116,9 @@ def ledger_path(home, agent):
     return sources.agent_dir(home, agent) / 'tokenscope' / 'ledger.sqlite3'
 
 
-# Claude Code's transcripts and its OTLP export describe the same requests: event id prefix -> the other source's
-TWINS = {'cc-': 'otlp-', 'otlp-': 'cc-'}
+# Sources that may describe the same request, by event id prefix: Claude Code's transcripts, its OTLP export. Everything else
+# (an SDK event that carries the provider's request id) is a third one, ''.
+SOURCES = ('cc-', 'otlp-')
 
 
 def request_hash(request_id):
@@ -126,33 +127,44 @@ def request_hash(request_id):
 
 
 def _source(event_id):
-    return event_id.split('-')[0] + '-'
+    return next((prefix for prefix in SOURCES if event_id.startswith(prefix)), '')
 
 
 def _drop_twins(db, rows):
-    """``rows`` without the answered requests that the other Claude Code source already recorded, in the ledger or earlier in
-    the same batch: the first record stays."""
-    def key(event_id, request_id):  # an OTLP row holds the id itself
+    """``rows`` without the answered requests that another source already recorded for this agent, in the ledger or earlier in
+    the same batch: the first record stays. Within one source only ``event_id`` decides. A row whose request id is just its
+    event id names no request."""
+    def key(event_id, request_id):  # a transcript row holds the hash, the others the id itself
         return request_id if event_id.startswith('cc-') else request_hash(request_id)
-    seen = {prefix: set() for prefix in TWINS}
-    for prefix in {TWINS[_source(row[0])] for row in rows if _source(row[0]) in TWINS}:
+    requests = [row[:2] for row in rows if row[3] == 'success' and row[1] != row[0]]
+    if not requests:
+        return rows
+    named, seen = {_source(event_id) for event_id, _ in requests}, {}
+    for prefix in ('', *SOURCES):
+        if named == {prefix}:
+            continue  # nothing in this batch could be a twin of these
+        inside = 'event_id >= ? AND event_id < ?'  # '.' follows '-': a range on the primary key
+        where, args = (inside, [prefix, prefix[:-1] + '.']) if prefix else (
+            ' AND '.join(f'NOT ({inside})' for _ in SOURCES), [x for p in SOURCES for x in (p, p[:-1] + '.')])
+        if 'cc-' not in named and len(requests) <= 100:  # a live call: look for its own id only (a hash does not tell the id)
+            where += f" AND request_id IN ({','.join('?' for _ in requests)})"
+            args += [request_hash(rid) if prefix == 'cc-' else rid for _, rid in requests]
         seen[prefix] = {key(*r) for r in db.execute(
-            "SELECT event_id, request_id FROM requests WHERE event_id >= ? AND event_id < ? AND outcome = 'success'",
-            (prefix, prefix[:-1] + '.'))}  # '.' follows '-': a range on the primary key
+            f"SELECT event_id, request_id FROM requests WHERE {where} AND outcome = 'success' AND request_id <> event_id", args)}
     kept = []
     for row in rows:
-        source = _source(row[0])
-        if source in TWINS and row[3] == 'success':
-            if key(*row[:2]) in seen[TWINS[source]]:
+        if row[3] == 'success' and row[1] != row[0]:
+            source, k = _source(row[0]), key(*row[:2])
+            if any(k in keys for other, keys in seen.items() if other != source):
                 continue
-            seen[source].add(key(*row[:2]))
+            seen.setdefault(source, set()).add(k)
         kept.append(row)
     return kept
 
 
 def record_many(events, home=None):
     """Write events; return ``(written, rejected)``. ``rejected`` is ``[(index into events, reason)]``; ``written``
-    counts new rows only (a repeated event_id, or a request the other Claude Code source recorded, is a no-op). One connection and transaction per agent, committed agent
+    counts new rows only (a repeated event_id, or a request another source of the agent recorded, is a no-op). One connection and transaction per agent, committed agent
     by agent: if a later agent's write fails, earlier agents keep their rows (a rerun is idempotent). After each write
     one bounded batch of expired rows is pruned (core.maintain), so agent ledgers honour the retention window too."""
     home, rejected, by_agent = sources.hermes_home(home), [], {}

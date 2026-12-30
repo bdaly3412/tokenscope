@@ -21,17 +21,17 @@ from tokenscope.sources import hermes_home  # noqa: E402
 
 def extra_sections(home, out, profiles, days, now):
     """Experiments + Compression events sections (proxy, not billing). Each fails soft to a one-line note."""
-    from tokenscope import compress, experiment, sources
+    from tokenscope import compress, core, experiment, sources
 
     lines, exps, since = [], [], now - days * 86400
     try:
         exps = [e for e in experiment.load(out / 'experiments.json') if e['stopped_at'] is None]
-        since = min([since] + [experiment.lower_bound(e, now) for e in exps])  # covers every running experiment's windows
     except Exception as error:  # fail soft: never lose the main digest
         lines += ['', '## Experiments', '', f'unavailable ({type(error).__name__})']
         exps = None
     try:
-        rows = sources.load_requests(home, None, since)  # one load for both sections
+        # one load for both sections; all of it for an experiment, or the first calls of a session, task or profile look missing
+        rows = sources.load_attempts(home, None, None if exps else since)
     except Exception as error:
         rows = None
         if exps is not None:
@@ -39,13 +39,16 @@ def extra_sections(home, out, profiles, days, now):
     if exps is not None and rows is not None:
         try:
             lines += ['', '## Experiments (association, not proof; proxy, not billing)', '']
+            gone = sources.unreadable(home) if exps else ()
             if not exps:
                 lines.append('No running experiments.')
+            elif gone:  # as the command does: a verdict without a ledger's calls may be the opposite of the true one
+                lines.append(f"unavailable: the ledger of {', '.join(map(core.plain, gone))} could not be read, so its calls would be missing")
             else:
                 cfg, meta = sources.load_config(home), sources.load_sessions(home)
                 pct = lambda v: f'{100 * v:+.1f}%'
-                tasks, why = experiment.load_outcomes(home)
                 for e in exps:
+                    tasks, why = experiment.load_outcomes(home, window_start=experiment.window_start(e, now))
                     st = experiment.status(e, rows, meta, cfg.get('multipliers') or {}, home, now, tasks=tasks, outcomes_reason=why)
                     iv = '' if st['rel'] is None else f" {pct(st['rel'])} (90% interval {pct(st['interval_rel'][0])}..{pct(st['interval_rel'][1])})"
                     c = st['control']

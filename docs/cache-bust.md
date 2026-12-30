@@ -28,7 +28,7 @@ Names the part of a request that changed when a call had to rewrite a prompt cac
 - The previous-request state (tool names, history digest, message count) is in memory per session (64 sessions, shared by delegated subagents' threads under a lock). After a restart the first request has no diff and no prefix digest, so a bust there is `unknown` unless it is `idle_ttl`.
 - `request_messages` is what Hermes hands the hook. A system message at index 0 is excluded from the history digest (it is covered by the system digest). Providers that rewrite or reorder the body after the hook are not seen.
 - Cache lifetime comes from the request's own markers when there are any; for routes without markers, `--ttl` is yours to set.
-- Anthropic-style `cache_write` is the only signal. Providers that report no cache writes have nothing to evaluate.
+- Anthropic-style `cache_write` is the only signal. Providers that report no cache writes have nothing to evaluate: `busts` is then `null`, and `busts_unknown` counts the call pairs that could not say.
 
 ## Measured cost
 

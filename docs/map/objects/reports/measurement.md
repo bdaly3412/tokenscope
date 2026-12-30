@@ -5,8 +5,8 @@ status: verified
 verified: 2026-12-26 1aedf4e
 title: measurement
 description: What a missing number means - known usage, bounds, comparisons, session identity.
-files: [tokenscope/measure.py]
-tests: [tests/test_measurement_integrity.py]
+files: [tokenscope/measure.py, tokenscope/claims.py]
+tests: [tests/test_measurement_integrity.py, tests/test_claims.py]
 ---
 
 # measurement
@@ -22,6 +22,8 @@ Reports used to decide for themselves, and disagreed: a missing cache counter wa
 - A row is known only with all four counters: `tokenscope/measure.py:usage_known`. Raw tokens need two: `tokenscope/measure.py:tokens_known`.
 - What a row, a sum and a change could be: `tokenscope/measure.py:bounds`, `tokenscope/measure.py:add`, `tokenscope/measure.py:change`.
 - A limit is met or broken only if the whole interval is: `tokenscope/measure.py:compliance`.
+- A sum or count over items that may not have reported: `tokenscope/measure.py:total`, `tokenscope/measure.py:tally`.
+- A claim (cheaper, dearer) survives every missing number: `tokenscope/claims.py:worst_case`, `tokenscope/claims.py:cheaper`. A failed call's assumed limit: `tokenscope/measure.py:claim_bounds`.
 - Session ids are unique per profile only: `tokenscope/measure.py:session_key`, `tokenscope/measure.py:separate_sessions`.
 
 ## Connected to

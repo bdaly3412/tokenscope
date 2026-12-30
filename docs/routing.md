@@ -30,7 +30,11 @@ same model: a call already on either name does not move.
 
 Conditions (all must hold): `kind` (`main`/`auxiliary`), `aux_task`, `profile`, `model` (substring of the recorded model),
 `input_tokens_lt` / `input_tokens_gte` (prompt size), `call_index_lt` / `call_index_gte` (main calls only: position in the
-recorded session, counted from its first call even when `--days` excludes it).
+recorded session, counted from its first call even when `--days` excludes it). A call without a session id, or one that may
+follow such a call or a call the ledger lost, has no certain position. Where that decides its route or its cache, it is counted in
+`calls_of_unknown_position`, left out of the prices and set against the saving. `calls_not_in_ledger` counts main calls that
+Hermes counted in a session but the ledger lacks; if the policy could move a main call, no saving is established.
+`profiles_not_recorded` names profiles in which Hermes counted calls and whose ledger has none: the result says nothing about them.
 
 **Hindsight is refused.** A router knows these only before it sends: kind, task, profile, model, prompt size, position.
 Output size, duration, errors, finish reason, outcome, cost and the like are known only afterwards, so a policy naming them
@@ -44,14 +48,16 @@ prompt cache, so its cache reads are charged as cache writes: the **switch penal
 moves to another model, when a session's first call is moved, when a call that stays on its recorded model follows a moved
 call (counted separately as `unmoved_calls_on_a_cold_cache`), and to every moved auxiliary call. It ignores a cache that is
 still warm from earlier traffic on the new model (pessimistic). A model change that is already in the recording, with no moved call on either side, is not charged. A prompt size the ledger did not record matches no size rule. `--no-switch-penalty` turns it off. Calls with unknown
-usage are left out of the prices and counted, never priced at 0; they are still routed, because whether usage was recorded
-is not known before a call. A recorded model with no multiplier counts 1.0 in the actual cost, as elsewhere in tokenscope;
+usage are left out of the prices and counted, never priced at 0 (failed ones apart, as `failed_calls_left_out`); they are still routed, because whether usage was recorded
+is not known before a call. `unknown_moved` says how many of them the policy affects and the most they could cost on the new
+model (a failed call: at most a full context and answer, see [measurement.md](measurement.md); an answer: no limit). With any, `change_pct` is `null`, and
+`saving_established` is true only if the high end of the band is a saving even then. A recorded model with no multiplier counts 1.0 in the actual cost, as elsewhere in tokenscope;
 all such priced calls are `actual_assumed_multiplier_calls`, and the moved ones (where the saving is uncertain) `moved_calls_with_assumed_baseline`, which also prints as a WARNING.
 
 ## Quality is not simulated
 
 The report ends with what recorded outcomes say about each routed-to model (tasks it dominated, pass rate with a Wilson 95%
-interval). Those are **different tasks** from the calls you moved. The `quality gate` line reads `VERIFIED` only when
+interval). Tasks that reported no usage count too, and tasks whose model is not established widen every interval. Those are **different tasks** from the calls you moved. The `quality gate` line reads `VERIFIED` only when
 `--quality-target` is set and every routed-to model's evidence lower bound reaches it; otherwise `NOT VERIFIED` and the
 savings are not a result. Cheap-looking numbers with a missing quality measure are the failure this tool is built against.
 To test a policy for real, run a paired experiment (`docs/counterfactual-design.md`) or the eval harness (`docs/eval.md`).
@@ -87,7 +93,7 @@ the only file written is the one you name with `--write`.
   units or after 10 rules (each round tries at most the 50 best single rules). Deterministic. With no priced actual units
   there is no candidate.
 - **Robustness**: `recommended` only if the HIGH end of the token-ratio band, with the switch penalty on, is below actual
-  units. Otherwise the output says `no robust saving` and shows the best candidate as `NOT RECOMMENDED`. With `--holdout-days`
+  units, also with the unreported calls the policy moves set against it (`saving_established`). Otherwise the output says `no robust saving` and shows the best candidate as `NOT RECOMMENDED`. With `--holdout-days`
   the holdout figure must also pass this test. `--no-switch-penalty` changes the reported figures and the search, never this
   decision.
 - **Holdout**: thresholds are chosen on the same data they are scored on, so without `--holdout-days` the result is labelled
@@ -95,10 +101,12 @@ the only file written is the one you name with `--write`.
   (OUT-OF-SAMPLE) is reported next to the in-sample figure; exit 3 if either side has no calls. N must be smaller than `--days`.
   Outcomes are split by the ledger calls they join to (their session, delegated sessions or time window): admissibility and
   the in-sample gate use only tasks whose calls are ALL before the cut; `out_of_sample.quality` (a separate gate, with
-  `required: false`) uses only tasks whose calls are ALL at or after it. A task spanning the cut, or joining to no call, is in
-  neither, so later passing tasks cannot make a target admissible. The holdout gate is reported, not required to verify (it
+  `required: false`) uses only tasks whose calls are ALL at or after it. A task spanning the cut is in
+  neither, so later passing tasks cannot make a target admissible. A task that joins to no call is placed by the time its result was recorded (in both without one); it can only
+  widen the intervals. The holdout gate is reported, not required to verify (it
   is usually too thin), but if its Wilson upper bound for a target is below P the result is not recommended, with the reason
-  `holdout outcomes contradict the quality target`.
+  `holdout outcomes contradict the quality target`. It also refuses (`may contradict`) when rejected holdout tasks whose model
+  is not established could put the target's upper bound below it, and from a [damaged outcome store](measurement.md#claims).
 - **No recommendation** (exit 0): no admissible target or no rule that helps; the reasons are printed (for example
   `haiku: 3 recorded tasks, lower bound 0.44 < 0.80`).
 - **`--write FILE`** writes the recommended policy only when there is one, as JSON `route simulate` accepts. It refuses an

@@ -4,6 +4,65 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 
 ## [Unreleased]
 
+### Fixed
+- `optimise` showed 0% of input as cache reads for calls that reported cache reads but no cache writes (Codex). The share now covers consistent calls that reported the read count, and `cache_read_reported_input_tokens` gives its denominator. Contributed by KingDing (#124).
+- Claims withstand more missing or damaged evidence (#122); [docs/measurement.md](docs/measurement.md#claims) has the rules. Expect fewer verdicts:
+  - a torn line or a result without `recorded_at` in the outcome store withholds every claim read from it, with the reason (`damaged` in `outcomes`, `counterfactual` and `route simulate` JSON); `outcome record --replace` no longer drops torn lines;
+  - a call without a session id (auxiliary aside) made at any time after the compared tasks began, not only within an hour of them, leaves their costs without an upper end, so one SDK call without a session id can withhold R10, R16, the counterfactual and an `outcomes --baseline` direction;
+  - `route recommend` no longer recommends when holdout tasks that may contradict the target lose their calls' session ids, or when tasks that ran past the holdout cut lose their late ones;
+  - calls tied to a task by time only no longer raise any `at least` figure (`lower_bound` is false for a figure that holds them).
+- `anomalies --outcomes` gives `record incomplete` instead of a quality verdict when a ledger cannot be read.
+- Losing early calls, session ids or a task's link no longer moves a task, call or session to another side, day or group and so creates or reverses a claim (#122); [the rule](docs/measurement.md#claims). Expect fewer verdicts:
+  - `experiment report` could turn `rejected (quality regressed)` into `improved`, or the reverse, when tasks that ran across the change lost their early calls; they are now counted in `quality.unplaced`;
+  - `route recommend` could recommend a model when its rejected tasks lost their link and were recorded after the holdout cut;
+  - `anomalies --outcomes` could report a lower pass rate when accepted tasks lost their link; session and project-day flags could appear when other calls lost their session id (`unplaced_tasks`, `calls_without_a_session`);
+  - `route simulate` took a call without a session id for the first of its session, which could establish a saving (`calls_of_unknown_position`);
+  - `optimise` compared tasks although a ledger could not be read, if `--profile` left that ledger out.
+- Second audit of the same rule (#122):
+  - a session with fewer calls in the ledger than Hermes counted in `state.db` is treated as incomplete, so deleting its first call can no longer place a task, or establish a saving in `route simulate`;
+  - `experiment report` and `anomalies --outcomes --profile` no longer ignore a task whose own calls are gone and whose child ran in another profile;
+  - `anomalies` and `profile` flag nothing when a ledger cannot be read (`days_flagged` and `sessions_flagged` are `null`): flags appeared because its calls were missing from the baseline;
+  - `route simulate` and `route recommend` establish no saving while main calls that Hermes counted are missing from the ledger and the policy could have moved them (`calls_not_in_ledger`);
+  - `route simulate` counts positions per profile, so two profiles that share a session id no longer share a position.
+- Third audit of the same rule (#122):
+  - `experiment report` sets calls that Hermes counted and the ledger lacks against a verdict (`calls_not_in_ledger`): deleting the dear calls after a change could turn `worse` into `improved per call`;
+  - a child session listed only by its parent's profile may have run in any profile, so losing its calls no longer hides a rejected task, unless another profile used the same id;
+  - outcomes that share a session no longer withhold the whole quality guard: its answer must hold with and without them. Losing the link of one could create a verdict;
+  - deleting calls read from transcripts no longer gives a fall in cost per accepted task, so no plain `improved` (the per-call verdict can still change);
+  - `route simulate` also sees lost calls of a session without a recorded start, and of one whose id another profile uses;
+  - `experiment report` and the digest read the whole ledger, and the digest counts failed calls as the command does.
+- Fourth audit of the same rule (#122): when and where a missing call may have run is read from `state.db` only, by one rule that the comparison, the choice of control and the routing reports share:
+  - `experiment report` could turn `worse` into `improved per call` when the lost calls were a session's only recent ones, when another profile had used the same session ids, or when an affected profile lost every row;
+  - it could also choose another control, and report `improved`, when the usual one lost calls;
+  - calls missing from the ledger give `inconclusive (some usage unknown)`, no longer `no detectable change`, and the next step names the profile;
+  - one outcome that lost its link no longer hides that a whole delegation tree shares its calls, and deleting transcript calls together with those links gives no fall in cost per accepted task;
+  - `route simulate` and `route recommend` no longer take another profile's calls under the same id for lost ones;
+  - a child session that was opened and never used no longer withholds `improved`;
+  - the digest gives no experiment verdict when a ledger cannot be read, as the command already did.
+- Fifth round of the same rule (#122):
+  - `experiment report` gives no `improved` while calls that Hermes counted are missing on either side of the change, and `worse` only if it holds wherever they belong: losing calls from before the change could hide a model shift, a rise in rebuilds or a difference in recording;
+  - an outcome that lost its session id but kept its times, or whose delegation tree uses ids that another profile lists too, no longer gives `rejected (quality regressed)` or `held`;
+  - lost calls of delegated children count also when the profile that lists them has no ledger, in `experiment report`, `route simulate` and `route recommend`;
+  - each comparison is held against its own worst control, so the 14-day line no longer reads `improved` because the control lost calls;
+  - `route simulate` and `route recommend` name the profiles they say nothing about, because Hermes counted calls there and the ledger has none (`profiles_not_recorded`);
+  - a `last_activity_at` of 0 or before the session's start counts as not recorded.
+- Sixth round of the same rule (#122): evidence that names no owner withholds the claims it could touch; where it belongs is no longer modelled. In `experiment report`:
+  - an outcome without a session id, tested since the before window began, gives no verdict on cost per accepted task, however many other outcomes there are: losing one id could create `improved` or `rejected (cost per accepted task rose)`;
+  - outcomes tied by time inside one session, or under a session whose own calls are gone, are no longer taken as independent, which could create `held` or `rejected (quality regressed)`;
+  - no `worse` while a call of a delegated child is missing that an affected profile without calls before the change may have logged;
+  - no `improved`, `worse` or `no detectable change` while a main call has no session id: a large session that lost its id made a difference look surer than it was. The new verdict `inconclusive (session ids missing)` says to record the session id. A control with such a call cannot be cleared;
+  - `no detectable change` becomes `inconclusive (some usage unknown)` when unreported usage could hide a change;
+  - outcomes tied by time to main calls without a session id, or made while a session ran that is missing calls (no row, or active more than an hour after its last one, and no count), are not taken as independent;
+  - a call without a session id that may have followed a compression leaves its rebuild unknown, also in `compress-audit`, so lost ids no longer hide a rise in rebuilds;
+  - a delegated child without calls in any ledger is counted as missing whatever other rows its parent's profile has, also in `route simulate` and `route recommend`. A child of a profile that never had TokenScope therefore withholds a saving.
+- No text that a command prints can send terminal escapes: control characters in recorded names (tasks, models, providers, profiles) are written as `\\uXXXX`.
+- `profile` costs a task by all its calls, not only those inside the window, gives no cost per task with a damaged store or an unreadable ledger, and no longer counts a call that did not report its cache read as a rebuild (`rebuild_unknown_calls`).
+- Profile names with control characters or a backslash are escaped in reports, so a directory name cannot send terminal escapes and two directories never share a name.
+- `optimise` R10/R16 and `experiment report` no longer go silent on complete data when a profile's earlier rows are older than the days they load: with recorded outcomes they read the whole ledger.
+- `compress-audit` reads each session's attempts once, so report time no longer grows with compressions times calls; output is unchanged.
+- `anomalies` scores sessions that share a baseline once (12,000 sessions: minutes to under a second), and `profile` no longer drops sessions with unknown usage from the baseline it compares against.
+- `anomalies` could flag a session or day because usage was missing from its baseline (#122): rebuild rates counted unreported cache writes as none, and baseline sessions and days with an unreported call were dropped, which lowered the median. Both now stay in the baseline as ranges, and a flag must hold for every value in them. Output on complete usage is unchanged; with unknown usage, `baseline_days` counts those members and a value can read `too uncertain: unknown usage` ([rule](docs/measurement.md#claims)).
+
 ### Added
 - [Pre-release checks](CONTRIBUTING.md#check-json-reports-before-tagging) for `profile --json` and `share` on synthetic data and empty histories.
 - [docs/measurement.md](docs/measurement.md): what a missing number means, which calls each report counts, and what a comparison may conclude. `tokenscope/measure.py` implements it, checked against brute force.
@@ -32,6 +91,12 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 - Dashboard profiler: section navigation, a session explorer that compares two sessions call by call, and on-demand tool exposure in the standalone dashboard; matching section navigation in the Hermes tab and desktop page. See [docs/dashboard-redesign.md](docs/dashboard-redesign.md).
 
 ### Changed
+- **Missing usage can no longer create a claim** (#122). Every "improved", "worse", "regression", "cheaper" and R10/R16 direction now goes through one test (`tokenscope/claims.py`) that sets each missing number against the claim, and tasks or attempts of unknown cost stay in the comparison. Expect fewer verdicts: one task without calls, or whose calls reported nothing, is enough to withhold one, and the reason is given. See [docs/measurement.md](docs/measurement.md#claims).
+- Totals are `null` in JSON and "unknown" in text when there were calls and none reported usage. They read 0.
+- `outcomes` keeps every task in the cost per accepted task, and says how each is tied to its calls (`links`), which are only partly recorded (`partly_recorded_tasks`, `start_not_recorded_tasks`, `maybe_started_before_record_tasks`) and how much use belongs to no task (`use`). `--baseline` gives a `direction` only when it holds whatever the missing numbers were; `difference` is `null` when a side is not fully known.
+- `eval` compares the cost per accepted attempt as well as per attempt, and gives no verdict when an attempt of unknown cost could reverse it.
+- `trend`, `today`, `week`, `anomalies` and `optimise` give no change figure when a profile was first recorded inside the compared period (`uncovered_profiles`), and name profiles that stopped (`silent_profiles`).
+- `experiment report` adds `rebuild not assessed` when no call after a compression shows whether the cache survived.
 - Usage totals, budgets, outcome costs and experiments count **every attempt**. They left failed calls out. Failed calls usually report no usage, so a period with one now has a lower bound instead of an exact total, and `check` answers `unknown` (exit 4 with `--strict`) where it said `ok`. Call counts rise by the number of failed calls.
 - `experiment report` says `improved` only if everything consumed per answered call also fell, with every missing number set against the claim. A run with 1,000 failed calls of unknown size no longer reads as a 90% saving.
 - `experiment report` says plain `improved` only when less was also spent per accepted task. Without that evidence it says `improved per call (...)`; if it rose, `rejected (cost per accepted task rose)`. Scripts that match the old text need updating.
@@ -47,6 +112,9 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 - `optimise` capabilities name `codex` and `opencode` separately instead of folding them into `sdk`.
 
 ### Fixed
+- **Claims between task sets when records are missing** (#122). A partly recorded task no longer places a model or profile group by the calls that survive (it could create R10, R16 and "cheaper" claims). A delegated child whose id another profile's `state.db` also lists stays with its parent. Calls without a session id (auxiliary calls aside) leave the tasks that ran beside them without an upper end. An id listed by two `state.db` files stays shared, and another profile's start time is never used. No direction is given when a task is in one result set only, or with fewer than two independent units on a side (experiments and `eval` too). `lower_bound` is true whenever an upper bound is `null`, also in `--group-by` text. R16 says when unplaced tasks, not too few outcomes, block it. `route recommend` no longer takes its holdout cut for the start of the record. Outcome reports gain `tasks_beside_sessionless_calls`.
+- `anomalies` left tasks whose calls all failed out of a day's pass rate, which made that day look better.
+- `experiment report` could say the cost per accepted task fell when the later tasks were read from transcripts, which never show a failed call.
 - Sessions of two profiles that share an id are no longer mixed in compression events, rebuilds, delegation trees, round trips, cache simulation, `optimise`, `profile` and outcome costs.
 - Percentage changes in `today`, `week`, `trend` and digests are not given when either period has unknown usage; `today`, `week` and `trend` give the possible range (`change_pct_bounds`).
 - The `sessions` schema allows a null `cache_rebuilds`, which the report already returned when no call reported cache writes.

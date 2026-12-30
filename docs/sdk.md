@@ -39,6 +39,8 @@ Retention matches Hermes ledgers (`TOKENSCOPE_RETENTION_SECONDS`, default 7 days
 
 `event_id` is the ledger key: re-recording an event is a no-op (`record` returns False, the CLI counts it under `duplicates`). Use a stable id per call (a provider request id or a UUID) so a retried upload does not double count.
 
+If the same agent is also recorded by `ingest claude-code` or `ingest otlp`, send the provider's request id as `request_id`: an answered request that two sources report under one agent name is then counted once, and the first record stays. Among SDK events only `event_id` decides, because a logical request may have several attempts.
+
 ## Privacy
 
 Only identifiers, numbers and timestamps are stored. Strings that are not identifiers (spaces, URLs, over 256 characters) and unknown keys are rejected, and a rejection message never repeats the value. There are no fields for prompts, responses, account ids or money (weighted units are a proxy, not cost). Validation is by shape, not meaning: an identifier may contain `@`, `:` and `/`, so an email or a key-shaped string sent in `session_id` or `model` would be stored as given. Send opaque ids there, never an email, account id or secret.

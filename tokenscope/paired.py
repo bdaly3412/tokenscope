@@ -105,6 +105,12 @@ def log_ratios(pairs):
     return out
 
 
+def left_out(pairs):
+    """How many pairs log_ratios skips although something was used, or may have been: their cost is unknown, or 0 on one side
+    only. A pair that is 0 on both sides made no calls."""
+    return sum(not log_ratios([p]) and tuple(p) != (0, 0) for p in pairs)
+
+
 def _sd(d):
     n = len(d)
     m = sum(d) / n
@@ -189,11 +195,14 @@ def _z(p):
 
 # ---- verdicts ------------------------------------------------------------------------------------------------------------
 
-def verdict(iv, threshold=0.0):
+def verdict(iv, threshold=0.0, unknown=0):
     """saves / costs more / no detectable difference from a ratio interval; `threshold` is the smallest saving that
-    counts (0.10 = the interval must lie below 0.90)."""
+    counts (0.10 = the interval must lie below 0.90). With `unknown` pairs that have no ratio it is inconclusive: the interval
+    describes the others. No limit for them would do, because one ratio nearer to the rest can narrow a t interval."""
     if iv is None:
         return 'too little data'
+    if unknown:
+        return 'inconclusive'
     if iv.get('degenerate'):  # every pair has the same ratio: a zero-width interval says nothing about uncertainty
         return 'no variation'
     lo, hi = iv['interval']
@@ -220,9 +229,11 @@ def corner_robustness(pairs4, level=0.95, threshold=0.0):
     Returns per-corner verdicts and `robust`: the verdict when it is the same at every corner, else 'depends on price'."""
     rows = []
     for w in CORNERS:
-        d = log_ratios([(priced(b, w), priced(a, w)) for b, a in pairs4])
+        costs = [(priced(b, w), priced(a, w)) for b, a in pairs4]
+        d = log_ratios(costs)
         iv = ratio_interval(d, level)
         rows.append(dict(weights=w, n=len(d), ratio=None if iv is None else round(iv['ratio'], 4),
-                         interval=None if iv is None else [round(x, 4) for x in iv['interval']], verdict=verdict(iv, threshold)))
+                         interval=None if iv is None else [round(x, 4) for x in iv['interval']],
+                         verdict=verdict(iv, threshold, left_out(costs))))
     vs = {r['verdict'] for r in rows}
     return dict(corners=rows, robust=vs.pop() if len(vs) == 1 else 'depends on price')

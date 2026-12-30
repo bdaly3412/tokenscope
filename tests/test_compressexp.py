@@ -342,8 +342,10 @@ def test_sparse_known_cost_blocks_recommendation(tmp_path):
     assert c['verdict'] == 'non-inferior within margin' and c['cost_change']['eligible'] is False
     assert (c['cost_change']['known_tasks'], c['cost_change']['total_tasks']) == (8, 12)
     assert r['recommendations']['code'] is None and '8/12 tasks' in cx.render(r)
-    r = rep(tmp_path / 'enough', {'a': (SAME, 10.0), 'b': (SAME, lambda i: 5.0 if i < 10 else None)})
-    assert only(r)['cost_change']['eligible'] and r['recommendations']['code']['arm'] == 'b'  # 10/12 tasks = 83%
+    r = rep(tmp_path / 'most', {'a': (SAME, 10.0), 'b': (SAME, lambda i: 5.0 if i < 10 else None)})
+    assert not only(r)['cost_change']['eligible'] and r['recommendations']['code'] is None  # the other two may have cost anything
+    r = rep(tmp_path / 'all', {'a': (SAME, 10.0), 'b': (SAME, 5.0)})
+    assert only(r)['cost_change']['eligible'] and r['recommendations']['code']['arm'] == 'b'
 
 
 def test_unknown_cost_blocks_recommendation(tmp_path):
@@ -736,3 +738,48 @@ def test_exposure_through_the_real_tool_result_loader(tmp_path):
     r = cx.report(home, 'x1', resamples=300, meta={})
     assert r['exposure']['b'] == dict(expect='present', attempts=36, with_marker=36, covered=36, share=1.0, ok=True)
     assert r['exposure']['a'] == dict(expect='absent', attempts=36, with_marker=0, covered=36, share=0.0, ok=True)
+
+
+# ---- missing evidence never makes an arm look cheaper ----------------------------------------------------------------
+
+def _costs(home, arm, change):
+    """Rewrite the cost block of the attempts of `arm`: change(task index, block) -> fields to update, or None."""
+    for f in (home / 'tokenscope' / 'eval').glob(f'x1.{arm}.*.json'):
+        e = json.loads(f.read_text())
+        for i, a in enumerate(e['attempts']):
+            a['cost'].update(change(i, int(f.stem[-1])) or {})
+        f.write_text(json.dumps(e))
+
+
+def test_a_failed_call_of_unknown_size_blocks_the_recommendation(tmp_path):
+    """The arm's 5 units are what its answered calls used. One failed call that reported nothing may have used far more."""
+    home = tmp_path / 'h'
+    synth(home, {'a': (SAME, 10.0), 'b': (SAME, 5.0)}, TASKS, TYPES)
+    _costs(home, 'b', lambda i, b: dict(failed_calls=1, failed_unknown_calls=1, weighted_bounds=[5.0, 1_570_005.0]) if i == b == 0 else None)
+    r = cx.report(home, 'x1', resamples=300)
+    c = only(r)
+    assert c['recommended'] is False and c['cost_ratio']['verdict'] == 'inconclusive' and c['cost_ratio']['unknown_pairs'] == 1
+    assert '1 of 36 pairs' in cx.render(r) and 'between 5 and 43,617' in cx.render(r)
+    cell = r['arms']['b']['types']['code']  # 35 attempts of 5.00 to 5.11 (180.0 in all) + the one that is only bounded
+    assert cell['cost_per_success_bounds'] == [5, 43_617]  # (1,570,005 + 175 + 1.98) / 36 = 43,616.2, rounded outwards
+
+
+def test_unknown_pairs_give_no_direction_either_way(tmp_path):
+    unknown = dict(status='unknown', weighted=None)
+    for name, spec in (('saves', {'a': (SAME, 10.0), 'b': (SAME, 5.0)}), ('costs more', {'a': (SAME, 5.0), 'b': (SAME, 10.0)})):
+        for arm in 'ab':
+            home = tmp_path / name / arm / 'h'
+            synth(home, spec, TASKS, TYPES)
+            assert only(cx.report(home, 'x1', resamples=300))['cost_ratio']['verdict'] == name
+            _costs(home, arm, lambda i, b: unknown if i == b == 0 else None)
+            c = only(cx.report(home, 'x1', resamples=300))
+            assert c['cost_ratio']['verdict'] == 'inconclusive' and not c['recommended'] and not c['cost_change']['eligible']
+
+
+def test_arms_recorded_by_different_sources_are_not_recommended(tmp_path):
+    home = tmp_path / 'h'
+    synth(home, {'a': (SAME, 10.0), 'b': (SAME, 5.0)}, TASKS, TYPES)
+    for arm, n in (('a', 0), ('b', 1)):
+        _costs(home, arm, lambda i, b: dict(calls=1, failed_calls=0, transcript_calls=n))  # noqa: B023
+    c = only(cx.report(home, 'x1', resamples=300))
+    assert c['recommended'] is False and 'transcripts' in c['recorded_differently'] and 'transcripts' in cx.render(cx.report(home, 'x1', resamples=300))

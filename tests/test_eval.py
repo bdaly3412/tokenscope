@@ -322,9 +322,11 @@ def test_verdict_material_but_interval_spans_zero_is_inconclusive():
 def test_mean_diff_base_zero_and_small_unknown_share():
     assert ev._mean_diff([0.0] * 10, [0.0] * 10)['verdict'] == 'no detectable change'
     assert ev._mean_diff([0.0] * 10, [1.0] * 10)['verdict'] == 'inconclusive'
-    r = ev._mean_diff([1.0] * 20, [1.0] * 20, unknown=(2, 3))  # 9% and 13% unknown: still conclusive
-    assert r['verdict'] == 'no detectable change' and r['unknown_excluded'] == [2, 3]
-    assert ev._mean_diff([1.0] * 20, [1.0] * 20, unknown=(6, 0))['verdict'] == 'inconclusive'
+    known, silent = dict(cost=dict(status='known', weighted=1.0)), dict(cost=dict(status='unknown', weighted=None))
+    metric = lambda b, h: ev._cost_metric([known] * 20 + [silent] * b, [known] * 20 + [silent] * h)
+    r = metric(2, 3)  # 9% and 13% unknown: those five may have cost anything
+    assert r['verdict'] == 'inconclusive' and r['unknown_excluded'] == [2, 3] and r['relative_change'] == 0
+    assert metric(6, 0)['verdict'] == 'inconclusive' and metric(0, 0)['verdict'] == 'no detectable change'
 
 
 def corrupt(tmp_path, name, mutate):
@@ -438,7 +440,7 @@ def test_load_sessions_reads_start_time_and_tolerates_old_schema(tmp_path):
     db.execute("INSERT INTO sessions VALUES ('s1', 'm', NULL, NULL, NULL)")
     db.commit()
     db.close()
-    assert sources.load_sessions(old) == {'s1': dict(profile='default', model='m', cwd=None, root=None, parent=None, started=None)}
+    assert sources.load_sessions(old) == {'s1': dict(profile='default', model='m', cwd=None, root=None, parent=None, started=None, last=None, calls=None, messages=None)}
 
 
 @pytest.mark.parametrize('profiles', [[], 'arm', ['bad name'], [1]])

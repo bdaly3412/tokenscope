@@ -120,10 +120,14 @@ def test_empty_before_window_says_restart_not_wait():
     assert any(s.startswith('keep it running: 3 sessions before') for s in thin['next'])
 
 
-def test_outcomes_sharing_calls_withhold_the_guard():
-    ts = tasks('b', 30, 30) + tasks('a', 30, 30) + [outcomes._task('dup', True, sid='a0')]  # second outcome on session a0
-    q = rep(rows_with_ids(build(*CHEAPER)), ts)['quality']
-    assert q['status'] == 'not checked' and q['shared_calls'] == 2 and 'not independent' in q['reason']
+def test_outcomes_sharing_calls_must_not_decide_the_guard():
+    """An answer must hold with and without outcomes that share calls; with too few others there is none."""
+    ts = tasks('b', 30, 30) + tasks('a', 30, 30)
+    dup = lambda n: [outcomes._task(f'dup{i}', True, sid=f'a{i}') for i in range(n)]
+    q = rep(rows_with_ids(build(*CHEAPER)), ts + dup(1))['quality']
+    assert q['status'] == 'held' and q['shared_calls'] == 2
+    q = rep(rows_with_ids(build(*CHEAPER)), ts + dup(25))['quality']
+    assert q['status'] == 'not checked' and q['shared_calls'] == 50 and 'not independent' in q['reason']
 
 
 def test_task_spanning_the_start_is_skipped_so_cost_never_crosses():

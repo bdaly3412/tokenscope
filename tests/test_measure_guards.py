@@ -45,10 +45,13 @@ def row(sid, i, start, prompt=1000, read=0, write=0, out=0, prof='a', known=True
                    reasoning_tokens=None), **kw}
 
 
+OLD = row('old', 0, -DAY)  # the profile was recorded long before the calls below: none of their sessions began before that
+
+
 # --- outcomes and counterfactuals --------------------------------------------------------------------------------
 
 def tasks_and_rows(n, prompt, tag, failed=False):
-    rows = [row(f'{tag}{i}', 0, 100 * i, prompt) for i in range(n)]
+    rows = [OLD] + [row(f'{tag}{i}', 0, 100 * i, prompt) for i in range(n)]
     if failed:
         rows.append(row(f'{tag}0', 1, 5, known=False, outcome='failed'))
     ts = [dict(outcomes._task(f't{i}', True, f'{tag}{i}'), id=f't{i}') for i in range(n)]
@@ -84,7 +87,7 @@ def test_unsuccessful_tasks_are_paid_for_by_the_accepted_ones():
 
 @pytest.mark.parametrize('failed', [False, True])
 def test_counterfactual_needs_complete_costs(failed):
-    rows, tasks = [], []
+    rows, tasks = [OLD], []
     for model in ('big', 'small'):
         for j in range(40):
             rows.append(row(f'{model}{j}', 0, 1000 * j, 1000, out=100, model=model))
@@ -102,12 +105,14 @@ def arm(weighted, **extra):
 
 
 def test_eval_verdict_falls_when_failed_calls_could_overturn_it():
-    metric = lambda b, h: evalharness._cost_metric(b, h, (0, 0))['verdict']
+    metric = lambda b, h: evalharness._cost_metric(b, h)['verdict']
     assert metric(arm(1000), arm(500)) == 'improvement'
-    assert metric(arm(1000), arm(500, failed_calls=1, failed_unknown_calls=1, weighted_max=520)) == 'improvement'
-    assert metric(arm(1000), arm(500, failed_calls=9, failed_unknown_calls=9, weighted_max=5000)) == 'inconclusive'
+    assert metric(arm(1000), arm(500, failed_calls=1, failed_unknown_calls=1, weighted_bounds=[500, 520])) == 'improvement'
+    assert metric(arm(1000), arm(500, failed_calls=9, failed_unknown_calls=9, weighted_bounds=[500, 5000])) == 'inconclusive'
     assert metric(arm(1000), arm(500, failed_calls=1)) == 'inconclusive'  # manifest from before weighted_max
-    assert metric(arm(500, failed_calls=9, weighted_max=5000), arm(1000)) == 'inconclusive'  # the same for a regression
+    assert metric(arm(500, failed_calls=9, weighted_bounds=[500, 5000]), arm(1000)) == 'inconclusive'  # the same for a regression
+    # a manifest whose limit was the largest call of the attempt itself: not a limit
+    assert metric(arm(1000), arm(500, failed_calls=1, failed_unknown_calls=1, weighted_max=520)) == 'inconclusive'
 
 
 def test_eval_counts_a_failed_auxiliary_call(tmp_path):
@@ -120,7 +125,8 @@ def test_eval_counts_a_failed_auxiliary_call(tmp_path):
     attempts = [dict(task='t', started_at=t - 1, ended_at=t + 10)]
     evalharness.attach_costs(home, attempts, {'t': True}, t - 10)
     c = attempts[0]['cost']
-    assert (c['weighted'], c['failed_calls'], c['failed_unknown_calls'], c['weighted_max']) == (1000, 1, 1, 2000)
+    # the failed call is assumed to have used at most 1,000,000 x 1.25 + 64,000 x 5 = 1,570,000
+    assert (c['weighted'], c['failed_calls'], c['failed_unknown_calls'], c['weighted_max']) == (1000, 1, 1, 1_571_000)
 
 
 # --- gate, budgets, profile, digest, diagnose --------------------------------------------------------------------
@@ -305,7 +311,7 @@ def experiment_report(calls_after, passed_after=30):
     """30 one-session tasks a side. Before: 1 call of 1000 each. After: `calls_after` calls of 400 each."""
     s = 1_000_000.0 + 10 * DAY
     exp = dict(EXP, started_at=s, profiles=['a'])
-    rows, tasks = [], []
+    rows, tasks = [OLD], []
     for i in range(30):
         rows.append(row(f'b{i}', 0, s - 5 * DAY + 3600 * 4 * i, 1000))
         rows += [row(f'c{i}', k, s + 60 + 3600 * 4 * i + 10 * k, 400) for k in range(calls_after)]
@@ -433,14 +439,28 @@ def test_dashboard_overview_says_when_usage_is_missing(tmp_path):
     assert (week['weighted'], week['weighted_bounds'], week['unknown_usage_calls'], week['share_basis']) == (100, [100, None], 1, 'known usage')
 
 
+def test_task_cost_from_a_source_that_hides_failures_is_unclear():
+    """Transcripts never show a failed call, so tasks read from them look cheaper than they were."""
+    def side(tag, prompt, prefix=''):
+        rows = [OLD] + [dict(row(f'{tag}{i}', 0, 100 * i, prompt), event_id=f'{prefix}{tag}{i}') for i in range(20)]
+        return outcomes.join([outcomes._task(f'{tag}{i}', True, f'{tag}{i}') for i in range(20)], rows, {})
+    cost = lambda b, a: experiment._task_cost(b, a)
+    assert cost(side('b', 1000), side('a', 500))['result'] == 'fell'
+    assert cost(side('b', 1000, 'cc-'), side('a', 500, 'cc-'))['result'] == 'fell'
+    hidden = cost(side('b', 1000), side('a', 500, 'cc-'))
+    assert hidden['result'] == 'unclear' and 'transcripts' in hidden['reason']
+    assert cost(side('b', 500, 'cc-'), side('a', 1000))['result'] == 'unclear'
+
+
 def test_task_cost_with_missing_evidence_is_unclear():
-    side = lambda cost, **kw: [dict(cost=cost + i % 3, passed=True, unknown_rows=0, **kw) for i in range(30)]
+    side = lambda cost: [dict(passed=True, session_id=f's{i}', start=None, link='session', rowbounds={(cost, i): (cost + i % 3,) * 3}) for i in range(30)]
     before, after = side(1000), side(500)
     cost = lambda b, a: experiment._task_cost(b, a)['result']
+    silent = lambda ts: [dict(ts[0], rowbounds={**ts[0]['rowbounds'], 'silent': (0, float('inf'), float('inf'))}), *ts[1:]]
     assert cost(before, after) == 'fell' and cost(after, before) == 'rose'
-    assert cost(before, [dict(after[0], unknown_rows=1), *after[1:]]) == 'unclear'  # the after side could be dearer
-    assert cost([dict(before[0], unknown_rows=1), *before[1:]], after) == 'fell'  # a dearer before side only helps
-    assert cost(before, [dict(after[0], cost=None), *after[1:]]) == 'unclear'
+    assert cost(before, silent(after)) == 'unclear'  # the after side could be dearer
+    assert cost(silent(before), after) == 'fell'  # a dearer before side only helps
+    assert cost(before, [dict(after[0], link=None, rowbounds={}), *after[1:]]) == 'unclear'
     assert cost(before, [dict(t, passed=False) for t in after]) == 'unclear'  # no accepted task: undefined, not 0
 
 
@@ -584,7 +604,10 @@ def test_steady_use_never_reads_as_growth(tmp_path, capsys, age_days, change):
     led.write()
     d = cli(capsys, 'week', '--home', home, '--json')
     assert (d['weighted'], d['change_pct'], d['covered'], d['prev_covered']) == (7000, change, True, change is not None)
-    assert d['change_pct_bounds'][0] <= 0 <= d['change_pct_bounds'][1]
+    if change is None:  # a partly recorded earlier period gives no change figure at all
+        assert d['change_pct_bounds'] is None and d['uncovered_profiles'] == ['default']
+    else:
+        assert d['change_pct_bounds'][0] <= 0 <= d['change_pct_bounds'][1]
     assert main(['week', '--home', str(home)]) == 0
     assert ('does not cover all of the previous period' in capsys.readouterr().out) == (change is None)
 

@@ -22,13 +22,13 @@ from . import evalharness as ev
 from . import outcomes, paired, sources
 from .core import identifier
 from .export import write_atomic
+from .measure import add, public, span_text
 
 OK, CONFIG = 0, 3
 SCHEMA = 'tokenscope.compress.v1'
 MAX_BYTES = 1 << 20
 MIN_TASKS = 10  # paired tasks per (arm, type) before any verdict ...
 MIN_PAIRS = 30  # ... and paired attempts
-MIN_KNOWN_SHARE = 0.8  # share of paired tasks with a known cost pair before cost counts as evidence
 RESAMPLES = (100, 100000)
 TOP = {'experiment', 'suite', 'arms', 'baseline', 'blocks', 'task_types', 'margin', 'cooldown_s', 'sigma_prior', 'target_saving'}
 ARM = {'label', 'env', 'kind', 'exposure', 'profiles'}
@@ -407,16 +407,25 @@ def _workflow(attempts):
                 wall_s=mean([a['ended_at'] - a['started_at'] for a in attempts]))
 
 
+def _exact(*attempts):
+    """Every call of these attempts reported its usage, so their cost is one number and not a lower bound."""
+    return all(lo == hi for lo, hi in (ev.cost_bounds(a['cost']) for a in attempts))
+
+
 def _cell(attempts):
     n, k = len(attempts), sum(a['passed'] for a in attempts)
+    span = add(ev.cost_bounds(a['cost']) for a in attempts)
     known = [a for a in attempts if a['cost']['status'] == 'known']
     spent = sum(a['cost']['weighted'] for a in known)
     kpass = sum(a['passed'] for a in known)
     w = outcomes.wilson(k, n)
     return dict(attempts=n, passes=k, pass_rate=round(k / n, 4), wilson95=[round(x, 4) for x in w],
-                cost_known_attempts=len(known), cost_unknown_attempts=n - len(known),
+                cost_known_attempts=len(known), cost_unknown_attempts=n - len(known), cost_incomplete_attempts=sum(not _exact(a) for a in attempts),
                 cost_per_attempt=round(spent / len(known), 4) if known else None,
-                cost_per_success=round(spent / kpass, 4) if kpass else None, per_attempt=_workflow(attempts))
+                cost_per_success=round(spent / kpass, 4) if kpass else None,
+                # the two figures above describe the attempts of known cost; these every attempt, for every pass
+                cost_per_attempt_bounds=public([x / n for x in span]), cost_per_success_bounds=public([x / k for x in span]) if k else None,
+                per_attempt=_workflow(attempts))
 
 
 def _pairs(base, arm):
@@ -459,7 +468,7 @@ def _compare(pairs, margin, seed, reps, tag, target=TARGET_SAVING):
     nlo, nhi = _newcombe_paired(both, arm_only, base_only, neither)
     lo, hi = min(blo, nlo), max(bhi, nhi)  # hull: the wider of the task bootstrap and the paired Newcombe interval
     out.update(quality_difference=round(d, 4), interval95=[round(lo, 4), round(hi, 4)])
-    known = [[(b, a) for b, a in v if b['cost']['status'] == a['cost']['status'] == 'known'] for v in pairs.values()]
+    known = [[(b, a) for b, a in v if _exact(b, a)] for v in pairs.values()]
     cu = [(sum(a['cost']['weighted'] - b['cost']['weighted'] for b, a in kv), len(kv)) for kv in known if kv]
     if cu:
         n = sum(u[1] for u in cu)
@@ -468,7 +477,7 @@ def _compare(pairs, margin, seed, reps, tag, target=TARGET_SAVING):
         diff = sum(u[0] for u in cu) / n
         rel = (lambda x: round(x / bm, 4)) if bm else (lambda x: None)
         out['cost_change'] = dict(known_pairs=n, total_pairs=npair, known_tasks=len(cu), total_tasks=nt,
-                                  eligible=len(cu) >= MIN_TASKS and len(cu) >= MIN_KNOWN_SHARE * nt and n >= MIN_KNOWN_SHARE * npair,
+                                  eligible=nt >= MIN_TASKS and n == npair,  # a pair left out may have been the dear one
                                   mean_difference=round(diff, 4), interval95=[round(clo, 4), round(chi, 4)],
                                   relative_change=rel(diff), relative_interval95=[rel(clo), rel(chi)])
     out['cost_ratio'] = _cost_ratio(pairs, target)
@@ -485,11 +494,14 @@ def _cost_ratio(pairs, target):
     """Paired cost ratio arm/base with the task as the unit: per task, ln(sum of arm units / sum of base units) over the
     task's pairs with known cost; geometric mean over tasks with a Student-t 95% interval (benchmarks/paired_intervals.py),
     an exact sign-flip p, the observed σ (the planning input for the next run), the smallest saving this many tasks
-    detects, and the same analysis at every price corner (paired.CORNERS) from the token counts."""
-    d, four, unreported = [], [], False
+    detects, and the same analysis at every price corner (paired.CORNERS) from the token counts. The figures describe the
+    pairs of known cost; with an unknown pair (`unknown_pairs`) the verdict gives no direction."""
+    d, four, unreported, unknown, lopsided = [], [], False, 0, 0
     for _, v in sorted(pairs.items()):
-        kv = [(b, a) for b, a in v if b['cost']['status'] == a['cost']['status'] == 'known']
+        kv = [(b, a) for b, a in v if _exact(b, a)]
+        unknown += len(v) - len(kv)
         sb, sa = sum(b['cost']['weighted'] for b, _ in kv), sum(a['cost']['weighted'] for _, a in kv)
+        lopsided += bool(kv) and paired.left_out([(sb, sa)])  # one arm used nothing: no ratio, but not nothing to say
         if kv and sb > 0 and sa > 0:
             d.append(math.log(sa / sb))
             unreported |= any(k in x['cost'] and x['cost'][k] is None for p in kv for x in p for k in paired.COMPONENTS)
@@ -498,7 +510,7 @@ def _cost_ratio(pairs, target):
     iv = paired.ratio_interval(d)
     out = dict(unit='task', tasks=len(d), method='paired log ratio, Student-t 95%', ratio=None, interval95=None,
                sd_log_ratio=None, signflip_p=None, detectable_saving=None, tasks_needed=None, target_saving=target,
-               verdict=paired.verdict(iv), price_corners=None)
+               verdict=paired.verdict(iv, unknown=unknown + lopsided), unknown_pairs=unknown, price_corners=None)
     if iv is None:
         return out
     var = not iv['degenerate']
@@ -507,9 +519,10 @@ def _cost_ratio(pairs, target):
                sd_log_ratio=round(iv['sd_log_ratio'], 4), signflip_p=round(paired.signflip_p(d), 4),
                detectable_saving=None if det is None else round(det, 4),
                tasks_needed=paired.pairs_needed(iv['sd_log_ratio'], target) if var else None)
-    if unreported:
+    if unreported or unknown:
         out['price_corners'] = dict(robust='unreliable', corners=[],
-                                    reason='some calls did not report cache reads or writes: the token split is unknown')
+                                    reason='some calls did not report cache reads or writes: the token split is unknown' if unreported
+                                    else f'{unknown} pairs have an unknown cost')
     elif len(four) == len(d):
         # priced() takes input_tokens as the whole prompt (cache reads and writes inside it). A sum that is smaller than
         # its own cache tokens means the source reports input without cache, and every corner would be wrong.
@@ -639,6 +652,7 @@ def report(home, name, resamples=2000, seed=0, tool_rows=None, meta=None):
                 n0, n1 = (arms[x]['types'][t]['per_attempt']['calls'] for x in (m['baseline'], lab))
                 c['batched'] = None if n0 is None or n1 is None else n1 < n0
             cr = c['cost_ratio']
+            c['recorded_differently'] = ev.recorded_differently(base.values(), arm.values())
             # cost must be down on two estimands: the total (additive cost_change, dominated by large tasks) and the
             # typical task (paired log-ratio t interval). Requiring both (an intersection-union rule) cannot raise the
             # false-claim rate above the t interval's; it costs power. The t interval is what holds the rate near 5%: the
@@ -648,6 +662,7 @@ def report(home, name, resamples=2000, seed=0, tool_rows=None, meta=None):
             pc = None if cr is None else cr['price_corners']
             c['recommended'] = (c['verdict'] == 'non-inferior within margin' and cc is not None and cc['eligible']
                                 and cc['interval95'][1] < 0 and cr is not None and cr['verdict'] == 'saves' and not bad
+                                and not c['recorded_differently']
                                 and (arms[lab]['kind'] != 'batch' or c['batched'] is True)
                                 and (pc is None or pc['robust'] == 'saves'))
             comps.append(c)
@@ -678,9 +693,11 @@ def render(r):
         lines.append('note: the per-arm cells below include attempts that are unpaired because those runs are left out')
     for lab, a in r['arms'].items():
         for t, c in a['types'].items():
+            per = c['cost_per_success_bounds'] if c['cost_incomplete_attempts'] else None
             lines.append(f"  {lab:<14}{t:<14}n={c['attempts']:<4} pass {c['pass_rate']:.2f} (95% {c['wilson95']})  "
-                         f"cost/attempt {_f(c['cost_per_attempt'])} ({c['cost_unknown_attempts']} unknown)  "
-                         f"cost/success {_f(c['cost_per_success'])}")
+                         f"cost/attempt {_f(c['cost_per_attempt'])} ({c['cost_unknown_attempts']} unknown"
+                         + (f", {c['cost_incomplete_attempts']} not complete" if per else '') + ')  '
+                         f"cost/success {span_text(per) if per else _f(c['cost_per_success'])}")
             w = c['per_attempt']
             if w['calls']:
                 lines.append(f"  {'':<28}per attempt: calls {_f(w['calls'])}, failed {_f(w['failed_calls'])}, fresh {_n(w['fresh_input_tokens'])}, "
@@ -700,7 +717,10 @@ def render(r):
             lines.append(f"    cost ratio {cr['ratio']:.3f} (95% {cr['interval95']}, {cr['tasks']} tasks, sign-flip p {cr['signflip_p']}): "
                          f"{cr['verdict']}; σ {cr['sd_log_ratio']}, smallest detectable saving {_pct(cr['detectable_saving'])}, "
                          f"{_pct(cr['target_saving'])} needs ~{cr['tasks_needed'] or ('?' if cr['verdict'] == 'no variation' else '>10000')} tasks"
-                         + (f"; across price corners: {pc['robust']}" if pc else ''))
+                         + (f"; across price corners: {pc['robust']}" if pc else '')
+                         + (f"; {cr['unknown_pairs']} of {c['paired_attempts']} pairs have an unknown cost" if cr['unknown_pairs'] else ''))
+        if c.get('recorded_differently'):
+            lines.append(f"    not recorded the same way: {c['recorded_differently']}; not recommended")
         if c.get('batched') is False:
             lines.append('    batching check: this arm did not make fewer calls than the baseline; not recommended')
         if c.get('exposure_failed'):

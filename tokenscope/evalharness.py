@@ -23,15 +23,14 @@ import time
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from statistics import median
 
-from . import anomalies, attrib, experiment, latency, outcomes, sources
+from . import anomalies, attrib, claims, experiment, latency, modelcaps, outcomes, sources
 from .core import identifier, taskkill_tree
 from .diagnose import DEFAULT_WEIGHTS, LABEL, usage_known
 from .export import write_atomic
-from .measure import answered
+from .measure import UNBOUNDED, add, answered, claim_bounds, from_transcript, model_of, pct_range, pct_range_text, public, span_text
 
 OK, REGRESSION, CONFIG, INCONCLUSIVE = 0, 1, 3, 4
 MIN_N = 10  # attempts (or samples) per side before any verdict; below it the metric is inconclusive
-MAX_UNKNOWN = 0.2  # share of attempts with unknown cost above which cost is inconclusive
 PASS_THRESHOLD = 0.10  # absolute pass-rate drop that counts as material
 TOP = {'suite', 'config', 'tasks'}
 TASK = {'id', 'cmd', 'check', 'cwd', 'timeout_s', 'repeats', 'llm'}
@@ -223,24 +222,28 @@ def scoped(rows, lo, hi, meta, key='session_id', ts='started_at'):
     return kept, excluded, unscoped
 
 
-def window_cost(a, rows, failed, meta, mult, llm=True):
+def window_cost(a, rows, failed, meta, mult, llm=True, caps=None):
     """Cost block of one attempt from ledger `rows` (answered) with a.started_at <= started_at <= a.ended_at, minus
     rows of sessions that started before the attempt (`excluded_calls`; see `scoped`). status 'known' with weighted
     units, or 'unknown' with a reason and weighted None. llm=False declares zero. `failed` attempts are paid for too: one
-    with reported usage is in `weighted`; one without is counted in `failed_unknown_calls` and raises only `weighted_max`,
-    by the largest call of the attempt (the assumption in docs/measurement.md), never `weighted`."""
+    with reported usage is in `weighted`; one without is counted in `failed_unknown_calls`. `weighted_bounds` = [least, most]
+    the attempt can have used, for a comparison: measure.claim_bounds of every call, most = None without an upper end."""
     lo, hi = a['started_at'], a['ended_at']
     inw, out, unscoped = scoped(rows, lo, hi, meta)
     lost = scoped(failed, lo, hi, meta)[0]
     block = dict(calls=len(inw), failed_calls=len(lost), ttfc_s=[], excluded_calls=len(out),
-                 unscoped_calls=unscoped)
+                 unscoped_calls=unscoped, transcript_calls=sum(from_transcript(r.get('event_id')) for r in inw + lost))
     if not llm:
-        return dict(block, status='known', reason='declared no llm', weighted=0.0, unknown_calls=0, input_tokens=0,
-                    output_tokens=0, cache_read_tokens=0, cache_write_tokens=0)
+        return dict(block, status='known', reason='declared no llm', weighted=0.0, weighted_bounds=[0.0, 0.0], unknown_calls=0,
+                    input_tokens=0, output_tokens=0, cache_read_tokens=0, cache_write_tokens=0)
+    least, most = add(claim_bounds(r, DEFAULT_WEIGHTS, attrib._multiplier(model_of(r, meta), mult), modelcaps.resolve(caps or {}, model_of(r, meta))[0])
+                      for r in inw + lost) if inw or lost else (0.0, UNBOUNDED)
+    block['weighted_bounds'] = [round(least, 3), None if most == UNBOUNDED else round(most, 3)]
     unknown = [r for r in inw if not usage_known(r)]
     blank = dict(weighted=None, input_tokens=None, output_tokens=None, cache_read_tokens=None, cache_write_tokens=None)
-    if not inw:
-        why = ('every ledger row in the window belongs to a session that started before the attempt' if out
+    if not inw and not any(map(usage_known, lost)):
+        why = ('only failed calls, which reported no usage' if lost else
+               'every ledger row in the window belongs to a session that started before the attempt' if out
                else 'no ledger rows in the window')
         return dict(block, status='unknown', reason=why, unknown_calls=0, **blank)
     if unknown:
@@ -251,18 +254,21 @@ def window_cost(a, rows, failed, meta, mult, llm=True):
     paid = [x for r in lost if (x := attrib.weighted_or_none(r, DEFAULT_WEIGHTS, mult, meta)) is not None]
     blind, w = len(lost) - len(paid), sum(ws) + sum(paid)
     return dict(block, status='known', reason='ledger rows', weighted=round(w, 3), unknown_calls=0,
-                failed_unknown_calls=blind, weighted_max=round(w + blind * max(ws + paid), 3),
+                failed_unknown_calls=blind, weighted_max=block['weighted_bounds'][1],
                 **_tokens(inw + [r for r in lost if usage_known(r)]))
 
 
 def _first_chunks(lat, lo, hi, meta=None):
-    out = []
+    """([seconds to first chunk], streamed answers whose first chunk was not recorded or makes no sense)."""
+    out, missing = [], 0
     for r in scoped(lat, lo, hi, meta or {})[0]:
-        if r.get('outcome') == 'success':
+        if answered(r):
             status, ttfc, _ = latency.classify(r)
             if status in ('ok', 'retried') and ttfc is not None:
                 out.append(round(ttfc, 4))
-    return out
+            else:
+                missing += status != 'not_streamed'
+    return out, missing
 
 
 def attach_costs(home, attempts, llm_of, since, profiles=None):
@@ -272,12 +278,13 @@ def attach_costs(home, attempts, llm_of, since, profiles=None):
     rows, failed = [r for r in every if answered(r)], [r for r in every if not answered(r)]
     lat = sources.load_latency_rows(home, only=profiles, since=since)
     meta, mult = sources.load_sessions(home), sources.load_config(home).get('multipliers') or {}
-    lost = sources.unreadable(home, profiles, since)
+    lost, caps = sources.unreadable(home, profiles, since), modelcaps.load(home)
     for a in attempts:
-        a['cost'] = window_cost(a, rows, failed, meta, mult, llm_of[a['task']])
+        c = a['cost'] = window_cost(a, rows, failed, meta, mult, llm_of[a['task']], caps)
         if lost and llm_of[a['task']]:  # its calls may be in the ledger that was skipped
-            a['cost'].update(status='unknown', weighted=None, reason=f"the ledger of {', '.join(lost)} could not be read")
-        a['cost']['ttfc_s'] = _first_chunks(lat, a['started_at'], a['ended_at'], meta)
+            c.update(status='unknown', weighted=None, weighted_bounds=[c['weighted_bounds'][0], None],
+                     reason=f"the ledger of {', '.join(lost)} could not be read")
+        c['ttfc_s'], c['ttfc_missing'] = _first_chunks(lat, a['started_at'], a['ended_at'], meta)
 
 
 def _utc(ts):
@@ -375,6 +382,8 @@ def _check_manifest(m):
         ok = ok and isinstance(a['task'], str) and isinstance(a['passed'], bool) and _num(a['started_at']) and _num(a['ended_at'])
         ok = ok and isinstance(c, dict) and c['status'] in ('known', 'unknown') and isinstance(c['ttfc_s'], list) and all(map(_num, c['ttfc_s']))
         ok = ok and (c['status'] != 'known' or _num(c['weighted']))
+        b = c.get('weighted_bounds', [0, None])  # absent in manifests written before it existed
+        ok = ok and isinstance(b, list) and len(b) == 2 and _num(b[0]) and (b[1] is None or _num(b[1]) and b[0] <= b[1])
     if not ok:
         raise ValueError('malformed manifest')
 
@@ -403,11 +412,12 @@ def pass_rate(base, head):
                 interval95=[round(lo, 4), round(hi, 4)], verdict=_verdict(lo, hi, d, PASS_THRESHOLD, min(nb, nh), False))
 
 
-def _mean_diff(xs_base, xs_head, unknown=(0, 0)):
-    """Bootstrap (experiment.bootstrap, 90%) of the mean difference head - base as a share of the base mean."""
+def _mean_diff(xs_base, xs_head):
+    """Bootstrap (experiment.bootstrap, 90%) of the mean difference head - base as a share of the base mean, over samples that
+    were all measured. What was not measured is the caller's to set against the verdict."""
     nb, nh = len(xs_base), len(xs_head)
-    out = dict(base_n=nb, head_n=nh, unknown_excluded=list(unknown), base_median=_med(xs_base), head_median=_med(xs_head))
-    if min(nb, nh) < MIN_N or (unknown[0] / (nb + unknown[0]) > MAX_UNKNOWN or unknown[1] / (nh + unknown[1]) > MAX_UNKNOWN):
+    out = dict(base_n=nb, head_n=nh, unknown_excluded=[0, 0], base_median=_med(xs_base), head_median=_med(xs_head))
+    if min(nb, nh) < MIN_N:
         return dict(out, verdict='inconclusive', relative_change=None, interval90=None)
     sb, sh = [(x, 1) for x in xs_base], [(x, 1) for x in xs_head]
     mb = sum(xs_base) / nb
@@ -423,38 +433,97 @@ def _med(xs):
     return round(median(xs), 4) if xs else None
 
 
-def ceiling(cost):
-    """Most a known cost block may have used. A manifest from before `weighted_max` that counted failed calls has no ceiling."""
-    return cost.get('weighted_max', math.inf if cost.get('failed_calls') else cost['weighted'])
+def cost_bounds(cost):
+    """(least, most) an attempt can have used. A manifest from before `weighted_bounds` says nothing about calls of unknown
+    size: its `weighted_max` came from the calls being compared, which docs/measurement.md does not allow."""
+    if 'weighted_bounds' in cost:
+        least, most = cost['weighted_bounds']
+        return least, UNBOUNDED if most is None else most
+    if cost['status'] != 'known':
+        return 0.0, UNBOUNDED
+    return cost['weighted'], UNBOUNDED if cost.get('failed_unknown_calls', cost.get('failed_calls')) else cost['weighted']
 
 
-def _cost_metric(ab, ah, unknown):
-    """_mean_diff of the attempts' cost; a verdict that failed calls of unknown size could overturn is inconclusive."""
-    kb, kh = ([a['cost'] for a in x if a['cost']['status'] == 'known'] for x in (ab, ah))
-    out = _mean_diff([c['weighted'] for c in kb], [c['weighted'] for c in kh], unknown)
-    if out['verdict'] in ('improvement', 'regression'):
-        better = out['verdict'] == 'improvement'  # set every missing number against the claim
-        xb, xh = [c['weighted'] if better else ceiling(c) for c in kb], [ceiling(c) if better else c['weighted'] for c in kh]
-        if math.inf in xb + xh or _mean_diff(xb, xh, unknown)['verdict'] != out['verdict']:
-            out.update(verdict='inconclusive', reason='failed calls reported no usage: they could overturn the measured change')
-    return out
+def _cost_verdict(ub, uh):
+    """(verdict, reason or None) for units (least, most, count): every attempt, whether or not its cost is known. A direction
+    comes from claims.cheaper, with every missing number against it; with a missing number and no direction nothing is
+    concluded, not even "no change"."""
+    t = experiment.THRESHOLD
+    if min(len(ub), len(uh)) < MIN_N:
+        return 'inconclusive', f'fewer than {MIN_N} attempts on a side'
+    if experiment._cheaper(ub, uh, t):
+        return 'improvement', None
+    if experiment._cheaper(uh, ub, t / (1 + t)):  # a rise of t over base is a fall of t / (1 + t) from head
+        return 'regression', None
+    missing = sum(lo != hi for lo, hi, _ in ub + uh)
+    if missing:
+        return 'inconclusive', f'{missing} attempts include calls whose usage is not known'
+    if not all(sum(n for *_, n in u) for u in (ub, uh)):
+        return 'inconclusive', 'no accepted attempt on a side: its cost per accepted attempt is undefined'
+    w = claims.worst_case(ub, uh, reps=experiment._reps(ub, uh))
+    if w is None:  # the base cost nothing
+        return ('inconclusive', 'the base used nothing') if any(hi for _, hi, _ in uh) else ('no detectable change', None)
+    v = _verdict(w[2], w[3], w[1] / w[0], t, len(ub), True)
+    return (v, None) if v == 'no detectable change' else ('inconclusive', 'the difference is large but its interval includes 0')
+
+
+def recorded_differently(ab, ah):
+    """experiment.recorded_differently for two lists of attempts. None also for manifests that do not say (older ones)."""
+    costs = [[a['cost'] for a in x] for x in (ab, ah)]
+    if not all('transcript_calls' in c for x in costs for c in x):
+        return None
+    return experiment.recorded_differently(*((sum(c['transcript_calls'] for c in x), sum(c['calls'] + c['failed_calls'] for c in x)) for x in costs),
+                                           names=('in the base', 'in the other'))
+
+
+def _cost_metric(ab, ah, accepted=False):
+    """Weighted units per attempt, or per accepted attempt (everything the run used, rejected attempts included)."""
+    ub, uh = ([(*cost_bounds(a['cost']), a['passed'] if accepted else 1) for a in x] for x in (ab, ah))
+    kb, kh = ([a['cost']['weighted'] for a in x if a['cost']['status'] == 'known'] for x in (ab, ah))
+    unknown, (nb, nh) = [len(ab) - len(kb), len(ah) - len(kh)], (sum(n for *_, n in u) for u in (ub, uh))
+    verdict, reason = _cost_verdict(ub, uh)
+    why = recorded_differently(ab, ah)
+    if why:
+        verdict, reason = 'inconclusive', why
+    spans = [(sum(u[0] for u in x) / n, sum(u[1] for u in x) / n) if n else None for x, n in ((ub, nb), (uh, nh))]
+    if accepted:
+        exact = [s and s[0] == s[1] for s in spans]
+        w = claims.worst_case(ub, uh, reps=experiment._reps(ub, uh)) if all(exact) and min(len(ub), len(uh)) >= MIN_N else None
+        out = dict(base_n=len(ab), head_n=len(ah), unknown_excluded=[0, 0], base_accepted=nb, head_accepted=nh,
+                   base=round(spans[0][0], 2) if exact[0] else None, head=round(spans[1][0], 2) if exact[1] else None,
+                   base_bounds=spans[0] and public(spans[0]), head_bounds=spans[1] and public(spans[1]),
+                   relative_change=w and round(w[1] / w[0], 4), interval90=w and [None if x == UNBOUNDED else round(x / w[0], 4) for x in w[2:]])
+    else:
+        out = dict(_mean_diff(kb, kh), unknown_excluded=unknown)  # describes the attempts of known cost; the verdict covers all
+    return dict(out, unit='weighted units (proxy)', verdict=verdict, unknown_attempts=unknown,
+                change_pct_bounds=pct_range(*spans) if all(spans) else None, **({'reason': reason} if reason else {}))
+
+
+def _overall(metrics):
+    """One word for the comparison. Cheaper attempts alone are no improvement: accepted work has to get cheaper, or more of it
+    accepted, and neither may be in doubt."""
+    main = {metrics[k]['verdict'] for k in ('pass_rate', 'cost_per_accepted')}
+    if any(m['verdict'] == 'regression' for m in metrics.values()):
+        return 'regression'
+    return next((v for v in ('inconclusive', 'improvement') if v in main), 'no detectable change')
 
 
 def compare_runs(base, head):
     """Per-metric verdicts for HEAD against BASE, plus the overall exit code (0, or 1 when any metric regressed; --strict's 4 is applied by the CLI)."""
     ab, ah = base['attempts'], head['attempts']
-    metrics = {'pass_rate': pass_rate(ab, ah)}
-    ub, uh = (sum(a['cost']['status'] != 'known' for a in x) for x in (ab, ah))
-    metrics['cost_per_attempt'] = dict(unit='weighted units (proxy)', **_cost_metric(ab, ah, (ub, uh)))
+    metrics = {'pass_rate': pass_rate(ab, ah), 'cost_per_accepted': _cost_metric(ab, ah, True), 'cost_per_attempt': _cost_metric(ab, ah)}
     metrics['wall_time_s'] = _mean_diff([a['ended_at'] - a['started_at'] for a in ab], [a['ended_at'] - a['started_at'] for a in ah])
     tb, th = ([t for a in x for t in a['cost'].get('ttfc_s') or ()] for x in (ab, ah))
-    metrics['ttfc_s'] = _mean_diff(tb, th) if tb or th else dict(verdict='not measured', base_n=0, head_n=0)
+    ttfc = metrics['ttfc_s'] = _mean_diff(tb, th) if tb or th else dict(verdict='not measured', base_n=0, head_n=0)
+    untimed = [sum(a['cost'].get('ttfc_missing') or 0 for a in x) for x in (ab, ah)]
+    if any(untimed) and ttfc['verdict'] in ('improvement', 'regression'):
+        ttfc.update(verdict='inconclusive', unknown_excluded=untimed, reason=f'{sum(untimed)} streamed answers have no recorded first chunk')
     tasks = {}
     for t in sorted({a['task'] for a in ab} & {a['task'] for a in ah}):
         tasks[t] = pass_rate([a for a in ab if a['task'] == t], [a for a in ah if a['task'] == t])
     verdicts = [m['verdict'] for m in metrics.values()]
     code = REGRESSION if 'regression' in verdicts else OK
-    return dict(note=NOTE, label=LABEL, base=_ident(base), head=_ident(head), metrics=metrics, tasks=tasks,
+    return dict(note=NOTE, label=LABEL, base=_ident(base), head=_ident(head), overall=_overall(metrics), metrics=metrics, tasks=tasks,
                 regressed_tasks=[t for t, m in tasks.items() if m['verdict'] == 'regression'],
                 any_inconclusive='inconclusive' in verdicts), code
 
@@ -470,11 +539,16 @@ def render(r):
         extra = ''
         if 'difference' in m:
             extra = f"  {m['base']:.2f} -> {m['head']:.2f}, difference {m['difference']:+.2f} (95% {m['interval95']})"
-        elif m.get('relative_change') is not None:
+        elif name == 'cost_per_accepted':
+            each = ['undefined' if m[f'{s}_bounds'] is None else span_text(m[f'{s}_bounds']) if m[s] is None else f'{m[s]:.10g}' for s in ('base', 'head')]
+            extra = f"  {each[0]} -> {each[1]} units, {m['base_accepted']}/{m['base_n']} and {m['head_accepted']}/{m['head_n']} accepted"
+        elif m.get('relative_change') is not None and not any(m.get('unknown_attempts', ())):
             extra = f"  median {m['base_median']} -> {m['head_median']}, mean change {m['relative_change']:+.1%} (90% {m['interval90']})"
         elif m.get('base_n') or m.get('head_n'):
             extra = f"  n {m['base_n']}/{m['head_n']}, unknown excluded {m.get('unknown_excluded', '-')}"
-        lines.append(f"{name:<18}{m['verdict'].upper()}{extra}")
+            extra += f", change {pct_range_text(m['change_pct_bounds'])}" if m.get('change_pct_bounds') else ''
+        lines.append(f"{name:<18}{m['verdict'].upper()}{extra}" + (f"; {m['reason']}" if m.get('reason') else ''))
+    lines.append(f"overall: {r['overall']}")
     for t, m in r['tasks'].items():
         lines.append(f"  task {t}: {m['verdict']} ({m['base_n']}/{m['head_n']} attempts)")
     return '\n'.join(lines)

@@ -254,7 +254,10 @@ def test_trend_is_scoped_to_the_profile_for_coverage(tmp_path):
     scoped = {b['day']: b for b in dashboard_data.trend(home, ['coder'], 14, T0)['buckets']}
     every = {b['day']: b for b in dashboard_data.trend(home, None, 14, T0)['buckets']}
     day = datetime.datetime.fromtimestamp(T0 - 3 * DAY, datetime.timezone.utc).date().isoformat()
-    assert scoped[day]['covered'] is False and every[day]['covered'] is True
+    alone = {b['day']: b for b in dashboard_data.trend(home, ['default'], 14, T0)['buckets']}
+    assert scoped[day]['covered'] is False and alone[day]['covered'] is True and alone[day]['calls'] == 0
+    # with both selected, that day is before coder's record: its use is unknown, so the total is not 0
+    assert every[day]['covered'] is False and every[day]['unrecorded_profiles'] == ['coder']
 
 
 def test_dashboard_comparison_separates_identical_session_ids_by_profile():

@@ -38,6 +38,7 @@
   ],
   "properties": {
     "label": { "type": "string" },
+    "damaged": { "type": "string" },
     "note": { "type": "string" },
     "tasks": { "type": "integer", "minimum": 0 },
     "passed": { "type": "integer", "minimum": 0 },
@@ -56,7 +57,11 @@
     },
     "unjoined_tasks": {
       "type": "array",
-      "items": { "type": "string" }
+      "items": {
+        "type": "object",
+        "required": ["id", "reason"],
+        "properties": { "id": { "type": "string" }, "reason": { "type": "string" } }
+      }
     },
     "joined": { "type": "integer", "minimum": 0 },
     "joined_successes": { "type": "integer", "minimum": 0 },
@@ -87,9 +92,77 @@
     "pass_rate": { "type": ["number", "null"], "minimum": 0 },
     "pass_rate_wilson95": { "$ref": "#/$defs/interval" },
     "duplicates_ignored": { "type": "integer", "minimum": 0 },
-    "unreadable_lines": { "type": "integer", "minimum": 0 }
+    "unreadable_lines": { "type": "integer", "minimum": 0 },
+    "links": {
+      "description": "Additive. Tasks by how their calls were tied: recorded session id, running at the same time (inferred), or not at all.",
+      "type": "object",
+      "required": ["session", "time", "none"],
+      "properties": {
+        "session": { "type": "integer", "minimum": 0 },
+        "time": { "type": "integer", "minimum": 0 },
+        "none": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "lower_bound": { "type": "boolean", "description": "Additive. True: the single figures are minimums, because an upper bound is null (unreported usage, a task without calls, tied by time only or recorded only in part, or a call without a session id)." },
+    "partly_recorded_tasks": { "type": "integer", "minimum": 0, "description": "Additive. Tasks that began before their profile's first row, or with a recorded session that has no rows." },
+    "start_not_recorded_tasks": { "type": "integer", "minimum": 0, "description": "Additive. Tasks tied by a session whose start was not recorded." },
+    "maybe_started_before_record_tasks": { "type": "integer", "minimum": 0, "description": "Additive. Those of them first seen within an hour of their profile's first ledger row: earlier calls may be missing, so costs have no upper end." },
+    "tasks_beside_sessionless_calls": { "type": "integer", "minimum": 0, "description": "Additive. Tasks that ran while a call other than an auxiliary one lacked a session id; it may be theirs, so their costs have no upper end." },
+    "accepted_with_calls": { "type": "integer", "minimum": 0, "description": "Additive. The divisor of weighted_per_success." },
+    "total_weighted_bounds": { "$ref": "#/$defs/bounds" },
+    "weighted_per_success_bounds": { "$ref": "#/$defs/bounds" },
+    "weighted_per_attempted_task": { "type": ["number", "null"], "minimum": 0 },
+    "weighted_per_attempted_task_bounds": { "$ref": "#/$defs/bounds" },
+    "weighted_per_quality_point_bounds": { "$ref": "#/$defs/bounds" },
+    "answered_responses": { "type": "integer", "minimum": 0 },
+    "weighted_per_answered_response": { "type": ["number", "null"], "minimum": 0 },
+    "weighted_per_answered_response_bounds": { "$ref": "#/$defs/bounds" },
+    "attempts": { "type": "integer", "minimum": 0 },
+    "weighted_per_attempt": { "type": ["number", "null"], "minimum": 0 },
+    "weighted_per_attempt_bounds": { "$ref": "#/$defs/bounds" },
+    "diagnostic": { "type": "array", "items": { "type": "string" }, "description": "Additive. Fields that are not a measure of efficiency." },
+    "not_recorded": { "type": "array", "items": { "type": "string" } },
+    "after_result": {
+      "description": "Additive. Calls made after a task's result was recorded; they are counted in its cost.",
+      "type": "object",
+      "required": ["tasks", "calls", "weighted"],
+      "properties": {
+        "tasks": { "type": "integer", "minimum": 0 },
+        "calls": { "type": "integer", "minimum": 0 },
+        "weighted": { "type": ["number", "null"], "minimum": 0 }
+      }
+    },
+    "use": {
+      "description": "Additive. All recorded use of every profile = tied to one of these tasks (each call once) + tied to none.",
+      "type": "object",
+      "required": ["since", "total", "tied", "tied_by_time_only", "not_tied"],
+      "properties": {
+        "since": { "type": ["number", "null"] },
+        "total": { "$ref": "#/$defs/use_part" },
+        "tied": { "$ref": "#/$defs/use_part" },
+        "tied_by_time_only": { "$ref": "#/$defs/use_part" },
+        "not_tied": { "$ref": "#/$defs/use_part" }
+      }
+    }
   },
   "$defs": {
+    "bounds": {
+      "description": "[least, most] over every task of the group; most is null when nothing limits it.",
+      "type": ["array", "null"],
+      "minItems": 2,
+      "maxItems": 2,
+      "items": { "type": ["number", "null"] }
+    },
+    "use_part": {
+      "type": "object",
+      "required": ["calls", "unknown_usage_calls", "weighted"],
+      "properties": {
+        "calls": { "type": "integer", "minimum": 0 },
+        "unknown_usage_calls": { "type": "integer", "minimum": 0 },
+        "weighted": { "type": ["number", "null"], "minimum": 0 },
+        "weighted_bounds": { "$ref": "#/$defs/bounds" }
+      }
+    },
     "interval": {
       "type": ["array", "null"],
       "minItems": 2,
