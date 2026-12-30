@@ -56,18 +56,32 @@ whether `check` would accept it (exit 3 when missing or invalid).
 
 Each rule is `ok` (observed <= limit), `breach` (observed > limit) or `unknown`, with `observed`, `limit` and a one-line
 `reason`. Unknown means no data: no ledger rows in the last 7 days (or none for that route), no context reading,
-`cache_write_tokens` not recorded, or no rows and no tool results to measure waste. Unknown is never treated as zero. A
-quiet day with ledger rows older than 24 h is a real 0. Weighted rules count every attempt, failed calls included. Missing usage gives an interval ([measurement.md](measurement.md)): the rule is `ok` only if the most it could be is within the limit, `breach` if the least it could be is above it, and otherwise `unknown`, with `observed_max` and `headroom_per_unknown_call` (what each unreported call may have used without breaking the limit). Waste from tool results needs `state.db`.
+`cache_write_tokens` not recorded, or waste without a readable `state.db`. Unknown is never treated as zero. A
+quiet day with ledger rows older than 24 h is a real 0. Weighted rules count every attempt, failed calls included. Missing usage gives an interval ([measurement.md](measurement.md)): the rule is `ok` only if the most it could be is within the limit, `breach` if the least it could be is above it, and otherwise `unknown`, with `observed_max` and `headroom_per_unknown_call` (what each unreported call may have used without breaking the limit).
+
+`state` says why a rule has its status:
+
+| `state` | `status` | Meaning |
+| --- | --- | --- |
+| `compliant` | `ok` | the whole window was recorded and the most it could be is within the limit |
+| `breach` | `breach` | the least it could be is above the limit, even if part of the window is missing |
+| `insufficient_coverage` | `unknown` | recorded use is within the limit, but a profile's record starts inside the window (`covered_hours`, `partly_recorded_profiles`) |
+| `measurement_unavailable` | `unknown` | something the rule needs was not recorded or could not be read |
+
+So on a new ledger `--strict` exits 4 for a weekly rule until every profile has a week of history; start with `--max-5h`
+or `--max-day`, or leave a new profile out with `--profile`. The waste rule reads tool results from `state.db` only: a
+profile with calls in the last 24 h and no readable `state.db`, which includes every `agent:` profile, leaves it unknown
+unless the waste that was seen already breaches.
 
 | Exit | Meaning |
 | --- | --- |
 | 0 | every rule ok (unknown rules are reported but do not fail, unless `--strict`) |
 | 1 | at least one breach (wins over everything else) |
 | 3 | config error: invalid `budgets.json` (bad JSON, wrong type, negative or non-finite number, unknown key, empty route object), bad flag value, no budgets, or no rule to evaluate. Details on stderr |
-| 4 | nothing breached, some rule unknown, and `--strict` was given |
+| 4 | nothing breached, some rule unknown (`insufficient_coverage` or `measurement_unavailable`), and `--strict` was given |
 
 Argument-parser usage errors (an unknown flag) exit 2, as for every other command, so CI can tell a typo from missing data. `--json` prints
-`{label, strict, exit_code, counts, rules: [{rule, route, status, observed, limit, reason}]}`.
+`{label, strict, exit_code, counts, rules: [{rule, route, status, state, observed, limit, reason}]}`.
 
 ## `tokenscope outcomes`: cost per verified success
 
@@ -159,6 +173,10 @@ concurrent work**; pass `--session` when you know it. If the store write fails t
 `tokenscope outcomes` with no `--results` reads that store (exit 3 if missing or empty); `--since DAYS` keeps rows recorded in the
 last DAYS days (store only); a `recorded_at` more than 300 s in the future is excluded and counted in `future_recorded_at`. The store is validated strictly (an invalid line is an input error naming it). JSONL `--results` files may carry the same optional `score`/`kind`/`labels`, but an invalid value there is left unset and counted in `ignored_fields` (`score`, `kind`, `labels`, `recorded_at`), so an existing runner's file keeps working. promptfoo `score` is used when numeric and within [0, 1]; otherwise it is left unset and counted in `score_out_of_range`
 (promptfoo scores can exceed 1; they are not clamped). JUnit has no score.
+
+**Tasks that span agents.** `tokenscope task show` ([v2-attribution.md](v2-attribution.md#tasks-across-agents)) lists the outcomes whose id is the task's, or whose label
+`task_id` names it (`--label task_id=ship --label attempt=2` for one attempt). It reads them beside the cost and derives neither from the
+other. `outcomes` itself still joins by session or time only, not by task bindings.
 
 ## Quality-adjusted benchmarks
 

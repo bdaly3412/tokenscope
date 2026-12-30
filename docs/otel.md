@@ -92,7 +92,8 @@ the request until the first event of the API's response stream"), kept only when
 ## Privacy
 
 Each mapping reads an allowlist of attributes and nothing else: the names in the two tables above plus `event.name`,
-`event.timestamp`, `event.sequence` and the resource `service.name`. Everything else is never looked at, stored or logged:
+`event.timestamp`, `event.sequence` and the resource `service.name`. For own-export overlap detection only, the scope
+name and `tokenscope.profile` label are read; the label is matched against discovered local profiles, not used as a path. Everything else is never looked at, stored or logged:
 the log body, `user.email`, `user.account_uuid`, `user.account_id`, `organization.id`, prompt, response or tool content,
 `error` messages, `cost_usd` and any other money field (weighted units are a proxy, never money). `sdk.validate` still
 applies: non-identifier strings are rejected and a rejection message never repeats the value. As in [sdk.md](sdk.md),
@@ -103,6 +104,14 @@ validation is by shape: do not put an email in a field that is mapped (`session.
 `event_id` is a SHA-256 of the agent and stable source ids: span = trace id + span id; log event = event name + `request_id`,
 or, when the event has none, its timestamp + `session.id` + `event.sequence`. Re-ingesting the same file, or a receiver
 getting a retried export, writes 0 new rows.
+
+Re-importing TokenScope’s own `tokenscope.export` spans into a home that still contains the original source rows is also
+idempotent: the original profile label and both deterministic trace/span IDs must match an existing source ledger event.
+Such rows are counted as duplicates (`skipped: duplicate in source ledger`), even with `--agent` specified, rather than
+creating a second agent copy in reports. Fresh-home import remains supported; distinct event IDs are never matched by
+timestamps or token counts. If the source has been pruned, excluded or cannot be read, identity cannot be proven and
+normal import behaviour applies. Other overlapping instrumentation is not removed: `doctor` reports possible overlaps, within one ledger and across
+ledgers ([source-overlap.md](source-overlap.md)).
 
 **Assumption (unverified).** Log events keyed by `request_id` are assumed to carry one `request_id` per API request, so an
 exporter retry of the same batch dedupes. If Claude Code reused a `request_id` across its own client-side retries of one

@@ -307,3 +307,87 @@ def test_checkpoint_key_never_hashes_an_absolute_path(tmp_path):
     root, outside = tmp_path / 'c', tmp_path / 'elsewhere' / 'rollout-x.jsonl'
     assert codex._key(root / 'sessions' / 'a.jsonl', root) == hashlib.sha256(b'sessions/a.jsonl').hexdigest()
     assert codex._key(outside, root) == hashlib.sha256(b'rollout-x.jsonl').hexdigest()
+
+
+FORK = 'thread-bbbb'
+PARENT_FILE, FORK_FILE = f'rollout-a-{THREAD}.jsonl', f'rollout-b-{FORK}.jsonl'
+# history as an older build wrote it (token_count only) and as a newer one writes it (record, then its count)
+OLD = [ctx(), count(1, 110), count(2, 240, (120, 90, 10, 0))]
+NEW = [ctx(), use(1, 'r1'), count(1, 110), use(2, 'r2', inp=120, cached=90, reasoning=0), count(2, 240, (120, 90, 10, 0))]
+
+
+def forked(history, *then, marked=True):
+    """A fork's file: its own header, the parent's header and lines copied, then its own lines."""
+    head = meta(**({'forked_from_id': THREAD} if marked else {}))
+    head['payload'].update(id=FORK, session_id=FORK)
+    return [head, meta(), *history, *then]
+
+
+@pytest.mark.parametrize('separate_runs', [False, True])
+@pytest.mark.parametrize(('parent', 'copied', 'then', 'inputs'), [
+    (OLD, OLD, [count(3, 370, (130, 90, 10, 0))], [100, 120, 130]),  # older build throughout
+    (OLD, OLD, [use(3, 'r3', inp=130), count(3, 370, (130, 60, 10, 4))], [100, 120, 130]),  # resumed by a newer one
+    (NEW, [NEW[0], NEW[2], NEW[4]], [count(3, 370, (130, 90, 10, 0))], [100, 120, 130]),  # records not copied
+    (NEW, NEW, [count(3, 370, (130, 90, 10, 0))], [100, 120, 130]),
+    ([ctx(), count(1, 110), use(2, 'r2', inp=120, cached=90), count(2, 240, (120, 90, 10, 4))],
+     [ctx(), count(1, 110), count(2, 240, (120, 90, 10, 4))], [], [100, 120]),  # mixed parent, copied as counts
+])
+def test_forked_history_counts_each_response_once(tmp_path, separate_runs, parent, copied, then, inputs):
+    cdir, home = tmp_path / 'c', tmp_path / 'h'
+    write(cdir, [meta(), *parent], name=PARENT_FILE)
+    if separate_runs:  # the parent is checkpointed and not ingested again
+        codex.ingest(cdir, home)
+    write(cdir, forked(copied, *then), name=FORK_FILE)
+    codex.ingest(cdir, home)
+    assert sorted(r[5] for r in rows(home)) == inputs
+    assert {r[3] for r in rows(home) if r[5] != 130} == {THREAD}  # the copied calls stay the parent's
+
+
+def test_fork_is_recognised_by_the_copied_header_alone(tmp_path):
+    cdir, home = tmp_path / 'c', tmp_path / 'h'
+    write(cdir, [meta(), *OLD], name=PARENT_FILE)
+    write(cdir, forked(OLD, marked=False), name=FORK_FILE)
+    out = codex.ingest(cdir, home)
+    assert (out['calls'], out['skipped']) == (2, {'fork_replay': 2})
+
+
+def test_fork_copy_that_gained_a_zero_cache_write_is_still_recognised(tmp_path):
+    cdir, home = tmp_path / 'c', tmp_path / 'h'
+    write(cdir, [meta(), *OLD], name=PARENT_FILE)
+    copied = json.loads(json.dumps(OLD))
+    for entry in copied[1:]:
+        for usage in entry['payload']['info'].values():
+            usage['cache_write_input_tokens'] = 0
+    write(cdir, forked(copied), name=FORK_FILE)
+    assert codex.ingest(cdir, home)['calls'] == 2
+
+
+def test_fork_without_its_parent_file_keeps_the_copied_calls(tmp_path):
+    cdir, home = tmp_path / 'c', tmp_path / 'h'
+    write(cdir, forked(OLD), name=FORK_FILE)
+    assert codex.ingest(cdir, home)['calls'] == 2
+
+
+def test_fork_own_call_is_not_taken_for_a_later_parent_call(tmp_path):
+    cdir, home = tmp_path / 'c', tmp_path / 'h'
+    write(cdir, [meta(), *OLD], name=PARENT_FILE)
+    write(cdir, forked(OLD[:2], count(3, 240, (100, 60, 30, 0))), name=FORK_FILE)  # same total, other usage
+    assert codex.ingest(cdir, home)['calls'] == 3
+
+
+@pytest.mark.parametrize('separate_runs', [False, True])
+def test_copy_that_lost_a_usage_record_counts_once(tmp_path, separate_runs):
+    cdir, home = tmp_path / 'c', tmp_path / 'h'
+    write(cdir, [meta(), *NEW], name=PARENT_FILE)
+    if separate_runs:
+        codex.ingest(cdir, home)
+    write(cdir, [meta(), NEW[0], NEW[2], *NEW[3:]], name=PARENT_FILE, sub='archived_sessions')
+    codex.ingest(cdir, home)
+    assert sorted(r[5] for r in rows(home)) == [100, 120]
+
+
+def test_differently_named_copy_that_lost_a_record_counts_once_in_one_run(tmp_path):
+    cdir, home = tmp_path / 'c', tmp_path / 'h'
+    write(cdir, [meta(), ctx(), count(1, 110)], name='a.jsonl')
+    write(cdir, [meta(), ctx(), use(1, 'r1'), count(1, 110)], name='b.jsonl')
+    assert codex.ingest(cdir, home)['calls'] == 1

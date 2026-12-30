@@ -373,7 +373,7 @@ def test_json_schema_keys_missing_and_invalid_runs_and_determinism(tmp_path):
     (ed / 'x1.b.b2.json').write_text(json.dumps(bad))
     r = cx.report(home, 'x1', resamples=300)
     assert set(r) == {'schema', 'label', 'experiment', 'baseline', 'margin', 'resamples', 'seed', 'status', 'missing_runs',
-                      'invalid_runs', 'arms', 'exposure', 'comparisons', 'recommendations', 'caveats'}
+                      'invalid_runs', 'arms', 'exposure', 'exposure_by_task_type', 'comparisons', 'recommendations', 'caveats'}
     assert r['schema'] == 'tokenscope.compress.v1' and r['missing_runs'] == ['x1.b.b1']
     assert [i['run_id'] for i in r['invalid_runs']] == ['x1.b.b2']
     assert only(r)['paired_attempts'] == 12  # only block 0 pairs
@@ -531,6 +531,61 @@ def test_exposure_failure_blocks_recommendation(tmp_path):
     assert only(r)['exposure_failed'] == ['a'] and only(r)['recommended'] is False
 
 
+@pytest.mark.parametrize(('lab', 'expect', 'bad_evidence'), [
+    ('b', 'present', 'other-tool'), ('a', 'absent', 'marker'), ('a', 'absent', 'silence'),
+])
+def test_exposure_gates_each_task_type_even_when_arm_passes(tmp_path, lab, expect, bad_evidence):
+    # 50 code tasks and 12 chat tasks, each with three paired attempts. Both types would otherwise qualify.
+    # The code type alone meets the arm-wide 80% threshold, masking a failure on every chat attempt.
+    tasks = [f't{i}' for i in range(62)]
+    types = {t: ('code' if i < 50 else 'chat') for i, t in enumerate(tasks)}
+    home = tmp_path / 'h'
+    synth(home, {'a': (SAME, 10.0), 'b': (SAME, 5.0)}, tasks, types)
+    p = home / 'tokenscope' / 'compress' / 'x1.json'
+    m = json.loads(p.read_text())
+    m['arms'][0 if lab == 'a' else 1]['exposure'] = {'tools': ['marker'], 'expect': expect}
+    p.write_text(json.dumps(m))
+    rows, meta = [], {}
+    for i, f in enumerate(sorted((home / 'tokenscope' / 'eval').glob('x1.*.json'))):
+        e = json.loads(f.read_text())
+        for j, a in enumerate(e['attempts']):
+            lo = 1 + 1000 * i + 3 * j
+            a.update(started_at=lo, ended_at=lo + 1)
+            if e['label'] != lab:
+                continue
+            # The normal evidence satisfies the arm's declaration. The chat evidence fails only that type.
+            tool = ('marker' if expect == 'present' else 'other-tool') if types[a['task']] == 'code' else bad_evidence
+            if tool != 'silence':
+                session = f'{i}-{j}'
+                rows.append(dict(ts=lo + 0.5, tool=tool, session=session))
+                meta[session] = dict(started=lo + 0.2)
+        e.update(started_at=e['attempts'][0]['started_at'], ended_at=e['attempts'][-1]['ended_at'])
+        f.write_text(json.dumps(e))
+    r = cx.report(home, 'x1', resamples=300, tool_rows=rows, meta=meta)
+    assert r['exposure'][lab]['ok'] is True  # the aggregate passes
+    assert only(r)['recommended'] is True and r['recommendations']['code']['arm'] == 'b'
+    chat = only(r, t='chat')
+    assert chat['verdict'] == 'non-inferior within margin' and chat['cost_ratio']['verdict'] == 'saves'
+    assert chat['exposure_failed'] == [lab] and chat['recommended'] is False
+    assert r['recommendations']['chat'] is None
+    assert r['exposure_by_task_type'][lab]['code']['ok'] is True
+    assert r['exposure_by_task_type'][lab]['chat']['ok'] is False
+    assert 'no recommendation for chat' in cx.render(r)
+    # The normal report must apply the same per-type gate to persisted evidence.
+    declaration = m['arms'][0 if lab == 'a' else 1]['exposure']
+    for f in (home / 'tokenscope' / 'eval').glob('x1.*.json'):
+        e = json.loads(f.read_text())
+        if e['label'] != lab:
+            continue
+        for a in e['attempts']:
+            a['exposure_evidence'] = cx.ev.exposure_evidence(home, a, declaration, tool_rows=rows, meta=meta)
+        f.write_text(json.dumps(e))
+    saved = cx.report(home, 'x1', resamples=300)
+    assert saved['exposure'] == r['exposure']
+    assert saved['exposure_by_task_type'] == r['exposure_by_task_type']
+    assert saved['recommendations'] == r['recommendations']
+
+
 def test_additive_saving_driven_by_big_tasks_is_not_recommended(tmp_path):
     """Half the tasks are large and halve in cost, half are small and rise 60%: the mean unit difference is clearly down
     but the typical task is not cheaper, so the paired log-ratio gate refuses."""
@@ -576,7 +631,8 @@ def test_exposure_absent_needs_tool_evidence_and_loads_per_arm_profiles(tmp_path
         f.write_text(json.dumps(e))
     calls = []
 
-    def fake(h, only=None, since=None, big_tokens=0):
+    def fake(h, only=None, since=None, big_tokens=0, *, strict=False):
+        assert strict
         calls.append(only)
         return [dict(ts=1.5, tool='terminal', family='cce', session='s')] if only == ['on'] else []
     monkeypatch.setattr(cx.sources, 'load_tool_results', fake)
@@ -717,6 +773,7 @@ def test_exposure_ignores_sessions_older_than_the_attempt_and_no_llm_attempts(tm
         f.write_text(json.dumps(e))
     r = cx.report(home, 'x1', resamples=300, tool_rows=rows, meta={'driver': dict(started=1.2)})
     assert r['exposure']['b']['attempts'] == 24 and r['exposure']['b']['with_marker'] == 24
+    assert r['exposure_by_task_type']['b']['code'] == r['exposure']['b']
 
 
 def test_exposure_through_the_real_tool_result_loader(tmp_path):
@@ -797,3 +854,98 @@ def test_arms_recorded_by_different_sources_are_not_recommended(tmp_path):
         _costs(home, arm, lambda i, b: dict(calls=1, failed_calls=0, transcript_calls=n))  # noqa: B023
     c = only(cx.report(home, 'x1', resamples=300))
     assert c['recommended'] is False and 'transcripts' in c['recorded_differently'] and 'transcripts' in cx.render(cx.report(home, 'x1', resamples=300))
+
+
+# ---- every scheduled run counts (#133) -------------------------------------------------------------------------------
+
+def _drop(home, run_id, how):
+    p = home / 'tokenscope' / 'eval' / f'{run_id}.json'
+    if how == 'missing':
+        p.unlink()
+    elif how == 'invalid':
+        p.write_text(json.dumps({**json.loads(p.read_text()), 'suite_sha256': '2' * 64}))
+    else:  # a readable manifest that lost one attempt
+        e = json.loads(p.read_text())
+        p.write_text(json.dumps({**e, 'attempts': e['attempts'][1:]}))
+
+
+def _r12(home):
+    from test_optimise import snap
+
+    from tokenscope import optimise as op
+    return op.r12_compression(snap(experiments=op._experiments(home)))
+
+
+@pytest.mark.parametrize('how', ['missing', 'invalid'])
+@pytest.mark.parametrize('against', ['quality', 'cost'])
+def test_dropping_the_run_that_speaks_against_an_arm_gives_no_recommendation(tmp_path, how, against):
+    home = tmp_path / 'h'
+    synth(home, {'a': (SAME, 10.0), 'b': (lambda i, b: against != 'quality' or b != 3, 5.0)}, TASKS, TYPES, blocks=4)
+    if against == 'cost':
+        _costs(home, 'b', lambda i, b: dict(weighted=100.0) if b == 3 else None)
+    full = only(cx.report(home, 'x1', resamples=300))
+    assert not full['recommended'] and full['unpaired_attempts'] == 0 and _r12(home) == []
+    assert (full['verdict'] if against == 'quality' else full['cost_ratio']['verdict']) in ('quality cost detected', 'costs more')
+    _drop(home, 'x1.b.b3', how)  # the 36 pairs left all pass, at half the cost
+    r = cx.report(home, 'x1', resamples=300)
+    c = only(r)
+    assert (c['paired_attempts'], c['unpaired_attempts']) == (36, 12) and c['quality_difference'] == 0
+    assert c['verdict'] == c['cost_ratio']['verdict'] == 'inconclusive' and not c['cost_change']['eligible']
+    assert not c['recommended'] and r['recommendations'] == {'code': None} and _r12(home) == []
+    assert '12 of 48 scheduled pairs are missing' in cx.render(r)
+
+
+def test_a_dropped_run_creates_no_verdict_against_an_arm_either(tmp_path):
+    from test_optimise import snap
+
+    from tokenscope import optimise as op
+    for name, spec in (('quality', {'a': (SAME, 10.0), 'b': (lambda i, b: False, 5.0)}), ('cost', {'a': (SAME, 5.0), 'b': (SAME, 10.0)})):
+        home = tmp_path / name / 'h'
+        synth(home, spec, TASKS, TYPES, blocks=4)
+        p = home / 'tokenscope' / 'compress' / 'x1.json'
+        m = json.loads(p.read_text())
+        m['arms'][1]['kind'] = 'batch'
+        p.write_text(json.dumps(m))
+        assert op._batch_verdicts(snap(experiments=op._experiments(home)))[0] in ('quality cost', 'costs more')
+        _drop(home, 'x1.a.b0', 'missing')  # a run of the baseline counts as much as one of the arm
+        assert op._batch_verdicts(snap(experiments=op._experiments(home)))[0] == 'inconclusive'
+
+
+def test_a_run_that_lost_an_attempt_counts_as_incomplete_even_when_both_arms_lost_it(tmp_path):
+    home = tmp_path / 'h'
+    synth(home, {'a': (SAME, 10.0), 'b': (SAME, 5.0)}, TASKS, TYPES)
+    assert only(cx.report(home, 'x1', resamples=300))['recommended']
+    for arm in 'ab':
+        _drop(home, f'x1.{arm}.b0', 'one attempt')
+        c = only(cx.report(home, 'x1', resamples=300))
+        assert c['unpaired_attempts'] == 1 and not c['recommended']
+
+
+def test_a_missing_run_of_another_arm_touches_no_pair_and_blocks_nothing(tmp_path):
+    home = tmp_path / 'h'
+    synth(home, {'a': (SAME, 10.0), 'b': (SAME, 5.0), 'c': (SAME, 4.0)}, TASKS, TYPES)
+    before = only(cx.report(home, 'x1', resamples=300))
+    _drop(home, 'x1.c.b0', 'missing')
+    r = cx.report(home, 'x1', resamples=300)
+    assert only(r) == before and before['recommended'] and not only(r, arm='c')['recommended']
+    assert r['recommendations']['code'] == {'arm': 'b', 'eligible': ['b']}
+
+
+FAILED_BLIND = dict(failed_calls=1, failed_unknown_calls=1, weighted_bounds=[5.0, 1_570_005.0])  # one call that reported nothing
+NOT_REPORTED = dict(status='unknown', weighted=None)
+
+
+@pytest.mark.parametrize('unknown', [FAILED_BLIND, NOT_REPORTED], ids=['failed call', 'attempt'])
+def test_one_unknown_cost_keeps_every_comparison_and_r12_from_a_verified_saving(tmp_path, unknown):
+    """#128, through to R12: the additive change, the paired ratio and the price corners each need every pair exact."""
+    home = tmp_path / 'h'
+    synth(home, {'a': (SAME, 10.0), 'b': (SAME, 5.0)}, TASKS, TYPES)
+    _with_tokens(home, lambda arm: (1000, 600, 100, 100) if arm == 'a' else (500, 300, 50, 50))
+    c = only(cx.report(home, 'x1', resamples=300))
+    assert c['cost_change']['eligible'] and c['cost_ratio']['verdict'] == c['cost_ratio']['price_corners']['robust'] == 'saves'
+    (f,) = _r12(home)
+    assert f['evidence_level'] == 'experimentally_verified'
+    _costs(home, 'b', lambda i, b: unknown if i == b == 0 else None)
+    c = only(cx.report(home, 'x1', resamples=300))
+    assert not c['cost_change']['eligible'] and c['cost_ratio']['verdict'] == 'inconclusive'
+    assert c['cost_ratio']['price_corners']['robust'] == 'unreliable' and not c['recommended'] and _r12(home) == []

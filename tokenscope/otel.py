@@ -17,9 +17,11 @@ import sqlite3
 import sys
 import threading
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 
 from . import sdk, sources
+from .core import reader
+from .export import span_ids
 
 NO_PROTOBUF = ('protobuf OTLP is not supported: use JSON (OTEL_EXPORTER_OTLP_PROTOCOL=http/json, or the '
                'OpenTelemetry Collector file exporter with JSON encoding)')
@@ -209,14 +211,46 @@ SIGNALS = {'traces': ('resourceSpans', 'scopeSpans', 'spans'), 'logs': ('resourc
 
 
 def _records(doc, signal):
-    """[(record, resource service.name)] for one signal of an ExportXServiceRequest document."""
+    """[(record, resource service.name, scope name)] for one signal of an ExportXServiceRequest document."""
     top, mid, leaf = SIGNALS[signal]
     out = []
     for resource in _dicts(doc.get(top)):
         res = resource.get('resource') if type(resource.get('resource')) is dict else {}
         service = _attrs(res.get('attributes'), {'service.name'}).get('service.name')
-        out += [(rec, service) for scope in _dicts(resource.get(mid)) for rec in _dicts(scope.get(leaf))]
+        for scope in _dicts(resource.get(mid)):
+            info = scope.get('scope')
+            name = info.get('name') if type(info) is dict else None
+            out += [(rec, service, name) for rec in _dicts(scope.get(leaf))]
     return out
+
+
+def _existing_export_rows(home, candidates):
+    """Indices of recognised self-export spans already present in their source ledgers.
+
+    Only a matching profile and both deterministic span ids prove overlap. Never compare timestamps or token
+    counts to guess identity. Scan event IDs once per referenced profile and never follow a path from the input.
+    """
+    if not candidates:
+        return set()
+    found = set()
+    for profile, directory in sources.profile_dirs(sources.hermes_home(home)):
+        wanted = candidates.get(profile)
+        if not wanted:
+            continue
+        # A profile that cannot be read cannot prove an overlap: preserve normal import behaviour.
+        try:
+            with reader(directory / 'tokenscope' / 'ledger.sqlite3') as db:
+                if db is None:
+                    continue
+                for row in db.execute('SELECT event_id FROM requests'):
+                    identity = span_ids(profile, row[0])
+                    if identity in wanted:
+                        found.update(wanted.pop(identity))
+                        if not wanted:
+                            break
+        except (OSError, sqlite3.Error):
+            continue
+    return found
 
 
 def ingest(docs, agent=None, home=None, dry_run=False, signal=None):
@@ -226,15 +260,26 @@ def ingest(docs, agent=None, home=None, dry_run=False, signal=None):
     be an OTLP export request. ``skipped`` holds benign skips (other event names) and the two reasons that count as
     ``rejected``: 'missing required field' and 'rejected by validate'."""
     events, seen, skipped = [], 0, Counter()
+    candidates = defaultdict(lambda: defaultdict(list))
     for doc in docs:
         if signal is None and not any(k in doc for k in ('resourceSpans', 'resourceLogs', 'resourceMetrics')):
             raise InputError('not an OTLP/JSON export request (no resourceSpans or resourceLogs)')
         skipped['unsupported signal'] += 'resourceMetrics' in doc and signal is None
         for sig in (signal,) if signal else SIGNALS:
-            for rec, service in _records(doc, sig):
+            for rec, service, scope in _records(doc, sig):
                 seen += 1
                 event, reason = (map_span(rec, agent or service) if sig == 'traces' else map_log(rec, agent))
                 if event:
+                    if sig == 'traces' and scope == 'tokenscope.export' and not dry_run:
+                        profile = _attrs(rec.get('attributes'), {'tokenscope.profile'}).get('tokenscope.profile')
+                        trace, span = rec.get('traceId'), rec.get('spanId')
+                        if type(profile) is str and type(trace) is str and type(span) is str:
+                            try:
+                                sdk.validate(event)
+                            except ValueError:
+                                pass  # invalid input must still be rejected by the normal validator
+                            else:
+                                candidates[profile][(trace, span)].append(len(events))
                     events.append(event)
                 else:
                     skipped[reason] += 1
@@ -246,7 +291,9 @@ def ingest(docs, agent=None, home=None, dry_run=False, signal=None):
             except ValueError as exc:
                 bad.append((i, str(exc)))
     else:
-        written, bad = sdk.record_many(events, home)
+        overlap = _existing_export_rows(home, candidates)
+        skipped['duplicate in source ledger'] += len(overlap)
+        written, bad = sdk.record_many([e for i, e in enumerate(events) if i not in overlap], home)
     skipped['rejected by validate'] += len(bad)
     return {'documents': len(docs), 'records': seen, 'mapped': len(events), 'valid': len(events) - len(bad),
             'written': written, 'duplicates': 0 if dry_run else len(events) - len(bad) - written,

@@ -24,6 +24,7 @@ Every non-Hermes source is validated by the same rules and lands in the same `re
 - `tokenscope/sdk.py:record_many`: one transaction per agent, so a later failure keeps earlier agents; then best-effort pruning.
 - An answered request that a transcript, OTLP or an SDK event already recorded for the agent is not stored again: `tokenscope/sdk.py:_drop_twins`.
 - `tokenscope/sdk.py:track` wraps a caller's code: it re-raises the caller's exception and only logs recording failures.
+- An event's `task_id` goes in the `hermes_task_id` column plus a `task_bindings` row, so the ledger's view reads it as explicit. `tokenscope/sdk.py:define_task` and `tokenscope/sdk.py:bind_task` call [tasks](../reports/tasks.md).
 - OTLP reads allowlisted attributes only (`tokenscope/otel.py:SPAN_KEYS`, `tokenscope/otel.py:LOG_KEYS`); JSON, no protobuf.
 - Span agent is `--agent` or `service.name` (`tokenscope/otel.py:ingest`); logs default to `claude-code` (`tokenscope/otel.py:map_log`). Log time is treated as request end.
 - Receiver: loopback only (`tokenscope/otel.py:Server`), refuses `Origin`, serialises writes with a lock, at most `tokenscope/otel.py:MAX_HANDLERS` requests (`tokenscope/otel.py:_Handler`).

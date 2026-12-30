@@ -5,8 +5,8 @@ status: verified
 verified: 2026-12-26 514bcda
 title: cli
 description: The tokenscope command line: parser, dispatch, and the alert, doctor and version commands.
-files: [tokenscope/cli.py, tokenscope/__init__.py, tokenscope/__main__.py]
-tests: [tests/test_cli_help.py, tests/test_version_flag.py, tests/test_v2.py, tests/test_review_cli.py, tests/test_context_alert.py, tests/test_release_ready.py]
+files: [tokenscope/cli.py, tokenscope/__init__.py, tokenscope/__main__.py, tokenscope/source_overlap.py]
+tests: [tests/test_cli_help.py, tests/test_version_flag.py, tests/test_v2.py, tests/test_review_cli.py, tests/test_context_alert.py, tests/test_release_ready.py, tests/test_source_overlap.py]
 ---
 
 # cli
@@ -25,11 +25,12 @@ Most commands are a lazy import of the module that owns them, so the parser is t
 - `--db` reads one ledger for `tokenscope/cli.py:DB_COMMANDS`; `tokenscope/cli.py:DB_SCOPED` reports map it to a home; others (except `hook` and `context inspect`) exit 2, via `tokenscope/cli.py:_scope_to_db`.
 - The report names in `tokenscope/cli.py:V2` go through `tokenscope/cli.py:_v2`.
 - `tokenscope/cli.py:_alert` writes `alert-settings.json` and rejects `soon >= now`.
+- `doctor` reports bounded read-only possible overlaps from `tokenscope/source_overlap.py`, within the ledger and across its home's ledgers; [pairs](../../../source-overlap.md). No deduplication. A new writer or event-ID prefix needs a row there.
 - `tokenscope/cli.py:_version` reads the installed distribution (`tokenscope/cli.py:DISTRIBUTIONS`), else the `version:` line of `plugin.yaml`.
 
 ## Connected to
 
-- **owns:** `doctor`, `status`, `alert`, `handoff`, `task` wiring.
+- **owns:** `doctor`, `status`, `alert`, `handoff`, `task` wiring; `source_overlap.py` owns the read-only possible-overlap diagnostic for `doctor`.
 - **owned-by:** none.
 - **joins:** [context-alert](context-alert.md), [mcp](mcp.md), [standalone-dashboard](standalone-dashboard.md), [statusline](statusline.md), [hooks-and-init](../ingest/hooks-and-init.md).
 - **looks-like-but-is-not:** the root `__init__.py:register` is the Hermes plugin entry, not `tokenscope/__init__.py`.

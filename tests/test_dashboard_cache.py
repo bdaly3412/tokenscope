@@ -131,7 +131,8 @@ def test_scans_survive_staggered_requests_and_are_released_after_the_grace(api, 
     api.get_waste(days=7)  # arrives inside the grace: reuses the scans (no new miss for the shared tool-result scan)
     assert scans()["hits"] + scans()["coalesced"] > 0
     deadline = time.monotonic() + 5
-    while scans()["entries"] and time.monotonic() < deadline:
+    # Both, not only the scans: on a slow machine a timer can still be pending when the scans are already gone.
+    while (scans()["entries"] or api._idle_timer is not None) and time.monotonic() < deadline:
         time.sleep(0.05)
     assert scans()["entries"] == 0 and api._idle_timer is None and api.cache_stats()["active_routes"] == 0
 

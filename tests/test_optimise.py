@@ -986,6 +986,17 @@ def test_pressure_breakdown_is_the_findings_own_scope_and_unknown_is_not_zero():
     assert q['cache_write_share_of_input'] is None and q['uncached_input_share_of_input'] is None and q['output_share_of_tokens'] > 0
 
 
+def test_concentration_gives_no_share_of_a_total_with_calls_left_out(monkeypatch):
+    monkeypatch.setattr(op.Snapshot, 'project_of', lambda self, sid: (sid.split('~')[-1], 'recorded'))
+    rows = [row(sid, 0, T0 + i, 1_000) for i, sid in enumerate(('hot', 'b', 'c'))]
+    keys = ('top_session_share_of_weighted', 'top_project', 'top_project_share_of_weighted', 'attributed_share_of_weighted')
+    k = doc_of(snap(rows=rows))['usage_context']['concentration']
+    assert [k[x] for x in keys[::2]] == [round(1 / 3, 4)] * 2 and k['attributed_share_of_weighted'] == 1
+    hidden = rows[:1] + [row(sid, 0, T0 + i, 1_000, known=False) for i, sid in enumerate(('b', 'c'), 1)]
+    d = doc_of(snap(rows=hidden))
+    assert [d['usage_context']['concentration'][x] for x in keys] == [None] * 4 and 'Largest session' not in op.render(d)
+
+
 def test_usage_context_baseline_is_the_users_own_and_abstains_when_thin():
     day = 86400
     win = [row(f'w{i}', 0, NOW - (i + 1) * day, 20_000, read=0, write=0) for i in range(3)]

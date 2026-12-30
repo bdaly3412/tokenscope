@@ -259,7 +259,8 @@ def load_sessions(home, only=None, *, strict=False):
     unfiltered (delegation trees cross profiles). With `only` (profile names), just those profiles' state.db files are
     opened: the dashboard uses it so one profile's page never shows another's model or project metadata. `started` is
     the session's start time (epoch seconds), `last` when Hermes last saw it active, `calls` how many answered main calls
-    Hermes itself counted in it and `messages` how many messages it holds; None when the state.db has no such column or value."""
+    Hermes itself counted in it and `messages` how many messages it holds; None when the state.db has no such column or value.
+    Strict evidence capture propagates errors reading an existing history instead of silently dropping its metadata."""
     meta = {}
     for name, db in _each_state(home, only, strict=strict):
         try:
@@ -494,11 +495,12 @@ def _sessions_since(db, since):
     return ([None] if null else []) + [r[0] for r in db.execute(_SESSIONS_SINCE, (since,))]
 
 
-def _load_tool_results(home, only=None, since=None, big_tokens=20_000, *, strict=False):
+def _load_tool_results(home, only=None, since=None, big_tokens=20_000, read=None, *, strict=False):
     """One dict per tool result: session, tool, chars, ts, later_calls (assistant turns after it, stopping at a
     detected compression summary), bounded (such a boundary exists), path (read_file basename), unreferenced
     (heuristic, results >= big_tokens only: no later assistant text/tool args shares a distinctive identifier).
-    Content is measured/compared in-process, never returned."""
+    Content is measured/compared in-process, never returned. `read`, a set, receives the profiles whose state.db was read
+    in full: a missing or damaged one is skipped, and its results are then unknown, not none."""
     out = []
     for profile, db in _each_state(home, only, strict=strict):
         try:
@@ -662,6 +664,8 @@ def _load_tool_results(home, only=None, since=None, big_tokens=20_000, *, strict
                     row['family'] = family(fams[key]) if key in fams else (family(fams_any[cid][1]) if cid in fams_any else 'other')
             for sid in seq:
                 out.extend(built.get(sid, ()))
+            if read is not None:
+                read.add(profile)
         except sqlite3.Error:
             if strict:
                 raise
@@ -722,11 +726,11 @@ def load_attempts(home, only=None, since=None, columns=None):
     return load_requests(home, only, since, columns, attempts=True)
 
 
-def load_tool_results(home, only=None, since=None, big_tokens=20_000, *, strict=False):
-    """See ``_load_tool_results``; shared across concurrent callers when SCAN_TTL > 0.
+def load_tool_results(home, only=None, since=None, big_tokens=20_000, read=None, *, strict=False):
+    """See ``_load_tool_results``; shared across concurrent callers when SCAN_TTL > 0, unless `read` is asked for.
     Strict evidence capture bypasses cached fail-soft scans and propagates read failures."""
-    if strict:
-        return _load_tool_results(home, only, since, big_tokens, strict=True)
+    if read is not None or strict:
+        return _load_tool_results(home, only, since, big_tokens, read, strict=strict)
     return _memo('results', home, only, since, big_tokens, lambda h, o, f: _load_tool_results(h, o, f, big_tokens), 'ts')
 
 

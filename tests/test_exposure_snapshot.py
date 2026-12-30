@@ -71,7 +71,10 @@ def test_run_report_exposure_survives_pruning_and_resume(tmp_path, capsys):
         result = json.loads(cli(capsys, 'report', 'x', '--home', home, '--json', '--resamples', 100))
         assert result['exposure']['prune'] == dict(expect='present', attempts=2, with_marker=None, covered=None,
                                                   share=None, ok=False, missing_evidence=1)
-        assert 'stored evidence missing or invalid' in cli(capsys, 'report', 'x', '--home', home, '--resamples', 100)
+        assert result['exposure_by_task_type']['prune']['code'] == result['exposure']['prune']
+        rendered = cli(capsys, 'report', 'x', '--home', home, '--resamples', 100)
+        assert 'exposure prune / code: stored evidence missing or invalid' in rendered
+        assert '--restart --force' in rendered and 'None/' not in rendered
     path.write_bytes(original)
     # Prune the disposable source history (never a real agent's database).
     for db in (home / 'profiles').glob('*/state.db'):
@@ -159,11 +162,13 @@ def test_real_exclusive_sqlite_lock_is_unknown(tmp_path):
 
     now = time.time()
     path = _state_fixture(tmp_path, 'locked', now)
+    _state_fixture(tmp_path, 'good', now)
     attempt = dict(started_at=now - 1, ended_at=now + 1)
     declaration = {'tools': ['read_file'], 'expect': 'present'}
     with closing(sqlite3.connect(path)) as writer:
         writer.execute('BEGIN EXCLUSIVE')
         assert ev.exposure_evidence(tmp_path, attempt, declaration, ['locked']) is None
+        assert ev.exposure_evidence(tmp_path, attempt, declaration, ['good']) is None
         writer.rollback()
     assert ev.exposure_evidence(tmp_path, attempt, declaration, ['locked'])['with_marker']
 
@@ -189,11 +194,15 @@ def test_resume_preflights_all_saved_evidence_before_any_pending_child(tmp_path,
     outcomes.store_path(home).unlink()
     legacy_path = directory / (sched[-1]['run_id'] + '.json')
     legacy = json.loads(legacy_path.read_text())
-    legacy['attempts'][0].pop('exposure_evidence')
-    write(legacy_path, legacy)
+    saved = legacy['attempts'][0].pop('exposure_evidence')
     before = count.read_bytes()
-    code = main(['compress-experiment', 'run', str(exp), '--home', str(home), '--confirm-spend'])
-    output = capsys.readouterr()
-    assert code == 3 and 'exposure evidence' in output.err and '--restart --force' in output.err
-    assert count.read_bytes() == before
-    assert not (directory / (sched[0]['run_id'] + '.json')).exists()
+    missing = object()
+    for bad in (missing, None, {**saved, 'covered': 'true'}, {**saved, 'declaration_sha256': 'wrong'}):
+        if bad is not missing:
+            legacy['attempts'][0]['exposure_evidence'] = bad
+        write(legacy_path, legacy)
+        code = main(['compress-experiment', 'run', str(exp), '--home', str(home), '--confirm-spend'])
+        output = capsys.readouterr()
+        assert code == 3 and 'exposure evidence' in output.err and '--restart --force' in output.err
+        assert count.read_bytes() == before
+        assert not (directory / (sched[0]['run_id'] + '.json')).exists()

@@ -1,3 +1,4 @@
+import importlib.util
 import os
 import sys
 from pathlib import Path
@@ -11,6 +12,58 @@ _REPO = str(Path(__file__).resolve().parents[1])
 if _REPO not in sys.path:
     sys.path.insert(0, _REPO)
 import tokenscope  # noqa: E402,F401
+
+# What CI skips for a docs-only change, and how it splits the suite, is decided there. docs/ci.md explains both.
+_spec = importlib.util.spec_from_file_location('ci_proof', Path(_REPO, '.github', 'ci_proof.py'))
+ci_proof = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(ci_proof)
+
+
+def pytest_addoption(parser):
+    parser.addoption('--shard', metavar='KofN', help='run every Nth test, starting at the Kth; the others are reported as skipped')
+
+
+def pytest_configure(config):
+    config.addinivalue_line('markers', 'docs: reads documentation files, so CI runs it for a docs-only change too')
+
+
+def pytest_collection_modifyitems(config, items):
+    if shard := config.getoption('--shard'):
+        k, n = map(int, shard.split('of'))
+        if not 1 <= k <= n:
+            raise pytest.UsageError(f'--shard {shard}: K must be from 1 to N')
+        for i, item in enumerate(items):
+            if i % n != k - 1:  # skipped, not deselected: the CI gate must see that another shard owns it
+                item.add_marker(pytest.mark.skip(reason=ci_proof.OTHER_SHARD))
+
+
+def pytest_report_teststatus(report):
+    if report.skipped and isinstance(report.longrepr, tuple) and report.longrepr[2] == f'Skipped: {ci_proof.OTHER_SHARD}':
+        return 'in another shard', '', ''  # not in the `-rs` list of real skips
+
+
+_opened_docs = set()
+
+
+def _note_opened_docs(event, args):
+    if event == 'open' and isinstance(args[0], str) and args[0].endswith(('.md', '.png', '.svg')):
+        path = os.path.abspath(args[0])
+        if path.startswith(_REPO + os.sep) and ci_proof.is_doc(os.path.relpath(path, _REPO).replace(os.sep, '/')):
+            _opened_docs.add(path)
+
+
+sys.addaudithook(_note_opened_docs)
+
+
+@pytest.fixture(autouse=True)
+def _only_docs_tests_read_docs(request):
+    """CI runs only the tests marked `docs` for a docs-only change. A test that opens a documentation file without that
+    mark would be skipped by the very change that breaks it. Files opened by a subprocess are not seen."""
+    yield
+    opened = sorted(_opened_docs)
+    _opened_docs.clear()
+    if opened and not request.node.get_closest_marker('docs'):
+        pytest.fail(f'add @pytest.mark.docs to this test (docs/ci.md): it, or the import of its module, opened {opened}')
 
 
 @pytest.fixture(autouse=True)

@@ -1,6 +1,7 @@
 # Documentation index
 
 - [map/AGENTS.md](map/AGENTS.md): code map for contributors and agents: which files own each part and what else a change hits.
+- [ci.md](ci.md): what CI runs for a change, what a green `ci-ok` proves, how releases are verified, and why.
 - [quickstart.md](quickstart.md): `tokenscope init`, the first command to run: finds your agents' data, ingests it and says what to run next.
 - [evidence.md](evidence.md): what is verified and what is not, plus limitations.
 - [context-alert.md](context-alert.md): the context alert, its settings and the handoff note.
@@ -20,7 +21,7 @@
 - [eval.md](eval.md): regression eval harness: run task suites, compare runs, gate CI.
 - [otel.md](otel.md): `tokenscope ingest otlp` and the loopback `otlp-receiver`: OTLP/JSON GenAI spans and Claude Code log events, mappings, privacy, Claude Code setup.
 - [latency.md](latency.md): time to first chunk, output tokens/s and duration per model; what they can and cannot separate.
-- [v2-attribution.md](v2-attribution.md): tools, projects, waste, windows, today/week, context meter, weekly digest.
+- [v2-attribution.md](v2-attribution.md): tasks across agents, tools, projects, waste, windows, today/week, context meter, weekly digest.
 - [subscription-pilot.md](subscription-pilot.md): designed, not run, not approved.
 - [directsdk-route.md](directsdk-route.md): offline DirectSDK route replay.
 - [context-attribution.md](context-attribution.md): fixture-only attribution.
