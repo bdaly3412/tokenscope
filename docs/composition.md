@@ -52,7 +52,7 @@ Text is measured in memory and dropped. The output holds tool, skill, agent type
 
 ## Limits
 
-- The Claude Code listing lines (`attachment`) are internal to Claude Code and have not been checked against a real session. Missing or changed lines make question 4 unavailable, not empty.
+- The Claude Code listing lines (`attachment`) are internal to Claude Code. They were checked against one session of version 2.1.358, except memory files loaded later from a subfolder. Missing or changed lines make question 4 unavailable, not empty.
 - The system prompt and built-in tool definitions have no recorded size in any source, so they are always in "not explained".
 - Images count as 0 characters.
 - A tool result from before a session's first recorded request (rows expire with retention) is not a known part, so it is in "not explained".

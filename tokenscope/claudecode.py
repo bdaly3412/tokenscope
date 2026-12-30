@@ -567,6 +567,10 @@ def _listed(att):
             if name is not None:
                 sizes[name] = sizes.get(name, 0) + len(line) + 1
         return 'skills', len(att['content']), sizes
+    if kind == 'instructions':  # the CLAUDE.md and memory files a session starts with
+        files = att.get('files')
+        size = sum(len(_s(f.get('content')) or '') for f in files if type(f) is dict) if type(files) is list else 0
+        return ('memory_files', size, {}) if size else None
     if kind == 'nested_memory':
         inner = att.get('content')
         text = _s(inner.get('content')) if type(inner) is dict else _s(inner)
@@ -607,8 +611,8 @@ def load_contexts(claude_dir, wanted):
       ``complete`` is False when a line could not be read, so a use may have been missed.
     - ``used`` {sessionId: {(kind, name)}}.
 
-    Attachment lines are internal to Claude Code and have not been checked against a real session: they are read
-    defensively, and one in another shape is left out."""
+    Attachment lines are internal to Claude Code. All kinds but `nested_memory` were checked against one session of
+    version 2.1.358; they are read defensively, and one in another shape is left out."""
     events, contexts, used = {}, {}, {}
     for path in transcripts(claude_dir):
         agent = path.stem if path.parent.name == 'subagents' else ''

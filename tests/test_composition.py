@@ -257,6 +257,13 @@ def test_loaded_without_a_recorded_use_is_said_over_the_sessions_read(claude):
     assert {'skill listing', 'MCP server instructions', 'memory files'} <= set(parts(d['components']))
 
 
+def test_the_instructions_a_session_starts_with_are_memory_files(claude):
+    files = [{'path': f'/{SECRET}/CLAUDE.md', 'type': 'User', 'content': 'x' * 400}, {'path': 'b', 'type': 'Project', 'content': 'y' * 40}, 7, {}]
+    d = claude.file([attach(0, type='instructions', files=files), call(1, 1, 0, 9_000), call(2, 2, 9_000, 10)]).report()
+    assert parts(d['components'])['memory files']['est_tokens'] == 110
+    assert SECRET not in json.dumps(d)
+
+
 def test_a_use_in_one_session_covers_the_name_everywhere(claude):
     listing = {'type': 'deferred_tools_delta', 'addedNames': ['CronList', 'CronCreate'], 'addedLines': ['CronList', 'CronCreate']}
     d = claude.file([attach(0, **listing), call(1, 1, 0, 9_000)]).file(
@@ -273,6 +280,7 @@ def test_an_unreadable_line_withholds_the_statement(claude):
 def test_malformed_attachments_are_left_out(claude):
     bad = [attach(0, type='deferred_tools_delta', addedNames='CronList'), attach(0, type='skill_listing', content=7),
            attach(0, type=['x']), attach(0, type='nested_memory', content=[1]), attach(0, type='agent_listing_delta', addedTypes=[None, 3]),
+           attach(0, type='instructions', files='x'), attach(0, type='instructions', files=[None]),
            dict(attach(0), attachment='text')]
     d = claude.file([*bad, call(1, 1, 0, 9_000), call(2, 2, 9_000, 10)]).report()
     assert not [p for p in d['components']['parts'] if p['est_tokens']]

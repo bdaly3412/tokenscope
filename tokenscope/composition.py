@@ -44,7 +44,7 @@ LOADED = {'tools': 'deferred tool names', 'agents': 'agent type listing', 'mcp_s
 ITEMS = ('components', 'repeated', 'cache_breaks', 'growth', 'never_used', 'large_unreferenced')
 SDK_ONLY = 'SDK and OTLP events carry token counts, not what was in the prompt'
 SDK_CONTEXT = 'SDK and OTLP events do not say which context of a session a call belongs to'
-UNCHECKED = 'the transcript lines behind this are internal to Claude Code and not checked against a real session'
+INTERNAL = 'the transcript lines behind this are internal to Claude Code and may change between versions'
 
 
 def source_of(profile_name):
@@ -554,7 +554,7 @@ def _breaks_support(source, contexts, facts, breaks, apart):
 def _never_support(source, never):
     if source == 'claude-code':
         return _say('partial', 'only what the transcripts list (deferred tools, skills, agent types, MCP instructions, memory files), '
-                               f'not the built-in tool definitions or the system prompt; {UNCHECKED}') if never else \
+                               f'not the built-in tool definitions or the system prompt; {INTERNAL}') if never else \
             _say('unavailable', 'no line in the transcripts read says what was loaded')
     if source == 'hermes':
         return _say('partial', 'only the number of tool definitions in a request, not their names, for sessions recorded while '
