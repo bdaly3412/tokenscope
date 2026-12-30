@@ -41,6 +41,10 @@ One ledger row is one **attempt**. Main-call retries are separate rows, one for 
 - **Totals** (`today`, `week`, `models`, `sessions`, `projects`, `trend`, `windows`, `check`, `outcomes`, `experiment`, `diagnose`, MCP usage) cover every attempt. Failed calls usually report no usage, so they make a total a lower bound.
 - **Reports about answers** (latency, prompt size, cache behaviour, `optimise` rules, `anomalies`) cover answered calls only.
 
+## Shares
+
+A share of the window is "part of everything used". When a call cannot be counted, the counted total is only a lower bound, and a share of it would be too high. So in `optimise` a share of window input or weighted units is `null` unless every call of the window reported what the total needs, and a threshold on such a share is tested against the least it can be: the part against the most the other calls allow (`measure.bounds`). A comparison of rates between groups is made with this group's least against the others' most. Sequence rules (context growth, cache rebuilds) do not compare two calls across one whose prompt size is unknown. `tests/test_measure_inventory.py` checks on synthetic workloads that hiding counters never adds a finding, raises its status or raises a share, and lists every caller of the row price with what it does about unknown rows.
+
 ## Identity
 
 A session is `(profile, session id)`. Ids are not assumed unique across profiles. Delegation and task outcomes are recorded with the bare id, so when several profiles share one, TokenScope does not guess: those sessions stay out of delegation trees and those tasks are unjoined. Project and model come from the session's own `state.db` when an id is shared.
