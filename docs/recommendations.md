@@ -10,7 +10,7 @@ tokenscope optimise --days 30 --all     # every finding; coverage shows what 30 
 tokenscope optimise --profile coder     # one profile (repeatable)
 tokenscope optimise --explain R03       # full evidence, risks and verification plan (finding id or rule)
 tokenscope optimise --json              # tokenscope.recommendations.v1, schemas/recommendations.json
-tokenscope optimise --source all        # add Claude Code transcripts as a tool-result source
+tokenscope optimise --source hermes     # leave Claude Code transcripts out
 tokenscope optimise --project myrepo    # one project (directory base name); unattributable work is reported, never assigned
 ```
 
@@ -208,7 +208,7 @@ The observer keeps 7 days by default (`TOKENSCOPE_RETENTION_SECONDS`). `--days 3
 | --- | --- | --- | --- | --- |
 | Token usage | per call | per response | per response / per assistant message | per event, if sent |
 | Cache accounting | route-dependent (`partial` when some routes omit it) | where the transcript records it | where the session records it | if sent |
-| Tool attribution | state.db tool results | transcripts (`--source claude-code` / `all`, the default) | unavailable | unavailable |
+| Tool attribution | state.db tool results | transcripts (`--source claude-code`, or `all`, the default, once the home has ingested Claude Code or with `--claude-dir`) | unavailable | unavailable |
 | Delegation | state.db parent sessions | unavailable | unavailable | unavailable |
 | Failed calls | observer hook (`api_request_error`) | unavailable | unavailable | unavailable |
 | Verified outcomes | only when recorded (`tokenscope outcome`, `eval`) | same | same | same |
