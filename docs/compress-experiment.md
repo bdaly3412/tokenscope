@@ -112,8 +112,10 @@ range when a cost is not complete. For each non-baseline arm and task type:
 - **Exposure** (`exposure`, per arm that declares one): how many of the arm's attempts show the marker in their own
   tool results (`with_marker`), and how many have any tool results at all (`covered`). Results are scoped like cost,
   and with arm `profiles` only those profiles are read. Attempts of tasks declared `llm: false` are not counted (they never call a model). `present` passes at 80% or more. `absent` needs evidence, not
-  silence: at least 80% covered and at most 20% with the marker. A comparison where the arm or the baseline fails its
-  check lists it in `exposure_failed` and is **never recommended**. Family names are checked against the known
+  silence: at least 80% covered and at most 20% with the marker. `exposure_by_task_type` gives the same counts and
+  threshold check for each declared arm and task type. A comparison where the arm or baseline fails either the overall
+  or the task-type check lists that arm in `exposure_failed` and is **never recommended**; exposure in one type cannot
+  supply evidence for another. A type with no eligible attempts fails its check. Family names are checked against the known
   families at load time, so a misspelt `absent` marker cannot pass vacuously.
 - Runs priced by an older attribution method (eval manifests without `"attribution": "scoped-v1"`), or over a different
   profile set from the arm's `profiles` (else the suite's `config.profiles` at the first run), are listed under invalid runs. They are not paired, because that would mix
@@ -129,7 +131,7 @@ data`. **Recommendation, per task type only:** an arm is recommended for a type 
 bound of its cost change is below 0, its cost ratio verdict is `saves` (the typical task is cheaper too, not only the
 total), the ratio also says `saves` at every price corner when the token split is known (`depends on price` and `unreliable` do
 not qualify), *and* the cost of every paired attempt is known, over at least 10 tasks, **and** both arms were recorded by the
-same kind of source, **and** no declared exposure check failed. A pair of unknown cost may have been the dear one, so one of
+same kind of source, **and** no declared exposure check failed overall or for this task type. A pair of unknown cost may have been the dear one, so one of
 them makes the cost ratio verdict `inconclusive` (`unknown_pairs`). Otherwise `no recommendation for <type>`. There is never a global recommendation
 across types. With several eligible arms the one with the lowest cost ratio is named and all are listed.
 

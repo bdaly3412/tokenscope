@@ -373,7 +373,7 @@ def test_json_schema_keys_missing_and_invalid_runs_and_determinism(tmp_path):
     (ed / 'x1.b.b2.json').write_text(json.dumps(bad))
     r = cx.report(home, 'x1', resamples=300)
     assert set(r) == {'schema', 'label', 'experiment', 'baseline', 'margin', 'resamples', 'seed', 'status', 'missing_runs',
-                      'invalid_runs', 'arms', 'exposure', 'comparisons', 'recommendations', 'caveats'}
+                      'invalid_runs', 'arms', 'exposure', 'exposure_by_task_type', 'comparisons', 'recommendations', 'caveats'}
     assert r['schema'] == 'tokenscope.compress.v1' and r['missing_runs'] == ['x1.b.b1']
     assert [i['run_id'] for i in r['invalid_runs']] == ['x1.b.b2']
     assert only(r)['paired_attempts'] == 12  # only block 0 pairs
@@ -529,6 +529,48 @@ def test_exposure_failure_blocks_recommendation(tmp_path):
     r = cx.report(home, 'x1', resamples=300, tool_rows=rows)  # same window for both arms in synth: baseline contaminated
     assert r['exposure']['b']['ok'] is True and r['exposure']['a']['ok'] is False
     assert only(r)['exposure_failed'] == ['a'] and only(r)['recommended'] is False
+
+
+@pytest.mark.parametrize(('lab', 'expect', 'bad_evidence'), [
+    ('b', 'present', 'other-tool'), ('a', 'absent', 'marker'), ('a', 'absent', 'silence'),
+])
+def test_exposure_gates_each_task_type_even_when_arm_passes(tmp_path, lab, expect, bad_evidence):
+    # 50 code tasks and 12 chat tasks, each with three paired attempts. Both types would otherwise qualify.
+    # The code type alone meets the arm-wide 80% threshold, masking a failure on every chat attempt.
+    tasks = [f't{i}' for i in range(62)]
+    types = {t: ('code' if i < 50 else 'chat') for i, t in enumerate(tasks)}
+    home = tmp_path / 'h'
+    synth(home, {'a': (SAME, 10.0), 'b': (SAME, 5.0)}, tasks, types)
+    p = home / 'tokenscope' / 'compress' / 'x1.json'
+    m = json.loads(p.read_text())
+    m['arms'][0 if lab == 'a' else 1]['exposure'] = {'tools': ['marker'], 'expect': expect}
+    p.write_text(json.dumps(m))
+    rows, meta = [], {}
+    for i, f in enumerate(sorted((home / 'tokenscope' / 'eval').glob('x1.*.json'))):
+        e = json.loads(f.read_text())
+        for j, a in enumerate(e['attempts']):
+            lo = 1 + 1000 * i + 3 * j
+            a.update(started_at=lo, ended_at=lo + 1)
+            if e['label'] != lab:
+                continue
+            # The normal evidence satisfies the arm's declaration. The chat evidence fails only that type.
+            tool = ('marker' if expect == 'present' else 'other-tool') if types[a['task']] == 'code' else bad_evidence
+            if tool != 'silence':
+                session = f'{i}-{j}'
+                rows.append(dict(ts=lo + 0.5, tool=tool, session=session))
+                meta[session] = dict(started=lo + 0.2)
+        e.update(started_at=e['attempts'][0]['started_at'], ended_at=e['attempts'][-1]['ended_at'])
+        f.write_text(json.dumps(e))
+    r = cx.report(home, 'x1', resamples=300, tool_rows=rows, meta=meta)
+    assert r['exposure'][lab]['ok'] is True  # the aggregate passes
+    assert only(r)['recommended'] is True and r['recommendations']['code']['arm'] == 'b'
+    chat = only(r, t='chat')
+    assert chat['verdict'] == 'non-inferior within margin' and chat['cost_ratio']['verdict'] == 'saves'
+    assert chat['exposure_failed'] == [lab] and chat['recommended'] is False
+    assert r['recommendations']['chat'] is None
+    assert r['exposure_by_task_type'][lab]['code']['ok'] is True
+    assert r['exposure_by_task_type'][lab]['chat']['ok'] is False
+    assert 'no recommendation for chat' in cx.render(r)
 
 
 def test_additive_saving_driven_by_big_tasks_is_not_recommended(tmp_path):
@@ -704,6 +746,7 @@ def test_exposure_ignores_sessions_older_than_the_attempt_and_no_llm_attempts(tm
         f.write_text(json.dumps(e))
     r = cx.report(home, 'x1', resamples=300, tool_rows=rows, meta={'driver': dict(started=1.2)})
     assert r['exposure']['b']['attempts'] == 24 and r['exposure']['b']['with_marker'] == 24
+    assert r['exposure_by_task_type']['b']['code'] == r['exposure']['b']
 
 
 def test_exposure_through_the_real_tool_result_loader(tmp_path):
