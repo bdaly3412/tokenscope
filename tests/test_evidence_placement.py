@@ -91,11 +91,10 @@ def test_accepted_tasks_that_lose_their_early_calls_do_not_hide_a_regression(tmp
     assert '80' in r['quality']['reason'] or '160' in r['quality']['reason']
 
 
-@pytest.mark.parametrize('how', LOSE)
-@pytest.mark.parametrize('started', [True, False])
+# no (False, 'calls') case: a deleted call of a session without a recorded start leaves no trace
+# (docs/measurement.md, limits), and CI rejects a test that is skipped everywhere
+@pytest.mark.parametrize('started,how', [(s, h) for s in (True, False) for h in LOSE if s or h != 'calls'])
 def test_rejected_tasks_that_lose_their_early_calls_do_not_make_a_regression(tmp_path, capsys, how, started):
-    if how == 'calls' and not started:
-        pytest.skip('a deleted call of a session without a recorded start leaves no trace (docs/measurement.md, limits)')
     home = experiment(tmp_path, 0, 20, False, started)
     assert verdict(home, capsys)['verdict'] == 'improved'
     assert sql(home, LOSE[how], CHANGE) == 20
