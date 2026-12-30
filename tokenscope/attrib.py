@@ -141,7 +141,8 @@ def projects_report(rows, meta, weights=None, home_dir=None, top=8, multipliers=
         return dict(calls=s[2] + s[3], unknown_usage_rows=s[3], weighted=round(s[1]) if s[2] or not s[3] else None,
                     weighted_bounds=public(s[4]))
 
-    key = lambda kv: -kv[1]['weighted']  # an all-unknown entry sums 0.0 here only for ordering; fmt reports it as None
+    # by the least it can have used: a sum of known usage would put a project whose cache split went unreported last
+    key = lambda kv: (-kv[1]['weighted_bounds'][0], -kv[1]['weighted'])
     unmatched = proj.get('unmatched (session not in state.db)', {}).get('sessions', 0)
     return {'label': LABEL, 'unmatched_sessions': unmatched,
             'unknown_usage_rows': everything[3],

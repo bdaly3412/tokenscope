@@ -43,7 +43,25 @@ One ledger row is one **attempt**. Main-call retries are separate rows, one for 
 
 ## Shares
 
-A share of the window is "part of everything used". When a call cannot be counted, the counted total is only a lower bound, and a share of it would be too high. So in `optimise` a share of window input or weighted units is `null` unless every call of the window reported what the total needs (the largest project is then not named either), and a threshold on such a share is tested against the least it can be: the part against the most the other calls allow (`measure.bounds`). A comparison of rates between groups is made with this group's least against the others' most. Sequence rules (context growth, cache rebuilds) do not compare two calls across one whose prompt size is unknown. `tests/test_measure_inventory.py` checks on synthetic workloads that hiding counters never adds a finding, raises its status or raises a share, and lists every caller of the row price with what it does about unknown rows.
+A share of the window is "part of everything used". When a call cannot be counted, the counted total is only a lower bound, and a share of it would be too high. So in `optimise` a share of window input or weighted units is `null` unless every call of the window reported what the total needs (the largest project is then not named either), and a threshold on such a share is tested against the least it can be: the part against the most the other calls allow (`measure.bounds`). A comparison of rates between groups is made with this group's least against the others' most. Sequence rules (context growth, cache rebuilds) do not compare two calls across one whose prompt size is unknown.
+
+The other reports follow the same rule:
+
+- **A share of an incomplete total** is withheld, given as an interval, or says what it is a share of: `share_basis` is `total` or `known usage`. A share of known usage never starts a recommendation.
+- **A rate** over the calls that reported both its halves (`measure.cache_read_share`) is allowed, because both halves describe the same calls. It is not a share of the window.
+- **Order.** Models, sessions, projects and flagged sessions are listed by the least they can have used (`weighted_bounds[0]`), so a large session with a missing cache split is not listed last.
+- **A partial sum** is printed as `at least`.
+
+## Adding a report
+
+Use `tokenscope/measure.py`: `add` and `bounds` for weighted units, `total` and `tally` for one counter, `public` and `figure` to show them. `tests/test_measure_inventory.py` fails when a function in the package
+
+- calls the row price (`diagnose.weighted`, which refuses a row of unknown usage), or
+- adds up, averages or reads as 0 a raw counter, in Python or SQL,
+
+and is not listed there with what it does about calls that did not report. The check follows names inside one function, so a sum split over two functions can escape it. The hiding tests are the second guard: in that file for `optimise`, in `tests/test_report_contract.py` for the other reports that compare, rank or gate, and in `tests/test_claims.py` and `tests/test_evidence_placement.py` for outcomes, experiments and routing.
+
+Outside the contract, on purpose: source readers and `export` (they pass on each counter, or null), latency (a rate over calls that reported), and `whatif` and `route simulate` (labelled simulations over known calls, with the others counted).
 
 ## Identity
 
@@ -133,6 +151,8 @@ Total use of every joined task, passed or not, divided by the number that passed
 | A claim holds for every value the missing numbers could have | `claims.worst_case` | 400 random populations against a separate reference, 8 fills each | derived above, tested |
 | Widening an interval never creates a claim | `claims.cheaper` | 400 random populations | derived above, tested |
 | Losing links, session ids, early calls or usage never creates or turns a claim | `experiment._Side`, `anomalies._quality`, `routing.simulate` | random losses through the ledger and the CLI (`tests/test_evidence_placement.py`) | tested, see limits |
+| No report bypasses this contract unlisted | `diagnose.weighted` refuses unknown rows | an inventory of row-price callers and raw sums, read from the source | tested, within one function |
+| Hiding a counter never strengthens a ranking, share, saving, limit or recommendation | the reports | synthetic ledgers with 5 kinds of counter hidden (`tests/test_report_contract.py`) | tested |
 | Missing evidence does not create an improvement | `experiment._worst` | seeded comparisons with after-side usage hidden | tested, see limits |
 
 The interval formula follows from linearity, as described above; there is no machine-checked proof.

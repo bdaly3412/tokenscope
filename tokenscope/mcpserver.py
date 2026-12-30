@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 from . import breakdown, dashboard_data as dd, sources
-from .measure import answered, figure, incomplete, public
+from .measure import answered, figure, incomplete, public, span_text
 from .optimise import clean
 
 SUPPORTED = ('2025-06-18', '2024-11-05')  # 2025-03-26 allowed JSON-RPC batches, which this server does not answer
@@ -117,6 +117,8 @@ def _num(v):
 
 def _units(d):
     """Weighted units as text: 'at least' when calls without usage, or a whole unreadable ledger, are missing from them."""
+    if d['weighted'] is None and d.get('weighted_bounds'):  # none could be weighed, but what they did report has a least
+        return span_text(d['weighted_bounds'])
     return figure(d['weighted'], d.get('unknown_usage_calls') or d.get('weighted_unknown_rows') or d.get('unreadable_ledgers'))
 
 
@@ -152,7 +154,7 @@ def expensive_sessions(home, a, now):
     since = now - a['days'] * 86400
     rows = sources.load_attempts(home, only, since)
     d = breakdown.sessions_report(rows, sources.load_sessions(home, only), sources.load_config(home).get('multipliers'), a['limit'])
-    keep = ('session', 'model', 'calls', 'weighted', 'weighted_unknown_rows', 'peak_prompt_tokens', 'cache_rebuilds',
+    keep = ('session', 'model', 'calls', 'weighted', 'weighted_bounds', 'weighted_unknown_rows', 'peak_prompt_tokens', 'cache_rebuilds',
             'duration_s', 'first_call', 'last_call', 'delegated')
     sessions = [dict({k: s[k] for k in keep}, agent=_label(s['profile'])) for s in d['sessions']]
     out = dict(days=a['days'], agent=a['agent'], note=NOTE, total_sessions=d['total_sessions'], sessions=sessions)

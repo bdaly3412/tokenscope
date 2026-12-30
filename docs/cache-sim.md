@@ -13,7 +13,7 @@ Claude Code transcripts are out of scope for v1: only Hermes `state.db` messages
 
 A **turn** is one user message (active, not a compressed-summary row) plus everything until the next user message of the same
 session. Its cost is the weighted units of the ledger rows (all kinds, successful) of that session that started inside the turn.
-Rows with unknown usage are left out of the sums and counted; a turn with no usable row has **unknown cost**: counted, never priced 0.
+A turn with no such row, or with any row of unknown usage, has **unknown cost**: counted, never priced 0 or at part of its cost.
 
 For every threshold in the sweep a separate **cache** is simulated over the eligible turns in time order. A turn **hits** when a live
 entry with the same profile and recorded model (of the turn's first main call) has identical normalised text (exact) or a word
@@ -56,7 +56,8 @@ threshold block also reports the divergent hits and net saving at cut-offs 0.3, 
 Independent generations of a correct answer often differ in wording, so the proxy over-counts wrong hits and the net is biased pessimistic. Per threshold the report gives eligible turns, exact and near hits, divergent
 hits, the **optimistic saving** (all counted hit units) and the **net saving** (agreeing-hit units minus divergent-hit units: a wrong hit saves
 nothing and costs a re-ask), each as units and as a percentage of the eligible-turn units **and** of all turn units, so the ceiling
-against total spend stays visible. A hit with no answer text on either side counts as divergent.
+against total spend stays visible. With a hit of unknown cost `net_saving_units` is `null` and `net_saving_bounds` gives `[low, high]`
+(`null` = no limit on that side); a percentage is `null` when a turn in its denominator has unknown cost. A hit with no answer text on either side counts as divergent.
 
 It is a proxy: near-identical text can still need a different answer, different wording can be equivalent, and excluded follow-ups
 are where most agent traffic is, so the cacheable share is a lower bound of redundancy, not of savings. The TTL and the profile and model keying are assumptions.

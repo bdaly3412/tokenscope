@@ -93,15 +93,16 @@ def _state_lock(path):
 
 
 def last_main(db_path, session_id):
-    """(prompt tokens, completion ts) of this session's latest successful main call, read-only; None if absent."""
+    """(prompt tokens, completion ts) of this session's latest successful main call, read-only; None if absent, or if that
+    call reported no size: an older reading is not the current one (as in sources.latest_main_by_profile)."""
     try:
         with closing(sqlite3.connect(Path(db_path).resolve().as_uri() + '?mode=ro', uri=True)) as db:
             r = db.execute("SELECT input_tokens, coalesce(ended_at, started_at) FROM requests WHERE session_id = ? "
-                           "AND kind = 'main' AND outcome = 'success' AND input_tokens IS NOT NULL "
+                           "AND kind = 'main' AND outcome = 'success' "
                            'ORDER BY started_at DESC, rowid DESC LIMIT 1', (session_id,)).fetchone()
     except (OSError, sqlite3.Error):
         return None
-    return r if r and r[1] is not None else None
+    return r if r and None not in r else None
 
 
 def _cwd():
