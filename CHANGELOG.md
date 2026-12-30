@@ -4,6 +4,10 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 
 ## [Unreleased]
 
+### Changed
+- The overlap check in `doctor` reads much more before it stops: 100,000 rows per format in one ledger (was 10,000), and across ledgers 256 ledgers (was 32) sharing 300,000 rows (was 5,000 each), with 2,000,000 comparisons (was 100,000). When a limit is still hit, `limits_hit` and a warning say which one and what was skipped ([limits](docs/source-overlap.md#what-doctor-reports)).
+- `doctor` finds the Hermes home as `optimise` does, so it runs outside Hermes without `HERMES_HOME`, and takes `--home`. Inside a Hermes profile it still checks that profile's ledger. `TOKENSCOPE_HOME`, when set, now decides for `doctor` too.
+
 ### Added
 - `tokenscope task define|bind|unbind|show` measures one task across agents (#138): subtasks, delegated sessions, retries, failed attempts and its recorded outcomes. A binding covers a session, part of one or single calls in any ledger; every tie is marked explicit or inferred, calls that unrelated tasks claim are listed and in neither total, and missing usage makes the cost a lower bound. SDK events accept an optional `task_id`; `sdk.define_task` and `sdk.bind_task` do the same from Python. No ledger schema change ([rules](docs/v2-attribution.md#tasks-across-agents), [schema](schemas/task.json)).
 - Codex and OpenCode reach more of `optimise` (#139): their tool results (R01, R02 for OpenCode, R15), project directory names and explicit child sessions (R06) are read from their own files at report time, for the sessions the ledger holds, and Claude Code sessions get a project name. `capabilities` says per source what is `available`, `partial` or `unavailable`, with reasons. Re-running `ingest codex` or `ingest opencode` now fills counters a stored call did not know, without lowering any. The tool and parent fields are not yet checked against real sessions ([table](docs/recommendations.md#source-capabilities)).
