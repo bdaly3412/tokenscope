@@ -236,11 +236,11 @@ def legend(buckets, start=None, now=None):
 
 
 def _projects(sessions, include_names):
-    """[(label, sessions, weighted or None, unknown calls)] grouped from sessions_report rows, by known weighted desc."""
+    """[(label, sessions, weighted or None, unknown calls)] grouped from sessions_report rows, most first (by the least each can have used)."""
     g = defaultdict(list)
     for s in sessions:
         g[s['project']].append(s)
-    ranked = sorted(g.items(), key=lambda kv: (-sum(s['weighted'] or 0 for s in kv[1]), kv[0]))
+    ranked = sorted(g.items(), key=lambda kv: (-sum(s['weighted_bounds'][0] for s in kv[1]), kv[0]))
     out, k = [], 0
     for name, ss in ranked:
         count, unk = len(ss), sum(s['weighted_unknown_rows'] for s in ss)
@@ -319,7 +319,7 @@ def build(home, only=None, days=14, now=None, multipliers=None, include_session_
               m['weighted_unknown_rows'], _pct(m['cache_read_share']), _n(m['avg_prompt_tokens']), _s(m['latency_p50_s']),
               _s(m['latency_p95_s'])] for m in models['models']]
     trows = [[d['day'], ('not covered by the ledger \u2014 unknown', 5)] if not d['covered'] else
-             [d['day'], f"{d['calls']:,}", _n(d['weighted']), d['weighted_unknown_rows'], _n(d['input_tokens']),
+             [d['day'], f"{d['calls']:,}", _n(d['weighted']), d['weighted_unknown_rows'], bd._field(d, 'input_tokens'),
               partial.get(i, 'covered')]
              for i, d in enumerate(b)]
     top = sess['sessions'][:SESSIONS]
@@ -335,7 +335,7 @@ def build(home, only=None, days=14, now=None, multipliers=None, include_session_
         '<h2>Models</h2>' + (_table(f'Models, last {days} days', ['Model', 'Calls', 'Weighted units', 'Share', 'Unknown-usage calls',
                                                                   'Cache-read share', 'Avg prompt tokens', 'p50', 'p95'], mrows,
                                     set(range(1, 9))) if mrows else '<p>No calls in this window.</p>'),
-        f'<h2>Top sessions</h2><p class="note">Top {len(top)} of {sess["total_sessions"]} sessions by known weighted units. '
+        f'<h2>Top sessions</h2><p class="note">Top {len(top)} of {sess["total_sessions"]} sessions by the least weighted units they can have used. '
         f'{"Full session ids are included." if include_session_ids else "Ids are 8-character hashes."}</p>' +
         (_table('Top sessions', ['Session', 'Profile', 'Model', 'Calls', 'Weighted units', 'Unknown-usage calls', 'Peak prompt tokens',
                                  'First call', 'Last call'], srows, {3, 4, 5, 6}) if srows else '<p>No sessions in this window.</p>'),

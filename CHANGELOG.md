@@ -5,6 +5,11 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 ## [Unreleased]
 
 ### Fixed
+- The remaining reports follow [the measurement rules](docs/measurement.md#shares) when a call did not report its usage (#131), and a new report that adds up raw counters fails a test until it says how. Expect some figures to be withheld or to read `at least`:
+  - `models`, `sessions`, `projects`, `report` and `profile` rank by the least each entry can have used; `profile` gains `weighted_bounds`, `diagnose` `share_basis`, `models` an overall `cache_read_share`, and `trend` buckets `unknown_rows`;
+  - `cache-sim` gives no net saving when a hit has unknown cost, but `net_saving_bounds`; `compress` gains `rebuild_share_bounds`;
+  - `statusline` prints `24h ? tok`, not 0, when no call reported usage, and counts failed attempts; the context alert no longer uses an older prompt size when the newest call reported none;
+  - `budgets suggest` counts an unmeasured period at the least it surely used when that raises the limit; the weekly summary and the dashboard no longer name a model or the home folder as the largest user while the unreported calls could change that.
 - `compress-experiment report` checks declared treatment exposure both overall and for each task type before recommending an arm, so exposure on one type cannot hide a failed check on another (#135). The per-type evidence is in `exposure_by_task_type`.
 - `doctor` now reports possible independent overlap across tested native history, OTLP and other-ID format pairs in one ledger from bounded matching metadata; no rows are removed and a negative result is not proof of uniqueness. Contributed by KingDing (#136).
 - `optimise` (also `share` and the finding `init` ends with) read this person's Claude Code transcripts whatever `--home` pointed at, so a `demo` report mixed in their own tool results. With `--source all`, the default, transcripts are now read only when the home has ingested Claude Code or `--claude-dir` names a folder; `--source claude-code` still always reads them. Tool results that were never ingested were also shared out of other agents' input.

@@ -21,8 +21,8 @@ from collections import defaultdict, deque
 
 from . import sources
 from .counterfactual import InputError, _p, price_factor, units
-from .diagnose import usage_known
-from .measure import separate_sessions
+from .diagnose import DEFAULT_WEIGHTS, usage_known
+from .measure import UNBOUNDED, add, bounds, public, separate_sessions
 
 SCHEMA = 'tokenscope.cachesim.v1'
 LABEL = ('SIMULATION: no cache was built or consulted; weighted proxy units, not money; '
@@ -42,7 +42,7 @@ CAVEATS = (
     'follow-ups are excluded by default and are where most agent traffic is: the cacheable share is a lower bound of redundancy, not of savings',
     'the TTL, keying by profile and model, and the mutable-word list are assumptions; a hit with no answer text on either side is always divergent',
     'only misses are inserted into the simulated cache, so one entry serves hits for its whole TTL; turns with unknown cost fill the cache but are never counted as savings',
-    'cost is the weighted units of ledger rows joined to the turn by session and time; a turn with none, or only unknown usage, has unknown cost and is never priced 0',
+    'cost is the weighted units of the answered ledger calls joined to the turn by session and time; a turn with none, or with any call of unknown usage, has unknown cost: never 0, never part of it',
     'lookups on very common shingles are skipped when finding candidates (turns affected are counted); candidates are scored by their true Jaccard, so this can only miss a near hit whose rarer shingles all differ, never invent one',
 )
 
@@ -134,22 +134,25 @@ def load_turns(home, only, since):
 
 
 def _turn_cost(t, by_session, meta, mult, stats):
+    """(units, None unless every call is known; the interval they lie in; model)."""
     ts, starts = by_session.get(t['session'], ([], []))
     hi = bisect_left(starts, t['end']) if t['end'] is not None else len(ts)
-    total, known, model = 0.0, 0, None
+    spans, known, model = [], 0, None
     for r in ts[bisect_left(starts, t['ts']):hi]:
         if model is None and r['kind'] == 'main':
             model = r.get('model')
-        if not usage_known(r):
-            stats['unknown_usage_rows'] += 1
-            continue
         f = price_factor(r.get('model'), mult)
         if f is None:
             f, stats['assumed_multiplier_rows'] = 1.0, stats['assumed_multiplier_rows'] + 1
-        total += units(r, f)
-        known += 1
+        if usage_known(r):
+            spans.append((units(r, f),) * 2)
+            known += 1
+        else:
+            spans.append(bounds(r, DEFAULT_WEIGHTS, f))
+            stats['unknown_usage_rows'] += 1
     model = model or (meta.get(t['session']) or {}).get('model') or ''
-    return (total if known else None), model
+    span = add(spans) if spans else (0.0, UNBOUNDED)  # no call found: it made some, of any size
+    return (span[0] if spans and known == len(spans) else None), span, model
 
 
 def _cache_pass(items, th, ttl):
@@ -199,6 +202,11 @@ def _cache_pass(items, th, ttl):
     return hits, stats
 
 
+def _interval(least, most):
+    """measure.public for a figure that can be negative, so that its lower end may be open too."""
+    return [None if least == -UNBOUNDED else public((least, 0))[0], public((0, most))[1]]
+
+
 def simulate(turns, rows, meta, mult, thresholds, ttl_hours=168.0, answer_agree=0.5, followups=False, tool_turns=False):
     stats = dict(unknown_usage_rows=0, assumed_multiplier_rows=0)
     rows, turns = separate_sessions(rows, turns)
@@ -214,7 +222,7 @@ def simulate(turns, rows, meta, mult, thresholds, ttl_hours=168.0, answer_agree=
     repeats = {k: dict(turns=0, units=0.0, unknown_cost_turns=0) for k in REASONS}
     last_seen, items, all_units = {}, [], 0.0
     for t in turns:
-        t['units'], model = _turn_cost(t, by_session, meta, mult, stats)
+        t['units'], t['span'], model = _turn_cost(t, by_session, meta, mult, stats)
         all_units += t['units'] or 0.0
         reason = ('followup' if not t['first'] and not followups else 'tool_dependent' if t['tools'] and not tool_turns else
                   'mutable' if MUTABLE.search(t['text']) else 'empty_text' if not t['text'] else
@@ -236,35 +244,39 @@ def simulate(turns, rows, meta, mult, thresholds, ttl_hours=168.0, answer_agree=
         items.append(t)  # unknown-cost turns fill the cache but are never counted as savings
     priced = [t for t in items if t['units'] is not None]
     eligible_units = sum(t['units'] for t in priced)
-    pct = lambda x, d: None if not d else round(x / d * 100, 2)
+    # a share of a sum that lacks some turns would be too high (docs/measurement.md, "Shares")
+    whole, eligible_whole = all(t['units'] is not None for t in turns), len(priced) == len(items)
+    pct = lambda x, d, complete: None if x is None or not d or not complete else round(x / d * 100, 2)
     cuts = sorted({*AGREE_SWEEP, answer_agree})
     blocks, work = [], {}
     for th in thresholds:
         hits, work[str(th)] = _cache_pass(items, th, ttl)
         exact = near = unknown = 0
         saved = 0.0
-        judged = []  # (units, answer similarity, or None when an answer is empty)
+        judged = []  # every hit: (least, most, answer similarity, or None when an answer is empty)
         for i, j, is_exact in hits:
-            u = items[i]['units']
+            u, a, b = items[i]['units'], items[i]['answer'], items[j]['answer']
+            judged.append((*items[i]['span'], jaccard(a, b) if a and b else None))
             if u is None:
                 unknown += 1
                 continue
             exact, near, saved = exact + is_exact, near + (not is_exact), saved + u
-            a, b = items[i]['answer'], items[j]['answer']
-            judged.append((u, jaccard(a, b) if a and b else None))
         sweep = {}
         for c in cuts:
-            bad = [u for u, sim in judged if sim is None or sim < c]  # an empty answer is divergent at any cut-off
-            net = saved - 2 * sum(bad)  # agreeing units minus divergent units
-            sweep[c] = dict(answer_agree=c, divergent_hits=len(bad), net_saving_units=round(net, 2),
-                            net_pct_of_eligible_units=pct(net, eligible_units), net_pct_of_all_units=pct(net, all_units))
+            wrong = [sim is None or sim < c for *_, sim in judged]  # an empty answer is divergent at any cut-off
+            # agreeing units minus divergent units. A hit of unknown cost withholds the single number and widens the interval:
+            # leaving a dear wrong hit out would raise the saving
+            least, most = add((-hi, -lo) if bad else (lo, hi) for bad, (lo, hi, _) in zip(wrong, judged))
+            net = None if unknown else round(least, 2)
+            sweep[c] = dict(answer_agree=c, divergent_hits=sum(wrong), net_saving_units=net, net_saving_bounds=_interval(least, most),
+                            net_pct_of_eligible_units=pct(net, eligible_units, eligible_whole), net_pct_of_all_units=pct(net, all_units, whole))
         head = sweep[answer_agree]
         blocks.append(dict(threshold=th, eligible_turns=len(priced), hits=exact + near, exact_hits=exact, near_hits=near,
                            unknown_cost_hits_not_counted=unknown, divergent_hits=head['divergent_hits'],
-                           optimistic_saving_units=round(saved, 2), net_saving_units=head['net_saving_units'],
-                           optimistic_pct_of_eligible_units=pct(saved, eligible_units),
+                           optimistic_saving_units=round(saved, 2), net_saving_units=head['net_saving_units'], net_saving_bounds=head['net_saving_bounds'],
+                           optimistic_pct_of_eligible_units=pct(saved, eligible_units, eligible_whole),
                            net_pct_of_eligible_units=head['net_pct_of_eligible_units'],
-                           optimistic_pct_of_all_units=pct(saved, all_units), net_pct_of_all_units=head['net_pct_of_all_units'],
+                           optimistic_pct_of_all_units=pct(saved, all_units, whole), net_pct_of_all_units=head['net_pct_of_all_units'],
                            by_answer_agree=list(sweep.values())))
     return dict(schema=SCHEMA, label=LABEL,
                 assumptions=dict(ttl_hours=ttl_hours, answer_agree=answer_agree, thresholds=thresholds, include_followups=followups,
@@ -297,13 +309,18 @@ def render(d):
         rep = d['redundant_but_excluded'][k]
         lines.append(f"  {k:<15} {n:>7,}  repeats {rep['turns']:>6,}  ({rep['units']:,.0f} units, {rep['unknown_cost_turns']:,} of unknown cost)")
     lines.append('threshold  hits (exact+near)  divergent  optimistic saving (% elig / % all)   net of wrong hits (% elig / % all)')
+    num = lambda v: 'unknown' if v is None else f'{v:,.0f}'
     for b in d['thresholds']:
-        cell = lambda u, e, al: f"{u:>9,.0f} ({_p(None if e is None else e / 100)} / {_p(None if al is None else al / 100)})"
+        cell = lambda u, e, al: f"{num(u):>9} ({_p(None if e is None else e / 100)} / {_p(None if al is None else al / 100)})"
         lines.append(f"  {b['threshold']:<8g} {b['hits']:>6,} ({b['exact_hits']:,}+{b['near_hits']:,}) {b['divergent_hits']:>9,}  "
                      f"{cell(b['optimistic_saving_units'], b['optimistic_pct_of_eligible_units'], b['optimistic_pct_of_all_units'])}   "
                      f"{cell(b['net_saving_units'], b['net_pct_of_eligible_units'], b['net_pct_of_all_units'])}")
         lines.append('             net if answers must agree at: ' + ', '.join(
-            f"{x['answer_agree']:g} -> {x['net_saving_units']:,.0f} ({x['divergent_hits']:,} divergent)" for x in b['by_answer_agree']))
+            f"{x['answer_agree']:g} -> {num(x['net_saving_units'])} ({x['divergent_hits']:,} divergent)" for x in b['by_answer_agree']))
+        if b['unknown_cost_hits_not_counted']:
+            lo, hi = b['net_saving_bounds']
+            lines.append(f"             net not known: {b['unknown_cost_hits_not_counted']:,} hits of unknown cost"
+                         + (f'; at least {lo:,}' if lo is not None else '') + (f'; at most {hi:,}' if hi is not None else ''))
     lines.append('turns with a skipped over-common shingle lookup (candidates only; similarity stays exact): ' + ', '.join(
         f'{k} -> {v:,}' for k, v in a['turns_with_skipped_lookups'].items()))
     lines += ['caveats:'] + [f'  - {c}' for c in d['caveats']]

@@ -20,6 +20,8 @@
     "sessions": { "$ref": "#/$defs/count" },
     "profiles": { "type": "array", "items": { "type": "string" } },
     "weighted": { "$ref": "#/$defs/nullableCount" },
+    "weighted_bounds": { "type": ["array", "null"], "items": { "type": ["integer", "null"] }, "minItems": 2, "maxItems": 2,
+      "description": "[low, high]. A null high end means there is no upper limit, because some usage was not reported." },
     "usage": {
       "type": "object",
       "required": [
@@ -156,6 +158,8 @@
         "profile": { "type": "string" },
         "calls": { "$ref": "#/$defs/count" },
         "weighted": { "$ref": "#/$defs/nullableCount" },
+        "weighted_bounds": { "type": ["array", "null"], "items": { "type": ["integer", "null"] }, "minItems": 2, "maxItems": 2,
+          "description": "[low, high]. A null high end means there is no upper limit, because some usage was not reported." },
         "unknown_usage_calls": { "$ref": "#/$defs/count" },
         "peak_prompt_tokens": { "$ref": "#/$defs/nullableCount" },
         "cache_rebuilds": { "$ref": "#/$defs/nullableCount" },

@@ -171,6 +171,7 @@ def diagnose(db_path, state_db=None, weights=None, multipliers=None, cap=200_000
                            'total': None if attempts and not measured else round(sum(total.values())),
                            'unknown_usage_calls': attempts - len(measured), 'failed_calls': n_failed,
                            'total_bounds': public(span),
+                           'share_basis': 'total' if len(measured) == attempts else 'known usage',  # of `share` and `by_model`
                            'share': {k: round(v / grand, 3) for k, v in total.items()},
                            'by_model': {m: {k: round(v) for k, v in d.items()} for m, d in by_model.items()}},
         'model_resolved_from_state_db': resolved,

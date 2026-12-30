@@ -25,6 +25,20 @@ def tokens_known(row):
     return row.get('input_tokens') is not None and row.get('output_tokens') is not None
 
 
+def cache_read_known(row):
+    """The call reported its prompt size and what it read from cache, and its counters fit together."""
+    i, r = row.get('input_tokens'), row.get('cached_input_tokens')
+    return i is not None and r is not None and r + (row.get('cache_write_tokens') or 0) <= i
+
+
+def cache_read_share(rows):
+    """Cache reads / input over the calls for which cache_read_known, None when they had no input. A rate of the calls that
+    reported it, never a share of a window: the caller says beside it how many did not."""
+    both = [(r['cached_input_tokens'], r['input_tokens']) for r in rows if cache_read_known(r)]
+    size = sum(i for _, i in both)
+    return round(sum(r for r, _ in both) / size, 3) if size else None
+
+
 def answered(row):
     """The attempt returned a response that was observed: not a failure, nor a stream handed off before it finished."""
     return row.get('outcome', 'success') == 'success'
@@ -97,6 +111,13 @@ def add(pairs):
     for a, b in pairs:
         lo, hi = lo + a, hi + b
     return lo, hi
+
+
+def least_share(part, rest):
+    """The least share of the whole that `part` can be: its least against the most the `rest` allows (both intervals). For a
+    threshold on a share: 0 when nothing limits the rest."""
+    lo, hi = part[0], rest[1]
+    return lo / (lo + hi) if lo > 0 and hi != UNBOUNDED else 0.0
 
 
 def change(before, after):

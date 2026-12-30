@@ -107,9 +107,12 @@ def headline(models):
     for key in ('input_tokens', 'output_tokens', 'cached_input_tokens'):
         value, unknown = _sum(rows, key)
         out[key] = dict(value=value, unknown_rows=unknown)
-    both = [m for m in rows if m.get('input_tokens') is not None and m.get('cached_input_tokens') is not None]
-    i, c = sum(m['input_tokens'] for m in both), sum(m['cached_input_tokens'] for m in both)
-    out['cache_read_share'] = round(c / i, 3) if i else None  # only models that reported both: same population
+    if 'cache_read_share' in models:
+        out['cache_read_share'] = models['cache_read_share']  # over the calls that reported both
+    else:  # from the model sums only where every call is in both of them: otherwise they describe different calls
+        whole = [m for m in rows if not any((m.get('unknown_rows') or {}).get(k) or m.get(k) is None for k in ('input_tokens', 'cached_input_tokens'))]
+        size = sum(m['input_tokens'] for m in whole)
+        out['cache_read_share'] = round(sum(m['cached_input_tokens'] for m in whole) / size, 3) if size else None
     out.update(calls=models['calls'], weighted=models['weighted'], weighted_unknown_rows=models['weighted_unknown_rows'])
     return out
 

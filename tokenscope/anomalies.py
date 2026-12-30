@@ -15,7 +15,7 @@ from . import attrib, breakdown, outcomes
 from .diagnose import LABEL
 from .gate import ConfigError, _num
 from .sources import left_out_text, sid8, split_answered
-from .measure import UNBOUNDED, session_key, session_meta, shared_ids
+from .measure import UNBOUNDED, cache_read_known, session_key, session_meta, shared_ids
 
 METHOD = 'modified z (median/MAD); sessions on a log1p scale'
 BASELINE_DAYS = 28
@@ -202,17 +202,19 @@ def _dayval(b, key):
 
 
 def _share_bounds(rows, local):
-    """{day: (lo, hi)} of the cache-read share for the days on which some call lacks the input or cache-read counter."""
+    """{day: (lo, hi)} of the cache-read share for the days on which some call lacks the input or cache-read counter, or
+    contradicts itself."""
     by = {}
     for r in rows:
         if r['started_at'] is not None:
             by.setdefault(breakdown._day(r['started_at'], local).isoformat(), []).append(r)
     out = {}
     for day, rs in by.items():
-        if all(r['input_tokens'] is not None and r['cached_input_tokens'] is not None for r in rs):
+        if all(map(cache_read_known, rs)):
             continue
         inp = sum(r['input_tokens'] or 0 for r in rs)
-        if not inp or any(r['input_tokens'] is None for r in rs):  # a prompt of unknown size can carry any share
+        # a prompt of unknown size, or one smaller than its own cache parts, can carry any share
+        if not inp or any(r['input_tokens'] is None or (r['cached_input_tokens'] is not None and not cache_read_known(r)) for r in rs):
             out[day] = (0.0, 1.0)
             continue
         lo = sum(r['cached_input_tokens'] or 0 for r in rs)
