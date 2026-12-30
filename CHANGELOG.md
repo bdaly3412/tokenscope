@@ -64,6 +64,8 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 - `anomalies` scores sessions that share a baseline once (12,000 sessions: minutes to under a second), and `profile` no longer drops sessions with unknown usage from the baseline it compares against.
 - `anomalies` could flag a session or day because usage was missing from its baseline (#122): rebuild rates counted unreported cache writes as none, and baseline sessions and days with an unreported call were dropped, which lowered the median. Both now stay in the baseline as ranges, and a flag must hold for every value in them. Output on complete usage is unchanged; with unknown usage, `baseline_days` counts those members and a value can read `too uncertain: unknown usage` ([rule](docs/measurement.md#claims)).
 
+- Re-importing TokenScope’s own OTLP export into a home that still has the source ledger no longer creates a second copy of the same events. The original profile and both deterministic span identifiers must match; fresh-home imports and distinct events remain supported (part of #136). Contributed by KingDing.
+
 ### Added
 - [Pre-release checks](CONTRIBUTING.md#check-json-reports-before-tagging) for `profile --json` and `share` on synthetic data and empty histories.
 - [docs/measurement.md](docs/measurement.md): what a missing number means, which calls each report counts, and what a comparison may conclude. `tokenscope/measure.py` implements it, checked against brute force.

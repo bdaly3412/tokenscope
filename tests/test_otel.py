@@ -592,3 +592,54 @@ def test_port_validator(port, capsys):  # finding 10
         main(['otlp-receiver', '--port', port])
     err = capsys.readouterr().err
     assert 'must be an integer 0-65535' in err and len(err) < 500
+
+
+def test_reimport_own_export_does_not_count_existing_source_events_twice(tmp_path):
+    home = tmp_path / 'home'
+    t = round(NOW - 100, 6)
+    event = {'agent': 'codex', 'event_id': 'source-1', 'outcome': 'success', 'started_at': t,
+             'ended_at': t + 1, 'input_tokens': 100, 'output_tokens': 10}
+    assert sdk.record(event, home)
+    rows = export.load_rows(home, None, None, True)
+    assert len(rows) == 1
+    result = otel.ingest([export.otlp(rows)], home=home)
+    assert result['written'] == 0 and result['duplicates'] == 1
+    assert len(export.load_rows(home, None, None, True)) == 1
+    assert not ledger(home, 'hermes-agent')
+
+
+def test_self_export_overlap_keeps_distinct_rows_and_rejects_invalid_ones(tmp_path):
+    from tokenscope import core
+
+    home, other = tmp_path / 'home', tmp_path / 'other'
+    t = round(NOW - 100, 6)
+    event = {'agent': 'codex', 'event_id': 'source-1', 'outcome': 'success', 'started_at': t,
+             'ended_at': t + 1, 'input_tokens': 100, 'output_tokens': 10}
+    assert sdk.record(event, home)
+    # Same source name, timestamp and token counts in a separate home, but a different event id.
+    assert sdk.record({**event, 'event_id': 'distinct'}, other)
+    assert core.record(home / 'tokenscope' / 'ledger.sqlite3', 'api_request_error',
+                       {'api_request_id': 'failed', 'started_at': t, 'ended_at': t + 1, 'error_type': 'RuntimeError'})
+    own = export.otlp(export.load_rows(home, None, None, True), include_ids=True)
+    new = export.otlp(export.load_rows(other, None, None, True))
+    invalid = json.loads(json.dumps(own))
+    span = invalid['resourceSpans'][0]['scopeSpans'][0]['spans'][0]
+    span['attributes'].append({'key': 'gen_ai.request.model', 'value': val('not a valid model')})
+    invalid['resourceSpans'][0]['scopeSpans'][0]['spans'] = [span]
+    dry = otel.ingest([own, new, invalid], home=home, dry_run=True)
+    assert (dry['mapped'], dry['valid'], dry['written'], dry['rejected']) == (4, 3, 0, 1)
+    actual = otel.ingest([own, new, invalid], home=home, agent='combined')
+    assert (actual['mapped'], actual['valid'], actual['written'], actual['duplicates'], actual['rejected']) == (4, 3, 1, 2, 1)
+    assert actual['skipped']['duplicate in source ledger'] == 2
+    assert len(ledger(home, 'combined')) == 1
+    assert len(export.load_rows(home, None, None, True)) == 3
+    assert otel.ingest([own, new], home=home, agent='combined')['written'] == 0
+
+
+def test_unrecognised_otel_scope_is_not_treated_as_self_export(tmp_path):
+    home = tmp_path / 'home'
+    assert sdk.record({'agent': 'bot', 'event_id': 'event-1', 'outcome': 'success', 'started_at': NOW - 10}, home)
+    doc = export.otlp(export.load_rows(home, None, None, True))
+    doc['resourceSpans'][0]['scopeSpans'][0]['scope']['name'] = 'another.instrumentation'
+    result = otel.ingest([doc], home=home)
+    assert result['written'] == 1 and result['duplicates'] == 0
