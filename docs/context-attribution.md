@@ -2,6 +2,8 @@
 
 TokenScope verifies one physical context replay, not semantic provenance. On the installed Hermes source (`caafe5389a`), `agent/turn_api_request.py` fires `pre_api_request` after request assembly and middleware. For the tested custom Chat Completions route, `request_messages` carries the assembled messages. `agent/turn_response_intake.py` supplies completion usage via `post_api_request`; TokenScope matches session, attempt ID and start time in memory. An integration test checks two real `POST /v1/chat/completions` requests against a guarded loopback HTTP fixture. The first turn's user text appears at zero-based `messages[1]` in both, first as the current turn and then as replayed history. Neither test success nor hook metadata proves any CCE, skill, memory, tool or project-file origin. CCE is not registered as a semantic context provider on this host. Other transports and assembled system-envelope internals are out of scope.
 
+For what real sessions' contexts are made of, from recorded metadata, see [composition.md](composition.md).
+
 ## Inspect
 
 `tokenscope --db <disposable-profile>/tokenscope/ledger.sqlite3 context inspect`

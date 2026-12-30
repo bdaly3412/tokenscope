@@ -2,6 +2,7 @@
 # reports
 
 - [cache-analysis](cache-analysis.md) - Prompt-cache busts, a semantic-cache simulation and compression audit.
+- [composition](composition.md) - What a request's context is made of - parts that repeat, break the cache, grow or show no use.
 - [cost-what-if](cost-what-if.md) - Offline estimates: policy replay, other models, routing, plus an unwired USD price sheet.
 - [export-share](export-share.md) - Offline CSV/JSONL/OTLP export of ledger rows and a paste-safe summary.
 - [gates-outcomes](gates-outcomes.md) - Budget gate for CI, budget suggestions, and pass/fail outcomes joined to cost.

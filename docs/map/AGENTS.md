@@ -19,7 +19,7 @@ Load one or two cards, not a whole folder.
 
 | Word | Means |
 |---|---|
-| context | prompt size (`tokenscope context`, the context alert), not `tokenscope/context.py`, a loopback fixture |
+| context | prompt size (`tokenscope context`, the context alert), not `tokenscope/context.py`, a loopback fixture; what is in it is `tokenscope composition` |
 | dashboard | three things: the standalone web page, the Hermes dashboard tab, the Hermes desktop tab |
 | sources | `tokenscope/sources.py` reads existing ledgers; it is not the ingest sources (Claude Code, Codex, OpenCode) |
 | gate | `tokenscope check`, a budget gate for users; not the CI merge gate `ci-ok` |

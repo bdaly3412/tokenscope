@@ -74,6 +74,13 @@ Results with no later compaction are an upper bound, as for Hermes. `Read` count
 path in one context are flagged; a re-read of a different `offset`/`limit` slice of the same file is also counted, so
 this can over-report), `Bash`/`PowerShell` get command families from a fixed allow-list. Sizes are `chars / 4` estimates.
 
+## Contexts and listings (`composition`)
+
+[`composition`](composition.md) also reads, at report time and only for recorded sessions, which file holds each response, compaction
+lines, and the `attachment` lines that list deferred tools, skills, agent types, MCP instructions and memory files. Names and sizes are
+kept in memory for one report; the text is not. These lines were checked against one session of
+Claude Code 2.1.358, except memory files loaded later from a subfolder.
+
 ## What it cannot see
 
 - Timing (above), cost in money, and server-side metering: token counts are what Claude Code logged; your plan's
