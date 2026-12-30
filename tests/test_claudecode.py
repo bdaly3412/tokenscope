@@ -654,3 +654,25 @@ def sources_sid8(sid):
     from tokenscope import sources
 
     return sources.sid8(sid)
+
+
+def test_optimise_reads_transcripts_only_for_a_home_that_recorded_claude_code(tmp_path, capsys, monkeypatch):
+    """`--home` does not move Claude Code's transcripts. A demo, or any home that never recorded Claude Code, must not
+    report the tool results of the person running it."""
+    write(tmp_path, [asst(0, 'm1', 'r1', [use('a', 'mcp__private__lookup')]), result(1, 'a', 'x' * 200_000),
+                     asst(2, 'm2', 'r2')])
+    monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path))
+    home = tmp_path / 'demo'
+    assert main(['demo', '--out', str(home)]) == 0
+
+    def results_read(*extra):
+        capsys.readouterr()
+        assert main(['optimise', '--home', str(home), '--json', *extra]) == 0
+        return json.loads(capsys.readouterr().out)['coverage']['tool_results']
+
+    demo_only = results_read('--source', 'hermes')
+    assert results_read() == demo_only
+    assert results_read('--source', 'all') == demo_only
+    assert results_read('--claude-dir', str(tmp_path / 'projects')) == demo_only + 1  # a folder named is a folder read
+    assert run(capsys, '--home', str(home))[0] == 0
+    assert results_read() == demo_only + 1  # this home now records Claude Code

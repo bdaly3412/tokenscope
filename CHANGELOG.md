@@ -5,6 +5,7 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 ## [Unreleased]
 
 ### Fixed
+- `optimise` (also `share` and the finding `init` ends with) read this person's Claude Code transcripts whatever `--home` pointed at, so a `demo` report mixed in their own tool results. With `--source all`, the default, transcripts are now read only when the home has ingested Claude Code or `--claude-dir` names a folder; `--source claude-code` still always reads them. Tool results that were never ingested were also shared out of other agents' input.
 - `optimise` showed 0% of input as cache reads for calls that reported cache reads but no cache writes (Codex). The share now covers consistent calls that reported the read count, and `cache_read_reported_input_tokens` gives its denominator. Contributed by KingDing (#124).
 - Claims withstand more missing or damaged evidence (#122); [docs/measurement.md](docs/measurement.md#claims) has the rules. Expect fewer verdicts:
   - a torn line or a result without `recorded_at` in the outcome store withholds every claim read from it, with the reason (`damaged` in `outcomes`, `counterfactual` and `route simulate` JSON); `outcome record --replace` no longer drops torn lines;

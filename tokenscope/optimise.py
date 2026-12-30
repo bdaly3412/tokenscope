@@ -122,6 +122,12 @@ def _source_of(profile_name):
 
 # ---- snapshot ------------------------------------------------------------------------------------------------------
 
+def _records_claude(home):
+    """True when this home holds a Claude Code ledger that is not excluded from reports."""
+    return any(name == profile.CLAUDE_AGENT and (d / 'tokenscope' / 'ledger.sqlite3').is_file()
+               for name, d in sources.profile_dirs(home))
+
+
 class Snapshot:
     """Everything the rules read, loaded once for one bounded window. Rows are the ledger's successful calls."""
 
@@ -159,7 +165,11 @@ class Snapshot:
         self.meta = sources.load_sessions(self.home, self.only if scope_sessions and source != 'claude-code' else None)
         self.results = list(sources.load_tool_results(self.home, self.only, self.since)) if source in ('hermes', 'all') else []
         self.hermes_results = len(self.results)
-        if source in ('claude-code', 'all') and (not self.only or profile.CLAUDE_AGENT in self.only):
+        # --home does not move Claude Code's transcripts, so 'all' reads them only for a home that records Claude Code (or
+        # for a folder that was named). A demo or other separate home would otherwise report this person's own work, and
+        # tool results without their calls have the wrong input to be a share of.
+        wanted = source == 'claude-code' or (source == 'all' and (claude_dir or _records_claude(self.home)))
+        if wanted and (not self.only or profile.CLAUDE_AGENT in self.only):
             from . import claudecode
             self.results += claudecode.load_tool_results(claudecode.default_dir(claude_dir), self.since)
         self.latency_rows = [_sane(r) for r in sources.load_latency_rows(self.home, self.only, self.since)]  # one read: failed calls and R13 timing

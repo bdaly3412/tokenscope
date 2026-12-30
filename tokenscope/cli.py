@@ -748,8 +748,8 @@ def build_parser():
     op.add_argument('--project', metavar='NAME', help='only this project (a directory base name, as `tokenscope projects` lists it); '
                                                        'work whose project is not recorded is reported as unallocated, never assigned')
     op.add_argument('--source', choices=('hermes', 'claude-code', 'all'), default='all',
-                    help='tool results from Hermes state.db, Claude Code transcripts, or both (default: all; a source '
-                         'that is not installed adds nothing)')
+                    help='tool results from Hermes state.db, Claude Code transcripts, or both (default: all, which reads '
+                         'transcripts only when this home has ingested Claude Code, or with --claude-dir)')
     op.add_argument('--claude-dir', type=Path, help='Claude Code transcripts (default: $CLAUDE_CONFIG_DIR/projects, else ~/.claude/projects)')
     op.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
     dm = commands.add_parser('demo', help='write a deterministic, clearly synthetic Hermes home (for screenshots, docs, tests)')
