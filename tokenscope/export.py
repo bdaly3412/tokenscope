@@ -71,6 +71,12 @@ def _hex(row, salt, n):
     return hashlib.sha256(f"{salt}\0{row['profile']}\0{row['event_id']}".encode()).hexdigest()[:n]
 
 
+def span_ids(profile, event_id):
+    """Stable OTLP identity for a source ledger row, without exposing the original id."""
+    row = {'profile': profile, 'event_id': event_id}
+    return _hex(row, 'trace', 32), _hex(row, 'span', 16)
+
+
 def _nanos(t):
     return str(round(t * 1_000_000) * 1000)  # microsecond precision, as a decimal string (OTLP/JSON int64)
 
@@ -104,7 +110,8 @@ def span(row, include_ids=False):
              ('tokenscope.cache_write_5m_tokens', rec['cache_write_5m_tokens']),
              ('tokenscope.cache_write_1h_tokens', rec['cache_write_1h_tokens'])]
     s = row['started_at']
-    return {'traceId': _hex(row, 'trace', 32), 'spanId': _hex(row, 'span', 16),
+    trace_id, span_id = span_ids(row['profile'], row['event_id'])
+    return {'traceId': trace_id, 'spanId': span_id,
             'name': f"chat {row['model']}" if row['model'] else 'chat', 'kind': 3,  # SPAN_KIND_CLIENT
             'startTimeUnixNano': _nanos(s), 'endTimeUnixNano': _nanos(row['ended_at'] if row['ended_at'] is not None else s),
             'attributes': [_attr(k, v) for k, v in pairs if v is not None],
