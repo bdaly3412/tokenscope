@@ -34,8 +34,8 @@ def _pct(part, whole):
 
 
 def usage_split(rows, left_out=0):
-    """Token split over calls with known usage; the rest are counted. A known call whose cache fields are NULL is kept
-    out of the cache split (its input goes to the separate 'cache_unreported' part) so unknown cache is never read as
+    """Token split over calls with known usage; the rest are counted. A known call whose cache fields are NULL, or
+    larger than its prompt, is kept out of the cache split (its input goes to the separate 'cache_unreported' part) so unknown cache is never read as
     0; it is counted in cache_unreported_calls. No attempt at all -> empty_window (zeros, not unknown); attempts
     without an answer (`left_out`) are not "no calls"."""
     t = dict(cache_read=0, cache_write=0, uncached=0, cache_unreported=0, output=0)
@@ -46,13 +46,13 @@ def usage_split(rows, left_out=0):
             continue
         read, write = r['cached_input_tokens'], r['cache_write_tokens']
         t['output'] += r['output_tokens']
-        if read is None or write is None:
+        if not usage_known(r):  # a cache counter is missing, or the parts exceed the prompt: no split either way
             unreported += 1
             t['cache_unreported'] += r['input_tokens']
             continue
         t['cache_read'] += read
         t['cache_write'] += write
-        t['uncached'] += max(r['input_tokens'] - read - write, 0)
+        t['uncached'] += r['input_tokens'] - read - write
     total, split = sum(t.values()), t['cache_read'] + t['cache_write'] + t['uncached']
     known, empty = len(rows) - unknown, not rows and not left_out
     said = dict.fromkeys(t, known)  # calls that reported each part
@@ -111,7 +111,7 @@ def _sessions(rows, meta, mult):
             by[r['session_id']].append(r)
     out = []
     for sid, rs in by.items():
-        calls = _calls(rs)
+        calls, ends = _calls(rs), measure.add(attrib.weighted_bounds(r, DEFAULT_WEIGHTS, mult, meta) for r in rs)
         ws = [w for w in (attrib.weighted_or_none(r, DEFAULT_WEIGHTS, mult, meta) for r in rs) if w is not None]
         peaks = [r['input_tokens'] for r in calls if r['input_tokens'] is not None]
         rebuilds, idle, dark = _rebuild_counts(calls, _rebuilds(calls))
@@ -120,8 +120,7 @@ def _sessions(rows, meta, mult):
                         peak_prompt_tokens=max(peaks, default=None),
                         cache_rebuilds=rebuilds, rebuild_unknown_calls=dark,  # above 0: the rebuild counts are lower bounds
                         cache_write_unknown_calls=sum(c['cache_write_tokens'] is None for c in calls),
-                        idle_rebuilds=idle, _w=sum(ws) if ws else None,
-                        _ends=measure.add(attrib.weighted_bounds(r, DEFAULT_WEIGHTS, mult, meta) for r in rs)))
+                        idle_rebuilds=idle, weighted_bounds=measure.public(ends), _w=sum(ws) if ws else None, _ends=ends))
     return out
 
 
@@ -173,7 +172,7 @@ def build(rows, meta, results, outcomes=None, *, days=7, session=None, multiplie
     rows, failed, other = sources.split_answered(rows)
     rows, results = separate_sessions(rows, results)
     sess = _flag(_sessions(rows, meta, mult), anomalies.loose_calls(rows, mult, meta), not lost)
-    flagged = sorted((s for s in sess if s['flags']), key=lambda s: -(s['_w'] or 0))
+    flagged = sorted((s for s in sess if s['flags']), key=lambda s: -s['_ends'][0])
     # a session with unreported calls and no flag was not cleared, it could not be judged
     n_flagged, flag_unknown = measure.tally(True if s['flags'] else None if s['unknown_usage_calls'] or lost else False for s in sess)
     tools = attrib.tools_report(results, top)
@@ -184,17 +183,24 @@ def build(rows, meta, results, outcomes=None, *, days=7, session=None, multiplie
             by_model[model_of(r, meta) or 'unknown'] += attrib.weighted_or_none(
                 r, DEFAULT_WEIGHTS, mult, meta)
     ws = [w for w in (attrib.weighted_or_none(r, DEFAULT_WEIGHTS, mult, meta) for r in rows) if w is not None]
+    span = measure.add(attrib.weighted_bounds(r, DEFAULT_WEIGHTS, mult, meta) for r in rows)
     clean = lambda s: {k: v for k, v in s.items() if not k.startswith('_')}
     return dict(schema=SCHEMA, mode='aggregate', label=LABEL, window_days=days, calls=len(rows), sessions=len(sess),
                 failed_calls_left_out=failed, other_attempts_left_out=other,
                 profiles=sorted({r['profile'] for r in rows}),
                 weighted=round(sum(ws)) if ws else None if rows or failed or other else 0,
+                weighted_bounds=measure.public((span[0], measure.UNBOUNDED) if lost else span),
                 usage=usage_split(rows, failed + other),
                 consumers=dict(available=bool(results), **tools),
                 waste=waste, inefficient_sessions=[clean(s) for s in flagged[:top]], flagged_sessions=n_flagged,
                 flagged_sessions_unknown=flag_unknown,
                 outcomes=_outcome_block(outcomes, outcome_note),
-                first_fix=summary.first_action(dict(waste=waste['findings'], by_model=summary._shares(by_model, 3))))
+                first_fix=_first_fix(waste, summary._shares(by_model, 3), len(ws) == len(rows) and not lost))
+
+
+def _first_fix(waste, by_model=(), whole=True):
+    return summary.first_action(dict(waste=waste['findings'], waste_unknown_calls=waste['unknown_cache_write_calls'], by_model=by_model,
+                                     share_basis='total' if whole else 'known usage'))
 
 
 def _group_tokens(results):
@@ -236,13 +242,14 @@ def _build_session(rows, meta, results, session, days, multipliers, top):
                 profile=mine[0]['profile'] if mine else None, usage=usage_split(mine),
                 failed_calls_left_out=failed, other_attempts_left_out=other,
                 totals=dict(calls=len(calls), weighted=round(sum(ws)) if ws else None,
+                            weighted_bounds=measure.public(measure.add(attrib.weighted_bounds(r, DEFAULT_WEIGHTS, multipliers, meta) for r in calls)),
                             unknown_usage_calls=len(calls) - len(ws), peak_prompt_tokens=max(peaks, default=None),
                             cache_rebuilds=rebuilds, idle_rebuilds=idle_rebuilds, rebuild_unknown_calls=dark,
                             cache_write_unknown_calls=sum(c['cache_write_tokens'] is None for c in main),
                             tool_results=len(res), tool_result_tokens=sum(r['chars'] // 4 for r in res)),
                 prompt_sparkline=_sparkline([t['prompt_tokens'] for t in timeline]),
                 timeline=timeline, after_last_call=_group_tokens(slots.get(None, [])), waste=waste,
-                first_fix=summary.first_action(dict(waste=waste['findings'], by_model=[])))
+                first_fix=_first_fix(waste))
 
 
 def _sparkline(values):
@@ -257,6 +264,13 @@ def _sparkline(values):
 
 def _n(v):
     return 'unknown' if v is None else f'{v:,}'
+
+
+def _weighed(d):
+    """Weighted units: one number only when the interval is one (it is rounded outwards)."""
+    lo, hi = d['weighted_bounds']
+    exact = d['weighted'] is not None and hi is not None and hi - lo <= 1
+    return _n(d['weighted']) if exact else measure.span_text((lo, hi))
 
 
 def fit(text):
@@ -314,7 +328,7 @@ def render(d):
         return fit(f"tokenscope profile: no calls in the last {d['window_days']:g}d (try a longer --days)")
     head = [f"tokenscope profile: last {d['window_days']:g}d, {d['calls']:,} calls, {d['sessions']:,} sessions, "
             f"profiles {', '.join(d['profiles']) or 'none'}",
-            f"weighted units: {d['label']}; total {_n(d['weighted'])}"
+            f"weighted units: {d['label']}; total {_weighed(d)}"
             + (f" ({u['unknown_usage_calls']:,} calls with unknown usage left out)" if u['unknown_usage_calls'] else ''), left, '']
     where = [f"WHERE THE CONTEXT WENT (tokens: input {_n(u['input_tokens'])} + output {_n(u['output_tokens'])}; "
              f"cache reads = {'unknown' if u['cache_read_share_of_input_pct'] is None else str(u['cache_read_share_of_input_pct']) + '%'} of input)"]
@@ -341,7 +355,7 @@ def render(d):
     sess = ['', f"INEFFICIENT SESSIONS ({flagged} flagged; by weighted units, proxy)"
             + (f"; {blind:,} could not be judged" if blind else '')]
     sess += [f"  {s['session']} {s['profile']:<10} calls {s['calls']:>4}  peak {_n(s['peak_prompt_tokens']):>8}  "
-             f"weighted {_n(s['weighted']):>11}  rebuilds {measure.figure(s['cache_rebuilds'], s['rebuild_unknown_calls'])}  {', '.join(s['flags'])}"
+             f"weighted {_weighed(s):>11}  rebuilds {measure.figure(s['cache_rebuilds'], s['rebuild_unknown_calls'])}  {', '.join(s['flags'])}"
              for s in d['inefficient_sessions']] or ['  none flagged']
     o = d['outcomes']
     out = ['', 'EFFICIENCY VS OUTCOMES']
@@ -373,7 +387,7 @@ def _tools_text(tools):
 def render_session(d):
     t = d['totals']
     lines = [f"tokenscope profile --session {d['session']} ({d['profile']}): {t['calls']:,} calls, weighted "
-             f"{_n(t['weighted'])} ({d['label']})" + (f", {t['unknown_usage_calls']:,} with unknown usage left out" if t['unknown_usage_calls'] else ''),
+             f"{_weighed(t)} ({d['label']})" + (f", {t['unknown_usage_calls']:,} with unknown usage left out" if t['unknown_usage_calls'] else ''),
              f"peak prompt {_n(t['peak_prompt_tokens'])}; cache rebuilds {measure.figure(t['cache_rebuilds'], t['rebuild_unknown_calls'])} (idle {measure.figure(t['idle_rebuilds'], t['rebuild_unknown_calls'])}); "
              f"tool results {t['tool_results']:,} (~{t['tool_result_tokens']:,} tokens, est. chars/4)",
              sources.left_out_text(d['failed_calls_left_out'], d['other_attempts_left_out']),

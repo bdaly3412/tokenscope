@@ -5,7 +5,7 @@ import time
 
 from . import attrib, breakdown, roundtrip, sources, summary
 from .diagnose import DEFAULT_WEIGHTS, LABEL
-from .measure import incomplete
+from .measure import UNBOUNDED, incomplete, least_share
 
 MAX_RECS = 5
 TOP_SESSIONS = 10
@@ -186,6 +186,12 @@ def with_context(out, home, only=None, now=None):
     return dict(out, recommendations=[dict(rank=i, **r) for i, r in enumerate(([c] if c else []) + rest, 1)][:MAX_RECS])
 
 
+def _ends(part):
+    """The interval of a part of projects_report; an open end is UNBOUNDED."""
+    lo, hi = part.get('weighted_bounds') or (part['weighted'],) * 2
+    return lo, UNBOUNDED if hi is None else hi
+
+
 def recommendations(home, only=None, days=7, now=None, context=True):
     now = now or time.time()
     only, since = _only(only), now - days * 86400
@@ -197,13 +203,14 @@ def recommendations(home, only=None, days=7, now=None, context=True):
     def add(slot, kind, title, evidence, action, confidence):
         recs[slot] = dict(kind=kind, title=title, evidence=evidence, action=action, confidence=confidence)
 
-    proj = attrib.projects_report(rows, sources.load_sessions(home, _only(only)), top=50, multipliers=cfg.get('multipliers'))
-    # shares among calls with known usage; a project with none (weighted None) adds nothing to either side
-    total = sum(p['weighted'] or 0 for p in proj['projects'])
-    home_w = next((p['weighted'] or 0 for p in proj['projects'] if p['project'] == attrib.NO_PROJECT), 0)
-    if total and home_w / total > 0.5:
+    proj = attrib.projects_report(rows, sources.load_sessions(home, _only(only)), top=None, multipliers=cfg.get('multipliers'))
+    mine = next((p for p in proj['projects'] if p['project'] == attrib.NO_PROJECT), None)
+    # "most" must hold for the least these chats used against the most every other call allows, those of no project included
+    rest = [_ends(p) for p in (*proj['projects'], proj.get('unattributed')) if p and p is not mine]
+    share = least_share(_ends(mine), (0, sum(hi for _, hi in rest))) if mine else 0
+    if share > 0.5:
         add('home_folder', 'home_folder', 'Most usage comes from chats opened in the home folder',
-            {'home_folder_share_pct': round(100 * home_w / total), 'weighted_units': home_w, 'label': LABEL,
+            {'home_folder_share_pct': round(100 * share), 'weighted_units': _ends(mine)[0], 'label': LABEL,
              'unknown_usage_calls': proj['total']['unknown_usage_rows']},
             'Open chats inside the project folder so context and tools stay scoped to it.',
             'estimate' if proj['total']['unknown_usage_rows'] else 'measured')

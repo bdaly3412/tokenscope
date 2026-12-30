@@ -301,7 +301,8 @@ def render(d, top=12):
              f"[observed, sessions with recorded results; {d['main_calls']:,} main calls in all]",
              f"  {n(d['results_per_step'])} results per such call; {pct(d['join_coverage'])} of {d['results']:,} results matched to a call",
              f"  tool results filled about {pct(x['share_of_input'])} of the input of every call sent while one was retained [estimated, capped at "
-             f"reported input on {x['calls_capped']:,} calls]",
+             f"reported input on {x['calls_capped']:,} calls"
+             + (f"; {x['calls_without_input']:,} calls that reported no input are left out" if x['calls_without_input'] else '') + ']',
              f"  batching candidates: {b['runs']:,} runs of {b['min_run']}+ small single results; at most {b['avoidable_calls']:,} calls and "
              f"{_ceiling(b)} [inferred, not a saving]",
              '', f"  {'tool':<28} {'follow-ups':>10} {'mean result':>11} {'mean input':>10} {'exposure~':>13} {'runs':>5} {'ceiling':>10}"]

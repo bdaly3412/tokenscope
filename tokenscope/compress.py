@@ -87,9 +87,12 @@ def summarize(evs):
     """Aggregate events; every figure carries n. Medians are None when there is nothing to take a median of."""
     med = lambda k: (round(median(v)) if (v := [e[k] for e in evs if e[k] is not None]) else None)
     seen = [e for e in evs if e['rebuild'] is not None]
+    rebuilt, share = sum(e['rebuild'] for e in seen), lambda n: round(n / len(evs), 3)
     return dict(n=len(evs), n_with_after=len(seen), n_unobserved=len(evs) - len(seen), median_before=med('before'), median_after=med('after'),
                 median_cache_write_after=med('cw_after'),
-                rebuild_share=round(sum(e['rebuild'] for e in seen) / len(seen), 3) if seen else None)
+                rebuild_share=round(rebuilt / len(seen), 3) if seen else None,
+                # of all n: each one that cannot be assessed may have rebuilt or not
+                rebuild_share_bounds=[share(rebuilt), share(rebuilt + len(evs) - len(seen))] if evs else None)
 
 
 def audit(rows):
@@ -110,7 +113,8 @@ def render(d):
         lines.append(f"{p:<24}{s['n']:>5}{f(s['median_before']):>10}{f(s['median_after']):>10}"
                      f"{f(s['median_cache_write_after']):>10}{rb:>9}{s['n_with_after']:>8}")
         if s['n_unobserved']:
-            lines.append(f"{'':<24}  {s['n_unobserved']} of {s['n']} have no usable later call: whether they rebuilt the cache is unknown")
+            lines.append(f"{'':<24}  {s['n_unobserved']} of {s['n']} have no usable later call: whether they rebuilt the cache is unknown"
+                         + ('; between {:.0%} and {:.0%} of all did'.format(*s['rebuild_share_bounds']) if s['n_with_after'] else ''))
     if not d['profiles']:
         lines.append('no compression events in the window')
     return '\n'.join(lines)

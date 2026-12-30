@@ -14,6 +14,8 @@
       "description": "Present only when a ledger could not be read. Every total is then a lower bound." },
     "label": { "type": "string" },
     "calls": { "type": "integer", "minimum": 0 },
+    "cache_read_share": { "type": ["number", "null"], "minimum": 0,
+      "description": "Cache reads as a share of input, over the calls that reported both. Null when none did." },
     "weighted": { "type": ["number", "null"], "minimum": 0 },
     "weighted_unknown_rows": { "type": "integer", "minimum": 0 },
     "models": {

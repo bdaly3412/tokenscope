@@ -38,20 +38,21 @@ def _name(text):
     return ''.join(c for c in str(text) if c.isprintable())[:24].strip()
 
 
-SUM_24H = ('SELECT COUNT(*), COUNT(CASE WHEN input_tokens IS NOT NULL OR output_tokens IS NOT NULL THEN 1 END), '
-           'SUM(COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0)) FROM requests WHERE outcome = \'success\' '
-           "AND typeof(started_at) IN ('integer', 'real') AND started_at >= ?")
+# every attempt; a call counts as known only with both fields (measure.tokens_known), and SUM is NULL when nothing was reported
+SUM_24H = ('SELECT COUNT(*), COUNT(input_tokens + output_tokens), SUM(input_tokens), SUM(output_tokens) FROM requests '
+           "WHERE typeof(started_at) IN ('integer', 'real') AND started_at >= ?")
 BUDGET = 1.0  # seconds a refresh may take before it is abandoned (the stale value is served instead)
 STALE = 86400  # a cached value this old is still shown, marked with a trailing ~
 
 
 def _sum_24h(home, since):
-    """(rows, rows with known usage, tokens, a ledger was skipped) over every ledger, summed in SQL. Raises TimeoutError past BUDGET."""
+    """(rows, rows with known usage, tokens or None when none was reported, a ledger was skipped) over every ledger, summed in SQL. Raises TimeoutError past BUDGET."""
     from .core import reader
+    from .measure import total
     from .sources import profile_dirs
 
     deadline = time.monotonic() + BUDGET
-    rows = known = total = 0
+    rows, known, sums = 0, 0, []
     skipped = False
     for _name, d in profile_dirs(home):
         try:
@@ -59,20 +60,20 @@ def _sum_24h(home, since):
                 if db is None:
                     continue
                 db.set_progress_handler(lambda: time.monotonic() > deadline, 20000)
-                n, k, t = db.execute(SUM_24H, (since,)).fetchone()
+                n, k, *t = db.execute(SUM_24H, (since,)).fetchone()
         except (OSError, sqlite3.Error):
             if time.monotonic() > deadline:
                 raise TimeoutError from None
             skipped = True
             continue
-        rows, known, total = rows + n, known + k, total + (t or 0)
-    return rows, known, total, skipped
+        rows, known, sums = rows + n, known + k, sums + t
+    return rows, known, total(sums), skipped
 
 
 def _read_cache(path, home, now):
     try:
         c = json.loads(path.read_text())
-        if c['home'] == str(home) and 0 <= now - c['at'] < STALE and type(c['tokens']) is int and type(c['unknown']) is int:
+        if c['home'] == str(home) and 0 <= now - c['at'] < STALE and (c['tokens'] is None or type(c['tokens']) is int) and type(c['unknown']) is int:
             return c
     except (OSError, ValueError, KeyError, TypeError):
         pass
@@ -95,7 +96,7 @@ def _write_cache(path, c):
 
 
 def tokens_24h(home, now=None):
-    """(tokens known in the last 24 h, rows with unknown usage, stale) or None when no ledger has rows. Cached for TTL
+    """(tokens known in the last 24 h or None, rows with unknown usage, stale) or None when no ledger has rows. Cached for TTL
     seconds beside the ledgers. A refresh that fails or runs past BUDGET serves the last value (up to 24 h old) as stale
     and is not retried for TTL seconds; a sum that skipped an unreadable ledger is cached as stale too."""
     now = now or time.time()
@@ -132,7 +133,7 @@ def render(data, home, ascii_only=False, now=None):
     except Exception:  # noqa: BLE001 - a broken ledger must not break the status line
         seen = None
     if seen:
-        parts.append(f'24h {human(seen[0])} tok' + ('+?' if seen[1] else '') + ('~' if seen[2] else ''))
+        parts.append(('24h ? tok' if seen[0] is None else f'24h {human(seen[0])} tok' + ('+?' if seen[1] else '')) + ('~' if seen[2] else ''))
     line = (' | ' if ascii_only else ' \u00b7 ').join(parts) or 'tokenscope'
     return line.encode('ascii', 'replace').decode() if ascii_only else line
 
