@@ -23,7 +23,7 @@ Cost alone rewards doing the job badly, so savings are gated on quality. TokenSc
 - Its store is outside the Hermes home, in Documents: `tokenscope/experiment.py:STORE`.
 - `evalharness.py`: runs a suite's commands, records outcomes, writes a manifest without prompts or output, compares two runs: `tokenscope/evalharness.py:run_suite`, `tokenscope/evalharness.py:compare_runs`. Cost is attributed by time window, so concurrent activity is included; unknown is None.
 - `compressexp.py`: order-balanced arms, each block one eval run; the arm is applied by your command via env: `tokenscope/compressexp.py:run_experiment`, `tokenscope/compressexp.py:report`. LLM attempts need `--confirm-spend`.
-- Directions in `experiment` and `eval` cost come from `tokenscope/claims.py:cheaper`, with missing numbers set against them: `tokenscope/experiment.py:compare`, `tokenscope/evalharness.py:cost_bounds`. In paired arms one pair of unknown cost leaves no direction: `tokenscope/paired.py:left_out`.
+- Directions in `experiment` and `eval` cost come from `tokenscope/claims.py:cheaper`, with missing numbers set against them: `tokenscope/experiment.py:compare`, `tokenscope/evalharness.py:cost_bounds`. In paired arms one pair of unknown cost leaves no direction: `tokenscope/paired.py:left_out`. Nor does one scheduled pair that is missing: `tokenscope/compressexp.py:_scheduled`.
 - `paired.py`: paired log-ratio statistics, stdlib only: `tokenscope/paired.py:ratio_interval`, `tokenscope/paired.py:pairs_needed`, `tokenscope/paired.py:verdict`.
 - All three report association or a measured difference on this machine, not proof: `tokenscope/experiment.py:NOTE`.
 - No files in `schemas/`; `compressexp` output carries `tokenscope/compressexp.py:SCHEMA`.
