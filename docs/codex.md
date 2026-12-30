@@ -11,7 +11,7 @@ tokenscope ingest codex --full           # ignore the checkpoint and re-read eve
 
 ## What is read
 
-`sessions/**/*.jsonl` and `archived_sessions/*.jsonl` under the Codex home (`--codex-dir`, else `$CODEX_HOME`, else `~/.codex`). Archived `*.jsonl.zst` files are read only on Python 3.14+ (stdlib `compression.zstd`); on older Pythons they are counted as `zst_unsupported` and no dependency is added. Symlinks, junctions and anything resolving outside the directory are not followed (`skipped.link`). Only `session_meta`, `turn_context`, `token_usage_record`, `token_count` and `task_complete` lines are parsed; every other line is dropped on a substring test before JSON parsing.
+`sessions/**/*.jsonl` and `archived_sessions/*.jsonl` under the Codex home (`--codex-dir`, else `$CODEX_HOME`, else `~/.codex`). Compressed `*.jsonl.zst` files in either folder (Codex compresses older sessions where they are) are read only on Python 3.14+ (stdlib `compression.zstd`); on older Pythons they are counted as `zst_unsupported` and no dependency is added. Symlinks, junctions and anything resolving outside the directory are not followed (`skipped.link`). Only `session_meta`, `turn_context`, `token_usage_record`, `token_count` and `task_complete` lines are parsed; every other line is dropped on a substring test before JSON parsing.
 
 ## What reports read at report time
 
@@ -20,13 +20,25 @@ tokenscope ingest codex --full           # ignore the checkpoint and re-read eve
 | Rollout item | Used for |
 | --- | --- |
 | `response_item` `function_call`, `custom_tool_call`, `local_shell_call` | tool name (`call_id` joins it to its output); for shell tools the command family from the fixed allow-list |
-| `response_item` `function_call_output`, `custom_tool_call_output`, `local_shell_call_output` | size in characters (tokens are estimated as chars/4) |
+| `response_item` `function_call_output`, `custom_tool_call_output`, `local_shell_call_output` | size in characters (tokens are estimated as chars/4); an output with no call line takes its own `name` |
 | `token_usage_record`, `token_count` | how many model calls followed a result |
 | `compacted`, `event_msg` `context_compacted` | compaction boundary |
 | `session_meta.cwd` | project: the directory's base name, `inferred` |
 | `session_meta.source.subagent.thread_spawn.parent_thread_id`, else `parent_thread_id` of a subagent thread | the child session's parent. A fork (`forked_from_id`) is not a child |
 
-The tool items, the compaction lines and the subagent source are **not checked against a real session**: they are read defensively, and anything missing or in another shape is left unavailable. An output whose size cannot be told is left out and makes tool attribution `partial`, never 0. Codex has no whole-file read tool, so R02 (repeated reads) does not apply. Archived `.zst` rollouts need Python 3.14+.
+An output whose size cannot be told is left out and makes tool attribution `partial`, never 0. Codex has no whole-file read tool, so R02 (repeated reads) does not apply.
+
+**Checked on real sessions** (December 2026, one Linux machine, 49 uncompressed rollouts, structure and counts only):
+
+| What | Seen on Codex CLI/Desktop |
+| --- | --- |
+| `custom_tool_call` (`exec`) and its output (a string, or `input_text`/`input_image` parts) | 0.163.0, 0.167.0-alpha.4.1, 0.178.0-alpha.5, 0.179.0-alpha.5.1, 0.179.0, 0.180.0 |
+| `function_call` and `function_call_output`, a few outputs without a call line | 0.167.0-alpha.4.1, 0.178.0-alpha.5, 0.179.0-alpha.5.1, 0.179.0 |
+| `session_meta.cwd` | all of the above |
+| `source.subagent.thread_spawn.parent_thread_id` (6 threads, each parent present) | 0.178.0-alpha.5, 0.179.0 |
+| usage records add up to the session's final `total_token_usage` | all 49 files |
+
+**Not checked**, because none of those sessions holds one: `compacted` and `context_compacted`, `local_shell_call`, and any call named `shell`, `exec_command` or `shell_command`. Commands there ran inside the `exec` tool's script, which is not parsed, so real Codex results had **no command family**. The content of compressed rollouts was not inspected.
 
 ## What is never stored
 
@@ -53,7 +65,7 @@ Copies and forks are matched across files:
 - A fork's file starts with its own header and then holds its parent's lines. Records keep the parent's ids. The leading `token_count` lines that also appear, in order, in the parent's file are the parent's calls and are not counted again (`skipped.fork_replay`). The parent is found by its thread id in the file name, from `forked_from_id`, `parent_thread_id` or the copied `session_meta`.
 - A `token_count` that another copy of the session holds beside a `token_usage_record` is that record's call.
 
-If the parent's file is gone, or is a `.zst` this Python cannot read, the copied lines are counted under the fork. Rows stored by an earlier version are not removed. This handling is tested on synthetic files; forked sessions written by a real Codex build have not been checked.
+If the parent's file is gone, or is a `.zst` this Python cannot read, the copied lines are counted under the fork. Rows stored by an earlier version are not removed. This handling is tested on synthetic files. Six real subagent threads (0.178.0-alpha.5 and 0.179.0) are forks that copy the parent's header and none of its usage lines; a fork that copies usage lines has not been seen.
 
 Subagent threads (`session_meta.source` is an object) are recorded as `main` under their own thread id and counted as `subagent_threads`. Turns that ended in an error carry no usage; they are counted as `failed_turns` (and `usage_limit_turns` for `usage_limit_exceeded`) and never recorded as zero rows.
 
@@ -76,4 +88,4 @@ The output also shows the newest `rate_limits` snapshot Codex wrote (5h and week
 
 ## Compatibility
 
-The session format is internal to Codex and version-sensitive. Observed: Codex CLI 0.163.0 through Desktop 0.178.0-alpha.5. Unknown shapes are skipped and counted, not guessed. Not confirmed: whether `reasoning_output_tokens` is included in `output_tokens` for every model (it is a subset in all data inspected, and rows violating this are rejected).
+The session format is internal to Codex and version-sensitive. Observed: Codex CLI 0.163.0 through 0.180.0. Unknown shapes are skipped and counted, not guessed: usage fields under other names count as `no_usage`, and a file with a finished turn and no recognised usage line counts as `turns_without_usage_file`. Not confirmed: whether `reasoning_output_tokens` is included in `output_tokens` for every model (it is a subset in all data inspected, and rows violating this are rejected).

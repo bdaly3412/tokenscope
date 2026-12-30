@@ -1,6 +1,6 @@
 # OpenCode
 
-`tokenscope ingest opencode` reads OpenCode's local session database (OpenCode v2) read-only and records one usage row per assistant message as agent `opencode`, so every report shows it as `agent:opencode` alongside Claude Code and Codex.
+`tokenscope ingest opencode` reads OpenCode's local session database (OpenCode v2) read-only and records one usage row per assistant message and per completed compaction as agent `opencode`, so every report shows it as `agent:opencode` alongside Claude Code and Codex.
 
 ```bash
 tokenscope ingest opencode                  # everything in the database
@@ -10,7 +10,7 @@ tokenscope ingest opencode --since 7        # only calls from the last 7 days
 
 ## What is read
 
-`opencode.db` and any per-release-channel `opencode-<channel>.db` files directly under the OpenCode data directory (`--opencode-dir`, else `$OPENCODE_DATA_DIR`, else `$XDG_DATA_HOME/opencode`, else `~/.local/share/opencode`). `--opencode-dir` may also point at the database file itself. Each database is opened with SQLite's read-only mode: the database file is never modified (SQLite may still create its `-shm` sidecar if OpenCode keeps the database in WAL mode). Only the `session_message` table's `assistant` rows are read, and the SQL itself extracts only the mapped fields (timestamps, token counts, identifiers, error type and status) with `json_extract`, so prompt, reply, tool and error text never leaves the database file. OpenCode v1.x stored sessions as JSON files and has no such database; an install without a `session_message` table is counted as `no_session_message_table` and contributes nothing. A message with neither token counts nor an error is counted as `no_usage`; a message without a completion time (still streaming or cut off) is counted as `in_progress` and left for a later run.
+`opencode.db` and any per-release-channel `opencode-<channel>.db` files directly under the OpenCode data directory (`--opencode-dir`, else `$OPENCODE_DATA_DIR`, else `$XDG_DATA_HOME/opencode`, else `~/.local/share/opencode`). `--opencode-dir` may also point at the database file itself. Each database is opened with SQLite's read-only mode: the database file is never modified (SQLite may still create its `-shm` sidecar if OpenCode keeps the database in WAL mode). For usage, the `session_message` table's `assistant` and `compaction` rows are read (and `session_v2` token totals only to tell whether a session has usage but no assistant message), and the SQL itself extracts only the mapped fields (timestamps, token counts, identifiers, error type and status) with `json_extract`, so prompt, reply, tool and error text never leaves the database file. OpenCode v1.x stored sessions as JSON files and has no such database; an install without a `session_message` table is counted as `no_session_message_table` and contributes nothing. A compaction is its own model call and is recorded as `auxiliary`; one that is not `completed` waits for a later run, and one without token counts is only a boundary. A message with neither token counts nor an error is counted as `no_usage`; a message without a completion time (still streaming or cut off) is counted as `in_progress` and left for a later run. A session with output tokens of its own and no assistant message is counted as `session_usage_without_messages`: a format this reader does not know, or messages that are gone.
 
 ## What reports read at report time
 
@@ -18,12 +18,19 @@ tokenscope ingest opencode --since 7        # only calls from the last 7 days
 
 | OpenCode data | Used for |
 | --- | --- |
-| `type: "tool"` items in an assistant message's `content`, and `session_part` rows of type `tool` | tool name, call id, size of `state.output` or of the text in `state.content` (the error message for a failed tool), in characters; tokens are estimated as chars/4 |
-| `state.input` of `read` (`filePath` or `path`) and `bash` (`command`) | R02 repeated reads; the command family from the fixed allow-list |
+| `session_part` rows of type `tool`, and `type: "tool"` items in an assistant message's `content` | tool name, call id, size of `state.output` or of the text in `state.content` (the error message for a failed tool), in characters; tokens are estimated as chars/4 |
+| `session_part` rows of type `text`, and text in `content` | whether a large result was referred to later |
+| `state.input` of `read` (`path` or `filePath`) and `shell` or `bash` (`command`) | R02 repeated reads; the command family from the fixed allow-list |
 | `session_message` order, rows of type `compaction` | model calls after a result, compaction boundary |
 | `session_v2` or `session`: `directory`, `parent_id` | project (base name, `inferred`) and the child session's parent |
 
-None of this is **checked against a real OpenCode database**: the table names follow the schema the tests already use, and the tool parts, `parent_id` and compaction rows are read defensively. A missing table or column leaves that capability unavailable; an output whose size cannot be told makes tool attribution `partial`, never 0.
+A missing table or column leaves that capability unavailable; an output whose size cannot be told makes tool attribution `partial`, never 0.
+
+**Checked on a real database** (December 2026, one Linux machine, OpenCode 2.6.6 and 2.6.7, 13 sessions, structure and counts only): tool and text parts are in `session_part` (`content` was an empty list in all 213 assistant messages); tools include `shell` (`state.input.command`) and `read` (`path`); output is text in `state.content`, errors are in `state.error.message`; `session_v2` has `directory` and `parent_id` (2 child sessions); one automatic compaction with its own token counts.
+
+**Not checked**, because the database holds none: image or file parts in tool output, a failed or manual compaction, an errored assistant message, per-channel databases, and the `session` table.
+
+**Session totals can be larger than the recorded rows.** OpenCode's own `session_v2` totals equalled the assistant messages in 3 of 13 sessions and were larger in the other 10. Over all sessions the assistant messages held 94% of the output and 97% of the cache-read tokens that `session_v2` reports. A compaction, now recorded, accounts for most of the difference in one session. The rest is not stored as a message (the cause is not confirmed), so it is not recorded: treat OpenCode usage as a lower bound.
 
 ## What is never stored
 
@@ -44,6 +51,7 @@ A message already stored is completed, never rewritten: a count the row did not 
 | `tokens.reasoning` | `reasoning_tokens` (subset of output) |
 | `model.providerID`, `model.id` | `provider`, `model` |
 | `session_id` | `session_id` |
+| row `type` | `compaction` is `kind` `auxiliary`, without finish reason or first-token time |
 | `time.created` (milliseconds) | `started_at` |
 | `time.completed`, else `time.streamed` | `ended_at` |
 | `time.firstToken` | `first_chunk_at` |
