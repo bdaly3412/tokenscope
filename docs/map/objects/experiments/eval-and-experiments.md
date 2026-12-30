@@ -32,7 +32,7 @@ Cost alone rewards doing the job badly, so savings are gated on quality. TokenSc
 
 - **owns:** experiments.json, eval manifests, compression experiment manifests.
 - **owned-by:** [answer-a-report](../../processes/answer-a-report.md) for the reading half.
-- **joins:** [gates-outcomes](../reports/gates-outcomes.md), [loaders](../ledger/loaders.md), [cache-analysis](../reports/cache-analysis.md).
+- **joins:** [finding-lifecycle](finding-lifecycle.md), [gates-outcomes](../reports/gates-outcomes.md), [loaders](../ledger/loaders.md), [cache-analysis](../reports/cache-analysis.md).
 - **looks-like-but-is-not:** [lab](lab.md) is a separate unwired sandbox. `compress-audit` (`tokenscope/compress.py:audit`) observes past events; `compress-experiment` runs new ones.
 
 ## If you change this

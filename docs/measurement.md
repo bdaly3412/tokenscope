@@ -133,6 +133,16 @@ A claim is a direction: improved, worse, cheaper, regression. `tokenscope/claims
 
 An experiment compares two periods. It describes a difference; without a control it does not show the cause.
 
+### Does an improvement still hold?
+
+`experiment.monitor` asks it for a finding's verified before/after experiment, about the calls made since it was stopped. There is no new test: cost goes through `claims.cheaper`, the pass rate through the quality guard.
+
+- **`no_longer_holds`** needs one of two things shown. Either cost per answered call is surely above 90% of the period before the change, per answered main call and for everything consumed, with every missing number set against that answer; the claim was "at least 10% less", so this refutes it. Or the pass rate surely fell since the measured period (90% interval below 0).
+- **`holds`** needs what `improved` needs against the period before the change, and the pass rate held.
+- **`cannot_tell`** is everything else: too little data, unknown usage that could change the answer, a shifted model or project mix, projects that are not recorded, a control that may have risen by 10% as well, another linked change that began while the experiment ran.
+
+A dearer period than the measured one is not enough: part of the gain may be left. The numbers of the period before the change are kept with the result, per session and without ids. **Not covered:** a change of work inside the same projects; a lever or model version that changed without a record (a changed Hermes lever is named beside the answer); and repeated looks, which are not corrected for.
+
 ## Cost per accepted task
 
 Total use of every joined task, passed or not, divided by the number that passed. With no passed task it is undefined, not 0. If any joined call has unknown usage it is a lower bound, and no interval for the difference between two groups is given.
@@ -153,6 +163,7 @@ Total use of every joined task, passed or not, divided by the number that passed
 | Losing links, session ids, early calls or usage never creates or turns a claim | `experiment._Side`, `anomalies._quality`, `routing.simulate` | random losses through the ledger and the CLI (`tests/test_evidence_placement.py`) | tested, see limits |
 | No report bypasses this contract unlisted | `diagnose.weighted` refuses unknown rows | an inventory of row-price callers and raw sums, read from the source | tested, within one function |
 | Hiding a counter never strengthens a ranking, share, saving, limit or recommendation | the reports | synthetic ledgers with 5 kinds of counter hidden (`tests/test_report_contract.py`) | tested |
+| A lapse is reported only when shown; hidden usage withdraws it | `experiment.monitor` | simulated runs through the CLI (`tests/test_findings.py`) | tested, see limits |
 | Missing evidence does not create an improvement | `experiment._worst` | seeded comparisons with after-side usage hidden | tested, see limits |
 
 The interval formula follows from linearity, as described above; there is no machine-checked proof.

@@ -391,19 +391,59 @@ def _export(args):
     return 0
 
 
+def _finding_view(p):
+    p.add_argument('--days', type=_positive, default=7, help='window the finding is in, as for optimise (default 7)')
+    p.add_argument('--project', metavar='NAME', help='the project, when the finding came from `optimise --project`')
+    p.add_argument('--claude-dir', type=Path, help='Claude Code transcripts, as for optimise')
+
+
+def _linked(o, quiet=False):
+    if not quiet:
+        print(f"recorded against {o['finding']}: {o['title']}\nfollow it: tokenscope optimise --explain {o['finding']}")
+
+
+def _concluded(o):
+    if o:
+        print(f"result recorded against {o['finding']}: {o['verdict']}\nfollow it: tokenscope optimise --explain {o['finding']}")
+
+
 def _experiment(args, parser):
     import sqlite3
     import time
 
-    from . import experiment as ex, sources
+    from . import compressexp, evalharness, experiment as ex, findings, sources
 
     try:
         if args.action == 'start':
+            found = args.finding and findings.discover(sources.hermes_home(args.home), args.finding, args.days, args.project, args.profile, args.claude_dir)
+            if found and findings.of_experiment(sources.hermes_home(args.home), args.name):
+                raise ValueError(f'experiment {args.name!r} is already recorded against a finding')
             e = ex.start(args.store, args.name, args.lever, args.from_, args.profile, args.note, sources.hermes_home(args.home))
             print(json.dumps(e, indent=2) if args.json else f"recorded {e['name']}: {e['lever']} on {','.join(e['profiles'])} (config unchanged by tokenscope)")
+            if found:
+                _linked(findings.link(sources.hermes_home(args.home), found, 'period', e['name'], exp=findings.period(e)), args.json)
+        elif args.action == 'link':
+            home = sources.hermes_home(args.home)
+            e = ex.find(args.store, args.experiment) if args.experiment else None
+            if args.eval and not all(evalharness.RUN_ID.fullmatch(r) for r in args.eval) or args.compress and not compressexp.NAME.fullmatch(args.compress):
+                raise ValueError('--eval takes two run ids and --compress an experiment id, not paths')
+            found = findings.discover(home, args.finding, args.days, args.project, e and e['profiles'], args.claude_dir)
+            if e:
+                _linked(findings.link(home, found, 'period', e['name'], exp=findings.period(e)))
+                if e['stopped_at'] is not None:
+                    _concluded(findings.conclude(home, e))
+            elif args.eval:
+                _linked(findings.link(home, found, 'eval', args.eval[1], base=args.eval[0], head=args.eval[1]))
+            else:
+                _linked(findings.link(home, found, 'paired', args.compress))
         elif args.action == 'stop':
             e = ex.stop(args.store, args.name)
             print(f"stopped {e['name']}")
+            home = sources.hermes_home(args.home)
+            o, damaged = findings.conclude(home, e), findings.load(home)[1]
+            _concluded(o)
+            if not o and damaged:
+                print(f'note: {damaged}. If this experiment was recorded against a finding, its result was not', file=sys.stderr)
         elif args.action == 'list':
             exps = ex.load(args.store)
             print(json.dumps(exps, indent=2) if args.json else ex.render_list(exps))
@@ -415,8 +455,10 @@ def _experiment(args, parser):
             sources.require_readable(home)
             r = ex.report(e, sources.load_attempts(home), sources.load_sessions(home),
                           cfg.get('multipliers') or {}, home, control=args.control, now=now, tasks=tasks, outcomes_reason=why)
-            print(json.dumps(r, indent=2) if args.json else ex.render(r))
-    except (ValueError, sqlite3.DatabaseError) as error:
+            fid = findings.of_experiment(home, e['name'])
+            print(json.dumps(dict(r, finding=fid) if fid else r, indent=2) if args.json else
+                  ex.render(r) + (f'\nFINDING: {fid} (`tokenscope optimise --explain {fid}`)' if fid else ''))
+    except (ValueError, OSError, sqlite3.DatabaseError) as error:
         parser.error(str(error))
     return 0
 
@@ -754,6 +796,7 @@ def build_parser():
     op.add_argument('--top', type=_positive_int, default=5, help='findings shown (default 5; --all for every one)')
     op.add_argument('--all', action='store_true', help='show every finding')
     op.add_argument('--explain', metavar='ID', help='full evidence, risks and verification plan for one finding (id or rule, e.g. R03)')
+    op.add_argument('--status', action='store_true', help='every finding, and every one with a recorded experiment: its state and the next command')
     op.add_argument('--multipliers', type=_num_map, default={}, help='JSON model-substring multipliers, e.g. {"opus": 1.67}')
     op.add_argument('--json', action='store_true', help='tokenscope.recommendations.v1 JSON (schemas/recommendations.json)')
     op.add_argument('--profile', action='append', help='only these profiles (default: all)')
@@ -805,6 +848,15 @@ def build_parser():
     x.add_argument('--profile', action='append', help='affected profile (repeatable; default: default)')
     x.add_argument('--note')
     x.add_argument('--json', action='store_true')
+    x.add_argument('--finding', metavar='ID', help='the `tokenscope optimise` finding this change is meant to fix')
+    _finding_view(x)
+    x = xa.add_parser('link', help='record an experiment against a finding: a suite before you run it, or one already started (marked as such)')
+    x.add_argument('finding', help='finding id, as `tokenscope optimise --status` lists it')
+    what = x.add_mutually_exclusive_group(required=True)
+    what.add_argument('--experiment', metavar='NAME', help='a before/after experiment made with `experiment start`')
+    what.add_argument('--eval', nargs=2, metavar=('BASE', 'HEAD'), help='run ids of `eval run`, made or to be made')
+    what.add_argument('--compress', metavar='NAME', help='a `compress-experiment` id, run or to be run')
+    _finding_view(x)
     xa.add_parser('stop').add_argument('name')
     xa.add_parser('list').add_argument('--json', action='store_true')
     x = xa.add_parser('report')

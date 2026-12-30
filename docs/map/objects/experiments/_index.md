@@ -2,4 +2,5 @@
 # experiments
 
 - [eval-and-experiments](eval-and-experiments.md) - Before/after experiments, eval suites and paired compression experiments.
+- [finding-lifecycle](finding-lifecycle.md) - Ties experiments to an optimise finding, gives its state and next command, and watches verified improvements.
 - [lab](lab.md) - Opt-in offline sandbox and the loopback context fixture; mostly not wired into the product.

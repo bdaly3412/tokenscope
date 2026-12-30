@@ -9,6 +9,7 @@ tokenscope optimise                     # top 5 findings, last 7 days, all profi
 tokenscope optimise --days 30 --all     # every finding; coverage shows what 30 days really means
 tokenscope optimise --profile coder     # one profile (repeatable)
 tokenscope optimise --explain R03       # full evidence, risks and verification plan (finding id or rule)
+tokenscope optimise --status            # every finding with what was tried, and the next command
 tokenscope optimise --json              # tokenscope.recommendations.v1, schemas/recommendations.json
 tokenscope optimise --source hermes     # leave Claude Code transcripts out
 tokenscope optimise --project myrepo    # one project (directory base name); unattributable work is reported, never assigned
@@ -235,6 +236,59 @@ Each finding carries a `verification` block: a suggested comparison or inspectio
 
 `automatic` is always `false`. The engine never starts an experiment; `compress-experiment run` needs `--confirm-spend`. Historical outcomes on different tasks never count as verification, and neither does a routing gate passing for a target model.
 
+## Following a finding
+
+A finding is a hypothesis. This is how one gets from "found" to an end, and how you hear about it when a verified improvement stops holding. TokenScope records and measures; you make the change and you revert it.
+
+```bash
+tokenscope optimise --status                       # 1. pick a finding; each one shows its next command
+# 2. make the change yourself, then record it against the finding at once:
+tokenscope experiment start r04-698fc5-1 --lever stable-prompt-prefix --from now --profile default --finding R04-698fc5
+# 3. work as usual and record outcomes (tokenscope outcome run|record), then:
+tokenscope experiment stop r04-698fc5-1            # records the result against the finding
+tokenscope optimise --explain R04-698fc5           # 4. the whole path: found, tried, verdict, does it still hold, next command
+```
+
+`--explain` then ends like this (synthetic data):
+
+```text
+  State: verified improvement NO LONGER HOLDS
+  1. Found, as recorded 2026-10-03 15:13: cache write tokens 2,080,000 (observed, 51.0% of the window, 7 days); evidence: inferred
+  2. Experiment r04-698fc5-1 (stable-prompt-prefix on default): verified improvement NO LONGER HOLDS
+     recorded 2026-10-03 15:13; before/after periods: association, not proof
+     verdict: improved; cost -45.1% (90% -45.1%..-45.1%); quality held; outcomes 40 before, 40 after
+     still holds? NO: cost per answered call is no longer 10% below the period before the change
+```
+
+**States.** Without an experiment: `needs_evidence`, `observation` or `open`. With one, the newest decides:
+
+| State | When |
+| --- | --- |
+| `planned`, `running` | recorded, no result yet. The verdict of a running experiment is shown as "so far" |
+| `verified` | `experiment report` says exactly `improved`: at least 10% cheaper per call, less spent per accepted task, pass rate held. Or `eval compare` says `improvement`, cost per accepted attempt included, and its interval rules out a 10-point drop in pass rate. Or `compress-experiment report` recommends an arm |
+| `unconfirmed` | cheaper on one measure only, such as `improved per call (quality not checked)` or `improved (control not checked)` |
+| `rejected` | quality regressed, or the cost rose |
+| `inconclusive` | anything else, `no detectable change` included |
+| `no_longer_holds` | it was verified, and later evidence shows that it is over |
+| `withheld` | a record cannot be read, so no verdict is given |
+
+Earlier experiments stay listed with their own state. The state never changes the finding's `status` or `evidence_level`: a before/after comparison is weaker than a paired experiment, and each entry names its `basis`.
+
+**Suites.** For a finding that asks for a paired comparison, record the suite before you run it: `tokenscope experiment link ID --eval BASE HEAD` (run ids; `eval run --run-id HEAD`) or `--compress NAME`.
+
+**No picking afterwards.** An experiment that had begun more than a minute before it was linked, or whose `--from` lies in the past, can be linked (`experiment link ID --experiment NAME`), but is marked `linked_after_start` everywhere. A before/after result is recorded once, when the experiment is stopped, and is not replaced. Decide how long it runs before you start: stopping at the first good day makes a chance result more likely.
+
+**Does it still hold?** Shown only for a verified improvement:
+
+- Before/after: calls made since the stop (the last 7 days, or as long as the measured period if that is longer) are compared for cost with the period *before the change*, whose numbers are kept with the result because the ledger forgets them. The pass rate is compared with the period after the change. The answer is `no_longer_holds` only if cost per answered call is surely no longer 10% below the earlier period, or the pass rate surely fell; `holds` needs everything `improved` needs; the rest is `cannot_tell`. The rule is in [measurement.md](measurement.md#does-an-improvement-still-hold).
+- Different work is not a regression. If the model mix or project mix shifted by more than 15 points, the projects are not known (SDK and OTLP sources, and ingested agents whose own session files are gone), or a control profile may have risen as well, the answer is `cannot_tell`, with what was seen. A change of work inside the same projects cannot be seen at all. Calls after another linked experiment began on the same profiles are left out.
+- Suites say nothing about later use. Run the same suite and change again and link it with the same base: that result answers the question.
+- Every look is one 90% interval. Looking daily makes a false alarm more likely, so test again before you act on one.
+
+**Ids.** `R04-698fc5` is a hash of the rule and what the finding is about: the tool, model, project, stratum or experiment, the profiles you asked for (`--profile`), and for R01, R02 and R15 whose tool results were read. Dates, the window, row order and sizes are not in it. So the same problem keeps its id, and `--profile coder` gives another id than all profiles together: pass the same options again, or use `--status`, which lists every recorded finding with the options it was found with. The ids of R01, R02 and R15 change once when a home that had only Hermes results starts to record Claude Code. Group ids (`G-…`) follow the group's first finding and are not stable.
+
+**The record** is `<home>/tokenscope/findings.jsonl`, append-only, one checksummed line per link and per result: ids, titles, profile, project and experiment names, times and counts. It has no session ids, paths or notes. One unusable line withholds every verdict in it; check the file, remove that line by hand, and link the experiment again if it was lost. `share` never reads it, and neither does the dashboard: like the outcome store, it has no profile owner.
+
 ## Statistics and limits
 
 - Outcome-based rules need `outcomes.min_reliable_n` (30) joined tasks. Intervals come from `outcomes` (bootstrap 95% CI, Wilson for pass rates) and are not recomputed here.
@@ -251,7 +305,8 @@ Schema: [`schemas/recommendations.json`](../schemas/recommendations.json) (`toke
 - Top level: `schema`, `label`, `generated_at`, `window_days`, `source`, `profiles`, `observed`, `coverage`, `capabilities`, `findings`, `conclusion`, `rule_errors`, `notes`. Additive in v1: `groups[]` (see above; `findings[]` is unchanged and complete); with `--project` also `project`.
 - New optional `capabilities.<source>` strings: `request_timing`, `pre_generation_delay`, `decode_throughput`, `total_duration`, `tool_time`. New categories: `latency`, `project`, `tool_candidates`.
 - `conclusion`: one of `recommendations`, `observations_only`, `no_supported_recommendation` or `no_data`.
-- Each finding: `id` (`R03-bfbbcd`; stable for the same rule and subject), `rule`, `priority`, `category`, `title`, `status`, `evidence_level`, `scope`, `observation`, `impact`, `recommendation`, `verification`, `limitations`, `inspect`, `overlaps_with`. Additive: `kind`, `possible_cause`, `alternative_explanations`, `intervention_risk`, `group`, `group_relation`.
+- Each finding: `id` (`R03-bfbbcd`; stable for the same rule and subject), `rule`, `priority`, `category`, `title`, `status`, `evidence_level`, `scope`, `observation`, `impact`, `recommendation`, `verification`, `limitations`, `inspect`, `overlaps_with`. Additive: `kind`, `possible_cause`, `alternative_explanations`, `intervention_risk`, `group`, `group_relation`, `lifecycle` (see Following a finding).
+- Additive top level: `lifecycle` (`log`: `none`, `ok` or `damaged`, and `not_in_report`, the recorded findings this report does not list).
 - `impact` holds `{metric, value, qualifier, basis, additive:false}`. Additive: `impact.pressure` (see Subscription wording), top-level `usage_context`, and `configuration` on findings and groups (see Configuration-aware advice).
 - Unknown values are `null`. Non-finite numbers raise an error instead of being written.
 
@@ -298,10 +353,10 @@ Not in the allowlist, on purpose: `toolsets` (documented, but no rule can yet ju
 
 ## Privacy and security
 
-- Read-only SQLite access, no writes, no network, no model calls, no subprocesses (a test fails if `subprocess` is called).
+- Read-only SQLite access, no writes (only `tokenscope experiment` writes the findings record), no network, no model calls, no subprocesses (a test fails if `subprocess` is called).
 - Tool, profile, model, error and file names are untrusted. `optimise.clean` replaces control, bidi and line-separator characters and caps length for terminal and JSON output. The HTML report escapes every cell, and the dashboard renders text nodes only.
 - Scope never contains paths or raw session ids. Sessions appear as 8-character sha256 prefixes and files as base names only (R02 `worst_file`).
-- Suggested commands are constants in the code, never built from log text. The only built commands are the configuration `rollback` strings (see Configuration-aware advice): a validated profile name, an allowlisted key and a type-checked value.
+- Suggested commands are constants in the code, never built from log text. The only built commands are the configuration `rollback` strings (see Configuration-aware advice): a validated profile name, an allowlisted key and a type-checked value; and a finding's `next` command, where a profile, project or experiment name that is not plain letters, digits, `.`, `_` or `-` is replaced by a placeholder.
 
 ## Troubleshooting
 

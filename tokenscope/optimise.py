@@ -123,10 +123,14 @@ def _source_of(profile_name):
 
 # ---- snapshot ------------------------------------------------------------------------------------------------------
 
+def _recorded(home):
+    """The profiles and agents of this home that have a ledger and are not excluded from reports."""
+    return {name for name, d in sources.profile_dirs(home) if (d / 'tokenscope' / 'ledger.sqlite3').is_file()}
+
+
 def _records_claude(home):
     """True when this home holds a Claude Code ledger that is not excluded from reports."""
-    return any(name == profile.CLAUDE_AGENT and (d / 'tokenscope' / 'ledger.sqlite3').is_file()
-               for name, d in sources.profile_dirs(home))
+    return profile.CLAUDE_AGENT in _recorded(home)
 
 
 class Snapshot:
@@ -179,6 +183,12 @@ class Snapshot:
         if source == 'all':
             self.results += sources.load_agent_tool_results(self.home, self.only, self.since, dirs=dirs,
                                                             covered=self.agent_coverage)
+        # whose tool results the rules saw (not how many there were): part of what R01, R02 and R15 are about (_subject).
+        # By what this home records, not by which files are still there, so that an id outlives a cleaned-up history
+        self.tool_sources = tuple(sorted({*(('claude-code',) if wanted and (not self.only or profile.CLAUDE_AGENT in self.only) else ()),
+                                          *(('hermes',) if source != 'claude-code' and self.only != [profile.CLAUDE_AGENT] else ()),
+                                          *(a for a in sources.RESULT_AGENTS if source == 'all' and f'agent:{a}' in _recorded(self.home)
+                                            and (not self.only or f'agent:{a}' in self.only))}))
         self.latency_rows = [_sane(r) for r in sources.load_latency_rows(self.home, self.only, self.since)]  # one read: failed calls and R13 timing
         self.failed = [r for r in self.latency_rows if r['outcome'] == 'failed']
         self.starts = sources.profile_starts(self.home, self.only)
@@ -209,6 +219,7 @@ class Snapshot:
         s.unanswered, s.starts = list(s.failed), None  # in-memory data: one start for every profile
         s.latency_rows = [_sane(r) if isinstance(r, dict) else r for r in latency_rows] if latency_rows is not None else [r for r in s.rows if r['kind'] == 'main'] + s.failed
         s.hermes_results, s.agent_coverage = len(s.results), {}
+        s.tool_sources = dict(all=('claude-code', 'hermes')).get(source, (source,))
         s.start = start if start is not None else min((r['started_at'] for r in s.all_rows), default=None)
         s.limits = limits or dict(cap=summary.CAP, soon=summary.SOON, now=summary.NOW)
         s.mult, s.route_limits = mult or {}, route_limits or {}
@@ -471,6 +482,16 @@ def _agent_tools(s, kind, sids):
 
 def _fid(rule, *parts):
     return f"{rule}-{hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:6]}"
+
+
+def _subject(s, rule):
+    """What narrows a finding besides its rule and key: the profiles asked for and, for the rules about tool results, whose
+    results were read. Only what was asked for and could be read: never dates, counts or the profiles that had calls, which
+    change while the problem stays the same. None for the usual case (every profile, Hermes results)."""
+    out = dict(profiles=sorted(set(s.only))) if s.only else {}
+    if rule in ('R01', 'R02', 'R15') and s.tool_sources != ('hermes',):
+        out['tool_results'] = list(s.tool_sources)
+    return out or None
 
 
 # What each finding kind asks of the reader. Mapped from TIERS; `status` stays for compatibility.
@@ -2113,7 +2134,7 @@ def _observed(s):
 
 
 def build(home, only=None, days=7, now=None, source='hermes', claude_dir=None, multipliers=None, rules=None, snap=None,
-          project=None, scope_sessions=False, *, include_shared_evidence=True):
+          project=None, scope_sessions=False, *, include_shared_evidence=True, lifecycle=True):
     if snap is not None and not include_shared_evidence and getattr(snap, 'shared_evidence', True):
         raise ValueError('snap was loaded with shared evidence; include_shared_evidence=False needs a snapshot without it')
     s = snap or Snapshot(home, only, days, now, source, claude_dir, multipliers, scope_sessions,
@@ -2140,6 +2161,10 @@ def build(home, only=None, days=7, now=None, source='hermes', claude_dir=None, m
             f['scope'].setdefault('project', clean(label))
             f['scope'].setdefault('project_attribution', attr)
             f['id'] = _fid(f['rule'], f['id'], label.lower())
+    for f in fs:  # so is one about some profiles only, or about another agent's tool results
+        subject = _subject(s, f['rule'])
+        if subject:
+            f['id'] = _fid(f['rule'], f['id'], subject)
     for f in fs:  # resource profile of the finding's own sessions (additive presentation field)
         p = pressure(s, f['_sessions']) if f['_sessions'] else None
         if p:
@@ -2153,7 +2178,16 @@ def build(home, only=None, days=7, now=None, source='hermes', claude_dir=None, m
         g['priority'] = i
     for i, f in enumerate(fs, 1):
         f['priority'] = i
-        for k in ('_sessions', '_mech', '_demoted'):
+    # what was tried against each finding (tokenscope/findings.py). In-memory snapshots have no home to read it from
+    track = None
+    if lifecycle and getattr(full, 'shared_evidence', False):
+        from . import findings
+        for f in fs:  # the settings and profiles a test of it would be about
+            f['_lever'] = next((c['key'] for c in f.get('configuration') or ()), None)
+            f['_profiles'] = _profiles_of(s, f['_sessions']) or sorted({r['profile'] for r in s.rows})
+        track = findings.attach(full.home, fs, full.now, dict(project=project) if project else None)
+    for f in fs:
+        for k in ('_sessions', '_mech', '_demoted', '_lever', '_profiles'):
             f.pop(k, None)
     actionable = [f for f in fs if f['status'] in ('verified', 'investigate', 'experiment')]
     doc = dict(schema=SCHEMA, label=LABEL, generated_at=_iso(s.now), window_days=s.days, source=s.source,
@@ -2171,6 +2205,8 @@ def build(home, only=None, days=7, now=None, source='hermes', claude_dir=None, m
         doc['notes'].insert(0, f"INCOMPLETE: the ledger of {', '.join(full.unreadable)} could not be read; findings and totals leave it out")
     if proj is not None:
         doc['project'] = proj
+    if track:
+        doc['lifecycle'] = track
     _finite(doc)
     return doc
 
@@ -2279,7 +2315,15 @@ def render_finding(f, full=False):
         lines += [f"    run: {c}{marks.get(c, '')}" for c in v.get('commands', [])]
         lines += ['  Limitations:'] + [f'    - {x}' for x in f['limitations']]
         lines += ['  Basis: ' + f['impact']['basis']]
-    return lines
+    return lines + _life(f, full)
+
+
+def _life(f, full=False):
+    life = f.get('lifecycle')
+    if not life or not full and not life['experiments']:
+        return []
+    from . import findings
+    return [''] + findings.life_lines(life) if full else [f"  Tried: {', '.join(e['name'] for e in life['experiments'])}: {life['meaning']}"]
 
 
 _REL_TEXT = {'confirmed_common_mechanism': 'confirmed common mechanism', 'likely_associated': 'likely associated',
@@ -2305,14 +2349,18 @@ def render_group(g, doc, full=False):
     for m in g['members']:
         lines.append(f"  Also: {m['id']} {clean(by[m['id']]['title'], 80)} ({_REL_TEXT[m['relation']]}; sizes not added)")
     lines.append(f"  Inspect: {p['inspect'][0]}")
-    return lines
+    return lines + _life(p)
 
 
 def render(doc, top=DEFAULT_TOP, show_all=False):
     c, o = doc['coverage'], doc['observed']
     srcs = ', '.join(doc['capabilities']) or 'no source'
     lines = ['TOKENSCOPE / OPTIMISE', f"Last {doc['window_days']:g} days · {srcs} · {len(doc['profiles'])} profile(s)",
-             *(n for n in doc['notes'] if n.startswith('INCOMPLETE')), '']
+             *(n for n in doc['notes'] if n.startswith('INCOMPLETE'))]
+    if 'lifecycle' in doc:
+        from . import findings
+        lines += findings.alerts(doc)
+    lines.append('')
     p = doc.get('project')
     if p:
         a, u = p['attribution_sessions'], p['unallocated']
@@ -2379,7 +2427,7 @@ def render(doc, top=DEFAULT_TOP, show_all=False):
         lines.append(f'{len(fs)} findings in {len(gs)} problem(s): --all lists every finding.')
     if doc['rule_errors']:
         lines.append('Rules that failed: ' + ', '.join(f"{e['rule']} ({e['error']})" for e in doc['rule_errors']))
-    lines += ['NEXT STEP', '  tokenscope optimise --explain <id> for evidence, risks and how to verify.',
+    lines += ['NEXT STEP', '  tokenscope optimise --explain <id> for evidence, risks and how to verify; --status for what was tried.',
               'Impacts overlap and are not additive. Weighted units are proxies, not billing. Nothing was changed.']
     return '\n'.join(lines)
 
@@ -2400,8 +2448,17 @@ def run(args):
     if project is not None and doc['project']['status'] == 'not_found' and not args.json:
         print(render(doc))
         return 2
+    if getattr(args, 'status', False) and not args.json:
+        from . import findings
+        print(findings.render_status(doc))
+        return 0
     if args.explain:
         f = explain(doc, args.explain)
+        old = next((x for x in doc['lifecycle']['not_in_report'] if x['id'] == args.explain), None)
+        if f is None and old:  # recorded before, and not in this report
+            from . import findings
+            print(json.dumps(old, indent=2, allow_nan=False) if args.json else findings.render_absent(old))
+            return 0
         if f is None:
             ids = ', '.join(x['id'] for x in doc.get('groups', []) + doc['findings']) or 'none'
             print(f'tokenscope optimise: no single finding {clean(args.explain)!r} in this window (ids: {ids})')
