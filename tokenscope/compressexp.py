@@ -534,8 +534,22 @@ def _cost_ratio(pairs, target):
     return out
 
 
+def _exposure_summary(expect, observations):
+    n = len(observations)
+    hit = sum(marker for marker, _ in observations)
+    covered = sum(seen for _, seen in observations)
+    if not n:
+        ok = False
+    elif expect == 'present':
+        ok = hit / n >= MIN_EXPOSED
+    else:
+        ok = covered / n >= MIN_EXPOSED and hit / n <= 1 - MIN_EXPOSED
+    return dict(expect=expect, attempts=n, with_marker=hit, covered=covered,
+                share=round(hit / n, 4) if n else None, ok=ok)
+
+
 def _exposure(m, by, home, tool_rows=None, meta=None):
-    """Per arm with a declared exposure: how many of its attempts show the marker (a tool name or a terminal command
+    """Per arm with a declared exposure, overall and by task type: how many of its attempts show the marker (a tool name or a terminal command
     family) among the tool results in the attempt's window, scoped like cost (sessions older than the attempt are left
     out; with arm `profiles`, only those profiles' state.db are read). Sessions that start during the attempt still
     count, so a concurrent chat can supply a marker: give each arm its own profile.
@@ -545,7 +559,7 @@ def _exposure(m, by, home, tool_rows=None, meta=None):
     `tool_rows` (tests) replaces the state.db scan for every arm."""
     decl = {a['label']: a['exposure'] for a in m['arms'] if 'exposure' in a}
     if not decl:
-        return {}
+        return {}, {}
     prof = {a['label']: tuple(sorted(p)) for a in m['arms'] if (p := a.get('profiles') or m.get('suite_profiles'))}
     starts = [a['started_at'] for v in by.values() for a in v.values()]
     cache = {}
@@ -558,25 +572,25 @@ def _exposure(m, by, home, tool_rows=None, meta=None):
             cache[key] = sources.load_tool_results(home, only=list(key) if key else None, since=min(starts) - 1) if starts else []
         return cache[key]
     meta = sources.load_sessions(home) if meta is None else meta
-    out = {}
+    out, typed = {}, {}
+    types = m['task_types']
     for lab, x in decl.items():
         tools, fams = set(x.get('tools', [])), set(x.get('families', []))
-        # attempts of tasks declared llm:false never call a model: they can neither show a marker nor be covered
-        att = [a for a in by.get(lab, {}).values() if (a.get('cost') or {}).get('reason') != 'declared no llm']
         rows = rows_for(lab)
-        win = [ev.scoped(rows, a['started_at'], a['ended_at'], meta, key='session', ts='ts')[0] for a in att]
-        hit = sum(any(r.get('tool') in tools or r.get('family') in fams for r in w) for w in win)
-        covered = sum(bool(w) for w in win)
-        n = len(att)
-        if not n:
-            ok = False
-        elif x['expect'] == 'present':
-            ok = hit / n >= MIN_EXPOSED
-        else:
-            ok = covered / n >= MIN_EXPOSED and hit / n <= 1 - MIN_EXPOSED
-        out[lab] = dict(expect=x['expect'], attempts=n, with_marker=hit, covered=covered,
-                        share=round(hit / n, 4) if n else None, ok=ok)
-    return out
+        all_attempts, by_type = [], {t: [] for t in sorted(set(types.values()))}
+        for key, a in by.get(lab, {}).items():
+            # attempts of tasks declared llm:false never call a model: neither marker nor coverage is possible
+            if (a.get('cost') or {}).get('reason') == 'declared no llm':
+                continue
+            win = ev.scoped(rows, a['started_at'], a['ended_at'], meta, key='session', ts='ts')[0]
+            observation = (any(r.get('tool') in tools or r.get('family') in fams for r in win), bool(win))
+            all_attempts.append(observation)
+            task_type = types.get(key[1])
+            if task_type in by_type:
+                by_type[task_type].append(observation)
+        out[lab] = _exposure_summary(x['expect'], all_attempts)
+        typed[lab] = {t: _exposure_summary(x['expect'], attempts) for t, attempts in by_type.items()}
+    return out, typed
 
 
 def _scoping_warnings(m, by):
@@ -623,7 +637,7 @@ def report(home, name, resamples=2000, seed=0, tool_rows=None, meta=None):
         for a in r['attempts']:
             by.setdefault(s['arm'], {})[(s['block'], a['task'], a['attempt'])] = a
     types = m['task_types']
-    expo = _exposure(m, by, home, tool_rows, meta)
+    expo, expo_by_type = _exposure(m, by, home, tool_rows, meta)
     labels = [a['label'] for a in m['arms']]
     arms, comps, tnames = {}, [], sorted(set(types.values()))
     for lab in labels:
@@ -643,7 +657,8 @@ def report(home, name, resamples=2000, seed=0, tool_rows=None, meta=None):
             c = dict(arm=lab, task_type=t, **_compare(_pairs(base, arm), m['margin'], seed, resamples, f'{lab}:{t}',
                                                       m.get('target_saving', TARGET_SAVING)))
             cc = c['cost_change']
-            bad = [x for x in (m['baseline'], lab) if x in expo and not expo[x]['ok']]
+            # A passing aggregate cannot supply treatment evidence for a type where the marker was absent.
+            bad = [x for x in (m['baseline'], lab) if x in expo and (not expo[x]['ok'] or not expo_by_type[x][t]['ok'])]
             c['exposure_failed'] = bad
             # a batch arm has to make fewer calls than its baseline, or the batching never happened and a cost
             # difference is something else. None: not a batch arm, or calls unknown.
@@ -671,7 +686,7 @@ def report(home, name, resamples=2000, seed=0, tool_rows=None, meta=None):
         recs[t] = dict(arm=min(eligible)[1], eligible=sorted(x[1] for x in eligible)) if eligible else None
     return dict(schema=SCHEMA, label=LABEL, experiment=m['experiment'], baseline=m['baseline'], margin=m['margin'],
                 resamples=resamples, seed=seed, status=m.get('status', 'incomplete'), missing_runs=missing, invalid_runs=invalid, arms=arms,
-                exposure=expo,
+                exposure=expo, exposure_by_task_type=expo_by_type,
                 comparisons=comps, recommendations=recs, caveats=CAVEATS + _scoping_warnings(m, by))
 
 
@@ -724,10 +739,13 @@ def render(r):
         if c.get('batched') is False:
             lines.append('    batching check: this arm did not make fewer calls than the baseline; not recommended')
         if c.get('exposure_failed'):
-            lines.append(f"    exposure check failed for {', '.join(c['exposure_failed'])}: the arm did not run as declared; not recommended")
+            lines.append(f"    exposure check failed for {', '.join(c['exposure_failed'])}: the arm or task type did not run as declared; not recommended")
     for lab, x in r.get('exposure', {}).items():
         lines.append(f"exposure {lab}: marker in {x['with_marker']}/{x['attempts']} attempts, tool results in {x['covered']} "
                      f"(expected {x['expect']}) -> " + ('ok' if x['ok'] else 'FAILED'))
+        for t, check in r.get('exposure_by_task_type', {}).get(lab, {}).items():
+            lines.append(f"  exposure {lab} / {t}: marker in {check['with_marker']}/{check['attempts']} attempts, "
+                         f"tool results in {check['covered']} (expected {check['expect']}) -> " + ('ok' if check['ok'] else 'FAILED'))
     for t, rec in r['recommendations'].items():
         lines.append(f"recommendation for {t}: " + (f"{rec['arm']} (non-inferior, cost down; eligible {rec['eligible']})" if rec
                                                     else f'no recommendation for {t}'))
