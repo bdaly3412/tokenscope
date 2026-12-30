@@ -19,7 +19,7 @@ Histories are large and forked or archived copies repeat responses, so unchanged
 
 ## Shape
 
-- `--codex-dir`, `CODEX_HOME`, `~/.codex` (`tokenscope/codex.py:default_dir`); `sessions/` and `archived_sessions/` (`tokenscope/codex.py:session_files`).
+- `--codex-dir`, `CODEX_HOME`, `~/.codex` (`tokenscope/codex.py:default_dir`); `sessions/` and `archived_sessions/`, plain and `.zst` (`tokenscope/codex.py:session_files`).
 - Lines are prefiltered by substring (`tokenscope/codex.py:KEEP`): a new record type is invisible until listed there.
 - `token_usage_record` is preferred; older `token_count` lines count only before a file's first record, identified by cumulative total (`tokenscope/codex.py:_scan`).
 - A fork's leading `token_count` lines that match its parent's are not counted, nor is a count that a copy of the session paired with a record (`tokenscope/codex.py:_file_events`). Those other files are found by the thread id in their name, so one file is not read in isolation.

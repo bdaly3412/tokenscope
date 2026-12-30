@@ -1,7 +1,7 @@
 """Read-only OpenCode session source (docs/opencode.md).
 
-Usage rows: one ``tokenscope.usage.v1`` event per assistant message, written through ``sdk.record_many`` as agent
-``opencode`` (idempotent on ``event_id``). OpenCode v2 keeps sessions in a SQLite database (``opencode.db`` under its
+Usage rows: one ``tokenscope.usage.v1`` event per assistant message and per completed compaction, written through
+``sdk.record_many`` as agent ``opencode`` (idempotent on ``event_id``). OpenCode v2 keeps sessions in a SQLite database (``opencode.db`` under its
 XDG data directory); v1 stored JSON files, which this adapter does not read. Invariants: the database is opened
 read-only and only ever queried; no prompt, reply, tool content, error message, path or title is read or written
 (the SQL extracts only timestamps, token counts, identifiers and status fields); unreadable databases and rows that
@@ -33,8 +33,9 @@ _COLUMNS = """SELECT session_id, id,
     json_extract(data, '$.model.providerID'), json_extract(data, '$.model.id'),
     json_extract(data, '$.tokens.input'), json_extract(data, '$.tokens.output'), json_extract(data, '$.tokens.reasoning'),
     json_extract(data, '$.tokens.cache.read'), json_extract(data, '$.tokens.cache.write'),
-    json_extract(data, '$.error.type'), json_extract(data, '$.error.status'), json_extract(data, '$.finish')
-    FROM session_message WHERE type = 'assistant'"""
+    json_extract(data, '$.error.type'), json_extract(data, '$.error.status'), json_extract(data, '$.finish'),
+    type, json_extract(data, '$.status')
+    FROM session_message WHERE type IN ('assistant', 'compaction')"""
 
 
 def default_dir(arg=None):
@@ -92,44 +93,58 @@ def _text(v):
     return v if type(v) is str and sdk.identifier(v) else None
 
 
+def _uncovered(db):
+    """How many sessions report output tokens of their own and have no assistant message: a format this reader does not
+    know, or messages that are gone."""
+    if 'tokens_output' not in _columns(db, 'session_v2'):
+        return 0
+    return db.execute("SELECT count(*) FROM session_v2 s WHERE s.tokens_output > 0 AND NOT EXISTS (SELECT 1 FROM "
+                      "session_message m WHERE m.session_id = s.id AND m.type = 'assistant')").fetchone()[0]
+
+
 def _rows(db, skipped):
-    """Assistant-message rows of one database, without any message content: the SELECT extracts only the mapped
-    fields, so prompt, reply, tool and error text never leaves the database file."""
+    """Assistant-message and compaction rows of one database, without any message content: the SELECT extracts only the
+    mapped fields, so prompt, reply, tool and error text never leaves the database file."""
     tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     if 'session_message' not in tables:  # an OpenCode v1.x install has no SQLite database at all; an older v2 schema differs
         skipped['no_session_message_table'] += 1
         return
     skipped['corrupt_json'] += db.execute(
-        "SELECT count(*) FROM session_message WHERE type = 'assistant' AND NOT json_valid(data)").fetchone()[0]
+        "SELECT count(*) FROM session_message WHERE type IN ('assistant', 'compaction') AND NOT json_valid(data)").fetchone()[0]
+    skipped['session_usage_without_messages'] += _uncovered(db)
     yield from db.execute(f'{_COLUMNS} AND json_valid(data)')
 
 
 def _event(row, skipped):
-    """One usage event of an assistant row, or None when the row cannot or must not be recorded. ``input_tokens``
+    """One usage event of an assistant or compaction row (a compaction is its own model call, ``auxiliary``), or None
+    when the row cannot or must not be recorded. ``input_tokens``
     is the total prompt: OpenCode's ``input`` is the non-cached part, so read and write are added; any missing part
     keeps the total unknown. ``output_tokens`` likewise: OpenCode's ``output`` is the visible part only, so
     ``reasoning`` is added."""
     session, mid, created, first, streamed, completed, provider, model, inp, out, reasoning, cread, cwrite, \
-        errtype, status, finish = row
+        errtype, status, finish, kind, state = row
+    compaction = kind == 'compaction'
     tokens_known = any(_num(v) is not None for v in (inp, out, reasoning, cread, cwrite))
     if not tokens_known and not errtype:
-        skipped['no_usage'] += 1
+        if not compaction:  # a compaction without counts is only a boundary
+            skipped['no_usage'] += 1
         return None
     started = _ms(created)
     if started is None:
         skipped['bad_timestamp'] += 1
         return None
     ended = _ms(completed) or _ms(streamed)
-    if ended is None and not errtype:
+    done = state == 'completed' if compaction else ended is not None  # a compaction records no completion time
+    if not done and not errtype:
         skipped['in_progress'] += 1  # no completion time yet: the response is still streaming or was cut off
         return None
     parts = [_num(inp), _num(cread), _num(cwrite)]
     visible, think = _num(out), _num(reasoning)
     digest = hashlib.sha256(f'{session}\n{mid}'.encode()).hexdigest()[:32]
-    return {'agent': AGENT, 'outcome': 'failure' if errtype else 'success', 'kind': 'main',
+    return {'agent': AGENT, 'outcome': 'failure' if errtype else 'success', 'kind': 'auxiliary' if compaction else 'main',
             'event_id': f'oc-{digest}', 'provider': _text(provider), 'model': sdk.model_id(model),
-            'session_id': _text(session), 'started_at': started, 'ended_at': ended, 'first_chunk_at': _ms(first),
-            'finish_reason': _text(finish), 'error_type': _text(errtype) if errtype else None,
+            'session_id': _text(session), 'started_at': started, 'ended_at': ended, 'first_chunk_at': None if compaction else _ms(first),
+            'finish_reason': None if compaction else _text(finish), 'error_type': _text(errtype) if errtype else None,
             'status_code': _int(status) if errtype else None,
             'input_tokens': None if None in parts else sum(parts), 'cached_input_tokens': parts[1],
             'cache_write_tokens': parts[2], 'output_tokens': None if None in (visible, think) else visible + think,
@@ -224,8 +239,12 @@ def _session_results(sid, messages, parts, since, big, stats, seen, again):
         context.later_text(' '.join(p['text'] for p in content if type(p.get('text')) is str))
         tools = [_tool(p, None) for p in content if p.get('type') == 'tool']
         in_content = bool(tools)
-        for call_id, raw_part in parts.get(mid, ()):
+        for part_type, call_id, raw_part in parts.get(mid, ()):
             item = _json(raw_part)
+            if part_type == 'text':  # OpenCode 2.6 keeps a message's text here, not in ``content``
+                if item is not None and type(item.get('text')) is str:
+                    context.later_text(item['text'])
+                continue
             t = _tool(item, call_id) if item is not None else None
             if t is not None and (t['cid'] is not None or not in_content):  # without ids the two copies look alike
                 tools.append(t)
@@ -244,7 +263,7 @@ def _session_results(sid, messages, parts, since, big, stats, seen, again):
             args, path, family = t['args'], None, None
             if t['name'] == 'read':  # a whole-file read: its path is what R02 compares, in memory only
                 path = next((args[k] for k in ('filePath', 'path') if type(args.get(k)) is str), None)
-            elif t['name'] == 'bash':
+            elif t['name'] in ('bash', 'shell'):  # 'shell' since OpenCode 2.6
                 family = sources.command_family(args.get('command'))
             context.result(sid, t['name'], t['text'], ts, path=path.replace('\\', '/') if path else None,
                            family=family, keep=since is None or (ts or 0) >= since)
@@ -269,10 +288,10 @@ def load_tool_results(data_dir, wanted, since=None, big_tokens=20_000, stats=Non
                     if {'message_id', 'session_id', 'type', 'data'} <= extra:
                         cid = 'call_id' if 'call_id' in extra else 'NULL'
                         order = ', ordinal' if 'ordinal' in extra else ''
-                        for mid, call_id, data in db.execute(
-                                f"SELECT message_id, {cid}, data FROM session_part WHERE type = 'tool' "
+                        for mid, part_type, call_id, data in db.execute(
+                                f"SELECT message_id, type, {cid}, data FROM session_part WHERE type IN ('tool', 'text') "
                                 f'AND session_id IN ({marks}) ORDER BY message_id{order}', chunk):
-                            parts[mid].append((call_id, data))
+                            parts[mid].append((part_type, call_id, data))
                     rows = db.execute(f"SELECT session_id, id, type, {created}, data FROM session_message "
                                       f"WHERE type IN ('assistant', 'compaction') AND session_id IN ({marks}) "
                                       'ORDER BY session_id, seq', chunk)

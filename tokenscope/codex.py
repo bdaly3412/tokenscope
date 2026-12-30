@@ -49,9 +49,10 @@ def default_dir(arg=None):
 
 
 def session_files(codex_dir, skipped):
-    """``sessions/**/*.jsonl``, ``archived_sessions/*.jsonl`` and ``*.jsonl.zst`` (links and escapes not followed)."""
+    """``sessions/**`` and ``archived_sessions/*``, plain ``*.jsonl`` and ``*.jsonl.zst`` (links and escapes not
+    followed). Codex compresses older rollouts where they are."""
     root = Path(codex_dir)
-    found = transcripts(root / 'sessions', skipped, ('.jsonl',)) if (root / 'sessions').is_dir() else []
+    found = transcripts(root / 'sessions', skipped, ('.jsonl', '.jsonl.zst')) if (root / 'sessions').is_dir() else []
     if (root / 'archived_sessions').is_dir():
         found += [p for p in transcripts(root / 'archived_sessions', skipped, ('.jsonl', '.jsonl.zst'))
                   if p.parent == root / 'archived_sessions']
@@ -80,7 +81,7 @@ def _scan(path, skipped, stats):
     equal, out of order or missing."""
     state = {'provider': 'openai', 'model': None, 'turn': None, 'session': None}
     records, counts, seen, paired, ancestors = [], [], [], set(), set()
-    last_total, covered, spare = None, False, None
+    last_total, covered, spare, done, reported = None, False, None, False, False
     try:
         for obj in _lines(path, skipped, KEEP, _opener(path)):
             kind, p = obj.get('type'), obj.get('payload')
@@ -101,11 +102,13 @@ def _scan(path, skipped, stats):
                 state['model'] = _s(p.get('model')) or state['model']
                 state['turn'] = _s(p.get('turn_id')) or state['turn']
             elif kind == 'task_complete' or (kind == 'event_msg' and p.get('type') == 'task_complete'):
+                done = done or p.get('error') is None
                 if type(p.get('error')) is dict:
                     stats['failed_turns'] += 1
                     err = p['error'].get('codex_error_info')
                     stats['usage_limit_turns'] += err == 'usage_limit_exceeded'
             elif kind == 'token_usage_record':
+                reported = True
                 u = _usage(p.get('usage'))
                 ts, rid = _epoch(obj.get('timestamp')), _s(p.get('response_id'))
                 thread = _s(p.get('thread_id')) or _s(p.get('session_id')) or state['session']
@@ -117,6 +120,7 @@ def _scan(path, skipped, stats):
                 records.append((ts, u, thread, rid, model, turn, dict(state)))
             elif kind == 'event_msg' and p.get('type') == 'token_count':
                 info = p.get('info')
+                reported = reported or type(info) is dict
                 total = info.get('total_token_usage') if type(info) is dict else None
                 if type(info) is dict and type(info.get('last_token_usage')) is dict and total != last_total:
                     tot = _int(total.get('total_tokens')) if type(total) is dict else None
@@ -133,6 +137,8 @@ def _scan(path, skipped, stats):
                 last_total = total if total is not None else last_total
     except Exception:  # noqa: BLE001 - a corrupt .zst stream or similar: skip the rest of this file, never echo it
         skipped['unreadable_file'] += 1
+    if done and not reported:  # a turn finished and no usage line was recognised: a format this reader does not know
+        skipped['turns_without_usage_file'] += 1
     ancestors -= {None, state['session']}
     return {'session': state['session'], 'ancestors': ancestors, 'records': records, 'counts': counts, 'seen': seen,
             'paired': paired}
@@ -477,7 +483,8 @@ def _results(path, wanted, since, big, stats, seen):
                     here.add(key)
                 stats['images'] += got[1]
                 ts = _epoch(obj.get('timestamp'))
-                name, family = uses.get(cid, ('unknown', None))
+                # an output with no call line of its own (seen in real rollouts) names its tool itself
+                name, family = uses.get(cid) or (_call(p)[0], None)
                 row = context.result(sid, name, got[0], ts, family=family,
                                      keep=since is None or (ts or 0) >= since)
                 if row is not None and cid in asked:
