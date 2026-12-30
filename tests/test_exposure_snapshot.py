@@ -2,6 +2,8 @@
 import json
 import sqlite3
 import sys
+import time
+from contextlib import closing
 
 from tokenscope.cli import main
 
@@ -122,3 +124,76 @@ def test_unavailable_exposure_reader_does_not_lose_completed_attempt(tmp_path, c
     assert r['missing_runs'] == [] and r['invalid_runs'] == []
     assert r['exposure']['prune']['missing_evidence'] == 2 and not r['exposure']['prune']['ok']
     assert r['exposure']['prune']['covered'] is None and r['exposure']['prune']['with_marker'] is None
+
+
+def _state_fixture(home, profile, timestamp):
+    path = home / 'profiles' / profile / 'state.db'
+    path.parent.mkdir(parents=True)
+    with closing(sqlite3.connect(path)) as db:
+        db.execute('CREATE TABLE messages (session_id, role, content, tool_call_id, tool_calls, tool_name, timestamp, id INTEGER PRIMARY KEY)')
+        db.execute('CREATE TABLE sessions (id, model, cwd, git_repo_root, parent_session_id, started_at)')
+        db.execute('INSERT INTO sessions VALUES (?,NULL,NULL,NULL,NULL,?)', ('session', timestamp))
+        db.execute('INSERT INTO messages VALUES (?,?,?,?,?,?,?,?)', ('session', 'tool', 'result', 'cid', None, 'read_file', timestamp, 1))
+        db.commit()
+    return path
+
+
+def test_real_corrupt_history_is_unknown_even_with_other_covered_profile(tmp_path):
+    from tokenscope import evalharness as ev
+
+    now = time.time()
+    _state_fixture(tmp_path, 'good', now)
+    corrupt = tmp_path / 'profiles' / 'bad' / 'state.db'
+    corrupt.parent.mkdir(parents=True)
+    corrupt.write_bytes(b'not a SQLite database')
+    attempt = dict(started_at=now - 1, ended_at=now + 1)
+    declaration = {'families': ['cce'], 'expect': 'absent'}
+    assert ev.exposure_evidence(tmp_path, attempt, declaration, ['good', 'bad']) is None
+    # The global session metadata scan also reads the bad profile even when
+    # the arm restricts its tool-results scan to the good one.
+    assert ev.exposure_evidence(tmp_path, attempt, declaration, ['good']) is None
+
+
+def test_real_exclusive_sqlite_lock_is_unknown(tmp_path):
+    from tokenscope import evalharness as ev
+
+    now = time.time()
+    path = _state_fixture(tmp_path, 'locked', now)
+    attempt = dict(started_at=now - 1, ended_at=now + 1)
+    declaration = {'tools': ['read_file'], 'expect': 'present'}
+    with closing(sqlite3.connect(path)) as writer:
+        writer.execute('BEGIN EXCLUSIVE')
+        assert ev.exposure_evidence(tmp_path, attempt, declaration, ['locked']) is None
+        writer.rollback()
+    assert ev.exposure_evidence(tmp_path, attempt, declaration, ['locked'])['with_marker']
+
+
+def test_resume_preflights_all_saved_evidence_before_any_pending_child(tmp_path, capsys):
+    from tokenscope import compressexp as cx, outcomes
+
+    home = tmp_path / 'home'
+    count = tmp_path / 'child-count.txt'
+    child = "from pathlib import Path\nwith Path(%r).open('a') as f: f.write('run\\n')\n" % str(count) + CHILD
+    write(tmp_path / 'suite.json', {'suite': 's1', 'config': {'label': 'c'}, 'tasks': [
+        {'id': 'task', 'cmd': [sys.executable, '-c', child, str(home)], 'llm': True}]})
+    exp = write(tmp_path / 'exp.json', {'experiment': 'x', 'suite': 'suite.json', 'baseline': 'full', 'blocks': 2,
+                'arms': [{'label': 'full', 'profiles': ['full'], 'exposure': {'families': ['cce'], 'expect': 'absent'}},
+                         {'label': 'prune', 'profiles': ['prune'], 'exposure': {'families': ['cce'], 'expect': 'present'}}]})
+    cli(capsys, 'run', exp, '--home', home, '--confirm-spend')
+    sched = cx.schedule(cx.load(exp)[0])
+    directory = home / 'tokenscope' / 'eval'
+    # Recreate a partial old run: the earliest block is pending, the latest
+    # completed block predates exposure capture. Only disposable outcomes are
+    # removed so the old runner would genuinely invoke its pending child.
+    (directory / (sched[0]['run_id'] + '.json')).unlink()
+    outcomes.store_path(home).unlink()
+    legacy_path = directory / (sched[-1]['run_id'] + '.json')
+    legacy = json.loads(legacy_path.read_text())
+    legacy['attempts'][0].pop('exposure_evidence')
+    write(legacy_path, legacy)
+    before = count.read_bytes()
+    code = main(['compress-experiment', 'run', str(exp), '--home', str(home), '--confirm-spend'])
+    output = capsys.readouterr()
+    assert code == 3 and 'exposure evidence' in output.err and '--restart --force' in output.err
+    assert count.read_bytes() == before
+    assert not (directory / (sched[0]['run_id'] + '.json')).exists()

@@ -231,8 +231,8 @@ def exposure_evidence(home, attempt, declaration, profiles=None, tool_rows=None,
     command text, session IDs or message contents in the eval manifest.
     """
     try:
-        rows = sources.load_tool_results(home, only=profiles, since=attempt['started_at'] - 1) if tool_rows is None else tool_rows
-        meta = sources.load_sessions(home) if meta is None else meta
+        rows = sources.load_tool_results(home, only=profiles, since=attempt['started_at'] - 1, strict=True) if tool_rows is None else tool_rows
+        meta = sources.load_sessions(home, strict=True) if meta is None else meta
     except (OSError, sqlite3.Error):
         # Observation failure must not lose a completed attempt or become a zero.
         return None

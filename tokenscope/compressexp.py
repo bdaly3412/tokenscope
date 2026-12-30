@@ -230,7 +230,7 @@ def _used_run_ids(home):
     return {(t.get('labels') or {}).get('run') for t in outcomes.load_store(home)[0]}
 
 
-def _eval_done(home, rid, sha, arm, env, profiles=None):
+def _eval_done(home, rid, sha, arm, env, profiles=None, exposure=None):
     """True when a complete eval manifest for rid exists and was produced by this suite, arm label and environment
     (`env` = {NAME: value} the child gets: config.env + arm env + TOKENSCOPE_ARM, compared by hash), with the current
     cost attribution over the same profiles; False when absent; ExpError when unusable or different (never reported as
@@ -248,6 +248,9 @@ def _eval_done(home, rid, sha, arm, env, profiles=None):
     if m.get('attribution') != ev.ATTRIBUTION or sorted(m.get('profiles') or []) != sorted(profiles or []):
         raise ExpError(f'{rid}: existing eval manifest priced cost with another attribution method or profile set; '
                        'use --restart --force')
+    if exposure is not None and any(ev.saved_exposure(a, exposure) is None for a in m['attempts']
+                                    if a['cost'].get('reason') != 'declared no llm'):
+        raise ExpError(f'{rid}: existing eval manifest lacks valid stored exposure evidence; use --restart --force')
     return True
 
 
@@ -355,10 +358,14 @@ def run_experiment(home, path, confirm, restart, force, show, sleep=time.sleep, 
     arm_profiles = {a['label']: a.get('profiles') or suite['config'].get('profiles') for a in e['arms']}
     arm_exposure = {a['label']: a['exposure'] for a in e['arms'] if 'exposure' in a}
     env_of = {k: {**cfg, **v, 'TOKENSCOPE_ARM': k} for k, v in arm_env.items()}
+    # Validate every existing run before launching any pending child, even
+    # when an unusable old manifest occurs late in the schedule.
+    completed = {s['run_id']: _eval_done(home, s['run_id'], ssha, s['arm'], env_of[s['arm']],
+                                       arm_profiles.get(s['arm']), arm_exposure.get(s['arm'])) for s in sched}
     ran = False
     for s in sched:
         rid = s['run_id']
-        if _eval_done(home, rid, ssha, s['arm'], env_of[s['arm']], arm_profiles.get(s['arm'])):
+        if completed[rid]:
             m['runs'][rid] = 'complete'
             log(f'skip {rid}: already complete')
             continue
