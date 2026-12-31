@@ -240,6 +240,12 @@ def test_a_path_through_a_folder_named_like_a_router_is_still_a_path(path):
     assert '<path>' in out['model'] and '<path>' in out['text'] and not any(w in str(out) for w in ('alice', 'secret', 'x.py'))
 
 
+def test_a_whole_number_written_as_a_float_is_an_integer(home):
+    assert mcpserver._args(mcpserver.BY_NAME['usage_summary'], {'days': 7.0}) == ({'days': 7, 'agent': 'all'}, None)
+    for bad in (7.5, 1e400, float('nan'), 91.0):
+        assert call(home, 'usage_summary', days=bad)['isError'] is True
+
+
 def test_hostile_names_from_logs_are_bounded_and_path_free(tmp_path):
     now = time.time()
     for i, bad in enumerate(HOSTILE):  # Claude Code-style ledger: model, session and project names come from the transcripts

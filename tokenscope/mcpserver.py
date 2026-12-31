@@ -310,6 +310,8 @@ def _args(tool, given):
     for name, spec in props.items():
         v = given.get(name, spec['default'])
         if spec['type'] == 'integer':
+            if type(v) is float and v.is_integer():  # JSON Schema: 7.0 is an integer
+                v = int(v)
             if type(v) is not int or not spec['minimum'] <= v <= spec['maximum']:
                 return None, f"{name} must be an integer from {spec['minimum']} to {spec['maximum']}"
         elif v not in spec['enum'] or type(v) is not str:
