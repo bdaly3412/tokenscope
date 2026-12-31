@@ -54,7 +54,7 @@ Payloads are cached 30 s per route, source and range (bounded, single-flight, `t
 
 ## What is measured and what is estimated
 
-- **Measured**: calls, input / output / cache-read / cache-write tokens, cache rebuilds (calls that wrote >= 30K cache tokens), context size: counts as the provider reported them to the ledger. A call that did not report a field is *unknown* and shown as `-` with "n calls did not report this", never as 0. Days before the ledger started are drawn as gaps in the trend, not as empty days.
+- **Measured**: calls, input / output / cache-read / cache-write tokens, cache rebuilds (calls that wrote >= 30K cache tokens), context size: counts as the provider reported them to the ledger. A call that did not report a field is *unknown* and shown as `-` with "n calls did not report this", never as 0. For cache rebuilds that includes calls of a provider that only ever sends 0 cache writes, as Codex does. Days before the ledger started are drawn as gaps in the trend, not as empty days.
 - **Estimate**: weighted units (a proxy that weights token classes; **not billing**), tool-result tokens (characters / 4), re-read exposure (an upper bound when no compression boundary is detected), and any finding whose evidence level is not `observed`/`measured`.
 - No dollar amounts and no savings claims anywhere. No prompts, replies, tool arguments, file paths or raw session ids: sessions are 8-character hashes.
 

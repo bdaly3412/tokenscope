@@ -6,7 +6,8 @@ from pathlib import Path
 from . import projects
 from .diagnose import DEFAULT_WEIGHTS, LABEL, _bucket, _multiplier, usage_known
 from .diagnose import weighted as _weighted
-from .measure import add, bounds, claim_bounds, model_of, public, session_key, session_meta, shared_ids, tally
+from .measure import (add, bounds, cache_write, claim_bounds, model_of, public, session_key, session_meta, shared_ids,
+                      silent_writers, tally)
 from .sources import READ_TOOLS, sid8, split_answered
 
 TOOL_NOTE = ('result tokens = chars/4 (estimate); re-read = result tokens x later assistant turns, counted only up to '
@@ -159,12 +160,14 @@ HEURISTIC_NOTE = ('unreferenced large results are a heuristic: no later assistan
 
 
 # the only ledger columns waste_report reads: callers can load just these (sources.load_attempts(columns=...))
-WASTE_COLUMNS = ('kind', 'outcome', 'session_id', 'cache_write_tokens', 'started_at', 'ended_at')
+WASTE_COLUMNS = ('kind', 'outcome', 'session_id', 'provider', 'model', 'cached_input_tokens', 'cache_write_tokens', 'started_at',
+                 'ended_at')
 
 
 def waste_report(rows, results, threshold_tokens=20_000, rebuild_min=30_000):
     """A report about answered calls: pass every attempt and the others are counted as left out."""
     rows, failed, other = split_answered(rows)
+    silent = silent_writers(rows)
     findings = []
     reads = defaultdict(list)
     for r in results:
@@ -200,7 +203,7 @@ def waste_report(rows, results, threshold_tokens=20_000, rebuild_min=30_000):
     unknown_writes = 0  # a missing cache-write count could be a rebuild: counted, never read as "no rebuild"
     for calls in sessions.values():
         for a, b in zip(calls, calls[1:]):
-            write = b['cache_write_tokens']
+            write = cache_write(b, silent)
             unknown_writes += write is None
             gap = _bucket(b['started_at'] - a['ended_at']) if a['ended_at'] and b['started_at'] else 'unknown'
             flag = None if write is None else False if write < rebuild_min or gap == '<=5min' else None if gap == 'unknown' else True

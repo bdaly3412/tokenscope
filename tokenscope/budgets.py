@@ -16,7 +16,7 @@ from pathlib import Path
 
 from . import attrib, export, gate, sources
 from .diagnose import DEFAULT_WEIGHTS, LABEL
-from .measure import add, answered
+from .measure import add, answered, cache_write, silent_writers
 
 MIN_PERIODS = {'max_weighted_5h': 7, 'max_weighted_day': 7, 'max_weighted_week': 2,
                'max_cache_rebuilds_per_day': 7, 'max_waste_tokens_per_day': 7}
@@ -55,7 +55,7 @@ def observe(home, only, now, days, multipliers=None, notes=None, least=None):
     meta = sources.load_sessions(home)
     w = sorted(((r, attrib.weighted_or_none(r, DEFAULT_WEIGHTS, multipliers, meta)) for r in rows),
                key=lambda x: x[0]['started_at'])
-    times = [r['started_at'] for r, _ in w]
+    times, silent = [r['started_at'] for r, _ in w], silent_writers(rows)
     lost = sorted(r['started_at'] for r in every if not answered(r))
     results, short = None, set()
     out = {}
@@ -78,12 +78,12 @@ def observe(home, only, now, days, multipliers=None, notes=None, least=None):
                 v = None if any(x is None for _, x in part) else sum(x for _, x in part)
             elif key == 'max_cache_rebuilds_per_day':
                 day = [r for r, _ in part]
-                floor, known = gate.rebuild_count(day)
+                floor, known = gate.rebuild_count(day, silent)
                 v = floor if known == len(day) else None
             else:
                 if results is None:
                     results = sources.load_tool_results(home, only, since=now - days * 86400)
-                blind = any(r['cache_write_tokens'] is None for r, _ in part)  # each could be a rebuild: not a 0
+                blind = any(cache_write(r, silent) is None for r, _ in part)  # each could be a rebuild: not a 0
                 floor = gate.waste_tokens([r for r, _ in part], [x for x in results if end - span < (x['ts'] or 0) <= end])
                 v = None if blind else floor
             if v is None:

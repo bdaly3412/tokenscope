@@ -11,7 +11,7 @@ from statistics import median
 
 from .attrib import _weighted_total
 from .diagnose import DEFAULT_WEIGHTS, _multiplier, usage_known
-from .measure import session_key
+from .measure import cache_write, session_key, silent_writers
 
 BASE_CUTS = (5_000, 10_000, 15_000)
 CAPS, CLIPS, MASKS = (60_000, 80_000, 100_000, 120_000), (2_000, 5_000, 10_000, 20_000), (5, 10, 20)
@@ -114,11 +114,15 @@ def whatif(rows, results, meta, days, weights=None, multipliers=None, summary=40
     pol += [(f'mask results older than {m} turns', dict(mask=m)) for m in MASKS]
     pol += [('hand off after >1h idle rebuild', dict(idle=True))]
     pol += [(f'clip terminal only to {k // 1000}K', dict(clip=k, only='terminal')) for k in CLIPS]
+    silent = silent_writers(rows)  # a rebuild shows only in a write: with none reported, that policy has no known effect
+    blind = {b['profile'] for calls in mains.values() for a, b in zip(calls, calls[1:]) if cache_write(b, silent) is None
+             and (b['started_at'] or 0) - (a['ended_at'] or a['started_at'] or 0) > IDLE_GAP}
     out = []
     for name, kw in pol:
+        dark = blind if kw.get('idle') else ()
         d = _delta(mains, res, weights, multipliers, meta, refetch, summary, rewrite_base=rewrite_base, **kw)
-        out.append(dict(policy=name, by_profile={p: round(d.get(p, 0)) if p in base else None for p in sorted(profiles)},
-                        total=round(sum(d.values())) if base else None))
+        out.append(dict(policy=name, by_profile={p: round(d.get(p, 0)) if p in base and p not in dark else None for p in sorted(profiles)},
+                        total=round(sum(d.values())) if base and not dark else None))
     one_m = defaultdict(float)
     for (_, sid), calls in mains.items():
         model = (meta.get(sid) or {}).get('model') or calls[0]['model'] or ''

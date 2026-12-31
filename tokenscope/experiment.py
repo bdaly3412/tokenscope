@@ -22,7 +22,8 @@ from statistics import mean, median
 from . import claims, compress, modelcaps, outcomes, projects, sources
 from .attrib import _weighted
 from .diagnose import DEFAULT_WEIGHTS, _multiplier, usage_known
-from .measure import UNBOUNDED, answered, bounds, claim_bounds, figure, from_transcript, model_of, session_key, tally
+from .measure import (UNBOUNDED, answered, bounds, cache_write, claim_bounds, figure, from_transcript, model_of, session_key,
+                      silent_writers, tally)
 
 LEVER_KEYS = ('threshold_tokens', 'proactive_prune_tokens', 'idle_compact_after_seconds', 'target_ratio', 'protect_last_n')
 STORE = Path.home() / 'Documents' / 'TokenScope-Reports' / 'experiments.json'
@@ -195,7 +196,7 @@ def window_metrics(rows, meta, mult, a, b, weights=None, events=None, caps=None,
     after a compression is looked up in all of them. `events`: compress.events(rows), if the caller already has it.
     `lost`: {(profile, session id): calls that Hermes counted, are not in the ledger and may have been made in the window}."""
     weights = {**DEFAULT_WEIGHTS, **(weights or {})}
-    inw = [r for r in rows if a <= r['started_at'] < b]
+    inw, mute = [r for r in rows if a <= r['started_at'] < b], silent_writers(rows)
     mains = defaultdict(list)
     for k, r in enumerate(inw):
         if r['kind'] == 'main':
@@ -239,7 +240,7 @@ def window_metrics(rows, meta, mult, a, b, weights=None, events=None, caps=None,
             over.append(True if any(x is not None and x > CAP for x in sizes) else None if None in sizes else False)
         for p, c in zip(answers, answers[1:]):
             if c['started_at'] - (p['ended_at'] or p['started_at']) > IDLE_GAP:
-                wrote = c.get('cache_write_tokens')
+                wrote = cache_write(c, mute)
                 idle.append(None if wrote is None else wrote >= REBUILD_MIN)
                 idle_tok += wrote if idle[-1] else 0
     per += stray

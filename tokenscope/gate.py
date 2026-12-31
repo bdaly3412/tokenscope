@@ -8,7 +8,7 @@ from pathlib import Path
 
 from . import attrib, sources, summary
 from .diagnose import DEFAULT_WEIGHTS, LABEL
-from .measure import UNBOUNDED, add, answered, compliance
+from .measure import UNBOUNDED, add, answered, cache_write, compliance, silent_writers
 
 CONTEXT_MAX_AGE_H = summary.STALE_S // 3600  # as old as `context` calls idle
 
@@ -107,10 +107,10 @@ def window_bounds(rows, now, span, route, meta, multipliers):
     return add(spans), sum(hi == UNBOUNDED for _, hi in spans)
 
 
-def rebuild_count(day):
-    """(calls with >= REBUILD_MIN cache-write tokens, calls with a known cache_write_tokens)."""
-    known = [r for r in day if r['cache_write_tokens'] is not None]
-    return sum(r['cache_write_tokens'] >= REBUILD_MIN for r in known), len(known)
+def rebuild_count(day, silent):
+    """(calls with >= REBUILD_MIN cache-write tokens, calls with a known cache write). `silent`: measure.silent_writers."""
+    known = [w for w in (cache_write(r, silent) for r in day) if w is not None]
+    return sum(w >= REBUILD_MIN for w in known), len(known)
 
 
 def waste_tokens(day, results):
@@ -176,11 +176,11 @@ def evaluate(home, only, budgets, now, multipliers=None, context_max_age_h=CONTE
         for key in sorted(lim):
             weighted_rule(key, route, has)
     day = [r for r, _ in w if now - SPANS['day'] < r['started_at']]
-    waste_day = [r for r in day if answered(r)]
+    waste_day, silent = [r for r in day if answered(r)], silent_writers(rows)
     if 'max_context_pct' in budgets:
         out.append(context_rule(home, only, budgets['max_context_pct'], now, context_max_age_h))
     if 'max_cache_rebuilds_per_day' in budgets:
-        rebuilds, known = rebuild_count(day)
+        rebuilds, known = rebuild_count(day, silent)
         # a quiet day is 0; any row without the field could be a rebuild, so it is unknown unless known rows already breach
         measurable = bool(w) and (known == len(day) or rebuilds > budgets['max_cache_rebuilds_per_day'])
         why = ('no ledger rows in the last 7 days' if not w
@@ -191,7 +191,7 @@ def evaluate(home, only, budgets, now, multipliers=None, context_max_age_h=CONTE
         read = set()
         results = sources.load_tool_results(home, only, since=now - SPANS['day'], read=read)
         limit = budgets['max_waste_tokens_per_day']
-        tokens, blind = waste_tokens(waste_day, results), sum(r['cache_write_tokens'] is None for r in waste_day)
+        tokens, blind = waste_tokens(waste_day, results), sum(cache_write(r, silent) is None for r in waste_day)
         # tool results come from state.db only: none to read (or a damaged one) is unknown waste, not 0
         no_results = sorted(({r['profile'] for r in day} | {n for n, d in sources.profile_dirs(home, only, agents=False)
                                                           if (d / 'state.db').exists()}) - read)

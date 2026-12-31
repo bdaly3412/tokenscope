@@ -11,8 +11,8 @@ from . import projects
 from .attrib import tree_ids, weighted_bounds, weighted_or_none
 from .diagnose import DEFAULT_WEIGHTS, LABEL
 from .measure import cache_read_share as _cache_share  # over the calls that reported both; used by mcpserver too
-from .measure import (UNBOUNDED, add, answered, figure, model_of, pct_range, pct_range_text, public, session_key,
-                      session_meta, shared_ids, span_text, usage_known)
+from .measure import (UNBOUNDED, add, answered, cache_write, figure, model_of, pct_range, pct_range_text, public, session_key,
+                      session_meta, shared_ids, silent_writers, span_text, usage_known)
 from .sources import change_coverage, sid8
 
 REBUILD_MIN = 30_000  # cache-write tokens that count as a rebuild (diagnose's rebuild_min)
@@ -97,13 +97,13 @@ def _iso(t):
     return datetime.datetime.fromtimestamp(t, UTC).strftime('%Y-%m-%dT%H:%M:%SZ')
 
 
-def _session(key, rs, meta, mult, project, shared):
+def _session(key, rs, meta, mult, project, shared, silent):
     sid, m = key[1], session_meta(meta, key, shared)
     last = max(r['ended_at'] or r['started_at'] for r in rs)
     first = min(r['started_at'] for r in rs)
     w, w_unknown, span = _price(rs, meta, mult)
     peaks = [r['input_tokens'] for r in rs if r['input_tokens'] is not None]
-    writes = [r['cache_write_tokens'] for r in rs if r['cache_write_tokens'] is not None]
+    writes = [x for x in (cache_write(r, silent) for r in rs) if x is not None]
     return dict(session=sid8(sid), profile=rs[0]['profile'], model=next((r['model'] for r in rs if r['model']), None)
                 or (m or {}).get('model') or 'unknown',
                 project=project[0] if m else 'unmatched', project_id=project[1], calls=len(rs), failed_calls=_failed(rs),
@@ -139,7 +139,7 @@ def sessions_report(rows, meta, multipliers=None, top=10, tree=False, home_dir=N
     for r in rows:
         if r['session_id']:
             by[session_key(r)].append(r)
-    shared, folders = shared_ids(by), projects.of(meta)
+    shared, folders, silent = shared_ids(by), projects.of(meta), silent_writers(rows)
     found = {key: folders.project(session_meta(meta, key, shared), home_dir) for key in by}
     shown = projects.labels(found.values())
     of = {key: (shown.get(p.id, p.name), folders.public(p)) for key, p in found.items()}
@@ -153,17 +153,17 @@ def sessions_report(rows, meta, multipliers=None, top=10, tree=False, home_dir=N
             own = [s for s in sids if root in (s, s[1])]  # the root session itself, when the ledger has rows for it
             lead = own[0] if own else max(sids, key=lambda s: _span(by[s], meta, multipliers)[0])
             root = lead[1] if own else root
-            e = _session(lead, rs, meta, multipliers, of[lead], shared)  # root's attributes, summed over the whole tree
+            e = _session(lead, rs, meta, multipliers, of[lead], shared, silent)  # root's attributes, summed over the whole tree
             e.update(session=sid8(root), delegated=False, sessions=len(sids), children=len(sids) - bool(own),
                      profile=by[lead][0]['profile'])
             out.append(e)
     elif profile_calls:
-        ranked = [(_session(key, rs, meta, multipliers, of[key], shared), rs) for key, rs in by.items()]
+        ranked = [(_session(key, rs, meta, multipliers, of[key], shared, silent), rs) for key, rs in by.items()]
         ranked.sort(key=lambda pair: heaviest(pair[0]))
         out = [dict(summary, **_profile_calls(rs)) for summary, rs in ranked[:top]]
         return {'label': LABEL, 'tree': False, 'total_sessions': len(ranked), 'sessions': out}
     else:
-        out = [_session(key, rs, meta, multipliers, of[key], shared) for key, rs in by.items()]
+        out = [_session(key, rs, meta, multipliers, of[key], shared, silent) for key, rs in by.items()]
     out.sort(key=heaviest)
     loose = [r for r in rows if not r['session_id']]
     w, w_unknown = _wsum(loose, meta, multipliers) if loose else (0, 0)

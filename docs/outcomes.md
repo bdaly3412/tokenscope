@@ -52,7 +52,7 @@ whether `check` would accept it (exit 3 when missing or invalid).
 | --- | --- |
 | `weighted_5h` / `weighted_day` / `weighted_week` | weighted units in the rolling 5 h / 24 h / 7 d window (all routes; `routes` entries use one provider) |
 | `context_pct` | the fullest fresh main chat of those `tokenscope context` shows, for every agent, as a percent of its context size ([rules](context-alert.md#context-status)); the reason names its profile and session. Fresh means read within `--context-max-age-hours` (default 6). Subagent calls never count. Unknown when no chat is fresh. Also unknown, unless a fresh chat already breaches, while a recently active ledger has no reading (no prompt size, SDK or OTLP events, session record not found). `--profile` narrows the ledgers |
-| `cache_rebuilds_per_day` | calls in the last 24 h that wrote >= 30,000 cache tokens; unknown if any call that day has no `cache_write_tokens` (unless the known calls already breach) |
+| `cache_rebuilds_per_day` | calls in the last 24 h that wrote >= 30,000 cache tokens; unknown if any call that day has no `cache_write_tokens`, or is from a provider that [never reports them](measurement.md), such as Codex (unless the known calls already breach) |
 | `waste_tokens_per_day` | `waste` finding tokens for the last 24 h, heuristic findings excluded; findings can overlap, so read it as an upper bound |
 
 Each rule is `ok` (observed <= limit), `breach` (observed > limit) or `unknown`, with `observed`, `limit` and a one-line

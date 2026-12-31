@@ -70,10 +70,12 @@ RAW = {
     ('breakdown.py', '_session'): 'counts rebuilds, with `cache_write_unknown_calls` beside them',
     ('breakdown.py', 'models_report'): 'a mean prompt over the calls that reported one, `unknown_rows` beside it',
     ('cachebust.py', 'report'): 'only pairs that reported both cache counters; the others are `cache_fields_missing`',
+    ('cachebust.py', 'lost_prefix'): 'null when a counter it needs is missing; a write that is never reported adds nothing, so the loss is the least it can be',
     ('claudecode.py', 'combine'): 'ingest: an unknown cache part stays null; it is 0 only in the check that the known ones fit in the prompt',
     ('composition.py', '_growth'): 'only stretches in which every request has a size; growth is null when none can be compared',
     ('composition.py', '_largest'): 'picks the largest reported prompt; requests without a size are left out',
     ('composition.py', '_measured'): 'measure.total: null when nothing was reported, with the silent requests counted beside each sum',
+    ('composition.py', '_pair'): 'only pairs for which cachebust.lost_prefix could say; tells a shorter prompt from a break',
     ('composition.py', 'load'): 'adds no counter: the 0 is a missing start time, used for order only',
     ('compress.py', 'events'): 'null when a write is missing',
     ('compressexp.py', '_sum4'): 'attempts that _exact() found complete; the others are intervals',
@@ -152,6 +154,8 @@ def adds_counters(function, lists):
             return False  # asks whether it was reported
         if isinstance(node, ast.Constant):
             return isinstance(node.value, str) and node.value in COUNTERS
+        if called(node) == 'cache_write':  # measure.cache_write reads the counter named after it
+            return True
         if isinstance(node, ast.Name) and node.id in held or isinstance(node, ast.Attribute) and node.attr in lists:
             return True
         return any(map(reads, node.values if isinstance(node, ast.Dict) else ast.iter_child_nodes(node)))
@@ -206,6 +210,7 @@ def test_every_function_that_adds_up_raw_counters_says_what_it_does_with_unknown
     "t = 0\n    for r in rows:\n        t += r['input_tokens']\n    return t",
     "t = 0\n    for r in rows:\n        t = t + r['input_tokens']\n    return t",
     "sizes = [r['input_tokens'] for r in rows]\n    known = [s for s in sizes if s]\n    return statistics.median(known)",
+    "return sum(measure.cache_write(r, silent) or 0 for r in rows)",
     "return {k: sum(r[k] or 0 for r in rows) for k in FIELDS}",
     "return sum(sum(r[k] for r in rows) for k in measure.FIELDS)",
     "return rows.execute('SELECT SUM(input_tokens) FROM requests')",

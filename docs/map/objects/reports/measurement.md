@@ -6,7 +6,7 @@ verified: 2026-12-26 1aedf4e
 title: measurement
 description: What a missing number means - known usage, bounds, comparisons, session identity.
 files: [tokenscope/measure.py, tokenscope/claims.py]
-tests: [tests/test_measurement_integrity.py, tests/test_claims.py, tests/test_measure_inventory.py, tests/test_report_contract.py]
+tests: [tests/test_silent_writes.py, tests/test_measurement_integrity.py, tests/test_claims.py, tests/test_measure_inventory.py, tests/test_report_contract.py]
 ---
 
 # measurement
@@ -23,6 +23,7 @@ Reports used to decide for themselves, and disagreed: a missing cache counter wa
 - What a row, a sum and a change could be: `tokenscope/measure.py:bounds`, `tokenscope/measure.py:add`, `tokenscope/measure.py:change`.
 - A limit is met or broken only if the whole interval is: `tokenscope/measure.py:compliance`.
 - A sum or count over items that may not have reported: `tokenscope/measure.py:total`, `tokenscope/measure.py:tally`.
+- Who never reports cache writes, so that their 0 is unknown: `tokenscope/measure.py:silent_writers`, `tokenscope/measure.py:cache_write`. Every rebuild count goes through them.
 - A rate over the calls that reported it, and the least a share can be: `tokenscope/measure.py:cache_read_share`, `tokenscope/measure.py:least_share`.
 - A claim (cheaper, dearer) survives every missing number: `tokenscope/claims.py:worst_case`, `tokenscope/claims.py:cheaper`. A failed call's assumed limit: `tokenscope/measure.py:claim_bounds`.
 - Session ids are unique per profile only: `tokenscope/measure.py:session_key`, `tokenscope/measure.py:separate_sessions`.
