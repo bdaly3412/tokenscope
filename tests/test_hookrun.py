@@ -7,6 +7,7 @@ import sys
 import threading
 import time
 from argparse import Namespace
+from pathlib import Path
 
 import pytest
 
@@ -371,6 +372,39 @@ def test_child_leaves_a_lock_that_is_not_its_own(monkeypatch, tmp_path):
     lock.write_text('999999999')  # another ingest's, after a reclaim
     hookrun.run_ingest(Namespace(agent='codex', since=None))
     assert lock.exists()
+
+
+def test_a_lock_that_windows_does_not_let_go_at_once_is_still_removed(tmp_path, monkeypatch):
+    """Windows refuses to delete a file while another process has it open: another report that reads the pid, or a virus scanner (#261)."""
+    lock, real, refused, times = tmp_path / 'x.lock', Path.unlink, [], 3
+
+    def unlink(self, *a, **kw):
+        if self == lock and len(refused) < times:
+            refused.append(1)
+            raise PermissionError(13, 'The process cannot access the file because it is being used by another process')
+        return real(self, *a, **kw)
+    monkeypatch.setattr(Path, 'unlink', unlink)
+    assert hookrun._acquire(lock, time.time())
+    hookrun._release(lock, wait=5)
+    assert len(refused) == 3 and not lock.exists()
+    times = 10**6
+    assert hookrun._acquire(lock, time.time())
+    began = time.monotonic()
+    hookrun._release(lock)  # in a hook: given up soon, and the next one finds a process that is gone
+    assert time.monotonic() - began < 1 and lock.exists()
+
+
+def test_a_lock_is_not_released_while_somebody_looks_at_it(tmp_path):
+    lock = tmp_path / 'x.lock'
+    assert hookrun._acquire(lock, time.time())
+    with hookrun._guarded(lock) as held:
+        assert held
+        t = threading.Thread(target=hookrun._release, args=(lock,), kwargs={'wait': 10})
+        t.start()
+        t.join(0.2)
+        assert t.is_alive() and lock.exists()
+    t.join(10)
+    assert not lock.exists()
 
 
 def test_a_failing_full_ingest_is_retried_at_most_hourly(spawned, monkeypatch, tmp_path):

@@ -42,12 +42,13 @@ WHY = {
     'failed': 'the automatic update failed; `tokenscope ingest {agent}` says why',
     'unreadable': 'some of its files could not be read; `tokenscope ingest {agent}` counts them',
     'read_only': 'the TokenScope folder cannot be written',
+    'ledger_unreadable': 'its ledger could not be read; `tokenscope health` checks it',
     'missing': 'its folder was not found',
     'other_folder': 'its calls came from another folder than the one in use now. Set {variable}, or run `tokenscope ingest {agent}` '
                     'to use this one',
     'unlinked': 'run `tokenscope ingest {agent}` once: it is not known which folder its calls came from',
 }
-TROUBLE = ('running', 'busy', 'failed', 'unreadable', 'read_only')  # what went wrong in this run, said even beside JSON
+TROUBLE = ('running', 'busy', 'failed', 'unreadable', 'read_only', 'ledger_unreadable')  # what went wrong in this run, said even beside JSON
 
 # Commands that report usage and so bring it up to date first. docs/commands.md says why the others do not.
 REPORTS = {'today', 'week', 'models', 'sessions', 'trend', 'tools', 'projects', 'waste', 'windows', 'whatif', 'compress-audit',
@@ -102,6 +103,7 @@ class _Agent:
         self.hooks = home / 'tokenscope' / 'hooks'
         self.lock, self.note = self.hooks / f'{name}.lock', self.hooks / f'{name}.auto'
         self.proc, self.waited, self.changed, self.ours = None, False, True, None
+        self.blind = False  # the ledger could not be read just now
         self.ran = False  # an update that an earlier report started was still running
 
     def noted(self):
@@ -118,6 +120,8 @@ class _Agent:
         """Whether this ledger was filled from an agent's files. Sets the time it was last brought up to date, and the state
         when that rules out an update."""
         with core.reader(self.ledger) as db:
+            if db is None:
+                raise FileNotFoundError(self.ledger)
             read = sdk.file_meta(db).get('read')
             if type(read) is not dict or not read or not self.folder:
                 self.state = 'unlinked'  # by a version that did not note the folder, or the key of the note is gone
@@ -131,6 +135,19 @@ class _Agent:
         if self.state is None and not self.root.exists():
             self.state = 'missing'
         return True
+
+    def seen(self):
+        """look(), or `blind` when the ledger cannot be read. That may be over in a moment: on Windows an ingest that just ended or was
+        killed can still have it open. The caller tries again; a ledger that is damaged or not ours to read has its state at once."""
+        self.blind = False
+        try:
+            return self.look()
+        except Exception as exc:  # noqa: BLE001
+            self.blind = True
+            if (not isinstance(exc, (OSError, sqlite3.Error)) or self.ledger.exists() and not os.access(self.ledger, os.R_OK)
+                    or (getattr(exc, 'sqlite_errorcode', None) or 0) & 0xff in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)):
+                self.state = 'ledger_unreadable'
+            return True
 
     def link(self):
         """Whether every session of the calls read from files is in the folder in use now, so that they came from there."""
@@ -161,8 +178,9 @@ class _Agent:
         """Start the ingest once the lock is free, then see whether it has ended."""
         if self.proc is not None:
             if self.proc.poll() is not None:
-                self.look()
-                self.state = self.noted().get('result') or 'failed'
+                self.seen()
+                if not self.blind:
+                    self.state = self.noted().get('result') or 'failed'
             return
         hookrun._state_dir(self.home)
         now = time.time()
@@ -171,7 +189,9 @@ class _Agent:
             return
         try:
             if self.waited:  # whoever held the lock may have taken everything in
-                self.look()
+                self.seen()
+                if self.blind:
+                    return
                 self.check()
                 if not self.changed:
                     self.nothing_new(now)
@@ -180,24 +200,32 @@ class _Agent:
             self.write(tried=now)
             command = hookrun._python(hookrun._LOAD + 'from tokenscope.refresh import child; sys.exit(child(sys.argv[1:]))',
                                       'tokenscope.refresh')
-            self.proc = hookrun._popen([*command, self.name, str(self.home), str(self.root)], self.hooks)
+            self.proc = hookrun._popen([*command, self.name, str(self.home), str(self.root), str(os.getpid())], self.hooks)
             with suppress(OSError):
                 hookrun._hand_over(self.lock, self.proc.pid)
         finally:
             if self.proc is None:
-                self.lock.unlink(missing_ok=True)
+                hookrun._release(self.lock)
 
 
-def _agents(home, only):
-    """The agents of the home whose ledgers were filled from files, looked at."""
+def _agents(home, only, until):
+    """The agents of the home whose ledgers were filled from files, looked at. One whose ledger cannot be read, tried again until
+    then, is among them and says so: left out, it would pass for up to date."""
     for name, directory in sources.profile_dirs(home, only):
         ledger, agent = directory / 'tokenscope' / 'ledger.sqlite3', name.removeprefix('agent:')
         if name == agent or agent not in AGENTS or not ledger.is_file():
             continue
-        with suppress(OSError, sqlite3.Error):  # the report says itself that a ledger cannot be read
-            found = _Agent(home, agent, ledger)
-            if found.look():
-                yield found
+        found = _Agent(home, agent, ledger)
+        while filled := found.seen():
+            if not found.blind or found.state == 'ledger_unreadable':
+                break
+            if time.monotonic() >= until:
+                found.state = 'ledger_unreadable'
+                break
+            found.state = None
+            time.sleep(0.02)
+        if filled:
+            yield found
 
 
 def update(home, only=None, *, on=None, force=False, limit=None, longer=None):
@@ -208,7 +236,7 @@ def update(home, only=None, *, on=None, force=False, limit=None, longer=None):
     deadline, half = (began + (LIMIT if limit is None else limit) / d for d in (1, 2))
     home = Path(home).absolute()
     try:
-        agents = list(_agents(home, only))
+        agents = list(_agents(home, only, half))
     except Exception:  # noqa: BLE001 - never the reason a report fails
         return []
     todo, on = [], enabled() if on is None else on
@@ -254,7 +282,7 @@ def update(home, only=None, *, on=None, force=False, limit=None, longer=None):
             break
         time.sleep(pause)
     for a in waiting:
-        a.state = 'running' if a.proc or a.ran else 'busy'
+        a.state = 'ledger_unreadable' if a.blind else 'running' if a.proc or a.ran else 'busy'
         if a.proc:  # the dashboard and the MCP server live on: a killed child nobody waits for looks alive, and so does its lock
             threading.Thread(target=a.proc.wait, daemon=True).start()
     return [entry(a) for a in agents]
@@ -268,7 +296,8 @@ def entry(a):
 
 
 def child(argv):
-    """The detached ingest: ``<agent> <home> <folder>``. Reads the files that changed, notes how it ended, frees the lock."""
+    """The detached ingest: ``<agent> <home> <folder> <pid of who started it>``. Reads the files that changed, notes how it
+    ended, frees the lock."""
     name, home, root = argv[0], Path(argv[1]), Path(argv[2])
     started, result, a = time.time(), 'failed', None
     core.WRITER_TIMEOUT = LIMIT  # a person's ingest or a hook may hold the ledger for a moment
@@ -288,7 +317,7 @@ def child(argv):
         if a is not None:
             with suppress(OSError):
                 a.write(tried=started, result=result)
-            hookrun._release(a.lock)
+            hookrun._release(a.lock, *argv[3:], wait=hookrun.RELEASE_WAIT_SECONDS)
     return 0
 
 

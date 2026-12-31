@@ -21,7 +21,7 @@ A hook must never slow or fail its host: it exits 0, waits for nothing, and star
 
 - `tokenscope/hookrun.py:run` reads at most 64 KiB of stdin, prints `{}` for Codex, always returns 0; `tokenscope/cli.py:_parse` also silences bad arguments.
 - State in `<hermes home>/tokenscope/hooks/` (`tokenscope/hookrun.py:_state_dir`): `<agent>.lock` (child pid), `.lock.guard` (OS file lock), `.stamp`, `.ok`, `hook.log`.
-- `tokenscope/hookrun.py:_acquire` checks and takes the lock under the guard; `tokenscope/hookrun.py:_hand_over` gives it to the child; `tokenscope/hookrun.py:_release` removes it only if still owned.
+- `tokenscope/hookrun.py:_acquire` checks and takes the lock under the guard; `tokenscope/hookrun.py:_hand_over` gives it to the child; `tokenscope/hookrun.py:_release` removes it, also under the guard, only if owned or dead, and retries: Windows refuses to delete an open file.
 - One start per 60 s, or per hour until a first success (`tokenscope/hookrun.py:trigger`). `--since` covers days since `.ok`, at least 2 (`tokenscope/hookrun.py:_since_days`). The child drops it until the ledger notes a full read (`tokenscope/sdk.py:file_state`).
 - The child loads this package by path, not `sys.path`, because the cwd may be hostile (`tokenscope/hookrun.py:_BOOTSTRAP`).
 - The child keeps the short busy wait (`tokenscope/hookrun.py:run_ingest`); agent data dirs come from environment defaults.

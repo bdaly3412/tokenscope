@@ -35,6 +35,7 @@ YOUNG_LOCK_SECONDS = 5
 RETRY_FULL_SECONDS = 3600  # with no .ok, a failing full ingest is retried at most this often
 GUARD_WAIT_SECONDS = 0.3  # the guard is held for microseconds; a hook gives up rather than wait longer
 HANDOVER_WAIT_SECONDS = 0.1  # the hook has spawned by then and has little of its second left
+RELEASE_WAIT_SECONDS = 10  # a detached child keeps nobody waiting
 _BUSY = {errno.EWOULDBLOCK, errno.EAGAIN, errno.EACCES, getattr(errno, 'EDEADLOCK', errno.EDEADLK)}  # guard is held
 MIN_SINCE_DAYS = 2
 STDIN_LIMIT = 64 * 1024
@@ -293,7 +294,7 @@ def trigger(agent, event=None, now=None):
             ok = directory / f'{agent}.ok'
             wait = DEBOUNCE_SECONDS if ok.exists() else RETRY_FULL_SECONDS
             if stamp.exists() and now - stamp.stat().st_mtime < wait:
-                lock.unlink()
+                _release(lock)
                 return False
             proc = _spawn(agent, _since_days(ok, now), directory)
             try:
@@ -304,7 +305,7 @@ def trigger(agent, event=None, now=None):
             os.utime(stamp, (now, now))
             return True
         except BaseException:
-            lock.unlink(missing_ok=True)
+            _release(lock)
             raise
     except Exception as exc:  # noqa: BLE001 - a hook must never fail the agent
         if directory is not None:
@@ -312,13 +313,26 @@ def trigger(agent, event=None, now=None):
         return False
 
 
-def _release(lock):
-    """Unlink the lock only if it is still ours: this process's pid, or its launcher's (a venv python.exe redirector)."""
-    try:
-        if lock.read_text(encoding='ascii').strip() in (str(os.getpid()), str(os.getppid())):
-            lock.unlink(missing_ok=True)
-    except OSError:
-        pass
+def _release(lock, *owners, wait=HANDOVER_WAIT_SECONDS):
+    """Remove the lock only if it is ours: this process's pid, its launcher's (a venv python.exe redirector) or one of `owners`,
+    who started us and may not have come to hand the lock over; or if its process is gone.
+
+    Under the guard, as every other look at the lock: a hand-over must not be read half-written, and Windows refuses to delete
+    a file that another process has open, if only to read the pid. A virus scanner does not know the guard, so a refused delete
+    is tried again until `wait` seconds are over."""
+    until, mine = time.monotonic() + wait, {str(os.getpid()), str(os.getppid()), *owners}
+    while True:
+        with contextlib.suppress(OSError), _guarded(lock, wait) as held:
+            if held:
+                try:
+                    if lock.read_text(encoding='ascii').strip() in mine or not _lock_is_live(lock, time.time()):
+                        lock.unlink()
+                    return
+                except FileNotFoundError:
+                    return
+        if time.monotonic() >= until:
+            return
+        time.sleep(0.02)
 
 
 def run_ingest(args):
@@ -343,7 +357,7 @@ def run_ingest(args):
             _log(directory, args.agent, 'ingest', type(exc).__name__)
     finally:
         if directory is not None:
-            _release(directory / f'{args.agent}.lock')
+            _release(directory / f'{args.agent}.lock', wait=RELEASE_WAIT_SECONDS)
     return 0
 
 

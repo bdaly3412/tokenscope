@@ -68,7 +68,7 @@ The last line of a text report, `tokenscope health`, the bar of the dashboard an
 
 **What it does.** It compares the size and time of each file with those of the last read. If something changed, one background ingest reads those files only. Codex and OpenCode sessions that changed are also [compared with their own totals](measurement.md#calls-that-were-never-recorded); an OpenCode session is read whole for that. It shares the lock of the [plugin hooks](plugins.md), so two never run at once, and a call read twice is counted once. An agent looked at less than 60 seconds ago is not looked at again, except by the Refresh button. If nothing changed for a day it runs anyway, so that calls past [their time](sdk.md#calls-read-from-an-agents-own-files) are deleted.
 
-**When it does not work,** the report shows what is stored and says why: another ingest holds the lock, a file cannot be read, the home cannot be written, or time ran out. A report waits 2 seconds at most. A slower ingest continues in the background, and the next report has its calls. Some commands [wait longer](#how-long-a-command-waits).
+**When it does not work,** the report shows what is stored and says why: another ingest holds the lock, a file or the ledger of the agent cannot be read, the home cannot be written, or time ran out. A report waits 2 seconds at most. A slower ingest continues in the background, and the next report has its calls. Some commands [wait longer](#how-long-a-command-waits).
 
 **No verdict without the newest usage.** The figures are still shown, but what you or a script would act on is held back while an agent the command reads is not up to date for one of these reasons:
 
