@@ -13,7 +13,7 @@ from collections import Counter
 from contextlib import closing
 from pathlib import Path
 
-from .core import dated, reader
+from .core import dated, reader, undated
 from .measure import answered
 from .ttlcache import TTLCache
 
@@ -118,6 +118,17 @@ def _load_requests(home, only=None, since=None, columns=None, attempts=False):
         except (OSError, sqlite3.Error):
             continue
     rows.sort(key=lambda r: r['started_at'] or 0)
+    return rows
+
+
+def load_undated(home, only=None):
+    """Every attempt without a usable start time, tagged with 'profile'. In no period of a report; a claim that a window stayed
+    within a limit has to allow for them, since each may belong to it."""
+    rows = []
+    for name, d in profile_dirs(home, only):
+        with contextlib.suppress(OSError, sqlite3.Error), reader(d / 'tokenscope' / 'ledger.sqlite3') as db:
+            if db is not None:
+                rows += [dict(r, profile=name) for r in db.execute(f'SELECT * FROM requests WHERE {undated()}')]
     return rows
 
 

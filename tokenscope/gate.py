@@ -148,6 +148,7 @@ def evaluate(home, only, budgets, now, multipliers=None, context_max_age_h=CONTE
     rows = [r for r in sources.load_attempts(home, only, since=now - SPANS['week']) if r['started_at'] <= now]
     meta = sources.load_sessions(home)
     w = [(r, attrib.weighted_or_none(r, DEFAULT_WEIGHTS, multipliers, meta)) for r in rows]
+    loose = [(r['provider'] or 'unknown', attrib.weighted_bounds(r, DEFAULT_WEIGHTS, multipliers, meta)[1]) for r in sources.load_undated(home, only)]
     out = []
 
     def used(span, route=None):
@@ -171,6 +172,13 @@ def evaluate(home, only, budgets, now, multipliers=None, context_max_age_h=CONTE
                                   f'exceed it at an average of {each:,.0f} each')
             elif rule['status'] == 'unknown' and hi != UNBOUNDED:
                 rule['reason'] = f'between {lo:,.0f} and {hi:,.0f}, limit {lim:,}: some calls did not report their cache use'
+            most = [m for p, m in loose if route in (None, p)]
+            if most:  # each may have begun in this window: `ok` has to hold with all of them in it
+                hi = add([(0, hi), *((0, m) for m in most)])[1]
+                rule['observed_max'] = None if hi == UNBOUNDED else round(hi, 2)
+                if rule['status'] == 'ok' and hi > lim:
+                    rule.update(status='unknown', reason=f"{rule['reason']}, but {len(most)} call{'s' if len(most) > 1 else ''} "
+                                'without a usable start time may belong to this window')
         out.append(rule)
 
     for key in sorted(ROUTE_KEYS & set(budgets)):
