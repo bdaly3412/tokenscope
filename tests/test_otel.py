@@ -126,6 +126,17 @@ def test_unknown_stays_null(tmp_path):
     assert timing(home, 'claude-code', row['event_id']) is not None  # ttft known, so first_chunk_at stored
 
 
+def test_numbers_sent_as_text_are_numbers(tmp_path):
+    home = tmp_path / 'home'
+    text = {k: str(v) for k, v in dict(input_tokens=100, output_tokens=50, cache_read_tokens=800, cache_creation_tokens=0, duration_ms=2000.5, ttft_ms=500).items()}
+    odd = dict(input_tokens='1e3', output_tokens='-5', cache_read_tokens='', cache_creation_tokens='\u0663', duration_ms='nan', request_id='r2')
+    assert otel.ingest([log_doc(request_event(**text), request_event(**odd))], home=home)['written'] == 2
+    bad, row = sorted(ledger(home, 'claude-code'), key=lambda r: r['request_id'])
+    assert [row[k] for k in ('input_tokens', 'output_tokens', 'cached_input_tokens', 'cache_write_tokens')] == [900, 50, 800, 0]
+    assert row['ended_at'] - row['started_at'] == pytest.approx(2.0005) and timing(home, 'claude-code', row['event_id'])
+    assert [bad[k] for k in ('input_tokens', 'output_tokens', 'cached_input_tokens', 'cache_write_tokens', 'ended_at')] == [None] * 5
+
+
 def test_ttft_beyond_duration_is_unknown(tmp_path):
     home = tmp_path / 'home'
     otel.ingest([log_doc(request_event(ttft_ms=5000))], home=home)

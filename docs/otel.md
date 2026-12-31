@@ -13,7 +13,8 @@ tokenscope otlp-receiver [--port 4318] [--host 127.0.0.1] [--agent NAME] [--home
 - **OTLP/JSON only**: an `ExportTraceServiceRequest` (`resourceSpans`) or `ExportLogsServiceRequest` (`resourceLogs`).
   Metrics documents are counted and skipped.
 - One document, or NDJSON with one document per line (the OpenTelemetry Collector `file` exporter format). A UTF-8 BOM is
-  ignored. `intValue` may be a string, `timeUnixNano` may be a string or a number.
+  ignored. `intValue` may be a string, `timeUnixNano` may be a string or a number. A token count, status code or duration sent as
+  text (`"stringValue": "1234"`) is read as the number.
 - **Protobuf is not supported.** Set `OTEL_EXPORTER_OTLP_PROTOCOL=http/json`, or have the Collector's file exporter write
   JSON. The receiver answers `415` to `application/x-protobuf`; the CLI says so and exits 3.
 

@@ -97,7 +97,9 @@ def _iso(v):
 
 
 def _count(v):
-    """A token count: a non-negative integer (a whole double is fine), else None = unknown."""
+    """A token count: a non-negative integer (a whole double or a decimal string is fine), else None = unknown."""
+    if type(v) is str and re.fullmatch(r'[0-9]{1,10}', v):
+        v = int(v)
     if type(v) is float and v.is_integer():
         v = int(v)
     return v if type(v) is int and 0 <= v <= 2**31 - 1 else None
@@ -109,6 +111,8 @@ def _millis(v):
     return v / 1000 if ok and math.isfinite(v) and v >= 0 else None
 
 
+    if type(v) is str and re.fullmatch(r'[0-9]{1,15}(\.[0-9]{1,9})?', v):
+        v = float(v)
 def _event_id(agent, *parts):
     return 'otlp-' + hashlib.sha256('\0'.join((agent, *map(str, parts))).encode()).hexdigest()[:32]
 
