@@ -28,7 +28,7 @@ Histories are large and forked or archived copies repeat responses, so unchanged
 - Checkpoint `codex-checkpoint.json` sits beside the agent ledger: path hash to size and mtime (`tokenscope/codex.py:_checkpoint_path`, `tokenscope/codex.py:_key`).
 - It is saved only when not a dry run and there is no `--since` (`tokenscope/codex.py:ingest`). The hook passes `--since` after its first success (`tokenscope/hookrun.py:_child_command`), so later hook runs never advance it and re-read every file not already in it.
 - The checkpoint is used only while the ledger notes a full read under the settings of now (`tokenscope/sdk.py:file_state`), so a deleted or older ledger is filled again.
-- Report time, nothing stored: `tokenscope/codex.py:load_tool_results` and `tokenscope/codex.py:session_meta`, only for thread ids the ledger holds (`tokenscope/sources.py:agent_sessions`).
+- Report time, nothing stored: `tokenscope/codex.py:load_tool_results` and `tokenscope/codex.py:session_meta`, only for thread ids the ledger holds (`tokenscope/sources.py:agent_sessions`). With a window, rollouts last written over a day before it are not opened, unless a recent one holds a fork's copied lines.
 - `tokenscope/codex.py:load_contexts` sizes base instructions, tools and listings for [composition](../reports/composition.md); a later `additional_tools` line adds to the prompt, it does not replace the first.
 - A re-read fills stored rows through `tokenscope/claudecode.py:complete`.
 - Limits are read at run time, never stored (`tokenscope/codex.py:load_limits`).

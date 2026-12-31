@@ -207,7 +207,35 @@ The interval formula follows from linearity, as described above; there is no mac
 | possible double counting | rows that match at least one other row in the [overlap check](source-overlap.md), each counted once | proof either way |
 | capabilities | what `optimise` can read in the window | what a source can never provide |
 
-**Reports.** `today`, `week`, `models`, `sessions`, `trend`, `projects`, `waste`, `windows`, `tools`, `whatif`, `compress-audit`, `latency`, `anomalies`, `profile`, `composition`, `optimise`, `check` and `outcomes` carry `data_trust` in `--json`: `state` is `no_known_gaps`, `partial`, `unreadable` or `no_data`, with `reasons`. `calls` counts the dated calls of the window. `undated_calls` counts, whatever the window, the calls without a usable start time: they are in no period and no report total, and `unknown_usage_calls` covers them too. Text output adds one `DATA ...` line only when there is a reason: an unreadable or newer ledger, a call without a usable start time, a call with missing or contradictory usage that is undated or in the window, events the observer dropped when the last drop falls in the window or has no recorded time (older ledgers), or a window that is longer than what is stored. For the last, `stored_from` gives each such ledger and the time from which its calls are stored. That is its first call, or the retention time where older calls were deleted, so a quiet start of the window is not reported there. A ledger that began inside the window reads the same: earlier use is unknown. `anomalies` judges the days it shows, not the baseline before them. Not covered: `context`, `statusline`, `diagnose`, `stats`, `status`, `report` (HTML), `export`, `share`, `counterfactual`, `route`, `experiment`, `eval`, `compress-experiment`, `cachebust`, `cache-sim`, `task`, the dashboards (the standalone one shows `stored_from`) and MCP. The line does not look for double counting; `health` does.
+**The data line.** Every surface that shows a usage figure or a finding says whether the data behind it can be trusted. All of them ask one function, `health.trust`, and none works it out itself. `data_trust` in JSON holds `state` (`no_known_gaps`, `partial`, `unreadable` or `no_data`) with `reasons`. `calls` counts the dated calls of the window. `undated_calls` counts, whatever the window, the calls without a usable start time: they are in no period and no report total, and `unknown_usage_calls` covers them too. Text output adds one `DATA ...` line only when there is a reason: an unreadable or newer ledger, a call without a usable start time, a call with missing or contradictory usage that is undated or in the window, events the observer dropped when the last drop falls in the window or has no recorded time (older ledgers), or a window that is longer than what is stored. For the last, `stored_from` gives each such ledger and the time from which its calls are stored. That is its first call, or the retention time where older calls were deleted, so a quiet start of the window is not reported there. A ledger that began inside the window reads the same: earlier use is unknown. `anomalies` judges the days it shows, not the baseline before them. `history` keeps days whose rows are gone, so it does not report this. The line does not look for double counting; `health` does. `no_known_gaps` means nothing missing is known, not that nothing is missing.
+
+| Surface | Where the line is |
+|---|---|
+| `today`, `week`, `models`, `sessions`, `trend`, `projects`, `waste`, `windows`, `tools`, `whatif`, `compress-audit`, `latency`, `anomalies`, `context`, `profile`, `composition`, `optimise` (also `--explain`, `--status`), `check`, `outcomes`, `history`, `budgets suggest`, `counterfactual`, `route simulate`, `route recommend`, `cache-sim`, `cachebust` (the report), `task show`, `experiment report`, `init` | text line and `data_trust` in `--json`. `context` looks at the last 24 hours |
+| `stats`, `diagnose` | `data_trust` (JSON only) |
+| `export`, `task inspect`, `task export` | the text line on stderr, so the data keeps its format |
+| `report` (HTML) | a "Data" section above the figures, always, with the state and reasons |
+| `share` | `data_trust` as counts only: no reason text and no ledger names |
+| Standalone dashboard, Hermes web tab, desktop tab | above the figures, for the selected scope and period, with what to do and everything `health` shows. The Hermes tabs open only the profiles they are authorised for |
+| MCP tools | at the start of the text and as `data_trust`; Hermes profile names are sent as `hermes` |
+| Weekly digest (`scripts/tokenscope_digest.py`) | the text line under the title |
+| SDK | `home_health` and `measurement_health` are the data view; the other calls only write |
+
+`--db` commands check the one ledger they read. A file that is not at `<dir>/tokenscope/ledger.sqlite3` cannot be checked: `data_trust` is `null` and the line says `DATA UNKNOWN`.
+
+Without the line, and why:
+
+| Surface | Reason |
+|---|---|
+| `statusline` | one short line; it marks unknown (`24h ? tok`, `+?`) and stale (`~`) itself |
+| context alert, `alert`, `handoff` | a short note about one chat, settings, or a file of git facts |
+| agent plugin hooks | start an ingest and print nothing |
+| `health`, `doctor`, `status`, `pilot-check`, `context inspect` | are themselves checks of the data |
+| `eval compare`, `compress-experiment report` | read stored run manifests, which record their own missing evidence for each attempt; today's ledgers are not what was measured |
+| `experiment stop` | adds the line only beside a verdict recorded against a finding |
+| commands that write or list records (`ingest`, `record`, `outcome`, `task define`, `eval run`, `demo` and the like) | no usage figure of the home |
+
+`tests/test_data_line_inventory.py` lists every command and surface. A new one fails it until it carries the line or states a reason.
 
 **Efficiency conclusion.** `health` never says yes: a claim is decided per comparison ([Claims](#claims)). It says `blocked` and why when a ledger cannot be read, no call is recorded, or the outcome store is damaged; otherwise `not_established`, with the limits that apply. A block for an unreadable ledger is about `outcomes`, `experiment report`, `counterfactual` and `route`, which read every ledger.
 

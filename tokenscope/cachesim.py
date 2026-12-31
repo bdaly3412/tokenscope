@@ -351,5 +351,8 @@ def run(args):
         print(f'tokenscope cache-sim: could not read the ledger or state ({type(e).__name__})', file=sys.stderr)
         return 3
     d = simulate(turns, rows, meta, mult, thresholds, ttl_hours, agree, args.include_followups, args.include_tool_turns)
-    print(json.dumps(d, indent=2) if args.json else render(d))
+    from . import health
+
+    d, text = health.stamp(d, None if args.json else render(d), home, args.profile, since)
+    print(json.dumps(d, indent=2) if args.json else text)
     return 0
