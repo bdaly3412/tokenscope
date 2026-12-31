@@ -54,7 +54,7 @@ uvx --from tokenscope-ai tokenscope optimise --source all
 Without uv, start with `pipx run --spec tokenscope-ai tokenscope init`.
 
 - `init` reads Claude Code and Codex history without modifying it and finds any Hermes ledgers. It copies usage metadata (model, token counts, timestamps, ids), never prompts or replies. `init --dry-run` writes nothing.
-- The ledger is stored under `~/.hermes/tokenscope/` by default, even if you do not use Hermes; there, set `TOKENSCOPE_HOME` to move it (the Hermes plugin always records in the Hermes home). Rows expire seven days after they are recorded ([settings](docs/ledger-pilot.md)).
+- The ledger is stored under `~/.hermes/tokenscope/` by default, even if you do not use Hermes; there, set `TOKENSCOPE_HOME` to move it (the Hermes plugin always records in the Hermes home). Calls read from the files of Claude Code, Codex and OpenCode are kept for 90 days; calls recorded live by Hermes or the SDK expire seven days after they are recorded ([settings](docs/everyday-use.md#retention-and-limits)).
 
 **No agent history to hand?** Explore a synthetic one:
 
@@ -109,7 +109,7 @@ tokenscope init
 tokenscope experiment report cap-output
 ```
 
-The session id is your agent's own; for Claude Code it is the transcript's file name. For Hermes, use `--profile default` and skip `init`. **Before a study longer than a few days, raise `TOKENSCOPE_RETENTION_SECONDS`** (for example `7776000`, 90 days). Rows already recorded keep their old expiry.
+The session id is your agent's own; for Claude Code it is the transcript's file name. For Hermes, use `--profile default` and skip `init`. **Before a study longer than a few days, raise `TOKENSCOPE_RETENTION_SECONDS`** (for example `7776000`, 90 days). Rows already recorded keep their old expiry. Ingested agents already keep 90 days.
 
 The report is built to resist a flattering reading. From the synthetic demo† (14 days of data, all three profiles, change marked five days back), abridged:
 

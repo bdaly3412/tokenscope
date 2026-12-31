@@ -38,6 +38,8 @@ Prompts, replies, tool calls and their output, error messages, titles, directori
 
 ## Running it again
 
+Calls are kept for [90 days, counted from the call](sdk.md#calls-read-from-an-agents-own-files), so running it again changes no total.
+
 A message already stored is completed, never rewritten: a count the row did not know is filled and `output_tokens` can only grow; a known value is never lowered or erased, and where two copies disagree the stored one stays (`upgraded` counts changed rows).
 
 ## Field mapping

@@ -15,7 +15,7 @@ tests: [tests/test_history.py]
 
 ## Why this shape
 
-The ledger keeps seven days. Sums are grouped by which counters were reported, so a group behaves as one row in `tokenscope/measure.py:bounds` and nothing missing becomes 0. The report turns groups back into rows and hands them to `experiment.py`, so there is no second set of rules.
+The ledger keeps seven days, 90 for ingested files. Sums are grouped by which counters were reported, so a group behaves as one row in `tokenscope/measure.py:bounds` and nothing missing becomes 0. The report turns groups back into rows and hands them to `experiment.py`, so there is no second set of rules.
 
 ## Shape
 

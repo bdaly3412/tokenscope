@@ -330,7 +330,7 @@ def _v2(args):
             q['verdict'] = 'record incomplete'
         from . import health
 
-        data, text = health.stamp(data, anomalies.render(data), home, only, oldest, told=bool(lost))
+        data, text = health.stamp(data, anomalies.render(data), home, only, oldest, told=bool(lost), window=since)
         if lost:
             data, text = incomplete(data, lost), f"INCOMPLETE: the ledger of {', '.join(lost)} could not be read and was not assessed\n{text}"
         print(json.dumps(data, indent=2) if args.json else text)

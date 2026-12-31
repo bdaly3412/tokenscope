@@ -7,7 +7,7 @@ tokenscope history --json          # schemas/history.json
 tokenscope history update          # bring the daily aggregates up to date now
 ```
 
-The ledger keeps each call for 7 days. Before calls expire, TokenScope adds them to a small file of daily sums, and `history` compares two periods from it. The answer is **yes**, **no** or **cannot tell**, with the reasons. It is an association, not proof, and weighted units are not money.
+The ledger keeps each call for 7 days, or 90 when it was ingested from an agent's files. Before calls expire, TokenScope adds them to a small file of daily sums, and `history` compares two periods from it. The answer is **yes**, **no** or **cannot tell**, with the reasons. It is an association, not proof, and weighted units are not money.
 
 ## When it says yes or no
 

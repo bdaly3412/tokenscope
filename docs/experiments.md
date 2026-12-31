@@ -23,8 +23,8 @@ result there; `link` does the same for a suite, or for an experiment that alread
 path and whether a verified improvement still holds are in `tokenscope optimise --explain ID`
 ([recommendations.md](recommendations.md#following-a-finding)). An id is looked up in the last 7 days over all profiles, then in the
 profiles you name; add `--days`, `--project` or `--claude-dir` if it was found with them. The verdict is the one `report` gives.
-Record your outcomes before you stop: the result is recorded once, and the ledger keeps its rows for 7 days unless you raise
-`TOKENSCOPE_RETENTION_SECONDS`, so a before window longer than that is only partly there.
+Record your outcomes before you stop: the result is recorded once, and the ledger keeps its rows for 7 days (90 for calls
+ingested from agent files) unless you raise `TOKENSCOPE_RETENTION_SECONDS`, so a before window longer than that is only partly there.
 `stop` also keeps the result of any experiment beside it in `experiments.json`; [`tokenscope history`](history.md) lists it.
 
 ## Method

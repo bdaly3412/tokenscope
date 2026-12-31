@@ -128,10 +128,12 @@ REPORTS = [['today'], ['week'], ['models'], ['sessions'], ['trend'], ['projects'
 @pytest.mark.parametrize('command', REPORTS, ids=lambda c: c[0])
 def test_reports_warn_only_when_data_is_partial(tmp_path, capsys, command):
     good, partial = tmp_path / 'good', tmp_path / 'partial'
-    sdk.record_many([ev('a', **FULL)], good)
-    sdk.record_many([ev('a', **FULL), ev('b', input_tokens=5)], partial)
+    began = dict(ev('first', **FULL), started_at=time.time() - 60 * 86400)  # recorded for longer than any window here
+    sdk.record_many([began, ev('a', **FULL)], good)
+    sdk.record_many([began, ev('a', **FULL), ev('b', input_tokens=5)], partial)
     assert 'DATA ' not in cli(capsys, good, *command)
-    assert 'DATA PARTIAL: 1 of 2 calls have missing or contradictory usage' in cli(capsys, partial, *command)
+    seen = 3 if command[0] in ('projects', 'waste', 'tools', 'compress-audit') else 2  # without --days these read everything
+    assert f'DATA PARTIAL: 1 of {seen} calls have missing or contradictory usage' in cli(capsys, partial, *command)
     data = json.loads(cli(capsys, partial, *command, '--json'))
     assert data['data_trust']['state'] == 'partial'
     schema = SCHEMAS / ('recommendations.json' if command[0] == 'optimise' else f'{command[0]}.json')
@@ -163,7 +165,7 @@ def test_trust_counts_only_the_window(tmp_path):
     sdk.record_many([dict(ev('old', input_tokens=5), started_at=time.time() - 10 * 86400), ev('new', **FULL)], tmp_path)
     assert health.trust(tmp_path)['unknown_usage_calls'] == 1
     assert health.trust(tmp_path, since=time.time() - 86400) == dict(
-        state='no_known_gaps', calls=1, unknown_usage_calls=0, dropped_events=None, unreadable_ledgers=[], reasons=[])
+        state='no_known_gaps', calls=1, unknown_usage_calls=0, dropped_events=None, unreadable_ledgers=[], stored_from={}, reasons=[])
 
 
 def test_a_drop_warns_only_windows_it_may_fall_in(tmp_path):

@@ -302,6 +302,8 @@ function renderHead(models, overview) {
   if (m0) parts.push(`leading model: ${m0.model}${m0.share_pct == null ? '' : ` (${Math.round(m0.share_pct)}%)`}`);
   const line = document.getElementById('lead-line');
   line.textContent = parts.length ? parts.join(' \u00b7 ').replace(/^l/, 'L') + (models.share_basis === 'known usage' ? ' of known relative usage.' : ' of relative usage.') : '';
+  const short = Object.entries((overview && overview.stored_from) || {}).map(([name, day]) => `${day} (${label(name)})`);
+  if (short.length) line.textContent += `${line.textContent && ' '}These ${state.days} days are not all stored: calls only from ${short.join(', ')}.`;
 }
 
 function bars(items, filter) {

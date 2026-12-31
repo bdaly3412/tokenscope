@@ -1,6 +1,6 @@
 """Read-only OpenAI Codex session source (docs/codex.md).
 
-Usage rows: one ``tokenscope.usage.v1`` event per model response, written through ``sdk.record_many`` as agent
+Usage rows: one ``tokenscope.usage.v1`` event per model response, written through ``sdk.record_files`` as agent
 ``codex`` (idempotent on ``event_id``). Invariants: session files are only read; no prompt, reply, tool content, path,
 cwd, git data, instruction text or account/user id is written anywhere; unreadable or unknown lines are skipped and
 counted, errors never echo content. Plan-window percentages (``load_limits``) are read by `ingest codex`, never stored.
@@ -261,7 +261,8 @@ def ingest(codex_dir, home=None, since_days=None, dry_run=False, full=False, now
         files = session_files(codex_dir, skipped)
     except OSError as exc:
         raise ReadError(type(exc).__name__) from None
-    old = {} if full else _load_checkpoint(home)
+    # the checkpoint holds only while the ledger does: not for one that was deleted, or that now keeps calls for longer
+    old = _load_checkpoint(home) if not full and sdk.file_state(home, AGENT, now)[1] else {}
     old = {k: v for k, v in old.items() if type(v) is dict}  # an old/foreign checkpoint is just a full re-read
     new, paired, scans, named = {}, set(), {}, defaultdict(list)
     for path in files:  # Codex ends a rollout's name with its thread id: index every dash-separated ending
@@ -318,22 +319,18 @@ def ingest(codex_dir, home=None, since_days=None, dry_run=False, full=False, now
             valid.append(e)
         except ValueError:
             skipped['rejected_invalid'] += 1
-    calls, written, rejected, upgraded, issues = len(valid), 0, 0, 0, []
-    if valid and not dry_run:
-        written, bad = sdk.record_many(valid, home)
-        rejected = len(bad)
-        skipped['rejected_invalid'] += rejected
-        if calls - written - rejected > 0:  # already stored: fill what this read knows and the row does not
-            try:
-                upgraded = complete(valid, home)
-            except (OSError, sqlite3.Error) as exc:  # the new rows are committed; the files are read again next run
-                upgraded = None
-                issues.append(f'upgrade skipped: {type(exc).__name__}')
+    out, upgraded, issues = {}, 0, []
+    stored = sdk.ingest_files(AGENT, valid, home, out, skipped, full=since is None, dry_run=dry_run, now=now)
+    if stored:  # some were already stored: fill what this read knows and the row does not
+        try:
+            upgraded = complete(stored, home)
+        except (OSError, sqlite3.Error) as exc:  # the new rows are committed; the files are read again next run
+            upgraded = None
+            issues.append(f'upgrade skipped: {type(exc).__name__}')
     if not dry_run and since is None and not issues:
         _save_checkpoint(home, new)
     skipped = {k: v for k, v in sorted(skipped.items()) if v}
-    return {'files': len(files), 'calls': calls, 'written': written,
-            'duplicates': 0 if dry_run else calls - written - rejected, 'upgraded': upgraded, 'skipped': skipped,
+    return {'files': len(files), **out, 'upgraded': upgraded, 'skipped': skipped,
             **dict(sorted(stats.items())), 'dry_run': dry_run, **({'issues': issues} if issues else {})}
 
 
@@ -606,7 +603,7 @@ def run(args):
     extra = ''.join(f', {k.replace("_", " ")} {out[k]}' for k in ('unchanged_files', 'subagent_threads', 'failed_turns',
                                                                   'usage_limit_turns') if out.get(k))
     print(f"files {out['files']}, calls {out['calls']}, written {out['written']}, duplicates {out['duplicates']}"
-          f"{extra}, skipped: {skips}" + (' (dry run: nothing written)' if args.dry_run else ''))
+          f"{extra}, skipped: {skips}" + (' (dry run: nothing written)' if args.dry_run else '') + sdk.full_text(out))
     if out['limits']:
         print(_limits_text(out['limits']))
     return 0
