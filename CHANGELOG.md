@@ -5,6 +5,7 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 ## [Unreleased]
 
 ### Changed
+- [Recommendations validation](docs/recommendations-validation.md) says the advice has been validated in one environment only, and replaces the old Hermes-only procedure with a review of about 30 minutes for Claude Code, Codex, OpenCode and Hermes, with a form and only `tokenscope share` output to send back.
 - The README is shorter and starts with what TokenScope shows and the commands to run. It describes the published release; everything that is only on `main` is in one section, and `tests/test_readme.py` checks that the section names every unreleased command and source. Details moved to the pages that own them.
 - The [documentation index](docs/README.md) is grouped and lists every page. `tests/test_docs_links.py` checks that, and that every link and anchor between the pages resolves.
 - `docs/install.md` installs and updates from PyPI.
