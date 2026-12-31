@@ -1487,6 +1487,15 @@ def _roll_history(args):
         print(f'tokenscope: the history of {name} was {what}', file=sys.stderr)
 
 
+def _missing_folder(args):
+    """The flag that names a folder which is not there, or None. A default folder that is absent is an agent never used."""
+    flag = {'claude-code': 'claude_dir', 'codex': 'codex_dir', 'opencode': 'opencode_dir'}.get(args.source)
+    given = flag and getattr(args, flag)
+    if not given or os.path.isdir(given) or args.source == 'opencode' and str(given).endswith('.db') and os.path.isfile(given):
+        return None
+    return '--' + flag.replace('_', '-')
+
+
 def _settle_study(args):
     """Say that the ledger keeps its calls for a study, or end that. False when it could not be ended."""
     from . import sdk, sources
@@ -1724,6 +1733,9 @@ def _dispatch(args, parser, ingest_timeout, person):
         if errors := core.setting_errors():
             print(f"tokenscope ingest: {'; '.join(errors)}", file=sys.stderr)
             return 3
+        if missing := _missing_folder(args):
+            print(f'tokenscope ingest {args.source}: {missing}: no such folder; nothing was read', file=sys.stderr)
+            return 2
         _roll_history(args)
         previous, core.WRITER_TIMEOUT = core.WRITER_TIMEOUT, ingest_timeout  # a person is waiting: outwait a background ingest
         try:
