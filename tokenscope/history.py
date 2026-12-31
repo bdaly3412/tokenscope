@@ -28,14 +28,15 @@ from .measure import (add, answered, bounds, cache_read_known, cache_read_share,
 VERSION, APP_ID = 1, 0x54534831  # "TSH1": a file without it is not ours and is never written
 DAY = 86400
 MAX_DAYS = 400            # thirteen months: a month can be compared with the same month last year
-MAX_BYTES = 32 * 1024**2  # above it the oldest whole days go; twice this is a hard stop
+MAX_BYTES = 32 * 1024**2  # above it old digests go, then the oldest whole days; twice this is a hard stop
 MAX_GROUPS = 5000         # groups in one day; above it the day keeps no session detail
-CLOSE_DAYS = 35           # a day with no rows left keeps its event digests this long (Claude Code keeps transcripts 30 days)
+CLOSE_DAYS = 35           # a day this young keeps its event digests even above MAX_BYTES (Claude Code keeps transcripts 30 days)
 IMPORTED_DAYS = 28        # a transcript day first read later than this may already have lost files
 MAX_AGE = 3600            # an automatic roll is skipped when the last one is younger
 HISTORY_LAG = 3600
 MAX_CALLS = 300_000       # calls one comparison reads
-DIGEST = 8
+DIGEST = 8                # bytes of a call's SHA-256: 16 MB for 5,000 calls on each of MAX_DAYS, and a new call is taken for one of
+                          # its day's 5,000 with a chance of 3 in 10**16
 UNDATED = -1              # calls without a usable start time: kept apart, in no day
 LABEL = 'association, not proof; proxy, not billing'
 SCHEMA_V1 = (
@@ -177,8 +178,9 @@ def _gap(db, first, last, why, calls):
 _DATED = "typeof(started_at) IN ('integer', 'real') AND started_at >= 0 AND started_at < :limit"
 _DAY = f'CASE WHEN {_DATED} THEN CAST(started_at / {DAY} AS INTEGER) ELSE {UNDATED} END'
 # Changes whenever a row of the day is added, pruned or completed, so an unchanged day costs only its share of one scan. The
-# sums are compared with the last ones, never shown.
-_SIG = ', '.join(['count(*)', 'total(rowid)', 'count(session_id)', 'count(model)',
+# sums are compared with the last ones, never shown. An emptied ledger numbers its rows from 1 again, so of calls without usage
+# only the ids differ; what is stored is a hash.
+_SIG = ', '.join(['count(*)', 'min(event_id)', 'max(event_id)', 'total(rowid)', 'count(session_id)', 'count(model)',
                   *(f'{f}({k})' for k in TOKEN_FIELDS for f in ('count', 'total'))])
 _COLUMNS = ('event_id', 'session_id', 'model', 'kind', 'outcome', 'aux_task', 'started_at', *TOKEN_FIELDS)
 
@@ -220,11 +222,17 @@ def _join(digests):
     return b''.join(sorted(digests))
 
 
-def _roll_day(db, src, day, old, sig, limit):
+def _roll_day(db, src, day, old, sig, count, limit):
     """Bring one day up to date. Returns (how many counted rows are newly gone from the ledger, the ledger's rows of the day).
 
     While every counted row is still there the day is written again from the rows, so a counter completed later arrives.
-    Once one is gone only rows never seen before are added: nothing counted is lowered, erased or counted twice."""
+    Once one is gone only rows never seen before are added: nothing counted is lowered, erased or counted twice.
+    `count`: the ledger's rows of the day. A closed day has no digests, so any row there may be one it never counted."""
+    if old is not None and old['closed']:
+        if count:
+            _gap(db, day, day, 'late', 0)
+        db.execute('UPDATE day SET live = ?, sig = ? WHERE day = ?', (count, sig, day))
+        return max(0, old['live'] - count), []
     where, args = ((f'NOT ({_DATED})', {}) if day == UNDATED else
                    (f'{_DATED} AND started_at >= :a AND started_at < :b', dict(a=day * DAY, b=(day + 1) * DAY)))
     rows = [] if sig is None else [dict(r) for r in src.execute(
@@ -234,12 +242,8 @@ def _roll_day(db, src, day, old, sig, limit):
         _put(db, day, rows)
         db.execute('INSERT INTO day VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0, 0)', (day, len(live), len(live), sig, _join(live), b''))
         return 0, rows
-    if old['seen'] is None:  # closed: which rows it counted is no longer known
-        if len(live) > old['calls']:
-            _gap(db, day, day, 'late', 0)
-        db.execute('UPDATE day SET live = ?, sig = ? WHERE day = ?', (len(live), sig, day))
-        return max(0, old['live'] - len(live)), []
-    seen = _split(old['seen'])
+    seen, was_gone = map(_split, db.execute('SELECT seen, gone FROM day WHERE day = ?', (day,)).fetchone())
+    was_gone = was_gone if old['live'] else seen  # _trim does not keep the same digests twice
     gone, new = seen - live.keys(), live.keys() - seen
     if not gone:
         db.execute('DELETE FROM usage WHERE day = ?', (day,))
@@ -248,9 +252,10 @@ def _roll_day(db, src, day, old, sig, limit):
         _put(db, day, [live[k] for k in new])
     db.execute('UPDATE day SET calls = ?, live = ?, sig = ?, seen = ?, gone = ? WHERE day = ?',
                (len(seen | new), len(live), sig, _join(seen | new), _join(gone), day))
-    if gone and any(live[k]['aux_task'] == 'compression' for k in new):  # the calls around it may be among those that are gone
-        db.execute('UPDATE day SET compressions = compressions + 1, silent = silent + 1 WHERE day = ?', (day,))
-    return len(gone - _split(old['gone'])), rows
+    late = sum(live[k]['aux_task'] == 'compression' for k in new) if gone else 0  # the calls around them may be among those gone
+    if late:
+        db.execute('UPDATE day SET compressions = compressions + ?1, silent = silent + ?1 WHERE day = ?2', (late, day))
+    return len(gone - was_gone), rows
 
 
 def _roll_compressions(db, src, limit):
@@ -352,19 +357,19 @@ def _roll(db, ledger, now, live=None):
             raise HistoryError('the ledger was written by a newer tokenscope')
         meta = _meta(db)
         floor = max(meta.get('floor', 0), today - MAX_DAYS)
-        sigs, below = {}, 0  # below: rows of days that are no longer kept
+        sigs, counts, below = {}, {}, 0  # below: rows of days that are no longer kept
         try:
             for day, *sig in src.execute(f'SELECT {_DAY} AS d, {_SIG} FROM requests GROUP BY d', dict(limit=limit)):
                 if UNDATED < day < floor:
                     below += sig[0]
                 else:
-                    sigs[day] = json.dumps(sig)
+                    sigs[day], counts[day] = digest(json.dumps(sig)), sig[0]
         except sqlite3.DatabaseError as error:
             if core._busy_error(error):
                 raise
             raise HistoryError('the ledger is damaged') from error
         db.row_factory = sqlite3.Row
-        stored = {r['day']: r for r in db.execute('SELECT * FROM day')}
+        stored = {r['day']: r for r in db.execute('SELECT day, live, sig, seen IS NULL AS closed FROM day')}  # digests are read when needed
         db.row_factory = None
         was_below = meta.get('below', 0) + sum(r['live'] for d, r in stored.items() if UNDATED < d < floor)
         gone, touched = max(0, was_below - below), []
@@ -372,7 +377,7 @@ def _roll(db, ledger, now, live=None):
             old, sig = stored.get(day), sigs.get(day)
             if old is not None and old['sig'] == sig:
                 continue
-            n, rows = _roll_day(db, src, day, old, sig, limit)
+            n, rows = _roll_day(db, src, day, old, sig, counts.get(day, 0), limit)
             gone += n
             touched += rows
             if old is None and UNDATED < day < today - IMPORTED_DAYS and any(from_transcript(r['event_id']) for r in rows):
@@ -403,11 +408,13 @@ def _roll(db, ledger, now, live=None):
 
 
 def _trim(db, now, max_bytes=None):
-    """Keep the store within its limits by deleting whole old days, and say from where on it is kept."""
+    """Keep the store within its limits and say from where on it is kept. Above its size, the digests of days over CLOSE_DAYS
+    old go first, oldest first: such a day keeps its sums, but is closed, so a row that comes later marks it. Then whole days."""
     today, max_bytes = day_of(now), MAX_BYTES if max_bytes is None else max_bytes
-    db.execute('UPDATE day SET seen = NULL, gone = NULL WHERE live = 0 AND day BETWEEN 0 AND ?', (today - CLOSE_DAYS - 1,))
+    db.execute("UPDATE day SET gone = x'' WHERE live = 0 AND length(gone) > 0")  # all of `seen` is gone: once is enough
     size = db.execute('PRAGMA page_size').fetchone()[0]
     pages = lambda name: db.execute(f'PRAGMA {name}').fetchone()[0]  # noqa: E731
+    over = lambda: (pages('page_count') - pages('freelist_count')) * size > max_bytes  # noqa: E731
     floor = max(_meta(db).get('floor', 0), today - MAX_DAYS)
     while True:
         for table in ('usage', 'day'):
@@ -415,8 +422,13 @@ def _trim(db, now, max_bytes=None):
         db.execute('DELETE FROM gap WHERE last < ?', (floor,))
         db.execute('DELETE FROM session WHERE seen < ?', (floor * DAY,))
         db.execute('DELETE FROM config WHERE day < (SELECT max(c.day) FROM config c WHERE c.key = config.key AND c.day <= ?)', (floor,))
+        for old in db.execute('SELECT day FROM day WHERE live = 0 AND seen IS NOT NULL AND day BETWEEN 0 AND ? ORDER BY day',
+                              (today - CLOSE_DAYS - 1,)).fetchall() if over() else ():
+            db.execute('UPDATE day SET seen = NULL, gone = NULL WHERE day = ?', old)
+            if not over():
+                break
         days = db.execute('SELECT day, live FROM day WHERE day >= 0 ORDER BY day LIMIT 2').fetchall()
-        if len(days) < 2 or (pages('page_count') - pages('freelist_count')) * size <= max_bytes:
+        if len(days) < 2 or not over():
             break
         floor = days[1][0]
         _set(db, below=_meta(db).get('below', 0) + days[0][1])  # its rows still in the ledger will be pruned one day

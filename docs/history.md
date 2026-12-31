@@ -34,9 +34,11 @@ Results of tasks stay in `outcomes.jsonl`, which is never pruned, and are read f
 
 A day is written again from its rows while they all exist, so late calls and completed counters arrive. Once a row is pruned, calls can only be added to that day.
 
-**Limits.** 400 days and 32 MB per ledger. Above either, the oldest whole days are deleted and then read "not recorded", not 0. A day with over 5,000 groups keeps its sums but no sessions, and cannot be compared. A comparison reads at most 300,000 calls.
+**Late calls.** A day also keeps an 8-byte hash of each call it counted, for as long as the day itself is kept. So calls that arrive months later are added, and calls that were already counted and are read again change nothing. A day without these hashes is closed: any call that arrives for it leaves its sums as they are and marks the day as not wholly recorded, even if the call may have been counted before. A day is closed when its hashes were given up for space, or by an earlier version, which deleted them after 35 days.
 
-**Privacy.** No prompts, paths, task text or ids are stored. Session ids and project names are stored as short SHA-256 hashes without a key: someone who can guess a project name can check the guess. Model names and the allowlisted Hermes settings are stored as they are. 
+**Limits.** 400 days and 32 MB per ledger. Above 32 MB, the call hashes of days over 35 days old with no rows left in the ledger go first, oldest first. If that is not enough, or after 400 days, the oldest whole days are deleted and then read "not recorded", not 0. In a synthetic test, 400 days of 5,000 calls in 50 sessions took 22 MB, 14 MB of it hashes. A day with over 5,000 groups keeps its sums but no sessions, and cannot be compared. A comparison reads at most 300,000 calls.
+
+**Privacy.** No prompts, paths, task text or ids are stored. Session ids, call ids and project names are stored as short SHA-256 hashes without a key: someone who can guess a project name can check the guess. Model names and the allowlisted Hermes settings are stored as they are. 
 
 **To keep none,** set `TOKENSCOPE_HISTORY=0` where your agents and ingests run, then delete the file. Without the setting it is made again from the calls still in the ledger. `history update` by hand still writes.
 
