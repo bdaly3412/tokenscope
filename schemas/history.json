@@ -34,6 +34,9 @@
             "note": { "type": "string" },
             "diff": { "type": ["number", "null"] },
             "rel": { "type": ["number", "null"], "description": "Change in weighted units per answered main call that reported; -0.1 is 10% less." },
+            "break_even_per_failed_call": {"type": ["number", "null"]},
+            "days": {"type": "array"},
+            "sessions": {"type": "array"},
             "interval_rel": { "type": ["array", "null"], "items": { "type": "number" }, "minItems": 2, "maxItems": 2 }
           } }
       ]
@@ -42,7 +45,7 @@
       "oneOf": [
         { "type": "null" },
         { "type": "object", "required": ["status", "reason", "diff", "interval", "cost_per_accepted", "skipped"],
-          "properties": { "status": { "type": "string" }, "reason": { "type": ["string", "null"] } } }
+          "properties": {"diff": {"type": ["number", "null"]}, "interval": {"type": ["array", "null"], "items": {"type": "number"}}, "cost_per_accepted": {"type": ["object", "null"]}, "skipped": {"type": "object"},  "status": { "type": "string" }, "reason": { "type": ["string", "null"] } } }
       ]
     },
     "configuration": {

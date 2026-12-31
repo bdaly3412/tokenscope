@@ -56,7 +56,9 @@
         "duration_s": { "type": ["number", "null"], "minimum": 0 },
         "cache_rebuilds": { "type": ["integer", "null"], "minimum": 0,
           "description": "Null when no call reported cache writes." },
-        "delegated": { "type": "boolean" }
+        "delegated": { "type": "boolean" },
+        "sessions": { "type": "integer", "minimum": 1, "description": "Only with --tree: the sessions of the delegation tree, the parent included." },
+        "children": { "type": "integer", "minimum": 0, "description": "Only with --tree: how many delegated sessions are in the tree." }
       }
     }
   }

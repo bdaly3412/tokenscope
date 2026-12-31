@@ -47,19 +47,22 @@ def is_type(value, name):
     return isinstance(value, TYPES[name])
 
 
-def errors(value, schema, root, path="$"):
-    """The places where `value` breaks `schema`, each as "path: why"."""
+def errors(value, schema, root, path="$", declared=True):
+    """The places where `value` breaks `schema`, each as "path: why". With `declared`, a field of an object that lists
+    its properties and does not list this one is one of them."""
     if "$ref" in schema:
         node = root
         for part in schema["$ref"].lstrip("#/").split("/"):
             node = node[part]
-        return errors(value, node, root, path)
+        return errors(value, node, root, path, declared)
 
     out = []
     if "oneOf" in schema:
-        matches = sum(not errors(value, option, root, path) for option in schema["oneOf"])
-        if matches != 1:
-            out.append(f"{path}: expected one matching schema, got {matches}")
+        matches = [option for option in schema["oneOf"] if not errors(value, option, root, path, False)]
+        if len(matches) != 1:
+            out.append(f"{path}: expected one matching schema, got {len(matches)}")
+        else:
+            out += errors(value, matches[0], root, path, declared)
     if "const" in schema and value != schema["const"]:
         out.append(f"{path}: unexpected constant")
     if "enum" in schema and value not in schema["enum"]:
@@ -83,11 +86,14 @@ def errors(value, schema, root, path="$"):
         extra = schema.get("additionalProperties", True)
         for key, item in value.items():
             if key in props:
-                out += errors(item, props[key], root, f"{path}.{key}")
+                out += errors(item, props[key], root, f"{path}.{key}", declared)
             elif extra is False:
                 out.append(f"{path}.{key}: not in the schema")
             elif isinstance(extra, dict):
-                out += errors(item, extra, root, f"{path}.{key}")
+                out += errors(item, extra, root, f"{path}.{key}", declared)
+            elif props and declared:
+                # A field the report gives and the schema does not name: a reader of the schema cannot know it.
+                out.append(f"{path}.{key}: not declared")
 
     if isinstance(value, list):
         if "minItems" in schema and len(value) < schema["minItems"]:
@@ -96,11 +102,11 @@ def errors(value, schema, root, path="$"):
             out.append(f"{path}: {len(value)} items, at most {schema['maxItems']} wanted")
         prefix = schema.get("prefixItems", [])
         for i, item_schema in enumerate(prefix[: len(value)]):
-            out += errors(value[i], item_schema, root, f"{path}[{i}]")
+            out += errors(value[i], item_schema, root, f"{path}[{i}]", declared)
         item_schema = schema.get("items")
         if item_schema is not None:
             for i in range(len(prefix), len(value)):
-                out += errors(value[i], item_schema, root, f"{path}[{i}]")
+                out += errors(value[i], item_schema, root, f"{path}[{i}]", declared)
     return out
 
 
