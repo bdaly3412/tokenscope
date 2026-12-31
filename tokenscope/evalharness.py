@@ -16,6 +16,7 @@ import math
 import os
 import re
 import secrets
+import select
 import signal
 import sqlite3
 import subprocess
@@ -137,6 +138,21 @@ def _kill(proc):
     proc.kill()
 
 
+def _wait(proc, timeout):
+    """proc.wait(timeout), which until Python 3.15 only looks every 50 ms on POSIX: an attempt then seems to last up to 50 ms longer than it did.
+    Linux tells at once when a process has ended."""
+    end = time.monotonic() + timeout
+    with contextlib.suppress(AttributeError, OSError):  # no pidfd_open on this system: wait() below does it all
+        fd = os.pidfd_open(proc.pid)
+        try:
+            ended = select.poll()
+            ended.register(fd, select.POLLIN)
+            ended.poll(min(timeout * 1000, 2 ** 31 - 1))
+        finally:
+            os.close(fd)
+    return proc.wait(max(0, end - time.monotonic()))
+
+
 def _exec(argv, cwd, env, timeout, show):
     """(exit code or None, reason or None): reason is 'timeout' or 'cannot_run' when no exit code exists."""
     out = None if show else subprocess.DEVNULL
@@ -146,7 +162,7 @@ def _exec(argv, cwd, env, timeout, show):
     except OSError:
         return None, 'cannot_run'
     try:
-        return proc.wait(timeout), None
+        return _wait(proc, timeout), None
     except subprocess.TimeoutExpired:
         _kill(proc)
         proc.wait()

@@ -515,3 +515,21 @@ def test_a_run_records_faults_of_attempts_that_call_a_model(tmp_path):
     m = ev.run_suite(tmp_path / 'h', tmp_path / 'suite.json', run_id='r')
     assert [a.get('fault', 'not judged') for a in m['attempts']] == [True, True, 'not judged']
     assert not any('agent_version' in a for a in m['attempts'])
+
+
+@pytest.mark.parametrize('pidfd', [True, False])
+def test_the_end_of_an_attempt_is_seen_at_once_and_its_timeout_kept(monkeypatch, pidfd):
+    """Popen.wait(timeout) sleeps up to 50 ms between two looks, which went into the wall time of every attempt."""
+    if not pidfd:
+        monkeypatch.delattr(ev.os, 'pidfd_open', raising=False)
+    elif not hasattr(ev.os, 'pidfd_open') or sys.version_info >= (3, 15):
+        pytest.skip('only Linux has it, and Python 3.15 does this itself')
+    naps, sleep = [], ev.time.sleep
+    monkeypatch.setattr(ev.time, 'sleep', lambda s: naps.append(s) or sleep(s))
+    assert ev._exec([PY, '-c', 'import time; time.sleep(0.2); raise SystemExit(3)'], None, None, 30, False) == (3, None)
+    assert not (pidfd and naps)
+    began = ev.time.monotonic()
+    assert ev._exec([PY, '-c', 'import time; time.sleep(30)'], None, None, 0.3, False) == (None, 'timeout')
+    assert 0.3 <= ev.time.monotonic() - began < 15
+    if pidfd:
+        assert ev._exec([PY, '-c', 'pass'], None, None, 1e12, False) == (0, None)  # more than poll() can take
