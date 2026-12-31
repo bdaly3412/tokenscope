@@ -4,6 +4,7 @@ import argparse
 import collections
 import contextlib
 import difflib
+import errno
 import json
 import math
 import os
@@ -561,8 +562,11 @@ def _export(args):
             sys.stdout.write(text)
         else:  # UTF-8 bytes whatever the console codepage (a redirected Windows stdout is cp1252)
             sys.stdout.flush()
-            out.write(text.encode('utf-8'))
-            out.flush()
+            try:
+                out.write(text.encode('utf-8'))
+                out.flush()
+            except OSError as e:
+                sys.stdout.drop(e)
         return 0
     try:
         export.write_atomic(args.out, text, args.force)
@@ -1546,7 +1550,7 @@ class Parser(argparse.ArgumentParser):
 class _Plain:
     """A text stream for a terminal: recorded names (models, tasks, profiles) can hold characters a terminal would act on, so
     whatever is not printable is written as \\uXXXX, which JSON reads as the same character, and so is a character the stream
-    cannot encode.
+    cannot encode. A reader that has left, as `| head` does, is not an error: the command goes on to its exit code.
     Everything else is the stream's."""
 
     def __init__(self, stream):
@@ -1555,10 +1559,30 @@ class _Plain:
     def write(self, text):
         shown = core.plain(text)
         try:
-            self._stream.write(shown)
-        except UnicodeEncodeError as e:  # a path or name the console has no letters for
-            self._stream.write(''.join(c if _encodes(c, e.encoding) else json.dumps(c)[1:-1] for c in shown))
+            try:
+                self._stream.write(shown)
+            except UnicodeEncodeError as e:  # a path or name the console has no letters for
+                self._stream.write(''.join(c if _encodes(c, e.encoding) else json.dumps(c)[1:-1] for c in shown))
+        except OSError as e:
+            self.drop(e)
         return len(text)
+
+    def flush(self):
+        try:
+            self._stream.flush()
+        except OSError as e:
+            self.drop(e)
+
+    def drop(self, error):
+        """Send what is left nowhere when `error` says that the reader has left (Windows says EINVAL); else raise it."""
+        if not (isinstance(error, BrokenPipeError) or os.name == 'nt' and error.errno == errno.EINVAL):
+            raise error
+        with open(os.devnull, 'wb') as null:
+            os.dup2(null.fileno(), self._stream.fileno())
+
+    def writelines(self, lines):
+        for line in lines:
+            self.write(line)
 
     def __getattr__(self, name):
         return getattr(self._stream, name)
@@ -1577,7 +1601,10 @@ def main(argv=None, *, ingest_timeout=10.0, person=True):
     ``person`` asked for it: such an ingest never ends a study."""
     wrap = lambda s: s and _Plain(s)  # None under pythonw
     with contextlib.redirect_stdout(wrap(sys.stdout)), contextlib.redirect_stderr(wrap(sys.stderr)):
-        return _main(argv, ingest_timeout, person)
+        code = _main(argv, ingest_timeout, person)
+        if sys.stdout:
+            sys.stdout.flush()  # now, where a reader that has left is not reported as an error
+        return code
 
 
 def _main(argv, ingest_timeout, person):

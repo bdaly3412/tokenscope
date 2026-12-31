@@ -97,6 +97,27 @@ def command(home, *args, **kw):
     return subprocess.run([sys.executable, '-m', 'tokenscope', *args], env=env, cwd=home, stderr=subprocess.PIPE, timeout=120, **kw)
 
 
+@pytest.fixture(scope='module')
+def demo_home(tmp_path_factory):
+    out = tmp_path_factory.mktemp('journey') / 'demo'
+    assert main(['demo', '--out', str(out)]) == 0
+    return out
+
+
+@pytest.mark.parametrize(('args', 'code'), [
+    (['optimise', '--json'], 0), (['export', '--format', 'otlp-json'], 0), (['export', '--format', 'jsonl'], 0),
+    (['composition', '--json'], 0), (['today'], 0), (['check', '--max-week', '1'], 1)])  # a gate keeps its verdict
+def test_a_reader_that_leaves_early_is_no_error(demo_home, args, code):
+    read, write = os.pipe()
+    os.close(read)  # `| head` has what it wanted: every write fails
+    try:
+        done = command(demo_home, *args, stdout=write)
+    finally:
+        os.close(write)
+    assert done.returncode == code, done.stderr
+    assert b'Traceback' not in done.stderr and b'BrokenPipe' not in done.stderr, done.stderr
+
+
 @pytest.mark.parametrize('encoding', ['ascii', 'cp1252'])
 def test_init_prints_a_folder_that_the_console_cannot_encode(tmp_path, encoding):
     home = tmp_path / 'p\u00e2th \u6f22'
