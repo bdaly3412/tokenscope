@@ -60,6 +60,12 @@ Each rule is `ok` (observed <= limit), `breach` (observed > limit) or `unknown`,
 `cache_write_tokens` not recorded, or waste whose tool output was not all read. Unknown is never treated as zero. A
 quiet day with ledger rows older than 24 h is a real 0. Weighted rules count every attempt, failed calls included. Missing usage gives an interval ([measurement.md](measurement.md)): the rule is `ok` only if the most it could be is within the limit, `breach` if the least it could be is above it, and otherwise `unknown`, with `observed_max` and `headroom_per_unknown_call` (what each unreported call may have used without breaking the limit).
 
+**Calls known to be missing.** When the totals of Codex or OpenCode hold more than their recorded calls ([known gap](measurement.md#calls-that-were-never-recorded)), the reason names it, and `capture_gap_sessions` has the number of sessions. It never raises `observed`, so it proves no breach, but `ok` must hold with it:
+
+- **Weighted rules:** the gap is added to `observed_max`, in full in every window that its session touches (`capture_gap_at_most`). A gap that still fits stays `ok`. One of unknown size leaves no upper end, so the rule is `unknown`. The gap does not say which provider was used, so it counts for the limit of every route.
+- **`cache_rebuilds_per_day`:** a missing call may be a rebuild. The rule is `unknown` when the missing cache writes have room for enough rebuilds of 30,000 tokens to pass the limit. Where the cache writes are not known, the whole missing prompt counts as written.
+- **`waste_tokens_per_day`:** missing cache writes of 30,000 tokens or more count as idle rebuilds. A session with a gap and no recorded call that day makes the rule `unknown`, because its tool output is not checked.
+
 `state` says why a rule has its status:
 
 | `state` | `status` | Meaning |
@@ -67,7 +73,7 @@ quiet day with ledger rows older than 24 h is a real 0. Weighted rules count eve
 | `compliant` | `ok` | the whole window was recorded and the most it could be is within the limit |
 | `breach` | `breach` | the least it could be is above the limit, even if part of the window is missing |
 | `insufficient_coverage` | `unknown` | recorded use is within the limit, but a profile's record starts inside the window (`covered_hours`, `partly_recorded_profiles`) |
-| `measurement_unavailable` | `unknown` | something the rule needs was not recorded or could not be read, or the newest usage of an agent is missing |
+| `measurement_unavailable` | `unknown` | something the rule needs was not recorded or could not be read, calls that are known to be missing could break the limit, or the newest usage of an agent is missing |
 
 `check` first [reads new agent files](commands.md#automatic-update). If that did not finish or did not work, a limit may already be broken by calls it has not seen, so every rule that is not a breach is `unknown`. The reason names the agent, the last line says why and what to do, and `not_up_to_date` in `--json` has both. With `--strict` it waits up to 60 seconds for the files, else 2; `--wait SECONDS` sets another limit ([how long a command waits](commands.md#how-long-a-command-waits), also for hooks). In a CI or cron job, read the files first, which has no limit:
 
@@ -86,7 +92,7 @@ or `--max-day`, or leave a new profile out with `--profile`. The waste rule read
 | 4 | nothing breached, some rule unknown (`insufficient_coverage` or `measurement_unavailable`), and `--strict` was given |
 
 Argument-parser usage errors (an unknown flag) exit 2, as for every other command, so CI can tell a typo from missing data. `--json` prints
-`{label, strict, exit_code, counts, rules: [{rule, route, status, state, observed, limit, reason}], not_up_to_date: [{agent, label, state, updated_at, note}]}`.
+`{label, strict, exit_code, counts, rules: [{rule, route, status, state, observed, limit, reason, ...}], not_up_to_date: [{agent, label, state, updated_at, note}]}`.
 
 ## `tokenscope outcomes`: cost per verified success
 
