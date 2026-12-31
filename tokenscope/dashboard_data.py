@@ -94,16 +94,16 @@ def anomalies_report(home, only=None, days=28, now=None):
     starts = sources.profile_starts(home, _only(only))
     past = None if lost else anomalies.past_of(home, _only(only), rows, starts, now, days, meta=meta, multipliers=mult)
     out = anomalies.report(rows, meta, now, days, mult, covered_from=starts, lost=lost, past=past)
-    return incomplete(dict(out, assessment=assessment(out['summary'])), lost)
+    return incomplete(dict(out, assessment=assessment(out['judged'])), lost)
 
 
-def assessment(s):
-    """Whether days and sessions were actually scored, so a page can say "not enough history" instead of "0 unusual".
-    Each part: 'assessed' (at least one value had a baseline), 'insufficient_history' (values exist, none could be
-    scored) or 'nothing_to_assess' (no sessions in the recent window). A zero count is only meaningful when 'assessed'."""
-    scored_sessions = s['sessions_considered'] - s['sessions_unscored']
-    return dict(days='assessed' if s['metrics_scored'] else 'insufficient_history',
-                sessions='nothing_to_assess' if not s['sessions_considered'] else 'assessed' if scored_sessions else 'insufficient_history')
+def assessment(judged):
+    """Whether days and sessions could be judged, in one word each, from the report's own `judged`: 'assessed', 'insufficient_history'
+    (there are some, but how many are unusual is unknown; `judged` has the reasons) or 'nothing_to_assess' (no sessions in the
+    recent window). Not from the scores: a session equal to a flat baseline has none and is judged. A zero count is only
+    meaningful when 'assessed'."""
+    word = lambda k: 'assessed' if k['unusual'] is not None else 'insufficient_history'
+    return dict(days=word(judged['days']), sessions=word(judged['sessions']) if judged['sessions']['of'] else 'nothing_to_assess')
 
 
 def tools(home, only=None, days=7, now=None, trips=False):

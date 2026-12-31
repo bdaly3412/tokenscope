@@ -650,6 +650,11 @@ function anomalyLine(d) {
     as.sessions === 'nothing_to_assess' ? 'No sessions in this window to assess.' : null].filter(Boolean).join(' ');
   return [done.join(' \u00b7 '), true, sub || null];
 }
+// What the heading speaks for. A value can be judged without a score, so this counts what was judged, not what was scored.
+function judgedLine(d, exact) {
+  const of = (k, word) => `${exact(d.judged[k].judged)} of ${exact(d.judged[k].of)} ${word}`;
+  return d.judged ? `Judged: ${of('days', 'days')}, ${of('sessions', 'sessions')}. A value equal to a flat baseline is judged without a score.` : '';
+}
 const fmt = (name, v) => (v == null ? null : /share|rate/.test(name) ? Math.round(v * 100) + '%' : compact(v));
 function drawUnusual() {
   const d = tl.unusual, body = tl.more.lastChild, head = tl.more.firstChild;
@@ -662,8 +667,8 @@ function drawUnusual() {
   const skipped = Object.entries(s.metrics_not_scored || {}).map(([k, v]) => `${exact(v)} metric-days: ${k}`).join('; ');
   body.replaceChildren(...[sub ? el('p', 'hint', sub) : null,
     rows.length ? table('Unusual days and sessions', ['Day or session', 'Measure', 'Value', 'Usually', ['', 'o']], rows, 2) : null,
-    el('p', 'hint', `Compared with your own baseline over ${d.window?.days ?? d.days ?? 14} days. A day is scored only when at least ${d.min_baseline} covered days come before it. `
-      + `Scored: ${exact(s.metrics_scored || 0)} metric-days, ${exact((s.sessions_considered || 0) - (s.sessions_unscored || 0))} of ${plural(s.sessions_considered || 0, 'session')}.${skipped ? ` Not scored: ${skipped}.` : ''}`)].filter(Boolean));
+    el('p', 'hint', `Compared with your own baseline over ${d.window?.days ?? d.days ?? 14} days. A day is judged only when at least ${d.min_baseline} covered days come before it. `
+      + `${judgedLine(d, exact)}${skipped ? ` Without a score: ${skipped}.` : ''}`)].filter(Boolean));
 }
 
 // ---- findings ----
