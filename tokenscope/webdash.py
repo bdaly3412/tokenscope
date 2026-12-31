@@ -392,6 +392,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     do_PUT = do_DELETE = do_PATCH = do_OPTIONS = _not_allowed
 
     def do_POST(self):
+        self._answer(self._post)
+
+    def _post(self):
         url = urlsplit(self.path)
         if url.path != '/api/update':
             return self._not_allowed()
@@ -413,8 +416,15 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         self.do_GET()
 
     def do_GET(self):
+        self._answer(self._get)
+
+    def _answer(self, method):
         try:
-            self._get()
+            urlsplit(self.path)
+        except ValueError:  # such as an unclosed [
+            return self.send_error(400)
+        try:
+            method()
         except Exception:  # last resort: answer, echo nothing from the request
             self.close_connection = True
             try:
@@ -471,6 +481,11 @@ class Server(http.server.ThreadingHTTPServer):
         if sys.platform == 'win32' and hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         super().server_bind()
+
+    def handle_error(self, request, client_address):
+        """A client that left is no news. Anything else is named by its class: the default prints a traceback for both."""
+        if not isinstance(error := sys.exception(), OSError):
+            print(f'tokenscope dashboard: a request failed ({type(error).__name__})', file=sys.stderr)
 
     def __init__(self, home, port=0, now=time.time, ingest=None):
         self.files = {p.name: p.read_bytes() for p in WEB.iterdir() if p.is_file() and p.suffix in TYPES} if WEB.is_dir() else {}

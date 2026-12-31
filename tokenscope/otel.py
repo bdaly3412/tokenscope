@@ -515,6 +515,11 @@ class Server(http.server.ThreadingHTTPServer):
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         super().server_bind()
 
+    def handle_error(self, request, client_address):
+        """A client that left is no news. Anything else is named by its class: the default prints a traceback for both."""
+        if not isinstance(error := sys.exception(), OSError):
+            print(f'tokenscope otlp-receiver: a request failed ({type(error).__name__})', file=sys.stderr)
+
     def __init__(self, host, port, agent, home, max_bytes, log):
         if host.lower() not in LOOPBACK:
             raise ValueError('refusing to bind a non-loopback host (127.0.0.1, ::1 or localhost only)')
