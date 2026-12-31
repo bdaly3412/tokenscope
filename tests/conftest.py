@@ -43,6 +43,24 @@ def pytest_report_teststatus(report):
         return 'in another shard', '', ''  # not in the `-rs` list of real skips
 
 
+def _annotation(report):
+    """A failed test as a GitHub annotation: it can be read without signing in, which the log cannot."""
+    def escaped(text, more=''):
+        for c in '%\r\n' + more:
+            text = text.replace(c, f'%{ord(c):02X}')
+        return text
+    crash = getattr(report.longrepr, 'reprcrash', None)
+    said = crash.message if crash else str(report.longrepr)
+    path = report.nodeid.split('::')[0]
+    return f"::error file={escaped(path, ':,')},title={escaped(report.nodeid, ':,')}::{escaped(said[:1000])}"
+
+
+def pytest_terminal_summary(terminalreporter):
+    if os.environ.get('GITHUB_ACTIONS') == 'true':
+        for report in (terminalreporter.getreports('failed') + terminalreporter.getreports('error'))[:10]:  # GitHub shows ten a step
+            terminalreporter.write_line(_annotation(report))
+
+
 _opened_docs = set()
 
 
