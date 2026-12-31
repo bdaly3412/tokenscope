@@ -225,7 +225,7 @@ def share_text(v, places=0):
     """A share (0 to 1) as a percentage: 0% only for nothing and 100% only for all of it, so a small part never reads as none."""
     if v is None:
         return 'unknown'
-    text, step = f'{100 * v:.{places}f}', 10 ** -places
+    text, step = f'{100 * v:z.{places}f}', 10 ** -places  # z: no "-0"
     return (f'<{step:g}%' if v > 0 and not float(text) else f'>{100 - step:g}%' if v < 1 and float(text) >= 100 else f'{text}%')
 
 

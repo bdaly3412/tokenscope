@@ -17,7 +17,7 @@ import sys
 import time
 import unicodedata
 from bisect import bisect_left
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 
 from . import sources
 from .counterfactual import InputError, _p, price_factor, units
@@ -306,6 +306,9 @@ def render(d):
              f"assumptions: ttl {a['ttl_hours']:g} h; keyed by profile and model; answers agree at word-set Jaccard >= {a['answer_agree']:g}; "
              f"follow-ups {on(a['include_followups'])}, tool turns {on(a['include_tool_turns'])}",
              'excluded by default (turns; exact repeats among them = redundant but not safely cacheable):']
+    if d.get('calls_not_read'):
+        lines.insert(2, 'not read: ' + ', '.join(f'{n:,} main calls of {p}' for p, n in d['calls_not_read'].items())
+                     + ". Only messages in Hermes' state.db are read, so their repeats are not counted here")
     for k, n in d['exclusions'].items():
         rep = d['redundant_but_excluded'][k]
         lines.append(f"  {k:<15} {n:>7,}  repeats {rep['turns']:>6,}  ({rep['units']:,.0f} units, {rep['unknown_cost_turns']:,} of unknown cost)")
@@ -345,6 +348,7 @@ def run(args):
         turns = load_turns(home, args.profile, since)
         rows = sources.load_requests(home, args.profile, since)
         meta = sources.load_sessions(home)
+        read = {name for name, _ in sources._each_state(home, args.profile)}
     except InputError as e:
         print(f'tokenscope cache-sim: {e}', file=sys.stderr)
         return 3
@@ -352,6 +356,7 @@ def run(args):
         print(f'tokenscope cache-sim: could not read the ledger or state ({type(e).__name__})', file=sys.stderr)
         return 3
     d = simulate(turns, rows, meta, mult, thresholds, ttl_hours, agree, args.include_followups, args.include_tool_turns)
+    d['calls_not_read'] = dict(sorted(Counter(r['profile'] for r in rows if r['kind'] == 'main' and r['profile'] not in read).items()))
     from . import health
 
     d, text = health.stamp(d, None if args.json else render(d), home, args.profile, since)

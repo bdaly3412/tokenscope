@@ -44,7 +44,8 @@ Excluded by default, first matching reason wins:
 The report also gives, per reason, the exact repeats among the excluded turns: traffic that is **redundant but not safely cacheable**
 (`turns`, their `units`, and `unknown_cost_turns` counted apart, never added as 0).
 
-An unreadable `state.db` (a sqlite error) exits 3; a profile is never skipped silently. `--ttl-hours` must be > 0 and `--answer-agree`
+An unreadable `state.db` (a sqlite error) exits 3; a profile is never skipped silently: `calls_not_read` counts, per profile, the
+main calls of the window that have no `state.db` to read, such as those of other agents. `--ttl-hours` must be > 0 and `--answer-agree`
 in [0, 1], otherwise exit 3.
 
 ## Wrong-hit proxy

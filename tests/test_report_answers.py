@@ -21,7 +21,7 @@ def said(capsys, *args):
 
 @pytest.mark.parametrize('share, places, text', [
     (None, 0, 'unknown'), (0, 0, '0%'), (1, 0, '100%'), (0.001, 0, '<1%'), (0.996, 0, '>99%'), (0.61, 0, '61%'),
-    (0.0001, 1, '<0.1%'), (0.9999, 1, '>99.9%'), (0.25, 1, '25.0%'), (0.0, 1, '0.0%')])
+    (0.0001, 1, '<0.1%'), (0.9999, 1, '>99.9%'), (0.25, 1, '25.0%'), (0.0, 1, '0.0%'), (-0.0001, 0, '0%'), (-0.005, 1, '-0.5%')])
 def test_share_text(share, places, text):
     assert measure.share_text(share, places) == text
 
@@ -129,3 +129,11 @@ def test_whatif_says_which_attempts_it_leaves_out(tmp_path, capsys):
     assert 'answered calls only: 1 failed attempts left out' in said(capsys, 'whatif', '--home', tmp_path)
     d = json.loads(said(capsys, 'whatif', '--home', tmp_path, '--json'))
     assert (d['failed_calls_left_out'], d['other_attempts_left_out']) == (1, 0) and d['baseline']['total'] == 2100
+
+
+def test_cache_sim_names_the_calls_whose_messages_it_did_not_read(tmp_path, capsys):
+    now = time.time()
+    call(tmp_path / 'tokenscope' / 'agents' / 'codex' / 'tokenscope' / 'ledger.sqlite3', 1, 's', now - 100, now - 99, 1000, model='m')
+    d = json.loads(said(capsys, 'cache-sim', '--home', tmp_path, '--json'))
+    assert d['turns'] == 0 and d['calls_not_read'] == {'agent:codex': 1}
+    assert "not read: 1 main calls of agent:codex. Only messages in Hermes' state.db are read" in said(capsys, 'cache-sim', '--home', tmp_path)
