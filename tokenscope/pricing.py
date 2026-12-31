@@ -6,6 +6,7 @@ names of limits.json: no path, session id or time.
 """
 
 import math
+import sys
 from functools import lru_cache
 
 from .diagnose import DEFAULT_WEIGHTS, _multiplier
@@ -46,9 +47,15 @@ def reader_of(profile):
     return 'hermes' if agent == profile else agent if agent in READERS else 'usage-events'
 
 
+def usable(multipliers):
+    """The multipliers that something can be weighed with. JSON files may say Infinity: like diagnose._multiplier, that counts as not
+    given. A record that held it could not be read again (`valid`), and with it the run it belongs to."""
+    return {k: v for k, v in (multipliers or {}).items() if 0 < v <= sys.float_info.max}
+
+
 def record(multipliers, profiles):
     """What a result priced now, from calls of `profiles`, has to say about it."""
-    return dict(rules=RULES, tokenscope=_tokenscope(), weights=dict(DEFAULT_WEIGHTS), multipliers=dict(multipliers or {}),
+    return dict(rules=RULES, tokenscope=_tokenscope(), weights=dict(DEFAULT_WEIGHTS), multipliers=usable(multipliers),
                 thresholds=thresholds(), readers={k: READERS[k] for k in sorted({reader_of(p) for p in profiles})})
 
 

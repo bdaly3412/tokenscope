@@ -247,6 +247,23 @@ def test_a_damaged_record_is_an_unreadable_manifest(tmp_path, bad):
         ev.load_manifest(tmp_path, 'base')
 
 
+@pytest.mark.parametrize('huge', ['Infinity', '1e999', '1' + '0' * 400])
+def test_a_multiplier_without_a_size_never_makes_a_finished_run_unreadable(tmp_path, capsys, huge):
+    """JSON files may say Infinity. No report weighs with it, so it is not in the record either: a record of it could not be read
+    again, and an experiment would lose every run made since."""
+    suite = tmp_path / 'suite.json'
+    suite.write_text(json.dumps(dict(suite='s', config=dict(label='l'), tasks=[dict(id='t', cmd=[sys.executable, '-c', 'pass'])])), encoding='utf-8')
+    exp = tmp_path / 'exp.json'
+    exp.write_text(json.dumps(dict(experiment='x', suite='suite.json', baseline='a', arms=[dict(label='a'), dict(label='b')], blocks=1)), encoding='utf-8')
+    limits(tmp_path, opus=2.0)
+    path = tmp_path / 'tokenscope' / 'limits.json'
+    path.write_text(path.read_text(encoding='utf-8').replace('}}', f', "sonnet": {huge}}}}}'), encoding='utf-8')
+    for _ in range(2):  # the second one skips what is there
+        assert cx.run_experiment(tmp_path, exp, True, False, False, False, log=lambda x: None)['status'] == 'complete'
+    assert ev.load_manifest(tmp_path, 'x.a.b0')['pricing']['multipliers'] == {'opus': 2.0}
+    assert not cx.report(tmp_path, 'x')['missing_runs']
+
+
 def test_eval_run_stores_the_record_and_nothing_private(tmp_path):
     limits(tmp_path, opus=5.0)
     suite = tmp_path / 'private-folder.json'

@@ -376,7 +376,7 @@ def attach_costs(home, attempts, llm_of, since, profiles=None, priced=None):
     every = sources.load_attempts(home, only=profiles, since=since)  # failed auxiliary calls too: they were paid for
     rows, failed = [r for r in every if answered(r)], [r for r in every if not answered(r)]
     lat = sources.load_latency_rows(home, only=profiles, since=since)
-    meta, mult = sources.load_sessions(home), sources.load_config(home).get('multipliers') or {}
+    meta, mult = sources.load_sessions(home), pricing.usable(sources.load_config(home).get('multipliers'))
     lost, caps = sources.unreadable(home, profiles, since), modelcaps.load(home)
     cut = capture.deleted(home, profiles or [name for name, _ in sources.profile_dirs(home)], min(a['started_at'] for a in attempts), meta)
     gaps = {k: v for k, v in capture.load(home, every, mult).items() if not profiles or k[0] in profiles}
