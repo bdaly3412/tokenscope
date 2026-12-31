@@ -309,6 +309,9 @@ def windows_report(rows, now, limits=None, reserve=0.25, weights=None, multiplie
         pts = [(r['started_at'], _weighted_total(r, weights, multipliers, meta)) for r in mine if usage_known(r)]
         unknown_ts = [r['started_at'] for r in mine if not usage_known(r)]
         spans_known = [(r['started_at'], weighted_bounds(r, weights, multipliers, meta)) for r in mine]
+        # the peak: with calls that did not report all they used, each counts what it did report, as in `used_bounds`
+        sizes = [(t, b[0]) for t, b in spans_known] if unknown_ts else pts
+        blank = bool(unknown_ts) and not pts and public(add(b for _, b in spans_known))[1] is None  # as period_text: unknown, not 0
         entry = {}
         for name, span in spans.items():
             known = [w for t, w in pts if now - span < t <= now]
@@ -316,18 +319,17 @@ def windows_report(rows, now, limits=None, reserve=0.25, weights=None, multiplie
             used = None if left_out and not known else sum(known)  # only unknown calls: unknown, never 0
             span_sum = add(b for t, b in spans_known if now - span < t <= now)
             peak, lo, cur = 0.0, 0, 0.0
-            for hi, (t, w) in enumerate(pts):
+            for t, w in sizes:
                 cur += w
-                while pts[lo][0] <= t - span:
-                    cur -= pts[lo][1]
+                while sizes[lo][0] <= t - span:
+                    cur -= sizes[lo][1]
                     lo += 1
                 peak = max(peak, cur)
             lim = limits.get(name) or (route_limits.get(route) or {}).get(name)
             ok = used is not None
             entry[name] = dict(used=round(used) if ok else None, unknown_usage_calls=left_out, lower_bound=bool(known and left_out),
                                used_bounds=public(span_sum),
-                               # no known call in the loaded data but unknown ones: the peak is unknown, not 0
-                               peak_in_data=None if not pts and unknown_ts else round(peak), peak_lower_bound=bool(pts and unknown_ts), limit=lim if lim else 'unknown',
+                               peak_in_data=None if blank else math.floor(peak) if unknown_ts else round(peak), peak_lower_bound=bool(unknown_ts) and not blank, limit=lim if lim else 'unknown',
                                # with calls of unknown size in the data, used and peak are both lower bounds: no ratio
                                pct_of_peak=round(100 * used / peak, 1) if ok and peak and not unknown_ts else 'unknown',
                                pct_of_limit=round(100 * used / lim, 1) if ok and lim else 'unknown',
