@@ -22,7 +22,7 @@ from pathlib import Path
 
 from . import core, sources
 from .core import TOKEN_FIELDS
-from .measure import (add, answered, bounds, cache_read_known, cache_read_share, from_transcript, model_of, public, span_text, total,
+from .measure import (add, answered, bounds, cache_read_known, cache_read_share, from_transcript, model_of, public, share_text, span_text, total,
                       usage_known)
 
 VERSION, APP_ID = 2, 0x54534831  # "TSH1": a file without it is not ours and is never written
@@ -1167,7 +1167,7 @@ def render(d, daily=False):
     L += [f"  {d['label']}. Days are UTC, today is left out", '', f"{'':<32}{'before':>26}{'after':>26}"]
     num = lambda v: 'unknown' if v is None else f'{v:,}'  # noqa: E731
     cmp_, tasks = (lambda p: p['comparison'] or {}), (lambda p: p['tasks'] or {})
-    share = lambda v: 'unknown' if v is None else f'{100 * v:.1f}%'  # noqa: E731
+    share = lambda v: share_text(v, 1)  # noqa: E731
     for name, f in (
             ('period', lambda p: f"{p['first_day']}..{p['last_day'][5:]}"),
             ('days wholly recorded', lambda p: f"{p['days_wholly_recorded']} of {p['days']}"),
