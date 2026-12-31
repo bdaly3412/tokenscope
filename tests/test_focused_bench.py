@@ -2,6 +2,8 @@
 writes a transcript and calls no model."""
 import json
 import os
+import shlex
+import subprocess
 import sys
 import zoneinfo
 from pathlib import Path
@@ -14,52 +16,48 @@ sys.path.insert(0, str(BENCH))
 import calibrate  # noqa: E402
 import experiment  # noqa: E402
 import tasks  # noqa: E402
-from tokenscope import cli  # noqa: E402
+from tokenscope import cli, evalharness  # noqa: E402
 
-STAND_IN = '''#!{python}
-import datetime, json, os, sys
+# The stand-in runs once per attempt, so it loads little: the answers are read from a file that `put_claude` made with tasks.load, and a
+# shell says its version. Everything that is tested here runs as it does with the real one.
+BEGIN = '''import json, os, sys, time
 from pathlib import Path
-sys.path.insert(0, {bench!r})
-import tasks
 
-if sys.argv[1:] == ['--version']:
-    print('0.0.0 (stand-in)')
-    sys.exit(0)
 sys.stdin.read()
 session = sys.argv[sys.argv.index('--session-id') + 1]
 name = Path.cwd().name.rsplit('-', 1)[0]
+answers = json.loads(Path(__file__).with_name('answers.json').read_text(encoding='utf-8'))[name]
+
+
+def say(model, usage):
+    line = dict(type='assistant', sessionId=session, requestId='req-' + session,
+                timestamp=time.strftime('%Y-%m-%dT%H:%M:%S', time.gmtime(now := time.time())) + '.%06dZ' % (now % 1 * 1e6),
+                message=dict(id='msg-' + session, model=model, role='assistant', usage=usage))
+    folder = Path(os.environ['CLAUDE_CONFIG_DIR']) / 'projects' / 'work'
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / (session + '.jsonl')).write_text(json.dumps(line) + '\\n', encoding='utf-8')
+
+
+def write(files):
+    for file, text in files.items():
+        Path(file).parent.mkdir(parents=True, exist_ok=True)
+        Path(file).write_text(text, encoding='utf-8')
+'''
+
+STAND_IN = '''
 answer = 'right'
-marker = Path({marker!r})
+marker = Path(__file__).with_name('marker')
 if name == 'roman':  # right the first time, wrong the second
     answer = 'wrong' if marker.exists() else 'right'
     marker.write_text('seen')
-Path('solution.py').write_text(tasks.load(name)[answer]['solution.py'], encoding='utf-8')
+write(answers[answer])
 prefix = 40000 if os.environ['TOKENSCOPE_ARM'] == 'broad' else 20000
-line = dict(type='assistant', sessionId=session, requestId='req-' + session,
-            timestamp=datetime.datetime.now(datetime.timezone.utc).isoformat().replace('+00:00', 'Z'),
-            message=dict(id='msg-' + session, model='claude-sonnet-5-6', role='assistant',
-                         usage=dict(input_tokens=10, cache_read_input_tokens=prefix, cache_creation_input_tokens=90,
-                                    output_tokens=50)))
-folder = Path(os.environ['CLAUDE_CONFIG_DIR']) / 'projects' / 'work'
-folder.mkdir(parents=True, exist_ok=True)
-(folder / (session + '.jsonl')).write_text(json.dumps(line) + '\\n', encoding='utf-8')
+say('claude-sonnet-5-6', dict(input_tokens=10, cache_read_input_tokens=prefix, cache_creation_input_tokens=90, output_tokens=50))
 '''
 
-SCREEN_STAND_IN = '''#!{python}
-import datetime, json, os, sys
-from pathlib import Path
-sys.path.insert(0, {bench!r})
-import tasks
-
+SCREEN_STAND_IN = '''
 kind, home = os.environ.get('FAKE_KIND'), Path(os.environ['CLAUDE_CONFIG_DIR'])
-if sys.argv[1:] == ['--version']:
-    print('0.0.1 (updated)' if kind == 'version' and (home / 'seen-broad-allocate').exists() else '0.0.0 (stand-in)')
-    sys.exit(0)
-sys.stdin.read()
-session = sys.argv[sys.argv.index('--session-id') + 1]
-name = Path.cwd().name.rsplit('-', 1)[0]
-task = tasks.load(name)
-tasks.write(task['right'], '.')
+write(answers['right'])
 broad = os.environ['TOKENSCOPE_ARM'] == 'broad'
 prefix = 40000 if broad else 40000 - int(os.environ.get('FAKE_GAP', 20000))
 usage = dict(input_tokens=10, cache_read_input_tokens=prefix, cache_creation_input_tokens=90,
@@ -78,13 +76,26 @@ if os.environ['TOKENSCOPE_ARM'] + '.' + name + '.' + str(block) in os.environ.ge
         model = 'claude-opus-5-6'
     elif kind == 'fault':
         sys.exit(1)
-line = dict(type='assistant', sessionId=session, requestId='req-' + session,
-            timestamp=datetime.datetime.now(datetime.timezone.utc).isoformat().replace('+00:00', 'Z'),
-            message=dict(id='msg-' + session, model=model, role='assistant', usage=usage))
-folder = Path(os.environ['CLAUDE_CONFIG_DIR']) / 'projects' / 'work'
-folder.mkdir(parents=True, exist_ok=True)
-(folder / (session + '.jsonl')).write_text(json.dumps(line) + '\\n', encoding='utf-8')
+say(model, usage)
 '''
+
+
+def put_claude(tmp_path, monkeypatch, body):
+    """A `claude` at the front of PATH that does what `body` says, and a state folder of its own."""
+    d = tmp_path / 'bin'
+    d.mkdir()
+    (d / 'claude.py').write_text(BEGIN + body, encoding='utf-8')
+    (d / 'answers.json').write_text(json.dumps({n: {k: tasks.load(n)[k] for k in ('right', 'wrong')} for f in tasks.FOLDERS for n in tasks.ids(f)}), encoding='utf-8')
+    (d / 'claude').write_text('''#!/bin/sh
+if [ "$*" = --version ]; then
+    if [ "$FAKE_KIND" = version ] && [ -e "$CLAUDE_CONFIG_DIR/seen-broad-allocate" ]; then echo '0.0.1 (updated)'; else echo '0.0.0 (stand-in)'; fi
+    exit 0
+fi
+''' + f'exec {shlex.quote(sys.executable)} -IS {shlex.quote(str(d / "claude.py"))} "$@"\n', encoding='utf-8')
+    (d / 'claude').chmod(0o755)
+    monkeypatch.setenv('PATH', f'{d}{os.pathsep}{os.environ["PATH"]}')
+    monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path / 'claude'))
+    monkeypatch.setenv('FOCUSED_STATE', str(tmp_path / 'state'))
 
 
 @pytest.mark.parametrize('name', tasks.ids())
@@ -117,14 +128,7 @@ def test_without_confirm_spend_nothing_runs(tmp_path, monkeypatch, capsys):
 
 @pytest.mark.skipif(sys.platform == 'win32', reason='the stand-in agent is a script with a shebang line')
 def test_calibration_end_to_end(tmp_path, monkeypatch, capsys):
-    bin_dir = tmp_path / 'bin'
-    bin_dir.mkdir()
-    stand_in = bin_dir / 'claude'
-    stand_in.write_text(STAND_IN.format(python=sys.executable, bench=str(BENCH), marker=str(tmp_path / 'marker')), encoding='utf-8')
-    stand_in.chmod(0o755)
-    monkeypatch.setenv('PATH', f'{bin_dir}{os.pathsep}{os.environ["PATH"]}')
-    monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path / 'claude'))
-    monkeypatch.setenv('FOCUSED_STATE', str(tmp_path / 'state'))
+    put_claude(tmp_path, monkeypatch, STAND_IN)
     monkeypatch.setattr(calibrate.tasks, 'validate', lambda name: [])  # covered above
     assert calibrate.main(['--confirm-spend']) == 0, capsys.readouterr().out
     out = json.loads((tmp_path / 'state' / 'calibration-summary.json').read_text())
@@ -137,14 +141,7 @@ def test_calibration_end_to_end(tmp_path, monkeypatch, capsys):
 
 @pytest.mark.skipif(sys.platform == 'win32', reason='the stand-in agent is a script with a shebang line')
 def test_screen_runs_the_new_tasks_twice(tmp_path, monkeypatch, capsys):
-    bin_dir = tmp_path / 'bin'
-    bin_dir.mkdir()
-    stand_in = bin_dir / 'claude'
-    stand_in.write_text(SCREEN_STAND_IN.format(python=sys.executable, bench=str(BENCH)), encoding='utf-8')
-    stand_in.chmod(0o755)
-    monkeypatch.setenv('PATH', f'{bin_dir}{os.pathsep}{os.environ["PATH"]}')
-    monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path / 'claude'))
-    monkeypatch.setenv('FOCUSED_STATE', str(tmp_path / 'state'))
+    put_claude(tmp_path, monkeypatch, SCREEN_STAND_IN)
     monkeypatch.setattr(calibrate.tasks, 'validate', lambda name: [])
     assert calibrate.main(['--screen', '--confirm-spend']) == 0, capsys.readouterr().out
     out = json.loads((tmp_path / 'state' / 'screen-1-summary.json').read_text())
@@ -167,13 +164,7 @@ def stand_in(tmp_path, monkeypatch):
     """The comparison with a stand-in for `claude`: returns run(*flags) -> (exit code, summary or None)."""
     if sys.platform == 'win32':
         pytest.skip('the stand-in agent is a script with a shebang line')
-    bin_dir = tmp_path / 'bin'
-    bin_dir.mkdir()
-    (bin_dir / 'claude').write_text(SCREEN_STAND_IN.format(python=sys.executable, bench=str(BENCH)), encoding='utf-8')
-    (bin_dir / 'claude').chmod(0o755)
-    monkeypatch.setenv('PATH', f'{bin_dir}{os.pathsep}{os.environ["PATH"]}')
-    monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path / 'claude'))
-    monkeypatch.setenv('FOCUSED_STATE', str(tmp_path / 'state'))
+    put_claude(tmp_path, monkeypatch, SCREEN_STAND_IN)
     monkeypatch.setattr(experiment.tasks, 'validate', lambda name: [])  # covered above
     waits = []
 
@@ -185,10 +176,31 @@ def stand_in(tmp_path, monkeypatch):
     return run
 
 
-def test_experiment_end_to_end(stand_in, capsys):
+@pytest.fixture
+def warm(stand_in, monkeypatch):
+    """Each attempt and its check still run as scripts in a process of their own, but forked from a Python that has their imports loaded
+    (tests/warm_python.py). That processes are started as the harness starts them is tested by the calibration and by the arm-blocks of
+    test_another_model_version_or_many_faults_stop_after_the_first_arm_block, which do without this."""
+    host = subprocess.Popen([sys.executable, str(ROOT / 'tests' / 'warm_python.py'), str(BENCH), 'run_task', 'tasks'],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+
+    def run(argv, cwd, env, timeout, show):
+        assert argv[0] == 'python3'
+        host.stdin.write(json.dumps(dict(argv=argv[1:], cwd=cwd, env=env)) + '\n')
+        host.stdin.flush()
+        run.scripts.append(argv[1])
+        return int(host.stdout.readline()), None
+    run.scripts = []
+    monkeypatch.setattr(evalharness, '_exec', run)
+    yield run
+    host.communicate()
+
+
+def test_experiment_end_to_end(stand_in, warm, capsys):
     code, out = stand_in()
     assert code == 0, capsys.readouterr().out
     assert stand_in.waits == [600] * 3
+    assert warm.scripts == ['run_task.py', 'grade.py'] * 144
     [c] = out['report']['comparisons']
     assert (c['paired_tasks'], c['paired_attempts'], c['verdict']) == (36, 72, 'non-inferior within margin')
     assert c['recommended'] and c['cost_ratio']['verdict'] == 'saves' and not out['report']['no_result']
@@ -205,7 +217,7 @@ def test_experiment_end_to_end(stand_in, capsys):
     (dict(FAKE_ODD='focused.wrap.1', FAKE_KIND='larger'), 2, '1 the wrong way round', dict(unknown=0, smaller=71, mean_gap=19708)),
     (dict(FAKE_ODD='focused.wrap.0', FAKE_KIND='unknown'), 1, 'first prompt unknown for 37 of 72 pairs', dict(unknown=37, smaller=35, mean_gap=20000)),
 ])
-def test_a_failed_exposure_check_gives_no_result(stand_in, monkeypatch, capsys, env, blocks, why, first):
+def test_a_failed_exposure_check_gives_no_result(stand_in, warm, monkeypatch, capsys, env, blocks, why, first):
     for k, v in env.items():
         monkeypatch.setenv(k, v)
     code, out = stand_in()
