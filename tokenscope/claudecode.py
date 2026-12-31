@@ -414,14 +414,23 @@ def _complete(path, events):
 _MAIN = {}  # (directory, session id) -> (transcript path, (size, mtime), ids): a poll re-reads only a file that changed
 
 
+_GONE = {}  # (directory, session id) -> when its transcript was last not found
+GONE_S = 60  # a poll does not list the whole folder again for this long; a transcript that appears is seen after it
+
+
 def main_calls(claude_dir, sid):
     """Event ids and request hashes of the responses in the session's own transcript, not in its subagents' files, or
     None when that transcript is not there."""
     key = (str(claude_dir), sid)
     path, stamp, ids = _MAIN.get(key, (None, None, None))
     if path is None:
+        if time.monotonic() - _GONE.get(key, -GONE_S) < GONE_S:
+            return None
         path = next((p for p in transcripts(claude_dir) if p.stem == sid and p.parent.name != 'subagents'), None)
         if path is None:
+            if len(_GONE) >= 1024:
+                _GONE.clear()
+            _GONE[key] = time.monotonic()
             return None
     try:
         st = path.stat()

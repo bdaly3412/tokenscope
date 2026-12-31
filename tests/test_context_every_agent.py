@@ -248,3 +248,17 @@ def test_check_judges_the_fullest_chat_and_is_not_ok_beside_an_unread_one(where)
     rule = context_rule(home, 100)  # opencode has no session record here
     assert rule['status'] == 'unknown' and rule['observed'] == 97 and 'agent:opencode' in rule['reason']
     assert context_rule(home, 90)['status'] == 'breach'
+
+
+def test_a_missing_transcript_is_not_searched_for_on_every_poll(where, monkeypatch):
+    tmp_path, home = where
+    record(home, 'claude-code', CHAT, MAIN, NOW - 60, event_id='cc-1')
+    listed, walk, clock = [], claudecode.transcripts, [1000.0]
+    monkeypatch.setattr(claudecode, 'transcripts', lambda *a: listed.append(1) or walk(*a))
+    monkeypatch.setattr(claudecode.time, 'monotonic', lambda: clock[0])
+    for _ in range(3):
+        assert dd.context(home, now=NOW)['chats'] == []
+    assert len(listed) == 1
+    lines(tmp_path / 'claude' / 'projects' / 'proj' / f'{CHAT}.jsonl', [])  # it appears later
+    clock[0] += claudecode.GONE_S + 1
+    assert claudecode.main_calls(claudecode.default_dir(), CHAT) == set()
