@@ -31,7 +31,7 @@ CAVEATS = {
     'hermes': 'Hermes ledgers record request timing, so latency is available where the route reports it.',
     'claude-code': 'Read from Claude Code transcripts: no request timing, so no latency; some token fields can be unknown.',
     'codex': 'Read from Codex session files: no request timing, so no latency; cache writes are unknown on some builds.',
-    'opencode': 'Read from the OpenCode database: no latency is reported here, and token totals are a lower bound.',
+    'opencode': 'Read from the OpenCode database: token totals are a lower bound.',
 }
 
 _DAYS = {'type': 'integer', 'minimum': 1, 'maximum': 90, 'default': 7, 'description': 'How many days back to look (1-90).'}
@@ -237,7 +237,7 @@ def compare_agents(home, a, now):
                             has_data=v['calls'] > 0)
     out = dict(days=a['days'], note=NOTE + ' Agents report different fields, so compare shares, not absolute totals.', agents=agents)
     text = (f"Last {a['days']} days: " + '; '.join(f"{n} {v['calls']:,} calls, {_units(v)} units, cache {_pct(v['cache_read_share'])}"
-                                                  f"{_new(v)}" for n, v in agents.items()) + '. Ingested sources (Claude Code, Codex, OpenCode) have no latency.')
+                                                  f"{_new(v)}" for n, v in agents.items()) + '. Transcript sources (Claude Code, Codex) have no latency.')
     return text, out
 
 

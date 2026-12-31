@@ -33,7 +33,7 @@ All tools take `days` (1-90, default 7; `context_waste`, `recommendations` and `
 | `cache_efficiency` | how well caching works | cache-read share, cache-write tokens, per day and model, idle rebuilds |
 | `compare_agents` | how Hermes, Claude Code, Codex and OpenCode compare | calls, weighted units, cache share, unknown counts and what each source cannot measure |
 
-Weighted units are a proxy for token load, not billing; no dollar or savings figure is ever returned. Missing usage stays `null` and is counted as unknown, never as zero. Claude Code, Codex and OpenCode are read from their own files, so no latency is reported for them (`latency_available: false`), and some of their token fields can be unknown.
+Weighted units are a proxy for token load, not billing; no dollar or savings figure is ever returned. Missing usage stays `null` and is counted as unknown, never as zero. Claude Code and Codex are read from transcripts, so they have no latency (`latency_available: false`), and some of their token fields can be unknown. OpenCode records call times, and its token totals are a lower bound.
 
 Tool results come from the same place as in the CLI: Hermes `state.db`, Claude Code transcripts (only when the home has ingested Claude Code), and Codex and OpenCode files for the sessions their ledgers hold. `context_waste` and `recommendations` return `tool_output: {status, not_checked}`. When a session's output could not be read, the text says it was not checked and never reports no findings.
 
