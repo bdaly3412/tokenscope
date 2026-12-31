@@ -138,3 +138,97 @@ def test_only_the_same_advice_of_the_same_rule_is_joined_and_each_keeps_its_own_
     assert marks == ['measured', 'estimate']
     assert 'Shares sessions with z; do not add' in text(rows[0]) and 'do not add' not in text(rows[1])
     assert '2 more: run tokenscope optimise --all' in shown['sections']['ts-opt']  # findings, not rows
+
+
+# ---- usage and cache by day ----
+
+def bucket(day, agents=None, **more):
+    """A day as breakdown.trend_report writes it. `agents`: {profile: (calls, units or None, calls without usage)}."""
+    agents = {k: dict(calls=c, weighted=w, weighted_unknown_rows=u) for k, (c, w, u) in (agents or {}).items()}
+    known = [a['weighted'] for a in agents.values() if a['weighted'] is not None]
+    calls, unknown = (sum(a[k] for a in agents.values()) for k in ('calls', 'weighted_unknown_rows'))
+    cache = dict(read_units=10, rebuilds=0, rebuilt_units=0, rebuilt_tokens=0, unknown_calls=unknown, rebuild_unknown_calls=unknown)
+    return {**dict(day=f'2026-12-{day:02d}', covered=True, calls=calls, weighted=sum(known) if known or not calls else None,
+                   weighted_unknown_rows=unknown, agents=agents, cache=cache), **more}
+
+
+def not_recorded(day, *names):
+    return dict(day=f'2026-12-{day:02d}', covered=False, calls=None, weighted=None, weighted_unknown_rows=None, **({'unrecorded_profiles': list(names)} if names else {}))
+
+
+def days_of(tab, answers, buckets, combined=(), **more):
+    scope = dict(mode='combined', profile=None, profiles=list(combined), combined_available=True) if combined else answers['trend']['scope']
+    shown = show(tab, {**answers, 'trend': {'status': 'ok', 'scope': scope, 'days': len(buckets), 'buckets': buckets, **more}})['shown']['open']
+    section = next(n for n in nodes(shown['tree']) if n['attrs'].get('aria-labelledby') == 'ts-days')
+    table = [[text(c) for c in row['kids']] for row in nodes([section]) if row['tag'] == 'tr']
+    lanes = {text(n['kids'][0]['kids'][0]): [[(m['kids'][0]['attrs']['data-kind'], m['kids'][0]['attrs']['data-part']) for m in side['kids']] for side in n['kids'][1]['kids']]
+             for n in nodes([section]) if n['attrs'].get('className') == 'ts-lane'}
+    return text(section), table, lanes, section
+
+
+@both
+def test_every_state_of_a_day_has_its_own_mark_and_words(tab, answers):
+    bs = [not_recorded(1), bucket(2), bucket(3, {'default': (4, None, 4)}, cache=dict(read_units=0, rebuilds=None, rebuilt_units=None, rebuilt_tokens=None, unknown_calls=4, rebuild_unknown_calls=4)),
+          bucket(4, {'default': (5, 900, 2)}), bucket(5, {'default': (6, 1200, 0)}),
+          bucket(6, {'default': (7, 800, 0)}, cache=dict(read_units=70, rebuilds=2, rebuilt_units=125, rebuilt_tokens=100, unknown_calls=0, rebuild_unknown_calls=0))]
+    said, table, lanes, section = days_of(tab, answers, bs)
+    assert table[0] == ['Day', 'Calls', 'Weighted units', 'Read from cache', 'Rebuilt', 'Rebuilds']
+    assert table[1] == ['1 Dec'] + ['not recorded'] * 5 and table[2] == ['2 Dec'] + ['no calls'] * 5
+    assert table[3] == ['3 Dec', '4', 'not reported', 'not reported', 'not reported', 'not reported']
+    assert table[4] == ['4 Dec', '5', 'at least 900', 'at least 10', 'none reported', 'none reported']
+    assert table[5] == ['5 Dec', '6', '1,200', '10', '0', '0'] and table[6] == ['6 Dec (today)', '7', '800', '70', '125', '2']
+    assert lanes['default'] == [[('gap', False), ('none', False), ('unknown', False), ('known', True), ('known', False), ('known', False)]]
+    assert [k for k, _ in lanes['Cache'][1]] == ['gap', 'none', 'unknown', 'known', 'known', 'known']
+    for words in ('at least this much', 'did not report it', 'not recorded, so unknown', 'at least 2.9K'):
+        assert words in said, words
+    # without a pointer or colour: the marks are one labelled picture, the values a table in a frame that takes focus
+    assert all('table' in n['attrs']['aria-label'] for n in nodes([section]) if n['attrs'].get('role') == 'img')
+    assert next(n for n in nodes([section]) if n['attrs'].get('className') == 'ts-scroll')['attrs']['tabIndex'] == 0
+
+
+@both
+def test_a_provider_that_never_reports_writes_has_unknown_rebuilds(tab, answers):
+    silent = dict(read_units=50, rebuilds=None, rebuilt_units=None, rebuilt_tokens=None, unknown_calls=0, rebuild_unknown_calls=3)
+    said, table, lanes, _ = days_of(tab, answers, [bucket(d, {'default': (3, 100, 0)}, cache=silent) for d in (5, 6)])
+    assert table[1][-3:] == ['50', 'not reported', 'not reported'] and 'Rebuilt not reported' in said
+    assert lanes['Cache'][1][0][0] == 'unknown'
+
+
+@both
+def test_combined_days_have_a_row_for_each_profile(tab, answers):
+    bs = [not_recorded(1, 'beta'), bucket(2, {'alpha': (1, 100, 0)}, unrecorded_profiles=['beta']), bucket(3, {'alpha': (1, 100, 0), 'beta': (2, 5000, 0)})]
+    said, table, lanes, _ = days_of(tab, answers, bs, combined=('alpha', 'beta', 'gamma'))
+    assert list(lanes)[:3] == ['beta', 'alpha', 'Cache']  # the most used first
+    # alpha was recorded on the first day and had no calls; only beta is unknown there, and the total with it
+    assert [k for k, _ in lanes['alpha'][0]] == ['none', 'known', 'known'] and [k for k, _ in lanes['beta'][0]] == ['gap', 'gap', 'known']
+    assert table[1][1:5] == ['not recorded', 'not recorded', 'not recorded', 'no calls']
+    assert table[2][1:5] == ['at least 1', 'at least 100', 'not recorded', '100'] and table[3][1:5] == ['3', '5,100', '5,000', '100']
+    assert 'All profiles share one scale.' in said and 'No recorded calls from gamma.' in said
+    many = [bucket(d, {f'p{i}': (1, 100 - i, 0) for i in range(9)}) for d in (1, 2)]
+    said, table, lanes, _ = days_of(tab, answers, many, combined=[f'p{i}' for i in range(9)])
+    assert list(lanes)[:5] == ['p0', 'p1', 'p2', 'p3', '5 other profiles'] and table[1][3:8] == ['100', '99', '98', '97', '470']
+
+
+@both
+def test_days_without_calls_say_which_kind_they_are(tab, answers):
+    said = lambda bs, **more: days_of(tab, answers, bs, **more)[0]  # noqa: E731
+    assert 'Nothing is recorded for the last 2 UTC days.' in said([not_recorded(1), not_recorded(2)])
+    assert 'No model calls recorded in the last 2 UTC days. One of these days is not recorded, so the use there is unknown.' in said([not_recorded(1), bucket(2)])
+    assert '2 of these days are not recorded' in said([not_recorded(1), not_recorded(2), bucket(3)])
+    assert 'not recorded' not in said([bucket(1), bucket(2)])
+    assert 'The ledger of beta could not be read' in said([bucket(1), bucket(2)], unreadable_ledgers=['beta'])
+    lost = said([bucket(1, {'alpha': (1, 100, 0)}), bucket(2, {'alpha': (1, 100, 0)})], combined=('alpha', 'beta'), unreadable_ledgers=['beta'])
+    assert 'could not be read' in lost and 'at least 1' in lost and 'No recorded calls from beta' not in lost
+
+
+@both
+def test_an_older_backend_without_the_daily_split_still_shows_the_total(tab, answers):
+    """The desktop half is copied apart from the backend, so the two can differ in version."""
+    old = [{k: v for k, v in bucket(d, {'default': (3, 700, 0)}).items() if k not in ('agents', 'cache')} for d in (1, 2)]
+    said, table, lanes, _ = days_of(tab, answers, old)
+    assert table[0] == ['Day', 'Calls', 'Weighted units'] and table[1] == ['1 Dec', '3', '700'] and 'Cache' not in lanes
+
+
+def test_both_tabs_say_the_same_thing(answers):
+    web, desktop = (show(tab, answers)['shown']['open']['sections'] for tab in TABS)
+    assert list(web) == list(desktop) and web == desktop
