@@ -279,7 +279,7 @@ def synth(home, spec, tasks, types, blocks=3, margin=0.35, name='x1'):
             c = dict(status='known', weighted=w + i * 0.01, ttfc_s=[]) if w is not None else dict(status='unknown', weighted=None, ttfc_s=[])
             atts.append(dict(task=t, attempt=1, passed=fn(i, s['block']), reason='x', started_at=1.0, ended_at=2.0, cost=c))
         r = dict(version=1, run_id=s['run_id'], suite='s', suite_sha256='1' * 64, label=s['arm'], attribution=cx.ev.ATTRIBUTION, env={'TOKENSCOPE_ARM': hashlib.sha256(s['arm'].encode()).hexdigest()}, started_at=1.0,
-                 ended_at=2.0, started='t', ended='u', attempts=atts)
+                 ended_at=2.0, started='t', ended='u', pricing=cx.ev.pricing.record({}, ['default']), attempts=atts)
         (home / 'tokenscope' / 'eval' / f"{s['run_id']}.json").write_text(json.dumps(r), encoding='utf-8')
 
 
@@ -376,7 +376,7 @@ def test_json_schema_keys_missing_and_invalid_runs_and_determinism(tmp_path):
     (ed / 'x1.b.b2.json').write_text(json.dumps(bad))
     r = cx.report(home, 'x1', resamples=300)
     assert set(r) == {'schema', 'label', 'experiment', 'baseline', 'margin', 'resamples', 'seed', 'status', 'missing_runs', 'capture',
-                      'invalid_runs', 'arms', 'exposure', 'exposure_by_task_type', 'comparisons', 'recommendations', 'caveats'}
+                      'invalid_runs', 'arms', 'exposure', 'exposure_by_task_type', 'comparisons', 'pricing', 'recommendations', 'caveats'}
     assert r['schema'] == 'tokenscope.compress.v1' and r['missing_runs'] == ['x1.b.b1']
     assert [i['run_id'] for i in r['invalid_runs']] == ['x1.b.b2']
     assert only(r)['paired_attempts'] == 12  # only block 0 pairs

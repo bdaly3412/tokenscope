@@ -252,7 +252,7 @@ def manifest(tmp_path, name, passes, cost_=1.0, n=20, wall=1.0, sha='h', known=T
         attempts.append(dict(task='a' if i % 2 else 'b', attempt=i, passed=i < passes, reason='x', started_at=1000.0 + i,
                              ended_at=1000.0 + i + wall + (i % 3) * 0.01, cost=c))
     m = dict(version=1, run_id=name, suite='s1', suite_sha256=sha, label=name, env={}, started_at=1000.0, ended_at=2000.0,
-             started='x', ended='y', attempts=attempts)
+             started='x', ended='y', pricing=ev.pricing.record({}, ['default']), attempts=attempts)
     p = tmp_path / f'{name}.json'
     p.write_text(json.dumps(m), encoding='utf-8')
     return p

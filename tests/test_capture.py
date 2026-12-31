@@ -414,8 +414,9 @@ def test_eval_and_compress_experiment_set_the_gap_against_the_cheaper_run(tmp_pa
     for k, name in enumerate(('base', 'head')):
         at = START + k * DAY
         attempts = [dict(task=f't{i}', attempt=0, passed=True, reason='x', started_at=at + 100 * i, ended_at=at + 100 * i + 50) for i in range(20)]
-        found = evalharness.attach_costs(home, attempts, {f't{i}': True for i in range(20)}, at - 1, [NAME])
-        runs.append(dict(run_id=name, label=name, suite_sha256='h', attempts=attempts, capture=found))
+        priced = {}
+        found = evalharness.attach_costs(home, attempts, {f't{i}': True for i in range(20)}, at - 1, [NAME], priced)
+        runs.append(dict(run_id=name, label=name, suite_sha256='h', attempts=attempts, capture=found, pricing=priced))
     r, _ = evalharness.compare_runs(*runs)
     assert r['metrics']['cost_per_accepted']['verdict'] == verdict
     assert all(a['cost']['status'] == 'known' for a in runs[1]['attempts'])

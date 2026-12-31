@@ -5,8 +5,8 @@ status: verified
 verified: 2026-12-26 1aedf4e
 title: measurement
 description: What a missing number means - known usage, bounds, comparisons, session identity.
-files: [tokenscope/measure.py, tokenscope/claims.py]
-tests: [tests/test_silent_writes.py, tests/test_measurement_integrity.py, tests/test_claims.py, tests/test_measure_inventory.py, tests/test_report_contract.py, tests/test_invariants.py]
+files: [tokenscope/measure.py, tokenscope/claims.py, tokenscope/pricing.py]
+tests: [tests/test_pricing.py, tests/test_silent_writes.py, tests/test_measurement_integrity.py, tests/test_claims.py, tests/test_measure_inventory.py, tests/test_report_contract.py, tests/test_invariants.py]
 ---
 
 # measurement
@@ -27,6 +27,7 @@ Reports used to decide for themselves, and disagreed: a missing cache counter wa
 - A rate over the calls that reported it, and the least a share can be: `tokenscope/measure.py:cache_read_share`, `tokenscope/measure.py:least_share`.
 - A claim (cheaper, dearer) survives every missing number: `tokenscope/claims.py:worst_case`, `tokenscope/claims.py:cheaper`. A failed call's assumed limit: `tokenscope/measure.py:claim_bounds`.
 - Calls that a source counted and never stored raise only the high end: `tokenscope/capture.py:load`, on the [health](health.md) card.
+- How a stored result was priced, and pricing several again with one set: `tokenscope/pricing.py:record`, `tokenscope/pricing.py:align`, `tokenscope/pricing.py:of_kept`.
 - Session ids are unique per profile only: `tokenscope/measure.py:session_key`, `tokenscope/measure.py:separate_sessions`.
 
 ## Connected to
@@ -38,7 +39,7 @@ Reports used to decide for themselves, and disagreed: a missing cache counter wa
 
 ## If you change this
 
-- **Hits:** every total, budget rule and experiment verdict.
+- **Hits:** every total, budget rule and experiment verdict. A weight, threshold or bound: raise `tokenscope/pricing.py:RULES` (CONTRIBUTING.md).
 - **Does not hit:** what is stored: the ledger keeps NULL for a counter that was not reported.
 
 ## Surfaces

@@ -19,7 +19,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from statistics import mean, median
 
-from . import capture, claims, compress, history, modelcaps, outcomes, projects, sources
+from . import capture, claims, compress, history, modelcaps, outcomes, pricing, projects, sources
 from .attrib import _weighted
 from .diagnose import DEFAULT_WEIGHTS, _multiplier, usage_known
 from .measure import (UNBOUNDED, answered, bounds, cache_write, claim_bounds, figure, from_transcript, model_of, session_key,
@@ -192,7 +192,7 @@ def summary(r):
     v, q, part = r['vs_same_length'], r['quality'], r['stored_comparison']
     note = v['note'] + (f"; {_part_text(part)}" if part else '')
     return dict(verdict=r['verdict'], note=note, rel=v['rel'], interval_rel=v['interval_rel'], sessions=v['sessions'], quality=q['status'],
-                outcomes=[q['before']['outcomes'], q['after']['outcomes']], cost_per_accepted=(q['cost_per_accepted'] or {}).get('result'))
+                outcomes=[q['before']['outcomes'], q['after']['outcomes']], cost_per_accepted=(q['cost_per_accepted'] or {}).get('result'), pricing=r['pricing'])
 
 
 def keep_result(path, name, home, result):
@@ -200,7 +200,7 @@ def keep_result(path, name, home, result):
     exps = load(path)
     exp = next(e for e in exps if e['name'] == name)
     if 'result' not in exp:
-        exp['result'] = dict({k: result[k] for k in RESULT}, home=home_id(home))
+        exp['result'] = dict({k: result[k] for k in RESULT}, home=home_id(home), pricing=result.get('pricing'))  # None: taken over from an older log
         save(path, exps)
 
 
@@ -1173,6 +1173,7 @@ def report(exp, rows, meta, mult, home, control=None, now=None, tasks=None, outc
         r['verdict'] = NOT_READ
     if _part:
         return r
+    r['pricing'] = pricing.record(mult, exp['profiles'])
     over = capture.gone_before(cut, exp['profiles'], s - length, e)
     r['stored_comparison'] = _stored_part(exp, over, length, lambda x: report(x, rows, meta, mult, home, control, now, tasks, outcomes_reason, missing, _part=True))
     r['comparable'] = comparable(home, exp['profiles'], s)
@@ -1273,7 +1274,7 @@ def kept(exp, rows, meta, mult, home, r):
     of = lambda names: _compare_profiles(rows, meta, mult, names, (2 * s - e, s, e), caps, lost, gaps=gaps)
     before, after, _ = of(ps)
     c = r['neutral_control']
-    return dict(before=freeze(before), control=c and dict(profile=c['profile'], before=freeze(of([c['profile']])[0])),
+    return dict(pricing=pricing.record(mult, ps), before=freeze(before), control=c and dict(profile=c['profile'], before=freeze(of([c['profile']])[0])),
                 after_model_mix=after['model_mix'], projects=[project_mix(rows, meta, ps, 2 * s - e, s), project_mix(rows, meta, ps, s, e)])
 
 
@@ -1283,10 +1284,12 @@ def monitor(exp, kept, rows, meta, mult, home, now=None, tasks=None, outcomes_re
     Later calls are compared with those before the change (cost), and with those of the measured period (pass rate).
     'no_longer_holds' needs one of the two shown (lapsed, or quality 'regressed'); 'holds' needs all that 'improved' needs. A
     difference that other work may explain is neither: another model or project mix, a project mix that is not recorded, a
-    control that may have risen, or another recorded change on these profiles (`others`: names)."""
+    control that may have risen, or another recorded change on these profiles (`others`: names). Later calls are priced with the
+    multipliers the result was kept with, not with `mult`, those of today."""
     now, s, e, ps = now or time.time(), exp['started_at'], exp['stopped_at'], exp['profiles']
     start = max(e, now - max(e - s, HOLD_DAYS * 86400))
-    before, caps = thaw(kept['before']), modelcaps.load(home)
+    before, caps, today = thaw(kept['before']), modelcaps.load(home), mult
+    mult, unlike = pricing.of_kept(kept.get('pricing'), today, ps)
     held = outcomes.kept_from(home, now)
     lost = outcomes.may_have_run(outcomes.lost_calls(rows, meta, now=now, named=ps, kept=held), rows, meta)
     absent = {**outcomes.may_have_run(outcomes.without_rows(rows, meta, now=now, named=ps, kept=held), rows, meta), **lost}
@@ -1297,12 +1300,16 @@ def monitor(exp, kept, rows, meta, mult, home, now=None, tasks=None, outcomes_re
     if kept['control']:
         control = thaw(kept['control']['before']), of([kept['control']['profile']])
         rose = _control_rose(*control)
+    if any(_multiplier(m, mult) != _multiplier(m, today) for m in {*before['model_mix'], *later['model_mix']}):
+        notes.append('priced with the model multipliers of the time the result was kept; limits.json has others now')
     v = compare(before, later, control)
     q = quality(tasks, rows, meta, mult, ps, (s, start, now), outcomes_reason or (None if tasks else 'no outcomes recorded'), absent, gaps)
     missing = max(before['calls_not_in_ledger'], later['calls_not_in_ledger'])
-    dearer = (v['verdict'] != 'too little data' and not _deleted(before, later) and not _differently(before, later) and not before['calls_without_session'] + later['calls_without_session']
+    dearer = (not unlike and v['verdict'] != 'too little data' and not _deleted(before, later) and not _differently(before, later) and not before['calls_without_session'] + later['calls_without_session']
               and (not missing or _surely_alike(before, later)) and lapsed(before, later))
     fell = q['status'] == 'regressed'
+    if unlike:
+        v = dict(v, verdict='inconclusive', note=unlike)
 
     doubts = []
     if max(mix_shift(before, later), _apart(kept['after_model_mix'], later['model_mix'])) > MIX_FLAG:

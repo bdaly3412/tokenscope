@@ -24,11 +24,11 @@ import time
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from statistics import median
 
-from . import anomalies, attrib, capture, claims, experiment, latency, modelcaps, outcomes, sources
+from . import anomalies, attrib, capture, claims, experiment, latency, modelcaps, outcomes, pricing, sources
 from .core import identifier, taskkill_tree
 from .diagnose import DEFAULT_WEIGHTS, LABEL, usage_known
 from .export import write_atomic
-from .measure import UNBOUNDED, add, answered, claim_bounds, from_transcript, model_of, pct_range, pct_range_text, public, span_text
+from .measure import UNBOUNDED, add, answered, bounds, claim_bounds, from_transcript, model_of, pct_range, pct_range_text, public, span_text
 
 OK, REGRESSION, CONFIG, INCONCLUSIVE = 0, 1, 3, 4
 MIN_N = 10  # attempts (or samples) per side before any verdict; below it the metric is inconclusive
@@ -197,6 +197,21 @@ def _evidence(rows, meta):
                 sum(r.get('aux_task') == 'compression' and r.get('outcome') != 'failed' for r in rows))
 
 
+def _by_model(rows, meta, mult, caps):
+    """The units of an attempt per model before its multiplier, so that pricing.align can price them again. A call that names no model
+    has None. `weighted` is what the calls of known usage used, None when there are none; `most` None has no upper end."""
+    of = {}
+    for r in rows:
+        of.setdefault(model_of(r, meta), []).append(r)
+    out = []
+    for model, rs in sorted(of.items(), key=lambda kv: kv[0] or ''):
+        least, most = add(claim_bounds(r, DEFAULT_WEIGHTS, 1.0, modelcaps.resolve(caps or {}, model)[0]) for r in rs)
+        known = [bounds(r, DEFAULT_WEIGHTS)[0] for r in rs if usage_known(r)]
+        out.append(dict(model=model, multiplier=attrib._multiplier(model, mult), weighted=round(sum(known), 3) if known else None,
+                        least=round(least, 3), most=None if most == UNBOUNDED else round(most, 3)))
+    return out
+
+
 # How attempt cost was attributed; recorded in every manifest so experiments never mix methods. Manifests without the
 # key were priced by time window alone (before 2026-12-21).
 ATTRIBUTION = 'scoped-v1'
@@ -286,7 +301,8 @@ def window_cost(a, rows, failed, meta, mult, llm=True, caps=None, gaps=None):
     inw, out, unscoped = scoped(rows, lo, hi, meta)
     lost = scoped(failed, lo, hi, meta)[0]
     block = dict(calls=len(inw), failed_calls=len(lost), ttfc_s=[], excluded_calls=len(out),
-                 unscoped_calls=unscoped, transcript_calls=sum(from_transcript(r.get('event_id')) for r in inw + lost), **_evidence(inw + lost, meta))
+                 unscoped_calls=unscoped, transcript_calls=sum(from_transcript(r.get('event_id')) for r in inw + lost),
+                 by_model=_by_model(inw + lost if llm else [], meta, mult, caps), **_evidence(inw + lost, meta))
     if not llm:
         return dict(block, status='known', reason='declared no llm', weighted=0.0, weighted_bounds=[0.0, 0.0], unknown_calls=0,
                     input_tokens=0, output_tokens=0, cache_read_tokens=0, cache_write_tokens=0)
@@ -331,9 +347,9 @@ def _first_chunks(lat, lo, hi, meta=None):
     return out, missing
 
 
-def attach_costs(home, attempts, llm_of, since, profiles=None):
+def attach_costs(home, attempts, llm_of, since, profiles=None, priced=None):
     """Fill attempts[i]['cost'] from the ledgers (loaded once, read-only): every profile, or only `profiles`. Running
-    the arm in its own profile and naming it here is the strongest guard against counting someone else's calls."""
+    the arm in its own profile and naming it here is the strongest guard against counting someone else's calls. `priced`, a dict, receives the pricing.record of these costs."""
     every = sources.load_attempts(home, only=profiles, since=since)  # failed auxiliary calls too: they were paid for
     rows, failed = [r for r in every if answered(r)], [r for r in every if not answered(r)]
     lat = sources.load_latency_rows(home, only=profiles, since=since)
@@ -351,6 +367,8 @@ def attach_costs(home, attempts, llm_of, since, profiles=None):
                      reason='calls of this time are no longer all stored')
         c['ttfc_s'], c['ttfc_missing'] = _first_chunks(lat, a['started_at'], a['ended_at'], meta)
     first, last = min(a['started_at'] for a in attempts), max(a['ended_at'] for a in attempts)
+    if priced is not None:
+        priced.update(pricing.record(mult, {r['profile'] for r in every if first <= r['started_at'] <= last}))
     return capture.beside(home, {r['profile'] for r in every if first <= r['started_at'] <= last}
                           | {p for p, _ in capture.within(gaps, capture.OWN_TOTALS, first, last)}, since)
 
@@ -415,12 +433,12 @@ def run_suite(home, suite_path, label=None, run_id=None, show=False, extra_env=N
             outcomes.record_outcome(home, f"{run_id}.{a['task']}.{a['attempt']}", a['passed'], kind='eval', start=a['started_at'],
                                     end=a['ended_at'], labels=dict(suite=suite['suite'], run=run_id, task=a['task'],
                                                                   attempt=str(a['attempt']), config=label))
-    ended = time.time()
-    captured = attach_costs(home, attempts, {t['id']: t.get('llm', True) for t in suite['tasks']}, started, profiles)
+    ended, priced = time.time(), {}
+    captured = attach_costs(home, attempts, {t['id']: t.get('llm', True) for t in suite['tasks']}, started, profiles, priced)
     m = dict(version=1, run_id=run_id, suite=suite['suite'], suite_sha256=suite_hash(suite), label=label,
              attribution=ATTRIBUTION, **({'profiles': profiles} if profiles else {}),
              env={k: hashlib.sha256(v.encode()).hexdigest() for k, v in sorted(cfg_env.items())},
-             started_at=started, ended_at=ended, started=_utc(started), ended=_utc(ended), capture=captured, attempts=attempts)
+             started_at=started, ended_at=ended, started=_utc(started), ended=_utc(ended), capture=captured, pricing=priced, attempts=attempts)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     write_atomic(path, json.dumps(m, indent=2) + '\n')
     return m
@@ -448,6 +466,7 @@ def _check_manifest(m):
     """ValueError unless every field compare and list read has the right type."""
     ok = m['version'] == 1 and all(isinstance(m[k], str) for k in ('run_id', 'label', 'suite', 'suite_sha256', 'started'))
     ok = ok and _num(m['started_at']) and isinstance(m['attempts'], list) and m['attempts']
+    ok = ok and ('pricing' not in m or pricing.valid(m['pricing']))
     for a in m['attempts'] if ok else ():
         c = a['cost']
         ok = ok and isinstance(a['task'], str) and isinstance(a['passed'], bool) and _num(a['started_at']) and _num(a['ended_at'])
@@ -455,6 +474,7 @@ def _check_manifest(m):
         ok = ok and (c['status'] != 'known' or _num(c['weighted']))
         b = c.get('weighted_bounds', [0, None])  # absent in manifests written before it existed
         ok = ok and isinstance(b, list) and len(b) == 2 and _num(b[0]) and (b[1] is None or _num(b[1]) and b[0] <= b[1])
+        ok = ok and ('by_model' not in c or pricing.whole(c['by_model']))
     if not ok:
         raise ValueError('malformed manifest')
 
@@ -548,13 +568,14 @@ def recorded_differently(ab, ah):
                                            names=('in the base', 'in the other'))
 
 
-def _cost_metric(ab, ah, accepted=False):
-    """Weighted units per attempt, or per accepted attempt (everything the run used, rejected attempts included)."""
+def _cost_metric(ab, ah, accepted=False, unlike=None):
+    """Weighted units per attempt, or per accepted attempt (everything the run used, rejected attempts included). `unlike`: why the two
+    sides were not priced alike (pricing.align), which leaves the figures and no verdict."""
     ub, uh = ([(*cost_bounds(a['cost']), a['passed'] if accepted else 1) for a in x] for x in (ab, ah))
     kb, kh = ([a['cost']['weighted'] for a in x if a['cost']['status'] == 'known'] for x in (ab, ah))
     unknown, (nb, nh) = [len(ab) - len(kb), len(ah) - len(kh)], (sum(n for *_, n in u) for u in (ub, uh))
     verdict, reason = _cost_verdict(ub, uh, sum('capture_gap' in a['cost'] for x in (ab, ah) for a in x))
-    why = recorded_differently(ab, ah)
+    why = unlike or recorded_differently(ab, ah)
     if why:
         verdict, reason = 'inconclusive', why
     spans = [(sum(u[0] for u in x) / n, sum(u[1] for u in x) / n) if n else None for x, n in ((ub, nb), (uh, nh))]
@@ -580,10 +601,17 @@ def _overall(metrics):
     return next((v for v in ('inconclusive', 'improvement') if v in main), 'no detectable change')
 
 
+def priced_alike(*runs):
+    """pricing.align for whole manifests, the oldest first."""
+    return pricing.align([(m['run_id'], m.get('pricing'), m['attempts']) for m in runs])
+
+
 def compare_runs(base, head):
-    """Per-metric verdicts for HEAD against BASE, plus the overall exit code (0, or 1 when any metric regressed; --strict's 4 is applied by the CLI)."""
-    ab, ah = base['attempts'], head['attempts']
-    metrics = {'pass_rate': pass_rate(ab, ah), 'cost_per_accepted': _cost_metric(ab, ah, True), 'cost_per_attempt': _cost_metric(ab, ah)}
+    """Per-metric verdicts for HEAD against BASE, plus the overall exit code (0, or 1 when any metric regressed; --strict's 4 is applied by the CLI).
+    Cost is compared at one set of prices, or it gets no verdict."""
+    status, words, (ab, ah) = priced_alike(base, head)
+    unlike = words if status in pricing.UNLIKE else None
+    metrics = {'pass_rate': pass_rate(ab, ah), 'cost_per_accepted': _cost_metric(ab, ah, True, unlike), 'cost_per_attempt': _cost_metric(ab, ah, unlike=unlike)}
     metrics['wall_time_s'] = _mean_diff([a['ended_at'] - a['started_at'] for a in ab], [a['ended_at'] - a['started_at'] for a in ah])
     tb, th = ([t for a in x for t in a['cost'].get('ttfc_s') or ()] for x in (ab, ah))
     ttfc = metrics['ttfc_s'] = _mean_diff(tb, th) if tb or th else dict(verdict='not measured', base_n=0, head_n=0)
@@ -596,6 +624,7 @@ def compare_runs(base, head):
     verdicts = [m['verdict'] for m in metrics.values()]
     code = REGRESSION if 'regression' in verdicts else OK
     return dict(note=NOTE, label=LABEL, base=_ident(base), head=_ident(head), overall=_overall(metrics), metrics=metrics, tasks=tasks,
+                pricing=dict(status=status, note=words),
                 capture={k: _captured(m) for k, m in (('base', base), ('head', head))}, regressed_tasks=[t for t, m in tasks.items() if m['verdict'] == 'regression'],
                 any_inconclusive='inconclusive' in verdicts), code
 
@@ -639,6 +668,7 @@ def render(r):
             extra += f", change {pct_range_text(m['change_pct_bounds'])}" if m.get('change_pct_bounds') else ''
         lines.append(f"{name:<18}{m['verdict'].upper()}{extra}" + (f"; {m['reason']}" if m.get('reason') else ''))
     lines.append(f"overall: {r['overall']}")
+    lines += [f"pricing: {r['pricing']['note']}"] if r['pricing']['note'] else []
     lines += capture_lines(r['capture'])
     for t, m in r['tasks'].items():
         lines.append(f"  task {t}: {m['verdict']} ({m['base_n']}/{m['head_n']} attempts)")
