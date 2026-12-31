@@ -112,6 +112,10 @@ the call is never added as 0. A task with some such calls is counted in `partial
 tied by time only: see [measurement.md](measurement.md#tasks)). Failed attempts count as
 calls. A task on a session id that several profiles use (in their ledgers or their `state.db` files) is unjoined.
 
+**Calls that were never recorded.** Use of a task's session that its source counted and [stored no call for](measurement.md#calls-that-were-never-recorded)
+raises the upper bound of its cost. The task is counted in `tasks_with_capture_gap`, the cost is a lower bound and `capture` says which
+ledgers were compared with a total.
+
 **Coverage.** A task that began before its profile's first ledger row (also because retention removed its first calls), or
 that includes a recorded session without rows, is a lower bound (`partly_recorded_tasks`). Session starts come from
 `state.db`; transcript and SDK sessions have none, so such tasks are counted in `start_not_recorded_tasks`. If such a session

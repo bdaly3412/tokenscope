@@ -431,7 +431,8 @@ def _workflow(attempts):
 
 
 def _exact(*attempts):
-    """Every call of these attempts reported its usage, so their cost is one number and not a lower bound."""
+    """Every call of these attempts reported its usage and none is known to be missing, so their cost is one number and not a lower
+    bound. Not even a gap of known size will do here: the paired interval can narrow when one ratio moves (paired.verdict)."""
     return all(lo == hi for lo, hi in (ev.cost_bounds(a['cost']) for a in attempts))
 
 
@@ -494,7 +495,8 @@ def _compare(pairs, margin, seed, reps, tag, target=TARGET_SAVING, unpaired=0):
     out = dict(paired_tasks=nt, paired_attempts=npair, both_pass=both, both_fail=neither, arm_only_pass=arm_only,
                base_only_pass=base_only, quality_difference=None, interval95=None, quality_bound=None,
                tasks_for_quality=min_tasks(margin), cost_change=None, cost_ratio=None,
-               unpaired_attempts=unpaired, verdict='too little data')
+               unpaired_attempts=unpaired, verdict='too little data',
+               capture_gap_attempts=sum('capture_gap' in x['cost'] for v in pairs.values() for p in v for x in p))
     if not npair:  # no paired attempt at all (pairs only holds tasks with at least one pair)
         return out
     q = [(sum(a['passed'] - b['passed'] for b, a in v), len(v)) for v in pairs.values()]
@@ -644,7 +646,7 @@ def report(home, name, resamples=2000, seed=0, tool_rows=None, meta=None):
     """tool_rows / meta: explicit exposure fixtures for tests; normal reports use saved evidence."""
     m = load_manifest(home, name)
     by = {}  # arm -> {(block, task, attempt): attempt}
-    missing, invalid = [], []
+    missing, invalid, captured = [], [], {}
     for s in m['schedule']:
         try:
             r = ev.load_manifest(home, s['run_id'])
@@ -666,6 +668,7 @@ def report(home, name, resamples=2000, seed=0, tool_rows=None, meta=None):
                                 f"over profiles {r.get('profiles') or 'all'}; this experiment needs {ev.ATTRIBUTION} over "
                                 f"{want_prof or 'all profiles'}. Re-run it"))
             continue
+        captured[s['run_id']] = s['arm'], ev._captured(r)
         for a in r['attempts']:
             by.setdefault(s['arm'], {})[(s['block'], a['task'], a['attempt'])] = a
     types = m['task_types']
@@ -721,7 +724,8 @@ def report(home, name, resamples=2000, seed=0, tool_rows=None, meta=None):
     return dict(schema=SCHEMA, label=LABEL, experiment=m['experiment'], baseline=m['baseline'], margin=m['margin'],
                 resamples=resamples, seed=seed, status=m.get('status', 'incomplete'), missing_runs=missing, invalid_runs=invalid, arms=arms,
                 exposure=expo, exposure_by_task_type=expo_by_type,
-                comparisons=comps, recommendations=recs, caveats=CAVEATS + _scoping_warnings(m, by))
+                comparisons=comps, capture=[dict(run_id=k, arm=arm, **(c or dict(profiles=None, notes=[ev.NOT_COMPARED]))) for k, (arm, c) in captured.items()],
+                recommendations=recs, caveats=CAVEATS + _scoping_warnings(m, by))
 
 
 def _n(x):
@@ -755,6 +759,11 @@ def render(r):
             if c['models']:
                 lines.append(f"  {'':<28}models {', '.join(c['models'])}; first prompt {_n(w['first_prompt_tokens'])}, largest {_n(w['peak_prompt_tokens'])}, "
                              f"compressions {'unknown' if w['compressions'] is None else _f(w['compressions'])}, check {_f(w['check_s'], '.1f')} s of the wall time")
+    said = {}
+    for c in r['capture']:
+        for x in c['notes']:
+            said.setdefault(x, set()).add(c['arm'])
+    lines += [f"capture ({', '.join(sorted(arms))}): {x}" for x, arms in said.items()]
     lines.append('paired against baseline:')
     for c in r['comparisons']:
         q = 'n/a' if c['quality_difference'] is None else f"{c['quality_difference']:+.3f} (95% {c['interval95']})"
@@ -778,6 +787,9 @@ def render(r):
         if c['unpaired_attempts']:
             lines.append(f"    {c['unpaired_attempts']} of {c['paired_attempts'] + c['unpaired_attempts']} scheduled pairs are missing "
                          'and may have gone the other way: no verdict, not recommended')
+        if c['capture_gap_attempts']:
+            lines.append(f"    {c['capture_gap_attempts']} attempts have use that their source counted and stored no call for, so their cost is not known: "
+                         'no saving is shown')
         if c.get('recorded_differently'):
             lines.append(f"    not recorded the same way: {c['recorded_differently']}; not recommended")
         if c.get('batched') is False:

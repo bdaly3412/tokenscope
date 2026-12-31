@@ -225,6 +225,18 @@ def test_improved_downgraded_by_control_and_model_mix(tmp_path):
     assert shifted['verdict'] == 'inconclusive (model mix shifted)' and shifted['model_mix_flag']
 
 
+def test_a_model_that_drops_to_seventh_place_keeps_its_share(tmp_path):
+    """#221: each period kept six models, so one that went from 16% to 10% of the calls read as a shift of 16 points."""
+    shares = dict(b=(14, 14, 14, 14, 14, 14, 16), a=(15, 15, 15, 15, 15, 15, 10))
+    rows = build((1000, 0, 1000), (1000, 800, 0), n_before=50, n_after=50)
+    left = {side: iter([f'm{i}' for i, n in enumerate(shares[side]) for _ in range(n)]) for side in shares}
+    for r in rows:
+        if r['profile'] == 'p':
+            r['model'] = next(left[r['session_id'][0]])
+    r = rep(rows, tmp_path)
+    assert r['model_mix_shift_points'] == 6 and r['model_mix_flag'] is False and len(r['after']['model_mix']) == 7
+
+
 COST = dict(improved=((1000, 0, 1000), (1000, 800, 0)), worse=((1000, 800, 0), (1000, 0, 1000)), same=((1000, 0, 1000), (1000, 0, 1000)))
 
 
@@ -242,6 +254,55 @@ def test_other_projects_after_the_change_leave_no_answer(tmp_path, cost):
     assert any('different projects' in x for x in other['next']) and not any('revert' in x or 'run longer' in x for x in other['next'])
     assert '/w/' not in json.dumps(other) and 'beta' not in json.dumps(other)
     assert other['neutral_control']['verdict'] == 'no detectable change'  # its projects are the same
+
+
+def on_models(rows, moved=30, profile='p', side='a'):
+    """`rows`, with the first `moved` sessions of one side on another model."""
+    for r in rows:
+        if r['profile'] == profile and r['session_id'].lstrip('c')[0] == side and int(r['session_id'].lstrip('cab')) < moved:
+            r['model'] = 'other'
+    return rows
+
+
+@pytest.mark.parametrize('cost', COST)
+def test_other_models_after_the_change_leave_no_answer(tmp_path, cost):
+    """#220: as for other projects. A model that nobody meant to change can make calls dearer or cheaper, or hide a change."""
+    r = rep(on_models(build(*COST[cost])), tmp_path)
+    assert r['verdict'] == r['vs_same_length']['verdict'] == r['vs_14d_baseline']['verdict'] == ex.OTHER_MODELS and r['model_mix_flag']
+    assert any('different models' in x for x in r['next']) and not any('revert' in x or 'run longer' in x for x in r['next'])
+    alone = rep([x for x in on_models(build(*COST[cost])) if x['profile'] == 'p' and x['session_id'][0] == 'a'], tmp_path)
+    assert alone['verdict'] == 'too little data'  # a period without calls used no other model
+
+
+@pytest.mark.parametrize('moved, want', [(4, 'worse'), (5, ex.OTHER_MODELS)])  # of 30 sessions: 13.3 and 16.7 points
+def test_worse_has_the_model_threshold_of_improved(tmp_path, moved, want):
+    for side in 'ab':
+        assert rep(on_models(build(*COST['worse']), moved, side=side), tmp_path)['verdict'] == want
+
+
+def test_a_control_on_other_models_shows_no_direction(tmp_path):
+    rows = on_models(build(*COST['worse'], control=COST['worse']), profile='c')
+    r = rep(rows, tmp_path)
+    assert r['neutral_control']['verdict'] == ex.OTHER_MODELS and r['verdict'] == 'worse'
+
+
+@pytest.mark.parametrize('lever, tests', [
+    ('model-choice', True), ('default', True), ('smart_model_routing', True), ('route_to', True),
+    ('idle_compact_after_seconds', False), ('stable-prompt-prefix', False), ('remodelled-prompt', False)])
+def test_a_model_under_test_keeps_what_speaks_against_it(tmp_path, lever, tests):
+    """The shift is then the change itself. A saving is still not claimed: that needs both models on the same tasks."""
+    assert ex._tests_model(lever) is tests
+    of = {cost: rep(on_models(build(*COST[cost])), tmp_path, dict(EXP, lever=lever)) for cost in COST}
+    assert of['worse']['verdict'] == ('worse' if tests else ex.OTHER_MODELS)
+    assert of['same']['verdict'] == ('no detectable change' if tests else ex.OTHER_MODELS)
+    assert of['improved']['verdict'] == ex.OTHER_MODELS and any('tokenscope eval' in x for x in of['improved']['next']) is tests
+
+
+def test_the_model_lever_that_a_finding_suggests_is_known_as_one(tmp_path):
+    from tokenscope import findings
+    ex.start(tmp_path / 'x.json', 'e', 'model.default', 'now', None, None, tmp_path)
+    assert ex._tests_model(ex.find(tmp_path / 'x.json', 'e')['lever'])
+    assert [k for k, v in findings.LEVER.items() if ex._tests_model(v)] == ['R05'] and not any(map(ex._tests_model, ex.LEVER_KEYS))
 
 
 @pytest.mark.parametrize('moved, flagged', [(4, False), (5, True)])  # of 30 sessions: 13.3 and 16.7 points

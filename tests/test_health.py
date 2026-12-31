@@ -165,7 +165,8 @@ def test_trust_counts_only_the_window(tmp_path):
     sdk.record_many([dict(ev('old', input_tokens=5), started_at=time.time() - 10 * 86400), ev('new', **FULL)], tmp_path)
     assert health.trust(tmp_path)['unknown_usage_calls'] == 1
     assert health.trust(tmp_path, since=time.time() - 86400) == dict(
-        state='no_known_gaps', calls=1, undated_calls=0, unknown_usage_calls=0, dropped_events=None, unreadable_ledgers=[], stored_from={}, reasons=[])
+        state='no_known_gaps', calls=1, undated_calls=0, unknown_usage_calls=0, dropped_events=None, unreadable_ledgers=[], reasons=[], stored_from={},
+        capture={'agent:bot': 'not_checked'})
 
 
 def test_a_drop_warns_only_windows_it_may_fall_in(tmp_path):

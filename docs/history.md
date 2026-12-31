@@ -60,6 +60,8 @@ Results of tasks stay in `outcomes.jsonl`, which is never pruned, and are read f
 
 A day is written again from its rows while they all exist, so late calls and completed counters arrive. Once a row is pruned, calls can only be added to that day.
 
+**Calls the source did not store.** Codex and OpenCode keep totals of their own. What these hold beyond the recorded calls is kept in the ledger, also for 400 days, and counts [against the answer](measurement.md#calls-that-were-never-recorded). `capture` in `--json` and the notes give the state of each agent.
+
 **Late calls.** A day also keeps an 8-byte hash of each call it counted, for as long as the day itself is kept. So calls that arrive months later are added, and calls that were already counted and are read again change nothing. A day without these hashes is closed: any call that arrives for it leaves its sums as they are and marks the day as not wholly recorded, even if the call may have been counted before. A day is closed when its hashes were given up for space, or by an earlier version, which deleted them after 35 days.
 
 **Limits.** 400 days and 32 MB per ledger. Above 32 MB, the call hashes of days over 35 days old with no rows left in the ledger go first, oldest first. If that is not enough, or after 400 days, the oldest whole days are deleted and then read "not recorded", not 0. In a synthetic test, 400 days of 5,000 calls in 50 sessions took 22 MB, 14 MB of it hashes. A day with over 5,000 groups keeps its sums but no sessions, and cannot be compared. A comparison reads at most 300,000 calls.
