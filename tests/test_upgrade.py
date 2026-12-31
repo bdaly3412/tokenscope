@@ -9,8 +9,11 @@ Do not edit the frozen schemas: add a new constant when the schema changes.
 import hashlib
 import json
 import sqlite3
+import subprocess
+import sys
 import time
 from contextlib import closing
+from pathlib import Path
 
 import pytest
 
@@ -410,6 +413,34 @@ def test_a_schema_4_ledger_gains_only_the_setups_and_its_calls_have_no_setup(tmp
     assert ran == [5] and _version(path) == core.LEDGER_SCHEMA_VERSION and _snapshot(path) == before
     with core.reader(path) as db:
         assert tuple(db.execute('SELECT count(setup_id), (SELECT count(*) FROM setups) FROM requests').fetchone()) == (0, 0)
+
+
+@pytest.mark.parametrize('after', ('ALTER TABLE requests', 'CREATE TABLE IF NOT EXISTS setups', 'PRAGMA user_version = 5'))
+def test_a_process_that_dies_during_the_upgrade_leaves_the_old_ledger_and_the_next_one_finishes(tmp_path, after):
+    """Killed after any statement of the step, before the commit: nothing of it is there, and no row is lost."""
+    path = tmp_path / 'ledger.sqlite3'
+    _old_ledger(path, SCHEMA_FINGERPRINTS_TIMING, time.time())
+    with closing(sqlite3.connect(path)) as db:
+        db.executescript(SCHEMA_SPLIT.removeprefix(SCHEMA_FINGERPRINTS_TIMING))
+    before = _snapshot(path)
+    die = """import os, sys
+from tokenscope import core
+class Dies(core._Connection):
+    def execute(self, sql, *args):
+        out = super().execute(sql, *args)
+        if sql.strip().startswith(sys.argv[2]):
+            os._exit(7)
+        return out
+core._Connection = Dies
+core.connect_writer(sys.argv[1])
+"""
+    proc = subprocess.run([sys.executable, '-c', die, str(path), after], cwd=Path(__file__).resolve().parents[1], timeout=60)
+    assert proc.returncode == 7  # it got that far
+    with closing(sqlite3.connect(path)) as db:
+        columns = [r[1] for r in db.execute('PRAGMA table_info(requests)')]
+    assert _version(path) == 4 and 'setup_id' not in columns and _snapshot(path) == before
+    core.connect_writer(path).close()
+    assert _version(path) == core.LEDGER_SCHEMA_VERSION and _snapshot(path) == before
 
 
 def test_request_index_is_never_built_past_the_disk_budget_and_is_retried(tmp_path):

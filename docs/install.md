@@ -82,6 +82,29 @@ If your agent already exports OpenTelemetry (for example Claude Code with `CLAUD
 
 Ledgers live outside the code, so updates keep every row. A pipx or uv install made before 0.8.1 is registered as `tokenscope`; remove it with `pipx uninstall tokenscope` / `uv tool uninstall tokenscope` before installing 0.8.1 or later.
 
+### What to expect from an upgrade
+
+Before you upgrade, copy the TokenScope folders while no agent is running, if you may want to go back: `<home>/tokenscope/`, the `tokenscope/` folder in each `<home>/profiles/<name>/`, and your experiments in `~/Documents/TokenScope-Reports/`. [`<home>`](#uninstall) is explained below.
+
+Coming from 0.10.0:
+
+- **Upgrade the command and the Hermes plugin together, then restart Hermes and your own programs that use the SDK.** The first write of the new version changes the format of a ledger. A 0.10.0 that starts after that still reads it, but records nothing in it and logs `written by a newer tokenscope`. One that is still running goes on deleting calls after seven days, also in a ledger for which you have just started a [study](everyday-use.md#study-mode).
+- **The first update reads every Claude Code and Codex file once.** It runs with your next report, `ingest`, `init` or plugin hook. Hooks return at once meanwhile. A report waits 2 seconds at most for it and says when it is not finished.
+- **Some totals over more than 7 days rise.** 0.10.0 deleted these calls seven days after it had read them. Those of the last 90 days come back once, as far as the agent's files still exist. Hermes and SDK calls that have expired do not come back.
+- **Expect fewer verdicts and more `at least`.** A call that did not report its usage is no longer counted as 0, and failed calls count.
+- **Experiments go on, but old results may decide less.** One that 0.10.0 started has no decision date, so its best result is `improved (decision date not fixed in advance)`. Where 0.10.0 has deleted calls of the compared periods, the answer is `inconclusive (calls no longer stored)`. `eval` runs of 0.10.0 are compared for pass rate and not for cost if their price cannot be told. A finished `compress-experiment` has to be run again (`--restart --force`).
+
+Check the result with `tokenscope health` and `tokenscope doctor`. Your settings, outcomes, plugin hooks and status line work as they are.
+
+### Go back to the version before
+
+1. Install it again: `uv tool install --force tokenscope-ai==0.10.0`, or the same with `pipx install --force`. For Hermes, [pin the commit](#hermes-agent) of that release.
+2. Reports work at once. New calls are not recorded in a ledger that the newer version has written to: `ingest` says so, but a plugin hook is silent.
+3. To record again, stop your agents and put the copies you made back in place of the folders. Calls recorded since then are only in the newer folders, so keep those.
+4. Without a copy, move `claude-code` and `codex` out of `<home>/tokenscope/agents/` and run `tokenscope init`. It fills new ledgers from the agents' files. For Hermes and the SDK there are no such files: move `ledger.sqlite3` and the files whose names start with `ledger.sqlite3-` aside, and a new, empty ledger begins.
+
+Do not delete what you moved. The newer version reads it again when it is back in place.
+
 ## Uninstall
 
 | Installed with | Remove the code | Remove the data |

@@ -54,6 +54,8 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 - `tokenscope experiment report`'s top-level `verdict` (and the digest's) is now quality-gated: without recorded outcomes a cost improvement reads `improved (quality not checked)` instead of `improved`.
 - `tokenscope optimise` reads tool results from every source by default (`--source all`; was `hermes`). Before, a user without Hermes got no tool-output findings from their Claude Code transcripts unless they knew the flag. `--source hermes` restores the old behaviour.
 - `optimise` capabilities name `codex` and `opencode` separately instead of folding them into `sdk`.
+- `budgets suggest` uses only the periods that are recorded for every agent of the home. An agent recorded for less than a week therefore leaves no suggestion, where 0.10.0 counted the days before it as days of low use; `--profile` limits it to the agents you name.
+- [Install](docs/install.md#what-to-expect-from-an-upgrade) says what changes when you upgrade from 0.10.0, and how to go back.
 
 ### Added
 - MCP tool `explain_session`: why one session was heavy, as `tokenscope session` says it, by its 8-hex id or `latest`. It leaves out project, profile and file names. When no session or several fit, it lists those it could be ([docs/mcp.md](docs/mcp.md)).
@@ -107,6 +109,8 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 ### Fixed
 - The JSON Schemas and [the dashboard API page](docs/dashboard-v2-api.md) name every field the reports and routes give. Many, such as `used_bounds`, the `round_trips` counts and `tasks_with_capture_gap`, were missing.
 - The `context-waste` skill no longer says that tool-level waste is not available for Codex.
+- `compress-experiment report` says in its text why it leaves runs out. After an upgrade every run of an experiment that 0.10.0 finished was called invalid, and only `--json` gave the reason.
+- `experiment report` no longer says to keep an experiment running that is stopped, for one that an earlier version started, and no longer names a day in the past until which both periods are stored.
 - `tokenscope experiment` takes `--home` and `--store` after the action too, as in `experiment list --home DIR`. It said `unrecognized arguments`.
 - `experiment start --lever model=NAME` says that the expected value must be a number and what to write instead. It said `could not convert string to float`, and took `nan`.
 - `compress-experiment report` no longer says `non-inferior within margin`, or recommends the cheaper arm, when no attempt passed in either arm (#329). It says so, and that the check command may be at fault.

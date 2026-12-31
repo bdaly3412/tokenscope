@@ -410,6 +410,24 @@ def test_json_schema_keys_missing_and_invalid_runs_and_determinism(tmp_path):
     assert [i['run_id'] for i in cx.report(home, 'x1', resamples=300)['invalid_runs']] == ['x1.b.b2']
 
 
+def test_the_report_says_why_runs_of_an_earlier_version_are_left_out(tmp_path):
+    """0.10.0 wrote no attribution into its eval manifests: a finished experiment then reads as too little data, and only the JSON said why."""
+    home = tmp_path / 'h'
+    synth(home, {'a': (SAME, 10.0), 'b': (SAME, 5.0)}, TASKS, TYPES)
+    for path in (home / 'tokenscope' / 'eval').glob('*.json'):
+        path.write_text(json.dumps({k: v for k, v in json.loads(path.read_text()).items() if k not in ('attribution', 'pricing')}))
+    odd = home / 'tokenscope' / 'eval' / 'x1.b.b2.json'
+    odd.write_text(json.dumps(dict(json.loads(odd.read_text()), suite_sha256='2' * 64)))
+    r = cx.report(home, 'x1', resamples=300)
+    text = cx.render(r)
+    assert len(r['invalid_runs']) == 6 and only(r)['verdict'] == 'too little data'
+    old, other = {i['reason'] for i in r['invalid_runs'] if i['run_id'] != 'x1.b.b2'}, r['invalid_runs'][-1]
+    assert len(old) == 1 and other['run_id'] == 'x1.b.b2'
+    assert 'invalid eval runs (left out): x1.a.b0, x1.b.b0, x1.a.b1, x1.b.b1, x1.a.b2, x1.b.b2\n' in text
+    assert text.count(old.pop()) == text.count(other['reason']) == 1  # each reason once, with the runs it is about
+    assert f"  x1.b.b2: {other['reason']}" in text
+
+
 def test_report_bad_input_exits_3(tmp_path, capsys):
     (tmp_path / 'h').mkdir()
     code, _, err = cli(capsys, 'report', 'nosuch', '--home', tmp_path / 'h')

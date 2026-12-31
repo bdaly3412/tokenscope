@@ -1299,10 +1299,15 @@ def next_steps(r, short=(), missing=None):
                        f'`tokenscope experiment stop {name}`, then start a new experiment when you re-apply it')
         elif over:
             out.append(f'too few sessions up to the decision date: {sb} before / {sa} after; need >=30 each side (or >=10 and >=3 active days). {longer}')
+        elif d['state'] != 'stopped_early' and not r['running']:  # one without a decision date
+            out.append(f'it was stopped with too few sessions: {sb} before / {sa} after; need >=30 each side (or >=10 and >=3 active days). '
+                       'Only a new experiment can give an answer')
         elif d['state'] != 'stopped_early':
             limit = r['comparable']
+            whole = limit and (f"Both periods are stored whole until {_date(limit['until'])}" if limit['until'] > r['started_at'] + r['days_elapsed'] * 86400 else
+                               f"{limit['profile']} keeps its calls for {limit['kept_seconds'] / 86400:g} days, so those from before the change can go at any time")
             out.append(f'keep it running: {sb} sessions before / {sa} after; need >=30 each side (or >=10 and >=3 active days)'
-                       + (f". Both periods are stored whole until {_date(limit['until'])}: to run longer, {KEEP}" if limit and r['running'] else ''))
+                       + (f'. {whole}: to run longer, {KEEP}' if limit else ''))
     if q['status'] == 'not checked':
         out.append(f"record one outcome per agent session: `tokenscope outcome record --id ID --passed|--failed --session SID` "
                    f"(or `tokenscope outcome run --session SID -- <your test command>`; without --session it only joins calls made "
