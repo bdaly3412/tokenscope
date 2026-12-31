@@ -143,22 +143,23 @@ def test_report_carries_the_data_line(name, world, capsys, monkeypatch, tmp_path
         assert 'DATA PARTIAL: ' in out and GAP in out, out + err  # a young record is a second reason
 
 
-@pytest.mark.parametrize('name', sorted(n for n in REPORTS if n not in AS_JSON))
-def test_report_json_carries_data_trust(name, world, capsys, monkeypatch, tmp_path):
-    words = name.split()
-    args = argv(name, world)
+def has_json(name):
     parser = build_parser()
+    for word in name.split():  # walk to the command's own parser
+        action = next((a for a in parser._actions if isinstance(a, argparse._SubParsersAction)), None)
+        parser = action.choices[word] if action else parser
+    return any('--json' in a.option_strings for a in parser._actions)
+
+
+@pytest.mark.parametrize('name', sorted(n for n in REPORTS if n not in AS_JSON and has_json(n)))  # the others: the test above
+def test_report_json_carries_data_trust(name, world, capsys, monkeypatch, tmp_path):
+    args = argv(name, world)
     if name.startswith('experiment'):
         from tokenscope import experiment
 
         monkeypatch.setattr(experiment, 'STORE', tmp_path / 'experiments.json')
         monkeypatch.setenv('TOKENSCOPE_HOME', str(world['home']))
         main(['experiment', 'start', 'trial', '--lever', 'x', '--from', '2020-01-01', '--profile', 'agent:bot'])
-    for word in words:  # walk to the command's own parser to see whether it has --json
-        action = next((a for a in parser._actions if isinstance(a, argparse._SubParsersAction)), None)
-        parser = action.choices[word] if action else parser
-    if not any('--json' in a.option_strings for a in parser._actions):
-        pytest.skip('no --json: covered by the test above')
     capsys.readouterr()
     main([*args, '--json'])
     out = capsys.readouterr().out
