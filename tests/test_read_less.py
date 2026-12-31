@@ -1,0 +1,60 @@
+"""What a daily command must not read or load. Counts of steps, reads and modules, never of seconds."""
+import time
+from contextlib import closing, contextmanager
+from pathlib import Path
+
+import pytest
+
+from tokenscope import core, health, statusline
+
+NOW = time.time()
+OLD = 4000  # calls from before every window here
+
+
+@pytest.fixture(scope='module')
+def home(tmp_path_factory):
+    home = tmp_path_factory.mktemp('home')
+    with closing(core.connect_writer(home / 'tokenscope' / 'ledger.sqlite3')) as db, core.writer_transaction(db):
+        for i in range(OLD + 10):
+            start = NOW - 60 - i if i < 10 else NOW - 40 * 86400 - i
+            core.insert(db, core.Request((f'e{i}', f'r{i}', 'main', 'success', f's{i % 50}', None, None, 'p', 'm', None, None, start, start + 1,
+                                          0, None, None, 100, 10, 50, 20, None)), 400 * 86400)
+    return home
+
+
+def steps(db, sql, args=()):
+    """How many instructions SQLite ran for a statement."""
+    count = [0]
+
+    def one():
+        count[0] += 1
+    db.set_progress_handler(one, 1)
+    try:
+        db.execute(sql, args).fetchall()
+    finally:
+        db.set_progress_handler(None, 0)
+    return count[0]
+
+
+def test_a_window_is_searched_from_its_own_start(home):
+    since = (NOW - 86400,)
+    with core.reader(home / 'tokenscope' / 'ledger.sqlite3') as db:
+        assert db.execute(statusline.SUM_24H.format(core.dated()), since).fetchone()[0] == 10
+        assert steps(db, f'SELECT count(*) FROM requests WHERE {core.dated()}') > OLD  # this one has to
+        assert steps(db, statusline.SUM_24H.format(core.dated()), since) < OLD / 4
+
+
+def test_the_data_line_of_a_window_reads_that_window(home, monkeypatch):
+    count, real = [0], core.reader
+
+    def one():
+        count[0] += 1
+
+    @contextmanager
+    def reader(path):
+        with real(path) as db:
+            db.set_progress_handler(one, 1)
+            yield db
+    monkeypatch.setattr(core, 'reader', reader)
+    assert health.trust(home, since=NOW - 86400)['calls'] == 10
+    assert count[0] < OLD

@@ -915,8 +915,9 @@ DATED = 'started_at >= 0 AND started_at < 100000000000'
 def dated(column='started_at'):
     """SQL for the calls a report can place in time: DATED, and not later than now. A call from a clock that was ahead began at
     an unknown time; counted as dated, it would be the newest use of every period. `undated` is every other row. Both can
-    use the started_at index."""
-    return f'{column} >= 0 AND {column} <= {time.time()!r}'
+    use the started_at index. The unary + leaves the lower end of the search to a report's own `started_at >= ?`: given two,
+    SQLite takes the first, and a report on one day would walk the whole index."""
+    return f'+{column} >= 0 AND {column} <= {time.time()!r}'
 
 
 def undated():
