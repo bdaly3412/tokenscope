@@ -205,3 +205,39 @@ def test_one_policy_of_whatif_does_not_blank_another(tmp_path):
     assert known(dict(hermes=set(), agents={})) == {p for p in every if p.startswith('compress')}
     rows = sources.load_attempts(home_of(ledger(tmp_path / 'b', CALLS + REPORTS)))
     assert known(dict(hermes=set(), agents={})) == {p for p in every if p.startswith('compress')} | {IDLE}
+
+
+@pytest.mark.parametrize('gap, write, count, unknown', [
+    (3, None, 0, 0), (300, None, 0, 0),       # no idle gap, so no idle rebuild whatever was written
+    (301, None, None, 1), (7200, None, None, 1), (7200, 40_000, 1, 0), (3, 40_000, 0, 0),
+    (None, None, 0, 0), (None, 40_000, 0, 0)])  # no end recorded: the gap is at most the second between the two starts
+def test_an_unknown_write_after_a_short_gap_is_no_idle_rebuild(gap, write, count, unknown):
+    row = lambda start, end, wrote: dict(kind='main', outcome='success', session_id='s', profile='p', provider='x', model='m', started_at=start,
+                                         ended_at=end, cached_input_tokens=0, cache_write_tokens=wrote)
+    d = attrib.waste_report([row(100, None if gap is None else 101, 5), row(101 + (gap or 0), 9000, write)], [])
+    assert (d['idle_gap_rebuilds'], d['idle_gap_rebuilds_unknown'], d['unknown_cache_write_calls']) == (count, unknown, int(write is None))
+
+
+@pytest.mark.parametrize('write, count, unknown', [(None, None, 1), (40_000, None, 1), (5, 0, 0)])
+def test_a_long_time_between_two_starts_leaves_an_unknown_gap_unknown(write, count, unknown):
+    row = lambda start, wrote: dict(kind='main', outcome='success', session_id='s', profile='p', provider='x', model='m', started_at=start,
+                                    ended_at=None, cached_input_tokens=0, cache_write_tokens=wrote)
+    d = attrib.waste_report([row(100, 5), row(401, write)], [])
+    assert (d['idle_gap_rebuilds'], d['idle_gap_rebuilds_unknown']) == (count, unknown)
+
+
+def test_short_gaps_say_nothing_about_the_call_after_an_idle_one(tmp_path):
+    """The third call came a minute after the second: that it is no idle rebuild does not make the second one a 0."""
+    d = attrib.waste_report(sources.load_attempts(home_of(ledger(tmp_path))), [])
+    assert (d['idle_gap_rebuilds'], d['idle_gap_rebuilds_unknown'], d['unknown_cache_write_calls']) == (None, 1, 2)
+
+
+def test_a_waste_limit_is_open_only_while_a_call_may_be_an_idle_rebuild(tmp_path):
+    """`check` and `budgets suggest` ask the same question as `waste`: was there a call after an idle gap whose write is unknown?"""
+    row = lambda start, sid='s', write=0, kind='main': dict(kind=kind, outcome='success', session_id=sid, profile='p', provider='x', model='m',
+                                                          started_at=start, ended_at=start + 1, cached_input_tokens=9000, cache_write_tokens=write)
+    blind = lambda *rows: gate.waste_tokens(rows, [], measure.silent_writers(rows))[1]
+    assert blind(row(0), row(10), row(20)) == 0 and blind(row(0), row(10), row(9000)) == 1
+    assert blind(row(0), row(10, None)) == 1 and blind(row(0), row(9000, kind='auxiliary')) == 0
+    assert blind(row(0), row(10), row(9000), row(0, 'other', 5)) == 0  # the group does report: its 0 is real
+    assert blind(row(0, None), row(10, None, None)) == 2  # no session: nothing says how long before them the last call was

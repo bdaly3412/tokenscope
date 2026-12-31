@@ -16,7 +16,7 @@ from pathlib import Path
 
 from . import attrib, export, gate, sources
 from .diagnose import DEFAULT_WEIGHTS, LABEL
-from .measure import add, answered, cache_write, silent_writers
+from .measure import add, answered, silent_writers
 
 MIN_PERIODS = {'max_weighted_5h': 7, 'max_weighted_day': 7, 'max_weighted_week': 2,
                'max_cache_rebuilds_per_day': 7, 'max_waste_tokens_per_day': 7}
@@ -83,11 +83,9 @@ def observe(home, only, now, days, multipliers=None, notes=None, least=None):
             else:
                 if results is None:
                     results, read = sources.load_outputs(home, only, since=now - days * 86400)
-                # a cache write not reported could be a rebuild, and output not read could be waste: neither is a 0
-                blind = (any(cache_write(r, silent) is None for r, _ in part)
-                         or sources.output_coverage([r for r, _ in part], read)['not_checked'])
-                floor = gate.waste_tokens([r for r, _ in part], [x for x in results if end - span < (x['ts'] or 0) <= end])
-                v = None if blind else floor
+                # an idle rebuild not reported and output not read could both be waste: neither is a 0
+                floor, unseen = gate.waste_tokens([r for r, _ in part], [x for x in results if end - span < (x['ts'] or 0) <= end], silent)
+                v = None if unseen or sources.output_coverage([r for r, _ in part], read)['not_checked'] else floor
             if v is None:
                 floors.append(floor)
             else:

@@ -91,6 +91,7 @@ RAW = {
     ('evalharness.py', '_tokens'): 'null when one row did not report the field',
     ('experiment.py', 'window_metrics'): 'known writes only; the others are counted by tally()',
     ('gate.py', 'rebuild_count'): 'counts calls, with the number that reported; the gate turns the rest into `unknown`',
+    ('gate.py', 'waste_tokens'): 'counts the calls whose write is null; it adds findings, never a counter',
     ('history.py', '_calls'): 'splits a group back into its calls: a counter that is null in the group is null in each',
     ('history.py', '_groups'): 'a sum per set of reported counters: null when the calls of the group did not report it',
     ('history.py', '_known'): 'the 0 is only in the check that the known cache parts fit in the prompt',
@@ -160,7 +161,7 @@ def adds_counters(function, lists):
             return False  # asks whether it was reported
         if isinstance(node, ast.Constant):
             return isinstance(node.value, str) and node.value in COUNTERS
-        if called(node) == 'cache_write':  # measure.cache_write reads the counter named after it
+        if called(node) in ('cache_write', 'after_idle'):  # measure.cache_write reads the counter named after it, attrib.after_idle yields it
             return True
         if isinstance(node, ast.Name) and node.id in held or isinstance(node, ast.Attribute) and node.attr in lists:
             return True
