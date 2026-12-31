@@ -657,7 +657,7 @@ def _scoping_warnings(m, by):
 def report(home, name, resamples=2000, seed=0, tool_rows=None, meta=None):
     """tool_rows / meta: explicit exposure fixtures for tests; normal reports use saved evidence."""
     m = load_manifest(home, name)
-    by = {}  # arm -> {(block, task, attempt): attempt}
+    by, used = {}, []  # by: arm -> {(block, task, attempt): attempt}
     missing, invalid, captured = [], [], {}
     for s in m['schedule']:
         try:
@@ -681,7 +681,12 @@ def report(home, name, resamples=2000, seed=0, tool_rows=None, meta=None):
                                 f"{want_prof or 'all profiles'}. Re-run it"))
             continue
         captured[s['run_id']] = s['arm'], ev._captured(r)
-        for a in r['attempts']:
+        used.append((s, r))
+    # the runs of a resumed experiment may have been priced with other multipliers: one set for all of them, or no verdict on cost
+    priced, priced_note, costed = ev.priced_alike(*(r for _, r in used))
+    unlike = priced_note if priced in ev.pricing.UNLIKE else None
+    for (s, _), attempts in zip(used, costed):
+        for a in attempts:
             by.setdefault(s['arm'], {})[(s['block'], a['task'], a['attempt'])] = a
     types = m['task_types']
     expo, expo_by_type = _exposure(m, by, home, tool_rows, meta)
@@ -715,6 +720,11 @@ def report(home, name, resamples=2000, seed=0, tool_rows=None, meta=None):
                 n0, n1 = (arms[x]['types'][t]['per_attempt']['calls'] for x in (m['baseline'], lab))
                 c['batched'] = None if n0 is None or n1 is None else n1 < n0
             cr = c['cost_ratio']
+            c['priced_differently'] = unlike
+            if unlike:  # the figures stay, without a direction
+                for part, no in ((cc, dict(eligible=False)), (cr, dict(verdict='inconclusive', price_corners=None))):
+                    if part is not None:
+                        part.update(no)
             c['recorded_differently'] = ev.recorded_differently(base.values(), arm.values())
             # kind 'other' may be a comparison of models; every other kind says that the context is what differs
             c['other_models'] = 0 if arms[lab]['kind'] == 'other' else _other_models(_pairs(base, arm))
@@ -728,7 +738,7 @@ def report(home, name, resamples=2000, seed=0, tool_rows=None, meta=None):
             pc = None if cr is None else cr['price_corners']
             c['recommended'] = (c['verdict'] == 'non-inferior within margin' and cc is not None and cc['eligible']
                                 and cc['interval95'][1] < 0 and cr is not None and cr['verdict'] == 'saves' and not bad
-                                and not c['recorded_differently'] and not c['other_models']
+                                and not unlike and not c['recorded_differently'] and not c['other_models']
                                 and (arms[lab]['kind'] != 'batch' or c['batched'] is True)
                                 and (pc is None or pc['robust'] == 'saves'))
             comps.append(c)
@@ -739,7 +749,7 @@ def report(home, name, resamples=2000, seed=0, tool_rows=None, meta=None):
                 resamples=resamples, seed=seed, status=m.get('status', 'incomplete'), missing_runs=missing, invalid_runs=invalid, arms=arms,
                 exposure=expo, exposure_by_task_type=expo_by_type,
                 comparisons=comps, capture=[dict(run_id=k, arm=arm, **(c or dict(profiles=None, notes=[ev.NOT_COMPARED]))) for k, (arm, c) in captured.items()],
-                recommendations=recs, caveats=CAVEATS + _scoping_warnings(m, by))
+                pricing=dict(status=priced, note=priced_note), recommendations=recs, caveats=CAVEATS + _scoping_warnings(m, by))
 
 
 def _n(x):
@@ -778,6 +788,7 @@ def render(r):
         for x in c['notes']:
             said.setdefault(x, set()).add(c['arm'])
     lines += [f"capture ({', '.join(sorted(arms))}): {x}" for x, arms in said.items()]
+    lines += [f"pricing: {r['pricing']['note']}"] if r['pricing']['note'] else []
     lines.append('paired against baseline:')
     for c in r['comparisons']:
         q = 'n/a' if c['quality_difference'] is None else f"{c['quality_difference']:+.3f} (95% {c['interval95']})"
@@ -804,6 +815,8 @@ def render(r):
         if c['capture_gap_attempts']:
             lines.append(f"    {c['capture_gap_attempts']} attempts have use that their source counted and stored no call for, so their cost is not known: "
                          'no saving is shown')
+        if c.get('priced_differently'):
+            lines.append('    not priced alike (see pricing above): no verdict on cost, not recommended')
         if c.get('recorded_differently'):
             lines.append(f"    not recorded the same way: {c['recorded_differently']}; not recommended")
         if c.get('other_models'):

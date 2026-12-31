@@ -175,7 +175,28 @@ An experiment compares two periods. It describes a difference; without a control
 - **`holds`** needs what `improved` needs against the period before the change, and the pass rate held.
 - **`cannot_tell`** is everything else: too little data, unknown usage that could change the answer, a shifted model or project mix, projects that are not recorded or were [stored by an older version or under another key](projects.md), a control that may have risen by 10% as well, another linked change that began while the experiment ran.
 
-A dearer period than the measured one is not enough: part of the gain may be left. The numbers of the period before the change are kept with the result, per session and without ids. **Not covered:** a change of work inside the same projects; a lever or model version that changed without a record (a changed Hermes lever is named beside the answer); and repeated looks, which are not corrected for.
+A dearer period than the measured one is not enough: part of the gain may be left. The numbers of the period before the change are kept with the result, per session and without ids, and later calls are priced with the multipliers kept there, so a changed multiplier alone never changes the answer. If the result was kept without them or under other rules ([stored results](#stored-results)), cost says nothing and only the pass rate can end the improvement. **Not covered:** a change of work inside the same projects; a lever or model version that changed without a record (a changed Hermes lever is named beside the answer); and repeated looks, which are not corrected for.
+
+## Stored results
+
+A result that outlives its calls is a number that was priced once: an `eval` run, or the period before the change that is kept with an improvement. A multiplier in `limits.json` that changed since would look like a changed cost. So each of them stores a **pricing record** (`pricing`; `tokenscope/pricing.py`):
+
+| Field | Holds |
+|---|---|
+| `weights`, `multipliers` | the token weights, and the model multipliers of `limits.json` with their model names |
+| `thresholds` | every threshold and assumed limit that decides a stored number or a verdict about it |
+| `rules` | the version of the measurement rules ([when it is raised](../CONTRIBUTING.md#measurement-rules-version)) |
+| `readers` | per agent whose calls were counted, the version of the reader that took the counts out of its files |
+| `tokenscope` | the version that made the result. It is there to read; a different one alone withholds nothing |
+
+It holds no path, session id or time. An attempt of `eval` also stores its units per model before the multiplier (`by_model`). Two results are then compared like this:
+
+- **Priced alike:** compared as stored. A multiplier of a model that neither used does not count as a difference.
+- **Other multipliers:** every result is priced again with one set, that of the newest one that says what every model costs, and the report says so (`priced again`). `experiment.monitor` prices later calls with the multipliers that were kept.
+- **Other rules, weights, thresholds or reader:** no verdict on cost (`priced differently`), and the report names what differs. Pass rate and time are compared all the same.
+- **No record**, because the result is from before there was one: an attempt whose stored token counts are complete and of one model shows its own multiplier, so it is priced again like the others. Where the tokens do not show it, the figures are given, and **no verdict on cost** (`pricing not recorded`): whether the prices were equal is not known, and an unknown is never counted in favour of a claim. Make the runs again to get one.
+
+`history` stores token counts and prices both periods when it is read, so it needs no record. **Not covered:** a context size in `limits.json` that changed between two results. It moves only the most that a failed call of unknown size is assumed to have used.
 
 ## Cost per accepted task
 

@@ -337,9 +337,10 @@ def _models(m, home):
 
 
 def _suite_lapsed(base, head):
-    """experiment.lapsed for attempts: `head` surely costs more than 90% of `base` per accepted attempt."""
-    b, h = ([(*ev.cost_bounds(a['cost']), a['passed']) for a in m['attempts']] for m in (base, head))
-    return (min(len(b), len(h)) >= ev.MIN_N and not ev.recorded_differently(base['attempts'], head['attempts'])
+    """experiment.lapsed for attempts: `head` surely costs more than 90% of `base` per accepted attempt, at one set of prices."""
+    status, _, runs = ev.priced_alike(base, head)
+    b, h = ([(*ev.cost_bounds(a['cost']), a['passed']) for a in attempts] for attempts in runs)
+    return (min(len(b), len(h)) >= ev.MIN_N and status not in ev.pricing.UNLIKE and not ev.recorded_differently(base['attempts'], head['attempts'])
             and ex._cheaper(h, ex._less(b, ex.THRESHOLD)))
 
 

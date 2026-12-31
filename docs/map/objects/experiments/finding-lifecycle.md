@@ -22,7 +22,7 @@ The parts existed: findings, three kinds of experiment, one claim test. This con
 - The log, `<home>/tokenscope/findings.jsonl`: append-only link and result lines with a checksum. `tokenscope/findings.py:load` returns the links and why the log is damaged, if it is; then every verdict is withheld.
 - Recording: `tokenscope/findings.py:discover` finds the id in a report, `tokenscope/findings.py:link` writes it, `tokenscope/findings.py:conclude` writes the result when an experiment is stopped.
 - Verdict to state: `tokenscope/findings.py:_period_state`, `tokenscope/findings.py:_eval`, `tokenscope/findings.py:_paired`.
-- Still holding: `tokenscope/experiment.py:monitor` against numbers kept by `tokenscope/experiment.py:kept` (the ledger prunes them). A suite is monitored by running it again: `tokenscope/findings.py:_suites`.
+- Still holding: `tokenscope/experiment.py:monitor` against numbers kept by `tokenscope/experiment.py:kept` (the ledger prunes them), at the prices kept with them. A suite is monitored by running it again: `tokenscope/findings.py:_suites`.
 - `tokenscope/findings.py:attach` puts `lifecycle` on each finding of `tokenscope/optimise.py:build`.
 - Ids: `tokenscope/optimise.py:_fid` over rule and key, then project, then `tokenscope/optimise.py:_subject`.
 

@@ -87,7 +87,7 @@ const SECTIONS = {
   context: byId('sec-context'), sessions: byId('sec-sessions'), change: byId('sec-change'), usage: byId('sec-usage'),
 };
 // First load only: still blocks in the shape of the section. Later loads keep the old content, dimmed, until the new is in.
-const BLOCKS = { ctx: [22, 40, 40], head: [60, 48], data: [20], trend: [28, 230, 130, 150], look: [28, 80, 80, 80], context: [28, 56, 180], sessions: [28, 360], change: [28, 200], usage: [28, 120] };
+const BLOCKS = { ctx: [22, 38, 38, 39], head: [60, 73], data: [28], trend: [28, 230, 130, 150], look: [28, 80, 80, 80], context: [28, 56, 180], sessions: [28, 360], change: [28, 200], usage: [28, 120] };
 function skeleton(name) {
   SECTIONS[name].replaceChildren(...BLOCKS[name].map((h, i) => {
     const b = el('div', 'skel solo');
@@ -97,8 +97,12 @@ function skeleton(name) {
   }));
 }
 function settle(sec, ...nodes) {
+  const held = sec.contains(document.activeElement);
   sec.replaceChildren(...nodes.flat(9).filter(Boolean));
   sec.removeAttribute('aria-busy');
+  drawNew();
+  // a control that is gone (Retry) leaves the keyboard in its section, not at the top of the page
+  if (held && !sec.contains(document.activeElement)) { sec.setAttribute('tabindex', '-1'); sec.focus({ preventScroll: true }); }
 }
 function stateBox(title, text, cmds = []) {
   return el('div', 'state solo', el('h2', '', title), el('p', '', text), cmds.length ? el('div', 'cmds', cmds.map((c) => el('code', 'cmd', c))) : null);
@@ -175,19 +179,32 @@ function steady(sec, paint) {
 
 // ---- charts ----
 // `paint(width)` returns what the slot holds; it runs again when the width changes. A removed slot is no longer watched.
-const paints = new WeakMap();
+// A new slot is drawn as soon as it is on the page (drawNew), and a resized one in the next frame: drawing inside the
+// observer changes the size it is reporting, which the browser logs as an error.
+const paints = new WeakMap(), fresh = new Set();
 const watcher = new ResizeObserver((entries) => {
-  for (const { target } of entries) { if (target.isConnected) redraw(target); else watcher.unobserve(target); }
+  for (const { target } of entries) if (!target.isConnected) watcher.unobserve(target);
+  requestAnimationFrame(() => { for (const { target } of entries) if (target.isConnected) redraw(target, target.clientWidth); });
 });
-function redraw(host) {
-  const w = host.clientWidth, p = paints.get(host);
+function redraw(host, w) {
+  const p = paints.get(host);
   if (!w || p.width === w) return;
   p.width = w;
-  host.replaceChildren(...[p.paint(w)].flat());
+  const drawn = [p.paint(w)].flat();
+  // the box lets a printed chart shrink to the paper (app.css)
+  for (const n of drawn) if (n.tagName === 'svg') n.setAttribute('viewBox', `0 0 ${w} ${n.getAttribute('height')}`);
+  host.replaceChildren(...drawn);
 }
-function chart(cls, paint) {
+function drawNew() {
+  const now = [...fresh].filter((host) => host.isConnected).map((host) => [host, host.clientWidth]);  // all are measured before any is drawn
+  for (const [host, w] of now) { fresh.delete(host); redraw(host, w); }
+}
+// `name`: what the picture shows, for a reader who cannot see it. One name for the whole: its shapes are not read out one by one.
+function chart(cls, paint, name) {
   const host = el('div', cls);
+  if (name) { host.setAttribute('role', 'img'); host.setAttribute('aria-label', name); }
   paints.set(host, { paint, width: 0 });
+  fresh.add(host);
   watcher.observe(host);
   return host;
 }
@@ -231,7 +248,7 @@ function renderHead(models, overview, trend) {
   const who = state.source ? `, ${short(state.source)}` : '';
   if (!t.calls) {
     const last = state.sources.filter((s) => !state.source || s.id === state.source).map((s) => s.last_call).filter(Boolean).sort().pop();
-    return settle(SECTIONS.head, el('h1', '', el('span', '', 'No calls'), el('small', '', `in ${range(state.days)}${who}`)),
+    return settle(SECTIONS.head, el('h1', 'words', el('span', '', 'No calls'), el('small', '', ` in ${range(state.days)}${who}`)),
       el('p', 'sub', last ? `The last recorded call was on ${when(last)}. Choose a longer range to see it.` : 'Nothing has been recorded here yet.'));
   }
   const lost = !!models.unreadable_ledgers, missing = Math.max(input.unknown_rows, output.unknown_rows);
@@ -244,8 +261,8 @@ function renderHead(models, overview, trend) {
   for (const [name, day] of Object.entries((overview && overview.stored_from) || {})) starts.set(day, [...(starts.get(day) || []), name]);
   const part = [...starts].sort().map(([day, who]) => dayShort(day) + (starts.size > 1 || who.length < (state.source ? 1 : state.sources.length) ? ` (${few(who)})` : ''));
   settle(SECTIONS.head,
-    el('h1', '', total != null && (missing || lost) ? el('small', '', 'at least ') : null,
-      el('span', '', total == null ? 'Tokens not reported' : num(total)), el('small', '', `${total == null ? '' : 'tokens '}in ${range(state.days)}${who}`)),
+    el('h1', total == null ? 'words' : '', total != null && (missing || lost) ? el('small', '', 'at least ') : null,
+      el('span', '', total == null ? 'Tokens not reported' : num(total)), el('small', '', ` ${total == null ? '' : 'tokens '}in ${range(state.days)}${who}`)),
     el('dl', 'facts',
       fact(change.pct == null ? change.head : signed(change.pct), change.why + (silent.length ? `; no calls from ${few(silent)} now` : '')),
       fact(num(split ? t.cache_read_share : null, { pct: true }), split ? 'of input was read from cache' : 'read from cache: not every call reported it'),
@@ -389,10 +406,11 @@ function timelineTitle(buckets, agents, name, long, lost) {
 const dayOf = (i) => (i === tl.d.buckets.length - 1 ? 'today' : dayShort(tl.d.buckets[i].day));
 
 function lane(title, sub, legend, height, paint, last) {
+  const where = last ? 'The sessions that began on the chosen day are listed in the day panel.' : 'The table under the lanes has the values.';
   const it = { index: null };
   const plot = chart('plot', (w) => {
     const bs = tl.d.buckets, bw = (w - GUTTER) / bs.length, axis = last || w < 520;
-    const s = svg('svg', { width: w, height: height + (axis ? 26 : 0), role: 'img', 'aria-label': `${title}, by UTC day. The table under the lanes has the values.` });
+    const s = svg('svg', { width: w, height: height + (axis ? 26 : 0), 'aria-hidden': 'true' });
     const band = svg('rect', { y: 0, width: bw, height, rx: Math.min(8, bw / 3), class: 'band' }), labels = svg('g', { class: 'axis' });
     s.append(band);
     const top = paint(s, w, bw, height) || [];  // marks that must stay above the click targets
@@ -414,7 +432,7 @@ function lane(title, sub, legend, height, paint, last) {
     };
     it.select(tl.day);
     return s;
-  });
+  }, `${title}, by UTC day. ${where}`);
   tl.lanes.push(it);
   return el('div', 'lane', el('div', 'lt', el('h3', '', title), el('p', '', sub), legend), plot);
 }
@@ -526,7 +544,7 @@ function dayPicker() {
   select.addEventListener('input', () => pick(select.selectedIndex));
   const step = (d, name, by) => { const b = button('btn step', '', () => pick(tl.day + by)); b.append(chevron(d)); b.setAttribute('aria-label', name); return b; };
   const back = step('M6 1L2 6l4 5', 'Previous day', -1), next = step('M2 1l4 5-4 5', 'Next day', 1);
-  return { node: el('div', 'ih', back, select, next), sync() { select.selectedIndex = tl.day; back.disabled = tl.day === 0; next.disabled = tl.day === bs.length - 1; } };
+  return { node: el('div', 'ih', back, select, next), sync() { select.selectedIndex = tl.day; back.setAttribute('aria-disabled', tl.day === 0); next.setAttribute('aria-disabled', tl.day === bs.length - 1); } };  // disabled would drop the keyboard's place
 }
 function pick(i) {
   if (i < 0 || i >= tl.d.buckets.length) return;
@@ -563,17 +581,22 @@ function readDay() {
   };
   tl.panel.replaceChildren(
     el('div', '', el('p', 'big', partly(b) && b.weighted != null ? el('small', '', 'at least ') : null, b.calls && b.weighted == null ? 'Not reported' : num(b.calls ? b.weighted : 0), b.calls && b.weighted == null ? null : el('small', '', ' weighted units')), el('p', '', about)),
-    el('div', '', agents.length ? [el('h4', '', 'By agent'), kv(agents.slice(0, LISTED).map(([id, a]) => line(dot(id), short(id), atLeast(a.weighted, a.weighted_unknown_rows)))),
+    el('div', '', agents.length ? [el('h3', '', 'By agent'), kv(agents.slice(0, LISTED).map(([id, a]) => line(dot(id), short(id), atLeast(a.weighted, a.weighted_unknown_rows)))),
       agents.length > LISTED ? el('p', '', `and ${plural(agents.length - LISTED, 'smaller agent')}`) : null] : null,
-    b.calls ? [el('h4', '', 'Cache'), kv(line(null, 'Input read from cache', num(b.cache_read_share, { pct: true })),
+    b.calls ? [el('h3', '', 'Cache'), kv(line(null, 'Input read from cache', num(b.cache_read_share, { pct: true })),
       line(null, 'Rebuilds', c.rebuilds == null ? 'not reported' : c.rebuilds ? `${c.rebuild_unknown_calls ? 'at least ' : ''}${exact(c.rebuilds)} (${compact(c.rebuilt_tokens)} tokens)` : c.rebuild_unknown_calls ? 'none reported' : 'none'),
       c.unknown_calls ? line(null, 'Calls that did not report it', exact(c.unknown_calls)) : null,
       c.rebuild_unknown_calls > c.unknown_calls ? line(null, 'Calls that did not report writes', exact(c.rebuild_unknown_calls)) : null)] : null),
-    el('div', '', of && (of.length || !cut) ? [el('h4', '', `Sessions started${of.length ? ` (${cut ? 'at least ' : ''}${of.length})` : ''}`), of.length ? kv(of.slice(0, 4).map(session)) : el('p', '', 'None with a reported size.'),
+    el('div', '', of && (of.length || !cut) ? [el('h3', '', `Sessions started${of.length ? ` (${cut ? 'at least ' : ''}${of.length})` : ''}`), of.length ? kv(of.slice(0, 4).map(session)) : el('p', '', 'None with a reported size.'),
       of.length > 4 ? el('p', '', `and ${of.length - 4} smaller`) : null] : null,
-    el('h4', '', 'Against your own baseline'), el('p', '', usualLine(b.day))));
+    el('h3', '', 'Against your own baseline'), el('p', '', usualLine(b.day))));
 }
 
+// The unit is said where it is first used; the whole formula opens below the lanes.
+function unitLine(models) {
+  const w = models && models.weights;
+  return w && w.uncached === 1 ? ` Usage is in weighted units: a new input token counts 1, one read from cache ${w.cache_read}, an output token ${w.output}.` : '';
+}
 function weightsText(models) {
   const w = models && models.weights;
   if (!w) return 'Weighted units add up input, output, cache-read and cache-write tokens with fixed weights.';
@@ -609,7 +632,7 @@ function renderTrend(d, ctx, models) {
   side.setAttribute('aria-label', 'The chosen day');
   settle(sec, el('div', 'lanes',
     el('div', 'tlh', el('h2', '', timelineTitle(bs, agents, short, dayLong, !!d.unreadable_ledgers)),
-      el('p', 'sub', `The last ${d.days} UTC days. All rows share one time axis: choose a day to read it.`)),
+      el('p', 'sub', `The last ${d.days} UTC days: choose one to read it.${unitLine(models)}`)),
     el('div', 'mini', tl.pickers[1].node, tl.brief), usageLane(agents), cacheLane(), tl.last, tl.say,
     key.length ? el('div', 'key tlk', key) : null,
     el('div', 'tlm', disclose('Exact values by day', table('Usage by UTC day', ['UTC day', 'Calls', 'Weighted units', 'Input', 'Output', 'Read from cache', 'Rebuilds'], values)),
@@ -624,6 +647,7 @@ function gotSessions(d) {
   tl.lanes.pop();
   const now = sessionLane();
   tl.last.replaceWith(now);
+  drawNew();
   tl.last = now;
   readDay();
 }
@@ -714,8 +738,12 @@ function findingRow(group) {
   const all = [...new Set(group.map((x) => (x.p.about || [])[0]))], head = many && inHead ? f.p.pattern.replace('{name}', () => names(all.length > 3 ? [...all.slice(0, 2), `${all.length - 2} more`] : all)) : f.p.headline;
   const ev = (x) => el('span', 'ev', sq(x.p.measured ? 'ck' : 'est'), x.p.evidence), same = group.every((x) => x.p.evidence === f.p.evidence);
   const seen = (x) => (about(x).length && (many || !inHead) ? [el('b', '', about(x).join(', ') + ': '), x.p.observation] : upper(x.p.observation));
-  return el('li', '', el('div', '', el('h3', '', head), group.map((x) => [x.p.observation && el('p', 'obs', seen(x)), same ? null : ev(x)]), same ? ev(f) : null), el('p', 'do', f.action), el('div', 'go', link),
+  return el('li', '', el('div', '', el('h3', '', head), group.map((x) => [x.p.observation && el('p', 'obs', seen(x)), same ? null : ev(x)]), same ? ev(f) : null), el('p', 'do', el('b', '', 'What to do'), ' ', f.action), el('div', 'go', link),
     detail.length ? disclose('Why it is listed', el('dl', 'why', detail)) : null);
+}
+// Under the lead: the first finding, so that what to do next is said before anybody scrolls.
+function pointTo(text, more) {
+  byId('first').replaceChildren(...(text ? [el('span', '', 'Look at first: '), set(el('a', 'lnk', text), { href: '#sec-look' }), more ? `, and ${exact(more)} more` : ''] : []));
 }
 function renderLook(opt, rec, overview) {
   let items = (opt.findings || []).map((f) => ({ ...f, p: f.plain || { headline: f.title, observation: f.impact, evidence: titled(f.evidence_level), measured: f.evidence_level === 'observed' } }));
@@ -723,6 +751,8 @@ function renderLook(opt, rec, overview) {
   const cov = opt.tool_output || (rec && rec.tool_output), gap = unread(cov), rows = groupFindings(items).map(findingRow);
   const notes = [gap || (cov?.status === 'checked' ? 'Tool output was checked for every agent in this range.' : ''),
     opt.coverage?.retention_limited && !Object.keys(overview?.stored_from || {}).length ? `${opt.coverage.covered_days < 1 ? 'Less than one' : 'About ' + Math.round(opt.coverage.covered_days)} of ${plural(opt.coverage.requested_days, 'day')} could be looked at: older calls are not stored.` : ''].filter(Boolean);
+  // one that says itself that the evidence is missing is listed below, but nobody is sent to it
+  pointTo(rows.length && items[0].evidence_level !== 'insufficient_evidence' ? rows[0].querySelector('h3').textContent : '', rows.length - 1);
   if (!rows.length) {
     return settle(SECTIONS.look, stateBox(gap ? 'Not everything was checked' : 'Nothing stands out',
       `No rule found a pattern strong enough to act on in ${range(state.days)}. That is not proof there is nothing to improve: short or sparse history cannot support a finding.`), notes.map((t) => el('p', 'hint', t)));
@@ -745,7 +775,7 @@ function promptBar(l, ctx) {
   const parts = [...l.components.map((c) => ['t', c.component, c.est_tokens]), ...(l.unexplained_tokens ? [['un', 'not named', l.unexplained_tokens]] : [])];
   const list = (all) => el('ul', 'wl', all.map(([cls, name, v]) => el('li', '', sq(cls === 't' ? 'est' : 'unn'), el('span', 'name', name), num(v))));
   if (l.unexplained_tokens == null) return [el('p', 'hint', 'The estimate of the parts is larger than the measured prompt, so they are listed and not drawn as shares of it.'), list(parts)];
-  return chart('', (w) => {
+  return chart('prompt', (w) => {
     const bar = el('div', 'wbar'), axis = el('div', 'wax'), rest = [];
     for (const part of parts) {
       const [cls, name, v] = part, px = (w * v) / whole, fits = px > name.length * 7.4 + 18;
@@ -796,6 +826,7 @@ function prepareContext(get, days, ctl) {
   const sec = SECTIONS.context;
   contextWatch?.disconnect();
   if (!sec.childElementCount) skeleton('context'); else sec.setAttribute('aria-busy', 'true');
+  if (!sec.querySelector('.paper')) sec.append(el('p', 'paper', 'What fills the context is read when you scroll to it. It had not been read for this range when the page was printed.'));
   contextWatch = new IntersectionObserver((seen) => {
     if (!seen.some((e) => e.isIntersecting)) return;
     contextWatch.disconnect();
@@ -829,11 +860,12 @@ function trace(s, max, soon) {
     chosen = select.selectedIndex = i;
     band?.setAttribute('x', GUTTER + i * bw);
     const c = p[i];
-    note.textContent = `${c.input == null ? 'prompt size not reported' : `${exact(c.input)} in the prompt`}, ${c.read == null ? 'cache use not reported' : `${exact(c.read)} read from cache, ${c.write == null ? 'writes not reported' : exact(c.write) + ' written to it'}`}, ${c.output == null ? 'output not reported' : exact(c.output) + ' out'}. ${c.model || 'Unknown model'}, ${when(c.at)}.`;
+    const text = `${c.input == null ? 'prompt size not reported' : `${exact(c.input)} in the prompt`}, ${c.read == null ? 'cache use not reported' : `${exact(c.read)} read from cache, ${c.write == null ? 'writes not reported' : exact(c.write) + ' written to it'}`}, ${c.output == null ? 'output not reported' : exact(c.output) + ' out'}. ${c.model || 'Unknown model'}, ${when(c.at)}.`;
+    if (note.textContent !== text) note.textContent = text;  // a redraw is not news to a screen reader
   }
   select.addEventListener('input', () => choose(select.selectedIndex));
   const plot = chart('', (w) => {
-    const h = 220, g = svg('svg', { width: w, height: h + 26, role: 'img', 'aria-label': `Prompt size of ${plural(p.length, 'call')} of session ${s.session}, in call order. Use the call menu for exact values.` }), y = (v) => h - ((h - TOP) * v) / max;
+    const h = 220, g = svg('svg', { width: w, height: h + 26, 'aria-hidden': 'true' }), y = (v) => h - ((h - TOP) * v) / max;
     bw = (w - GUTTER) / p.length;
     const bar = Math.max(1.5, Math.min(14, bw - (bw > 5 ? 2 : 0.5)));
     band = g.appendChild(svg('rect', { y: 0, width: bw, height: h, class: 'band' }));
@@ -855,7 +887,7 @@ function trace(s, max, soon) {
     g.append(first, end);
     choose(chosen);
     return g;
-  });
+  }, `Prompt size of ${plural(p.length, 'call')} of session ${s.session}, in call order. Use the call menu for exact values.`);
   choose(chosen);
   return el('div', 'tr', plot, el('div', 'call', select, note));
 }
@@ -865,15 +897,16 @@ const FACTS = [
   ['Weighted units', (s) => atLeast(s.weighted, s.weighted_unknown_rows)], ['Input', (s) => num(s.tokens.input_tokens)], ['Output', (s) => num(s.tokens.output_tokens)], ['Model', (s) => s.model || 'unknown'],
   ['Project', project], ['First call', (s) => when(s.first_call)], ['Last call', (s) => when(s.last_call)], ['Started by', (s) => (s.delegated ? 'another agent' : 'no other agent recorded')],
 ];
+const whose = (s) => short(s.profile) + (project(s) === s.project ? `, ${s.project}` : '');  // the project only where there is one
 function drawSessions() {
   const all = ss.d.sessions, a = all.find((s) => keyOf(s) === ss.open) || all[0], b = all.find((s) => keyOf(s) === ss.against && s !== a) || null;
   const peak = Math.max(1, ...all.map((s) => s.peak_prompt_tokens || 0));
   ss.list.replaceChildren(el('div', 'hd', el('i'), el('span', '', 'Session'), el('span', '', 'Prompt size, call by call'), el('span', 'r', 'Largest'), el('span', 'r o', 'Units')), ...all.map((s) => {
     const row = button('', '', () => { openSession(s, true); });
-    row.append(dot(s.profile), el('span', 'id', s.session), chart('', (w) => curve(s, w, peak)), el('span', 'r num', num(s.peak_prompt_tokens)), el('span', 'r num o', num(s.weighted)));
-    row.title = `${s.session}, ${short(s.profile)}, ${project(s)}`;
+    row.append(dot(s.profile), el('span', 'id', s.session), chart('', (w) => curve(s, w, peak)), el('span', 'r num', num(s.peak_prompt_tokens)), el('span', 'r num o', num(s.weighted)), el('small', '', whose(s)));
+    row.title = `${s.session}, ${whose(s)}`;
     row.setAttribute('aria-pressed', s === a);
-    row.setAttribute('aria-label', `Session ${s.session}, ${short(s.profile)}: largest prompt ${compact(s.peak_prompt_tokens) || 'not reported'}, ${s.weighted == null ? 'usage not reported' : compact(s.weighted) + ' weighted units'}`);
+    row.setAttribute('aria-label', `Session ${s.session}, ${whose(s)}: largest prompt ${compact(s.peak_prompt_tokens) || 'not reported'}, ${s.weighted == null ? 'usage not reported' : compact(s.weighted) + ' weighted units'}`);
     return row;
   }));
   const other = el('select', '', set(el('option', '', 'no other session'), { value: '' }), all.filter((s) => s !== a).map((s) => set(el('option', '', `${s.session}, ${short(s.profile)}`), { value: keyOf(s) })));
@@ -891,6 +924,7 @@ function drawSessions() {
     pair.map((s, i) => { const t = trace(s, max, limits[i]?.soon); if (b) t.prepend(who(s)); return t; }),
     b ? [table('Two sessions compared', ['', ...pair.map((s) => [s.session, 'id'])], FACTS.map(([name, f]) => cells([name, ...pair.map(f)]))), el('p', 'hint', 'Check that the tasks and their outcomes match. Lower usage alone does not show better work.')]
       : el('dl', 'sf', FACTS.map(([name, f]) => el('div', '', el('dt', '', name), el('dd', '', f(a)))))].flat(9).filter(Boolean));
+  drawNew();
 }
 function openSession(s, stay) {
   ss.open = keyOf(s);
@@ -931,10 +965,10 @@ function beforeAfter(buckets, cut) {
 }
 function renderChange(d) {
   const bs = d.buckets, sec = SECTIONS.change, span = beforeAfter(bs, 0), first = span.first + 2, last = span.end - 2;
-  const intro = (n, picker) => el('div', 'ch2', el('div', '', el('h2', '', 'Before and after a change'),
-    el('p', 'sub', n ? `Choose the day you changed something. The ${n} full days before it are set against the ${n} days from it on.` : 'Set the days before a change against the days after it.')), picker);
-  if (last < first) return settle(sec, intro(0), el('p', 'hint', `This needs at least four full days ${state.source || state.sources.length < 2 ? 'on record' : 'that are recorded for every agent'}. ${bs[0].covered && !notYet(bs[0]).length && d.days < 90 ? 'Choose a longer range.' : !state.source && state.sources.length > 1 && bs.some((b) => notYet(b).length) ? 'Choose one agent, or come back when there is more history.' : 'Come back when there is more history.'}`));
   let cut = bs.findIndex((b) => b.day === state.cut);
+  const intro = (n, picker) => el('div', 'ch2', el('div', '', el('h2', '', 'Before and after a change'),
+    el('p', 'sub', n ? `Choose the day you changed something. The ${n} full days before it are set against the ${n} days from it on.${bs[cut].day === state.cut ? '' : ' Until you choose, it is the middle of what can be compared.'}` : 'Set the days before a change against the days after it.')), picker);
+  if (last < first) return settle(sec, intro(0), el('p', 'hint', `This needs at least four full days ${state.source || state.sources.length < 2 ? 'on record' : 'that are recorded for every agent'}. ${bs[0].covered && !notYet(bs[0]).length && d.days < 90 ? 'Choose a longer range.' : !state.source && state.sources.length > 1 && bs.some((b) => notYet(b).length) ? 'Choose one agent, or come back when there is more history.' : 'Come back when there is more history.'}`));
   if (cut < first || cut > last) cut = Math.floor((first + last + 1) / 2);
   const { n, rows } = beforeAfter(bs, cut);
   const select = el('select', '', bs.slice(first, last + 1).map((b) => set(el('option', '', dayLong(b.day)), { value: b.day })));
@@ -970,11 +1004,11 @@ function renderUsage(models) {
     bar.style.width = (m.share_pct || 0) + '%';
     const r = cells([m.model, m.share_pct ? bar : '', m.share_pct == null ? num(null) : (m.share_pct < 1 && m.share_pct ? '<1' : Math.round(m.share_pct)) + '%', atLeast(m.weighted, m.weighted_unknown_rows), num(m.calls, { full: true }),
       atLeast(m.input_tokens, m.unknown_rows?.input_tokens), atLeast(m.output_tokens, m.unknown_rows?.output_tokens), num(m.cache_read_share, { pct: true })]);
-    r.children[1].className = 'm';
+    r.children[1].className = 'm mw';
     [5, 6, 7].forEach((i) => { r.children[i].className = 'o'; });
     return r;
   };
-  const heads = ['Model', '', 'Share', 'Weighted units', 'Calls', ['Input', 'o'], ['Output', 'o'], ['Read from cache', 'o']];
+  const heads = ['Model', ['', 'mw'], 'Share', 'Weighted units', 'Calls', ['Input', 'o'], ['Output', 'o'], ['Read from cache', 'o']];
   const known = models.share_basis === 'known usage';
   settle(sec, el('div', '', intro(titleOf(leadClause(all.map((x) => [x.model, x.weighted]), (x) => x, known, 'models')) || 'Models and tools'),
     el('p', 'sub', `Usage by model in ${range(state.days)}.${models.weighted_unknown_rows ? ` ${plural(models.weighted_unknown_rows, 'call')} did not report usage: they count as calls and add nothing to the units.` : ''}`)),
@@ -1141,6 +1175,7 @@ function refreshAll(hard = false) {
     if (!sec.childElementCount && name !== 'data') skeleton(name);
     sec.setAttribute('aria-busy', 'true');
   }
+  if (!byId('first').childElementCount) byId('first').replaceChildren('Looking for what stands out\u2026');
   const memo = new Map();  // one request per route+range per refresh, however many sections use it
   const get = (route, extra = {}) => {
     const key = route + JSON.stringify(extra);
@@ -1158,7 +1193,7 @@ function refreshAll(hard = false) {
   section('head', [['models', d], ['overview', d], ['trend', t]], renderHead, 'Total usage', get, ctl);
   section('data', [['trust', d]], (t) => renderData(t, get), 'The data check', get, ctl);
   const lanes = section('trend', [['trend', t], ['context'], ['models', d]], renderTrend, 'The timeline', get, ctl);
-  section('look', [['optimise', d], ['recommendations', d], ['overview', d]], renderLook, 'Findings', get, ctl);
+  section('look', [['optimise', d], ['recommendations', d], ['overview', d]], renderLook, 'Findings', get, ctl).then(() => { if (!ctl.signal.aborted && !SECTIONS.look.querySelector('.finds')) pointTo(''); });
   section('sessions', [['sessions', d], ['context']], renderSessions, 'Sessions', get, ctl);
   section('change', [['trend', t]], renderChange, 'Before and after', get, ctl);
   section('usage', [['models', d]], renderUsage, 'Models', get, ctl);
@@ -1196,7 +1231,9 @@ async function start() {
   const links = Array.from(document.querySelectorAll('.rail a'));
   let current;
   function markSection() {
-    const active = links.filter((link) => document.querySelector(link.hash).getBoundingClientRect().top <= 130).pop() || links[0];
+    // the last sections are too short to reach the top: at the end of the page the one you asked for counts, else the last
+    const place = (link) => document.querySelector(link.hash).getBoundingClientRect().top, end = window.scrollY > 0 && window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2;
+    const active = (end && (links.find((link) => link.hash === location.hash && place(link) >= 0) || links[links.length - 1])) || links.filter((link) => place(link) <= 130).pop() || links[0];
     if (current === active) return;
     current = active;
     for (const link of links) {
@@ -1208,11 +1245,19 @@ async function start() {
   markSection();
   byId('refresh').addEventListener('click', async () => {
     byId('age').replaceChildren('Reading new files\u2026');
+    byId('scope-line').textContent = 'Reading new files\u2026';  // said aloud; the scope is said again when the new figures are asked for
     await update(true);
     await loadSources(true);
     refreshAll(true);
   });
   wireUpdates();
+  // Paper has no menus: it says what was chosen. The labels in the prompt bar are fitted to its width, the other charts scale.
+  const prompts = (width) => { for (const host of document.querySelectorAll('.prompt')) redraw(host, width || host.clientWidth); };
+  window.addEventListener('beforeprint', () => {
+    byId('printed').textContent = `${state.source ? label(state.source) : 'All agents'}, ${range(state.days)}. Printed ${when(new Date().toISOString())}`;
+    prompts(680);
+  });
+  window.addEventListener('afterprint', () => prompts());
   seg(byId('days'), DAY_CHOICES.map((n) => [n, n === 1 ? '24h' : n + 'd']), state.days, () => {});
   await update(false);
   const res = await loadSources(false);

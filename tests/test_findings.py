@@ -415,7 +415,7 @@ def test_a_result_is_recorded_once_and_does_not_fade_with_the_ledger(world):
 
 def suite_run(world, run_id, cost, passed=60, n=60, label='base', models=None):
     spent = lambda i: dict(status='known', **({'models': models} if models else {}), weighted=cost + i % 5, weighted_bounds=[cost + i % 5] * 2, ttfc_s=[], failed_calls=0, calls=1, transcript_calls=0)
-    m = dict(version=1, run_id=run_id, suite='s', suite_sha256='a' * 64, label=label, env={}, started='x', started_at=world.now,
+    m = dict(version=1, run_id=run_id, suite='s', suite_sha256='a' * 64, label=label, env={}, started='x', started_at=world.now, pricing=ev.pricing.record({}, ['default']),
              attempts=[dict(task=f't{i % 6}', attempt=i, passed=i < passed, started_at=world.now + i, ended_at=world.now + i + 1, cost=spent(i))
                        for i in range(n)])
     path = ev._manifest_path(world.home, run_id)

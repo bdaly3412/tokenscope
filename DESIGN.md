@@ -57,6 +57,7 @@ System sans for everything, including numbers. System monospace only for session
 | Use | Size / line | Weight | Letter spacing |
 |---|---|---|---|
 | Lead figure, one per page | 60 / 60, 46 on phones | 650 | -0.045em |
+| Lead in words, when there is no figure | 34 / 39, 30 on phones | 650 | -0.03em |
 | Day figure | 30 / 35 | 650 | -0.035em |
 | Section heading | 22 / 28 | 650 | -0.022em |
 | Supporting figure | 20 / 27 | 600 | -0.02em |
@@ -79,11 +80,11 @@ Nothing is smaller than 11.5px. Sentence case everywhere, no uppercase labels. `
 ## Page order
 
 1. **Bar.** Mark, section links, agent menu, date range, time of the last update with, on request, when each agent was last brought up to date. Sticky on wide screens.
-2. **Lead.** Total tokens as the one large figure, four supporting figures, and context now: one row per agent with its size, limit marks and the age of the reading. A chat near its limit replaces the heading of that group and moves it to the front. Under both stands one line on whether the data can be trusted, with its reasons behind it.
-3. **Timeline.** Three lanes on one axis, and the day panel. Exact values, unusual activity and what a weighted unit is open below the lanes.
+2. **Lead.** Total tokens as the one large figure, four supporting figures, and context now: one row per agent with its size, limit marks and the age of the reading. A chat near its limit replaces the heading of that group and moves it to the front. Under them stand one line on whether the data can be trusted, with its reasons behind it, and beside it the first finding by name with a link to it, because the findings themselves start below the first screen. A finding that says itself that the evidence is missing is not pointed to.
+3. **Timeline.** Three lanes on one axis, and the day panel. The line under the heading says what a weighted unit is, where it is first used. Exact values, unusual activity and what a weighted unit is open below the lanes.
 4. **What to look at first.** Findings as rows, then which agents were checked and which were not.
 5. **Context.** The largest prompt opened, then what was sent again.
-6. **Sessions.** The ten heaviest, each with its growth curve, and the open one in detail. Comparing two sessions happens here.
+6. **Sessions.** The ten heaviest, each with its agent and project in words and its growth curve, and the open one in detail. Comparing two sessions happens here.
 7. **Before and after.** The days around a date you choose.
 8. **Tools and models.** Usage by model, then the tool table and round trips, loaded when opened.
 
@@ -96,6 +97,7 @@ Nothing is smaller than 11.5px. Sentence case everywhere, no uppercase labels. `
 - **Reference lines** (the hand-off mark) are 1.5px, dashed 6 on 4 off, in `--ink-3`, and named in the lane text or the legend.
 - **Labels.** A legend names every series and carries its total, so it is also the table of totals. A label goes inside a mark only when it fits; otherwise the name and value go in a list beside it.
 - **Today** is labelled "today" and the day panel says it is still running.
+- **Names.** A chart is one picture with one name for a screen reader (`chart(cls, paint, name)`), and the name says where the values are. Its shapes are hidden from it.
 - **Every value is reachable without a pointer and without colour:** through the day panel, the session list, or the table of exact values under the timeline.
 
 ### How certain a mark is
@@ -123,7 +125,7 @@ Weighted units are called that wherever they appear. They are a way to compare, 
 | What fills the largest prompt? | One bar as long as the limit. Parts are estimated from text length, the end of the bar is measured, the rest is "not named". | When the estimate is larger than the measured prompt, list the parts without the bar. |
 | What is sent again and again? | Estimated size of each part times the later calls that carried it, ranked. | An estimate, and an upper bound where no compaction is recorded. Never stacked on measured tokens. |
 | Where did a session grow? | One bar per call: read from cache, new, rebuilt. Ordered by call, not by time. | At most 48 calls drawn plus every rebuild. Say how many are shown. |
-| Did something change after a date? | Equal numbers of days before and after, as relative change on one axis centred on "no change", with both values beside it. | Withheld when a day on either side is not fully recorded. It shows a difference, not a cause, and the page says so. |
+| Did something change after a date? | Until a day is chosen the middle of the range stands in, and the page says so. Equal numbers of days before and after, as relative change on one axis centred on "no change", with both values beside it. | Withheld when a day on either side is not fully recorded. It shows a difference, not a cause, and the page says so. |
 | Is a day unusual? | `anomalies` for the selected day, in words in the day panel. | "Not enough history to say" is an answer. |
 
 Headings made from numbers follow the same limits. "67% of the usage" becomes "of the known usage" when some usage is unknown. The first of a list leads only when nobody else is within a tenth of it: otherwise the heading names those that lead together, or says that the usage is split about evenly. No heading claims a cause, a saving or an amount of work.
@@ -132,14 +134,15 @@ Headings made from numbers follow the same limits. "67% of the usage" becomes "o
 
 - **Selecting a day.** Click any lane, or use the previous and next buttons of the day panel. The band, the bold date and the panel change together. The heaviest recorded day is selected at first.
 - **Links** are ink with an underline. The one filled control is the chosen date range. Icons are drawn, 1.5px strokes, only on controls that need them.
-- **Findings** are rows: what was seen and how sure it is, what to do, where to look. Reasons, other explanations and how to verify open below the row.
+- **Keyboard.** A control never takes the focus away with it: a button that has nothing left to do gets `aria-disabled`, not `disabled`, and when a control is replaced by its answer the focus goes to the section (`settle`).
+- **Findings** are rows: what was seen and how sure it is, what to do (labelled so), where to look. Reasons, other explanations and how to verify open below the row.
 - Use native `button`, `select`, `details` and `table`. The skip link, visible focus (2px ink, 2px offset), Escape to close a menu, and headings in order all stay.
-- Touch targets are at least 40px on phones, 28px with a pointer.
+- Touch targets are at least 40px on phones, 28px with a pointer. A link inside a sentence is the exception.
 - Reuse the helpers in `app.js` (`el`, `svg`, `section`, `settle`, `problem`, `stateBox`, `disclose`) before writing a new one.
 
 ## States
 
-- **Loading.** First load: still blocks in the shape of the section, no shimmer. Later loads keep the old content at 55% until the new one is ready, so nothing jumps. A slow part (tool results, prompt contents) says what it is reading.
+- **Loading.** First load: still blocks in the shape of the section, no shimmer. The room for them is kept by the styles before the script runs (`:empty` in `app.css`), and the blocks of the lead are as tall as what replaces them. Later loads keep the old content at 55% until the new one is ready, so nothing jumps. A slow part (tool results, prompt contents) says what it is reading.
 - **Empty.** Say what is missing and the one command that fills it. No calls in the range is not the same as no ledger.
 - **Failed.** Only that section says so, with Retry. The rest of the page stays.
 - **Partial.** Totals say "at least". The data line under the lead takes its words from the server (`/api/trust`). It is plain when there are no known gaps, has the warning icon and colour when the data is partial, and stands open in a frame when a ledger could not be read. When nothing at all can be read, that line is the page.
@@ -153,13 +156,18 @@ Headings made from numbers follow the same limits. "67% of the usage" becomes "o
 - Nothing scrolls sideways except the section links and wide tables, inside their own frame. No text is cut to make it fit.
 - Check 320, 390, 768, 1024 and 1440px, 200% zoom, both themes, forced colours (hatching and outlines must survive) and keyboard only.
 
+## Forced colours and paper
+
+- **Forced colours:** data marks keep their own colours. Text, lines and outlines take the reader's. What a shadow or a background shows elsewhere (the chosen day, range, session and tab) gets an outline in `Highlight`.
+- **Paper** is always light. Controls are left out and the bar says which agent, range and minute were printed. Marks keep their fill although browsers drop backgrounds by default. Closed parts stay closed, and a context section that was not read yet says so. On paper, sections are blocks and not grids: Chromium prints one grid row over another when a row moves to the next page.
+
 ## Motion
 
 Motion shows what changed, nothing more. Background and colour of a control 120ms ease-out; content replaced after a load fades 160ms. Charts do not animate in, numbers do not count up, nothing moves when data arrives. With reduced motion everything is immediate.
 
 ## Speed
 
-Warm report below 60ms, no scroll gap above 34ms, server peak below 160 MB on the synthetic home with a million calls. Look into any repeated cold or filter change that is both 10% and 50ms slower. These are budgets for one review machine: repeat interleaved runs before calling something a regression. Draw charts as plain SVG with one element per mark, and never send prompt text, arguments or raw session ids to them.
+Warm report below 60ms, no scroll gap above 34ms, server peak below 160 MB on the synthetic home with a million calls. Look into any repeated cold or filter change that is both 10% and 50ms slower. These are budgets for one review machine: repeat interleaved runs before calling something a regression. A chart is drawn in the same step that puts it on the page, not when an observer reports its size: that moved the page while it loaded. Draw charts as plain SVG with one element per mark, and never send prompt text, arguments or raw session ids to them.
 
 ## Do not
 

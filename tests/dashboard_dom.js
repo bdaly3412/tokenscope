@@ -2,7 +2,7 @@
 // It holds a tree of nodes, a few selectors, and no layout: what a page looks like is not tested here.
 // stdin: {tree, script, payloads, query, width, steps}. stdout: what the page showed, asked for and logged.
 const input = JSON.parse(require('fs').readFileSync(0, 'utf8'));
-const log = { errors: [], asked: [], tags: {}, texts: {}, results: [], positioned: 0 };
+const log = { errors: [], asked: [], tags: {}, texts: {}, held: [] };
 const TEXT = Symbol('text');
 
 class Node {
@@ -18,7 +18,7 @@ class Node {
   append(...n) { this.kids.push(...this.adopt(n)); }
   appendChild(n) { this.append(n); return n; }
   prepend(...n) { this.kids.unshift(...this.adopt(n)); }
-  replaceChildren(...n) { for (const k of this.kids) k.parent = null; this.kids = []; this.append(...n); }
+  replaceChildren(...n) { if (log.observing) log.errors.push('drawn inside a ResizeObserver'); for (const k of this.kids) k.parent = null; this.kids = []; this.append(...n); }
   remove() { if (this.parent) this.parent.kids = this.parent.kids.filter((k) => k !== this); this.parent = null; }
   replaceWith(n) { const to = this.parent, i = to.kids.indexOf(this); this.parent = null; n.remove(); n.parent = to; to.kids[i] = n; }
   get children() { return this.kids.filter((k) => k instanceof Node); }
@@ -41,7 +41,7 @@ class Node {
   contains(n) { for (; n; n = n.parent) if (n === this) return true; return false; }
   get isConnected() { return document.documentElement.contains(this); }
   get clientWidth() { return this.isConnected ? input.width : 0; }
-  getBoundingClientRect() { return { top: 0 }; }
+  getBoundingClientRect() { return { top: log.top || 0 }; }
   scrollIntoView() {}
   focus() { document.activeElement = this; }
   get open() { return this.isOpen || false; }
@@ -76,7 +76,9 @@ const store = {}, seen = [];
 Object.assign(globalThis, {
   document, location: { search: input.query, pathname: '/', hash: '' }, history: { replaceState: (a, b, url) => { log.url = url; } },
   sessionStorage: { getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = v; } },
-  ResizeObserver: class { constructor(f) { this.f = f; } observe(target) { setTimeout(() => this.f([{ target }])); } unobserve() {} },
+  // drawing while the observer reports is what a browser logs as "ResizeObserver loop completed with undelivered notifications"
+  ResizeObserver: class { constructor(f) { this.f = f; } observe(target) { setTimeout(() => { log.observing = true; this.f([{ target }]); log.observing = false; }); } unobserve() {} },
+  requestAnimationFrame: (f) => setTimeout(f),
   IntersectionObserver: class { constructor(f) { this.f = f; } observe() { seen.push(this); } disconnect() { this.f = () => {}; } },
   fetch: async (url, options) => {
     const [route, query] = url.slice(5).split('?'), asked = new URLSearchParams(query);
@@ -91,7 +93,7 @@ console.error = (e) => log.errors.push(String(e && e.stack || e));
 process.on('unhandledRejection', (e) => log.errors.push('unhandled ' + (e.stack || e)));
 
 const settle = async () => { for (let i = 0; i < 12; i++) await new Promise((r) => setTimeout(r, 2)); };
-const note = (name) => { log.texts[name] = Object.fromEntries(document.querySelectorAll('#updates, #age, main > section, .lead > section, .opening > section, #onboarding, #sec-usage').map((s) => [s.id, s.textContent])); log.texts[name].busy = document.querySelectorAll('[aria-busy=true]').map((n) => n.id).join(' '); };
+const note = (name) => { log.texts[name] = Object.fromEntries(document.querySelectorAll('#updates, #age, main > section, .lead > section, .opening > section, #onboarding, #sec-usage, #first, #printed').map((s) => [s.id, s.textContent])); log.texts[name].busy = document.querySelectorAll('[aria-busy=true]').map((n) => n.id).join(' '); };
 const STEPS = {
   scroll: () => { for (const o of seen) o.f([{ isIntersecting: true }]); },
   open: () => { for (const d of document.querySelectorAll('details')) d.open = true; },
@@ -111,6 +113,11 @@ const STEPS = {
   },
   refresh: () => document.getElementById('refresh').fire('click'),
   menu: () => document.getElementById('agent-btn').fire('click'),
+  // the keyboard on one button until it has nothing left to do; what it holds then goes to log.held
+  lastDay: () => { const next = document.querySelectorAll('.insp button').find((b) => b.attrs['aria-label'] === 'Next day'); next.focus(); for (let i = 0; i < 95; i++) if (!next.disabled) next.fire('click'); log.held.push([next.disabled || false, next.attrs['aria-disabled'], document.querySelector('.insp select').selectedIndex]); },
+  retry: async () => { const b = document.querySelectorAll('main button').find((n) => n.textContent === 'Retry'); b.focus(); b.fire('click'); await settle(); log.held.push(document.activeElement.isConnected); },
+  print: () => window.fire('beforeprint'),
+  bottom: () => { Object.assign(window, { scrollY: 100 }); root.scrollHeight = 1000; log.top = 500; window.fire('scroll'); log.top = 0; },
 };
 (async () => {
   await (async () => { (0, eval)(`(async () => {${input.script}\n})()`); })();
@@ -121,6 +128,10 @@ const STEPS = {
   log.agents = document.getElementById('agent-list').children.map((n) => n.textContent);
   log.titles = document.querySelectorAll('main title').map((n) => n.textContent);
   log.labelled = document.querySelectorAll('main select, main button').filter((n) => !(n.textContent.trim() && n.tagName === 'BUTTON') && !n.attrs['aria-label'] && !(n.parent.tagName === 'LABEL')).map((n) => n.tagName + n.className);
+  log.pictures = document.querySelectorAll('[role=img]').map((n) => [n.tagName, n.attrs['aria-label']]);
+  log.loose = document.querySelectorAll('main svg').filter((n) => n.attrs['aria-hidden'] !== 'true').length;
+  log.current = document.querySelectorAll('.rail a').filter((n) => n.attrs['aria-current']).map((n) => n.textContent);
+  log.headings = document.querySelectorAll('h1, h2, h3, h4').map((n) => [n.tagName, n.textContent]);
   log.hidden = document.querySelectorAll('main > section').every((n) => n.hidden);
   process.stdout.write(JSON.stringify(log), () => process.exit(0));
 })();
