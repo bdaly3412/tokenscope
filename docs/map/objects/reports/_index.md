@@ -11,5 +11,6 @@
 - [measurement](measurement.md) - What a missing number means - known usage, bounds, comparisons, session identity.
 - [profiler](profiler.md) - Context profile, latency, tool round trips and anomaly detection.
 - [recommendations](recommendations.md) - tokenscope optimise: rule-based findings with evidence levels over one snapshot.
+- [session-report](session-report.md) - Why one session was heavy, and two sessions side by side (`tokenscope session`).
 - [tasks](tasks.md) - One task across agents and ledgers - definitions, bindings, conflicts and whole cost.
 - [usage-reports](usage-reports.md) - Weighted-unit breakdowns: today, week, models, sessions, trend, projects, waste, windows, diagnose, HTML.

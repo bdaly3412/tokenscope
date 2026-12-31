@@ -662,7 +662,7 @@ def test_a_short_ingest_with_a_gap_before_it_does_not_count_as_up_to_date(tmp_pa
 
 @pytest.mark.parametrize(('argv', 'does'), [
     *((c, True) for c in ('today', 'week', 'models', 'sessions', 'trend', 'tools', 'projects', 'waste', 'windows', 'whatif', 'latency',
-                          'compress-audit', 'anomalies', 'context', 'profile', 'optimise', 'optimize', 'composition', 'history',
+                          'compress-audit', 'anomalies', 'context', 'profile', 'optimise', 'optimize', 'composition', 'history', 'session x',
                           'check', 'report --stdout', 'outcomes', 'counterfactual', 'budgets suggest', 'experiment report x',
                           'experiment stop x', 'route simulate p.json', 'route recommend --quality-target 0.9', 'task show x')),
     *((c, False) for c in ('history update', 'statusline', 'hook codex', 'export --format csv', 'share', 'status', 'doctor', 'health',

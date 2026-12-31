@@ -284,7 +284,7 @@ DB_COMMANDS = frozenset({'stats', 'status', 'doctor', 'diagnose', 'cachebust', '
 # Home-based reports that only read: --db may scope these to one ledger (see _scope_to_db). Commands that write
 # under the home (budgets --write) or elsewhere (ingest, alert) refuse --db rather than redirect their writes.
 DB_SCOPED = frozenset(V2 | {'profile', 'optimise', 'optimize', 'export', 'report', 'check', 'outcomes', 'counterfactual',
-                           'cache-sim', 'composition', 'health'})
+                           'cache-sim', 'composition', 'health', 'session'})
 
 
 def _scope_to_db(args):
@@ -1013,6 +1013,16 @@ def build_parser():
     cp.add_argument('--profile', action='append', help='only these profiles, e.g. agent:claude-code (default: all)')
     cp.add_argument('--claude-dir', type=Path, help='Claude Code transcripts (default: $CLAUDE_CONFIG_DIR/projects, else ~/.claude/projects)')
     cp.add_argument('--home', type=Path, help=HOME_HELP)
+    ss = commands.add_parser('session', help='why one session was heavy: usage, where the prompt grew, cache rebuilds, files read again, children (read-only)')
+    ss.add_argument('id', metavar='ID', help='as `tokenscope sessions` prints it, or the full id the agent uses; PROFILE/ID where two '
+                                             'profiles have it; or `latest`, the session with the newest call')
+    ss.add_argument('--compare', metavar='OTHER', help='show the facts of this session beside those of ID')
+    ss.add_argument('--top', type=_positive_int, default=5, help='rows per section (default 5)')
+    ss.add_argument('--multipliers', type=_num_map, default={}, help='JSON model-substring multipliers, e.g. {"opus": 1.67}')
+    ss.add_argument('--json', action='store_true', help='tokenscope.session.v1 JSON (schemas/session.json)')
+    ss.add_argument('--profile', action='append', help='look for the session only in these profiles, e.g. agent:codex (default: all)')
+    ss.add_argument('--claude-dir', type=Path, help='Claude Code transcripts (default: $CLAUDE_CONFIG_DIR/projects, else ~/.claude/projects)')
+    ss.add_argument('--home', type=Path, help=HOME_HELP)
     op = commands.add_parser('optimise', aliases=['optimize'],
                              help='evidence-based recommendations: what to change, why, and how to verify it (read-only)')
     op.add_argument('--days', type=_positive, default=7, help='last N days (default 7)')
@@ -1622,6 +1632,10 @@ def _dispatch(args, parser, ingest_timeout, person):
         from . import composition
 
         return composition.run(args)
+    if args.command == 'session':
+        from . import session
+
+        return session.run(args)
     if args.command == 'init':
         from . import init
 

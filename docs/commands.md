@@ -22,6 +22,7 @@ Each profile's record starts at its own first row ([who is counted](measurement.
 | `tokenscope waste` | Repeated file reads, oversized results, caches rebuilt after idle gaps |
 | `tokenscope models` | Per-model calls, tokens, cache-read share, weighted share and latency |
 | `tokenscope sessions` | Top sessions by weighted units (`--top`, `--tree` for delegation trees) |
+| `tokenscope session ID` | Why was this one session heavy: what it used and what is unknown, where the prompt grew, cache rebuilds, files read again, children it started, and what to look at first. `latest` is the newest one; `--compare OTHER` shows two side by side ([docs/session.md](session.md)) |
 | `tokenscope trend` | Daily calls and weighted units with a sparkline (`--days`, `--local`) |
 | `tokenscope history` | Is my agent more efficient than in the weeks before (`--days`, `--daily`)? From daily aggregates that outlive the ledger; `history update` writes them ([docs/history.md](history.md)) |
 | `tokenscope anomalies` | Days and sessions unusual compared with your recent baseline (median/MAD score; `--seasonal` weekday baseline, `--by-project` with per-project thresholds, `--outcomes` pass rate on flagged days, `--fail-on-anomaly` for cron, with `--strict` also when nothing could be judged; [docs/anomalies.md](anomalies.md)) |
@@ -113,7 +114,7 @@ Name the agents you use. If an ingest fails, the job ends with its exit code and
 
 | Command | Updates first | Why |
 | --- | --- | --- |
-| Reports: `today`, `week`, `models`, `sessions`, `trend`, `tools`, `projects`, `waste`, `windows`, `whatif`, `compress-audit`, `anomalies`, `latency`, `context`, `profile`, `optimise`, `composition`, `history`, `report`, `outcomes`, `counterfactual`, `route`, `task show`, `budgets suggest`, `experiment report`, `experiment stop`, `experiment link` | yes | they show usage. `experiment stop` and `link` keep a result, so they must see the newest calls |
+| Reports: `today`, `week`, `models`, `sessions`, `trend`, `tools`, `projects`, `waste`, `windows`, `whatif`, `compress-audit`, `anomalies`, `latency`, `context`, `profile`, `optimise`, `composition`, `session`, `history`, `report`, `outcomes`, `counterfactual`, `route`, `task show`, `budgets suggest`, `experiment report`, `experiment stop`, `experiment link` | yes | they show usage. `experiment stop` and `link` keep a result, so they must see the newest calls |
 | `check` | yes | a gate that reads old data passes a budget that is already spent. A CI job whose home never ingested an agent reads nothing; set the variable where the verdict must depend on the stored rows only |
 | `statusline` | no | it runs at every prompt and must answer at once; the plugin hooks keep its ledger current |
 | `hook` | no | it is itself a background ingest |

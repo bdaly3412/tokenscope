@@ -305,6 +305,11 @@ class Home:
                     return json.loads(json.dumps(answer))  # as the browser gets it
                 finally:
                     service.close()
+        if name == 'session':  # it explains one: ask it about every session that `sessions` lists
+            listed = self.ask('cli sessions', agent, days)['sessions']
+            docs = [(self.json(name, f"{s['profile']}/{s['session']}", '--json', '--home', self.home, '--claude-dir', self.dirs['claude-code']),
+                     self.stderr) for s in listed]
+            return dict(sessions={i: d for i, (d, _) in enumerate(docs)}, said='\n'.join(e for _, e in docs))
         words, known = name.split(), {o for a in COMMANDS[name]._actions for o in a.option_strings}
         if name in ONE_LEDGER:
             words = ['--db', self.ledger(ledger or 'default'), *words]

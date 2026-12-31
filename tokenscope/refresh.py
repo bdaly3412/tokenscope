@@ -51,7 +51,7 @@ WHY = {
 TROUBLE = ('running', 'busy', 'failed', 'unreadable', 'read_only', 'ledger_unreadable')  # what went wrong in this run, said even beside JSON
 
 # Commands that report usage and so bring it up to date first. docs/commands.md says why the others do not.
-REPORTS = {'today', 'week', 'models', 'sessions', 'trend', 'tools', 'projects', 'waste', 'windows', 'whatif', 'compress-audit',
+REPORTS = {'today', 'week', 'models', 'sessions', 'session', 'trend', 'tools', 'projects', 'waste', 'windows', 'whatif', 'compress-audit',
            'anomalies', 'latency', 'context', 'profile', 'optimise', 'composition', 'history', 'report', 'check', 'outcomes',
            'counterfactual'}
 NESTED = {'budgets': {'suggest'}, 'experiment': {'report', 'stop', 'link'}, 'route': {'simulate', 'recommend'}, 'task': {'show'}}

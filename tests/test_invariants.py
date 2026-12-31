@@ -104,12 +104,19 @@ def _with_left_out(d, calls):
     return calls + d['failed_calls_left_out'] + d['other_attempts_left_out']
 
 
+def _each_session(d):
+    """Those of every session, and once for each ledger the calls that name none."""
+    found = [x['session'] for x in d['sessions'].values()]
+    return sum(s['calls'] for s in found) + sum({s['profile']: s['calls_without_session'] for s in found}.values())
+
+
 # surface -> the calls it accounts for: those it shows and those it says it left out. Without an entry: `calls` at the top.
 COUNT = {
     'cli stats': lambda d: d['requests'],
     'cli doctor': lambda d: d['measurement_health']['observed_rows'],
     'cli projects': lambda d: d['total']['calls'],
     'cli sessions': _sessions, 'dashboard sessions': _sessions, 'mcp expensive_sessions': _sessions,
+    'cli session': _each_session,
     'cli trend': lambda d: sum(b['calls'] or 0 for b in d['buckets']),
     'dashboard trend': lambda d: sum(b['calls'] or 0 for b in d['buckets']),
     'cli latency': lambda d: d['total']['calls'] + d['total']['other_attempts'] + d['total']['failed_attempts']['attempts'] + (
@@ -285,6 +292,13 @@ def _rules(d):
     return sorted(f['id'] for f in d['findings'])
 
 
+def _entries(d):
+    """What a list of sessions says of each: the same figures wherever it is shown."""
+    keep = ('session', 'profile', 'model', 'calls', 'failed_calls', 'weighted', 'weighted_bounds', 'weighted_unknown_rows', 'peak_prompt_tokens',
+            'first_call', 'last_call', 'cache_rebuilds', 'cache_write_unknown_calls', 'delegated')
+    return sorted(({k: s[k] for k in keep} for s in d['sessions']), key=lambda s: (s['profile'], s['session']))
+
+
 def _html(label):
     return lambda d: next(v for k, v in d['headline'].items() if re.search(label, k))
 
@@ -301,7 +315,7 @@ def _parts(d):
 FACTS = {
     'calls': {
         **{s: COUNT.get(s, lambda d: d['calls']) for s in (
-            'cli models', 'cli week', 'cli projects', 'cli sessions', 'cli trend', 'cli latency', 'cli profile', 'cli optimise', 'cli export',
+            'cli models', 'cli week', 'cli projects', 'cli sessions', 'cli session', 'cli trend', 'cli latency', 'cli profile', 'cli optimise', 'cli export',
             'cli report', 'mcp usage_summary', 'mcp cache_efficiency', 'mcp expensive_sessions', 'dashboard overview', 'dashboard models',
             'dashboard sessions', 'dashboard trend', 'dashboard trust')},
         'mcp compare_agents': lambda d, agent: d['agents'][agent]['calls'] if agent else sum(a['calls'] for a in d['agents'].values())},
@@ -320,6 +334,8 @@ FACTS = {
         'cli optimise': lambda d: d['coverage']['unknown_usage_calls'] + d['coverage']['unknown_usage_calls_left_out'],
         'dashboard overview': lambda d: d['week']['unknown_usage_calls'], 'dashboard models': lambda d: d['weighted_unknown_rows'],
         'dashboard trust': lambda d: d['data_trust']['unknown_usage_calls'], 'mcp usage_summary': lambda d: d['totals']['unknown_usage_calls']},
+    'usage of each session': {
+        'cli sessions': _entries, 'dashboard sessions': _entries, 'cli session': lambda d: _entries(dict(sessions=[x['session'] for x in d['sessions'].values()]))},
     'tool results': {
         'cli tools': lambda d: d['tool_results'], 'cli profile': lambda d: d['consumers']['tool_results'],
         'cli optimise': lambda d: d['coverage']['tool_results'], 'dashboard tools': lambda d: d['tool_results']},
@@ -396,7 +412,7 @@ ALLOWED = [
     (('claude-code',), r'^one_m_below_160k', None, 'transcripts do not name the 1M-context variant: `unknown` in `whatif`'),
     (('claude-code',), r'reasoning', None, 'transcripts do not report reasoning tokens apart: counted as not reported'),
     (('codex',), r'^tasks|turn_id', None, 'Codex names the turn of a call, the others only its session'),
-    (('codex',), None, r'repeated_file_reads|\bR02\b', 'Codex has no whole-file read tool (`capabilities`)'),
+    (('codex',), r'\.read_again\.', r'repeated_file_reads|\bR02\b', 'Codex has no whole-file read tool (`capabilities`; `read_again.reason` in `session`)'),
     (INGESTED, r'last_successful_ingestion_at|brought_up_to_date_at|^updates$|rows_sampled|capabilities\.@\.reasons|^notes|\.bytes$', None,
      'how the rows came here, when an ingest last read the files (Hermes has none to read), and the reasons themselves'),
     (INGESTED, r'prompt_start', None, 'Hermes does not record what a session starts with (`support.prompt_start.reason`)'),
