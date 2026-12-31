@@ -241,6 +241,8 @@ def update(home, only=None, *, on=None, force=False, limit=None):
         time.sleep(0.01)
     for a in waiting:
         a.state = 'running' if a.proc else 'busy'
+        if a.proc:  # the dashboard and the MCP server live on: a killed child nobody waits for looks alive, and so does its lock
+            threading.Thread(target=a.proc.wait, daemon=True).start()
     return [entry(a) for a in agents]
 
 

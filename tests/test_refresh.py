@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -296,6 +297,25 @@ def test_a_busy_lock_and_a_slow_ingest_are_waited_for_no_longer_than_the_limit(t
     long_ago(home, 'codex')
     assert only(refresh.update(home))['state'] == 'failed'  # how it went is known to the next report
     assert only(refresh.update(home, force=True, limit=30))['state'] == 'updated' and len(stored(home, 'codex')) == 6
+
+
+def test_an_ingest_killed_after_the_wait_does_not_block_the_next_one(tmp_path, monkeypatch, no_pause):
+    """The dashboard and the MCP server do not end, so nothing else would collect their child: its lock would look alive for hours."""
+    root, home = filled('codex', tmp_path, monkeypatch)
+    files('codex', root, {'second': ago(3600)})
+    started, real = [], hookrun._popen
+    monkeypatch.setattr(hookrun, '_popen', lambda *a: started.append(real(*a)) or started[-1])
+    lock = home / 'tokenscope' / 'hooks' / 'codex.lock'
+    with closing(sqlite3.connect(sdk.ledger_path(home, 'codex'), isolation_level=None)) as db:
+        db.execute('BEGIN IMMEDIATE')  # the child waits for the ledger
+        assert only(refresh.update(home, limit=0.2))['state'] == 'running'
+        os.kill(started[0].pid, signal.SIGTERM)
+        until = time.monotonic() + 10
+        while hookrun._alive(started[0].pid) and time.monotonic() < until:
+            time.sleep(0.02)
+    assert lock.exists()  # it had no chance to release it
+    os.utime(lock, (time.time() - 60,) * 2)
+    assert only(refresh.update(home))['state'] == 'updated' and len(stored(home, 'codex')) == 6
 
 
 def test_a_folder_that_takes_too_long_to_list_is_left_to_the_ingest(tmp_path, monkeypatch, no_pause):
