@@ -6,7 +6,9 @@
 The release records synthetic Claude Code and Codex files in a temporary home, and some of its rows are then deleted
 as expiry would delete them. The checkout runs every command on that home, `init` and `ingest` included. The check
 fails when a call of the last 90 days is lost, doubled or changed, when totals per agent, model and day moved, when a
-figure both versions report differs, when a command crashed, or when the release can no longer use the home. The path holds a space and a non-ASCII character. Standard library only, no real data is read.
+figure both versions report differs, when a command crashed, or when the release can no longer use the home. After a
+schema change the release must still report, refuse to write and say why. The path holds a space and a non-ASCII
+character. Standard library only, no real data is read.
 """
 import argparse
 import json
@@ -32,9 +34,11 @@ NEW = ('composition', 'health', 'history', 'history update', 'task show', 'statu
        'task inspect', 'budgets show')
 # What a command may answer besides 0 and still be working: a budget breach, nothing recorded to use, or a usage error.
 MAY = {'check': (0, 1, 3, 4)}
-NO_HOME = ('stats', 'status', 'context inspect', 'cachebust', 'task')  # these find the home from the environment
+# These find the home from the environment. `hook` given --home would exit 0 having done nothing.
+NO_HOME = ('stats', 'status', 'context inspect', 'cachebust', 'task', 'hook claude-code')
 # Differences the changelog accounts for, as (key path, entry). Empty it after each release.
-EXPLAINED = ((r'(sessions\[\d+\]\.project|by_project(\[\d+\]\[0\]|: .*))$', 'Claude Code sessions get a project name (#139)'),)
+EXPLAINED = ((r'(sessions\[\d+\]\.project|by_project(\[\d+\]\[0\]|: .*))$', 'Claude Code sessions get a project name (#139)'),
+             (r'^(tools|waste): 0 entries against \d+$', 'today and week read tool output for every agent (#208)'))
 
 
 def _iso(ts):
@@ -110,6 +114,15 @@ def expire(home, now):
                 db.execute(f'DELETE FROM {table} WHERE event_id IN ({where})', span)
 
 
+def schema(home):
+    """The ledger schema versions of the agent ledgers."""
+    out = set()
+    for path in home.glob('tokenscope/agents/*/tokenscope/ledger.sqlite3'):
+        with closing(sqlite3.connect(f'{path.resolve().as_uri()}?mode=ro', uri=True)) as db:
+            out.add(db.execute('PRAGMA user_version').fetchone()[0])
+    return out
+
+
 def totals(stored):
     """Calls and tokens per agent, model and UTC day, unknown counts kept apart from zero."""
     out = {}
@@ -179,10 +192,10 @@ class Run:
             self.explained.add(reason) if reason else unexplained.append(path)
         self.check(not unexplained, f'{what} differs from the release at {", ".join(unexplained[:5])}')
 
-    def doctor(self, exe, command='doctor'):
+    def doctor(self, exe, ok=(0,)):
         """Each ledger by itself: without Hermes, plain `doctor` has no ledger to check."""
         for path in sorted(self.home.glob('tokenscope/agents/*/tokenscope/ledger.sqlite3')):
-            self(exe, '--db', str(path), command, home=False)
+            self(exe, '--db', str(path), 'doctor', ok=ok, home=False)
 
     def check(self, fine, text):
         if not fine:
@@ -203,7 +216,7 @@ def main(argv=None):
         run(old, 'init')
         run(old, 'experiment start upgrade', '--lever', 'tool_output_limit', '--from', 'now')
         stored, said = rows(run.home), run.reports(old)
-        want, calls = kept(stored, now), len(DAYS) * 17
+        want, calls, version = kept(stored, now), len(DAYS) * 17, schema(run.home)
         run.check(len(stored) == calls, f'the release recorded {len(stored)} calls of {calls}')
         for command in BOTH:
             run(old, command, ok=None)
@@ -222,7 +235,12 @@ def main(argv=None):
         # Then it reads the files, twice over: every kept call is there once, and no other.
         for command in ('init', 'ingest claude-code', 'ingest codex', 'hook claude-code'):
             run(new, command)
-        time.sleep(2)  # the hook's ingest runs in the background
+        state = run.home / 'tokenscope' / 'hooks'
+        for _ in range(300):  # the hook's ingest runs in the background and leaves claude-code.ok
+            if (state / 'claude-code.ok').exists():
+                break
+            time.sleep(0.1)
+        run.check((state / 'claude-code.ok').exists(), 'the hook\'s ingest did not succeed')
         after = rows(run.home)
         lost, more = len(want.keys() - after.keys()), len(after.keys() - want.keys())
         run.check(not lost, f'after ingest: {lost} calls are gone')
@@ -245,8 +263,20 @@ def main(argv=None):
         back = run.reports(old)
         for name in REPORTS:
             run.compare(f'back on the release: `{name}`', said[name], back[name])
-        run.doctor(old)
-        for command in ('init', 'ingest claude-code', 'ingest codex', 'experiment list', 'experiment report upgrade'):
+        if schema(run.home) == version:
+            run.doctor(old)
+            for command in ('init', 'ingest claude-code', 'ingest codex'):
+                run(old, command)
+        else:  # the checkout raised the schema: the release must refuse to write, and say why
+            print(f'note the ledger schema went from {min(version)} to {min(schema(run.home))}: the release only reads')
+            held = rows(run.home)
+            run.doctor(old, ok=(1,))
+            for command in ('ingest claude-code', 'ingest codex'):
+                proc = run(old, command, ok=(2,))
+                run.check('newer tokenscope' in proc.stderr, f'back on the release: `{command}` does not say why')
+            run.check('LedgerTooNew' in run(old, 'init').stdout, 'back on the release: `init` hides the refusal')
+            run.check(rows(run.home) == held, 'back on the release: a refused write changed the ledger')
+        for command in ('experiment list', 'experiment report upgrade'):
             run(old, command)
         last = rows(run.home)
         run.check(want.keys() <= last.keys() <= stored.keys(), 'back on the release: the stored calls differ')
