@@ -70,8 +70,7 @@ def save(path, found, replace=True, now=None):
         return  # nothing recorded and nothing missing
     columns = ('session', 'first_at', 'last_at', *COUNTERS)
     grow = {'first_at': 'min(first_at, excluded.first_at)', **{k: f'max({k}, excluded.{k})' for k in columns[2:]}}
-    limit = core.max_ledger_bytes()
-    with closing(core.connect_writer(path, max_bytes=limit)) as db, core.writer_transaction(db):
+    with closing(core.connect_writer(path)) as db, core.writer_transaction(db):
         db.execute(TABLE)
         db.executemany('DELETE FROM session_capture WHERE session = ?', [(digest(s),) for s, f in found.items() if f['missing'] is None])
         db.executemany(f"INSERT INTO session_capture ({', '.join(columns)}) VALUES ({', '.join('?' * len(columns))}) "
@@ -80,7 +79,7 @@ def save(path, found, replace=True, now=None):
                        [(digest(s), f['first'], f['last'], *(f['missing'][k] for k in COUNTERS))
                         for s, f in found.items() if f['missing'] is not None])
         db.execute('DELETE FROM session_capture WHERE last_at < ?', (now - MAX_DAYS * 86400,))
-        core.admit(db, path.resolve(), limit)
+        core.admit(db, path.resolve(), core.max_ledger_bytes(db))
 
 
 def _gap(row):

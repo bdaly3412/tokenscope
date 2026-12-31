@@ -56,6 +56,11 @@ def test_disk_admission_counts_sidecar_and_preserves_replays(tmp_path, monkeypat
     assert core.summary(path)['requests'] == 1
 
 
+def sqlite_rows(path, query):
+    with closing(sqlite3.connect(path)) as db:
+        return db.execute(query).fetchall()
+
+
 def test_simultaneous_writers_respect_budget_while_reader_pins_wal(tmp_path, monkeypatch):
     path = tmp_path / 'ledger.sqlite3'
     limit = core.MIN_LEDGER_BYTES
@@ -103,6 +108,34 @@ def test_simultaneous_writers_respect_budget_while_reader_pins_wal(tmp_path, mon
     assert health['dropped'] == health['disk_dropped'] + health.get('retry_exhausted', 0)
     assert count + health['dropped'] == 65
     assert core.record(path, HOOK, {'api_request_id': 'after-checkpoint'})
+
+
+@pytest.mark.parametrize('limit, pinned, all_fit', [(4 * 1024**2, False, True), (core.MIN_LEDGER_BYTES, False, False),
+                                                    (4 * 1024**2, True, False)])
+def test_a_burst_is_dropped_only_when_emptying_the_log_makes_no_room(tmp_path, monkeypatch, limit, pinned, all_fit):
+    """#238: the write-ahead log of the burst itself used up the budget. What is dropped is counted, once."""
+    path, sent = tmp_path / 'ledger.sqlite3', 500
+    monkeypatch.setenv('TOKENSCOPE_MAX_BYTES', str(limit))
+    assert core.record(path, HOOK, {'api_request_id': 'seed'})
+    with closing(sqlite3.connect(path)) as other:
+        if pinned:
+            other.execute('BEGIN')
+            other.execute('SELECT count(*) FROM requests').fetchone()
+        observer, waits = Observer(path), []
+        empty = observer._empty_log
+        monkeypatch.setattr(observer, '_empty_log', lambda: waits.append((observer._log_pinned_until, empty())) or waits[-1][1])
+        callback = observer.callback(HOOK)
+        for i in range(sent):
+            callback(api_request_id=f'r{i}')
+        assert observer.close(timeout=30)
+    assert core.ledger_bytes(path) <= limit
+    health = dict(sqlite_rows(path, 'SELECT * FROM observer_health'))
+    count = sqlite_rows(path, 'SELECT count(*) FROM requests')[0][0] - 1
+    dropped = health.get('disk_dropped', 0)
+    assert health.get('dropped', 0) == dropped == sent - count and count > 0
+    assert (dropped == 0) == all_fit
+    if pinned:  # one wait for the reader a second, not one for every row
+        assert not any(emptied for _, emptied in waits) and len({until for until, _ in waits}) < len(waits) / 10
 
 
 def test_reader_pinned_wal_keeps_fast_housekeeping_only_when_large(tmp_path):

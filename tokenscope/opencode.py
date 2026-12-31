@@ -530,7 +530,9 @@ def ingest(data_dir, home=None, since_days=None, dry_run=False, now=None, change
     skipped, found, totals, taken, key = Counter(), {}, {}, [], sdk.setup_key(home, AGENT, dry_run)
     files = databases(data_dir, skipped)
     last = sdk.last_read(home, AGENT, data_dir, now) if changed else None
-    sessions = None if last is None else _touched(files, min(last, now) - 86400)
+    known = {} if last is None else sdk.load_checkpoint(home, AGENT, now)
+    # a database that was not here at the last read, such as one copied in, holds sessions of any age
+    sessions = _touched(files, min(last, now) - 86400) if known and all(sdk.file_key(p, data_dir) in known for p in files) else None
     try:
         seen = marks(data_dir, files)  # before the read: what is written during it is read next time
     except OSError:
