@@ -772,13 +772,19 @@ def _qline(day, q):
     return f"quality {day}: {side(q)} vs baseline {side(b)}: {q['verdict']}{diff}"
 
 
+def header(d):
+    """The first line: the window that was asked for, and which days of it were recorded in full."""
+    w = d['window']
+    span = f" {w['from']}..{w['to']}" if w['from'] else ': no covered days'
+    return (f"anomalies ({d['label']}): last {w['days']} days ({w['timezone']}), recorded in full{span}, {METHOD}, "
+            f"flag at |score| >= {d['threshold']:g}, baseline = "
+            + (f"same weekday, previous {SEASONAL_WEEKS} weeks" if w.get('baseline') == 'seasonal'
+               else f"previous {w['baseline_days']} days") + f" (min {d['min_baseline']})")
+
+
 def render(d):
     w = d['window']
-    span = f"{w['from']}..{w['to']}" if w['from'] else 'no covered days'
-    lines = [f"anomalies ({d['label']}): {w['days']} days {span} ({w['timezone']}), {METHOD}, "
-             f"flag at |score| >= {d['threshold']:g}, baseline = "
-             + (f"same weekday, previous {SEASONAL_WEEKS} weeks" if w.get('baseline') == 'seasonal'
-                else f"previous {w['baseline_days']} days") + f" (min {d['min_baseline']})"]
+    lines = [header(d)]
     flags = []
     for x in d['days']:
         flags += [_line(x['day'], n, m) for n, m in x['metrics'].items() if m['flagged']]
