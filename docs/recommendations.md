@@ -119,13 +119,13 @@ Rules: time to first chunk (pre-generation delay), total duration and tool time 
 
 ### Project scope (`--project`)
 
-`tokenscope optimise --project NAME` runs every rule on one project's sessions (reusing the already loaded snapshot) and adds R14. NAME is a directory base name as `tokenscope projects` lists it; paths are rejected and never printed. The document gains a `project` block:
+`tokenscope optimise --project NAME` runs every rule on one project's sessions (reusing the already loaded snapshot) and adds R14. NAME is a project as `tokenscope projects` lists it: a folder name, or `name~identifier` when several have that name ([rules](projects.md)); paths are rejected and never printed. The document gains a `project` block:
 
-- `attribution_sessions`: sessions by `explicit` (state.db recorded a git repository root), `inferred` (only the working directory's base name) or `unavailable`;
+- `attribution_sessions`: sessions by `explicit` (state.db recorded a git repository root), `inferred` (only the working directory) or `unavailable`;
 - `unallocated`: calls whose project is unknown (Claude Code and SDK sources have no state.db session, sessions missing from state.db, the home folder). They are counted and shown, never assigned to the requested project or any other;
-- `status`: `ok`, `not_found` (exit 2 in text mode), or `attribution_unavailable` (no session of the window could be attributed; no rule runs).
+- `status`: `ok`, `not_found` or `ambiguous` (both exit 2 in text mode; `matches` lists the projects of that name, and no rule runs), or `attribution_unavailable` (no session of the window could be attributed; no rule runs).
 
-Each project finding carries `scope.project` and `scope.project_attribution`; its id differs from the same rule over all work. R14 abstains below 80% attributed calls and without comparable projects.
+Each project finding carries `scope.project` and `scope.project_attribution`; its id differs from the same rule over all work, and from the same rule in another project of that name. R14 abstains below 80% attributed calls and without comparable projects.
 
 
 ### R03: model-aware context
@@ -199,7 +199,7 @@ Large tool results, repeated reads, long sessions and cache rebuilds often descr
 
 `observed` totals are `null` when there were calls and none reported usage. `usage_context.baseline` compares only days that every profile of the window was recorded for, and names the others. R16 gives no direction when any task is left out for missing usage or calls, or is tied to its calls only by time: otherwise losing evidence about the expensive tasks would read as an improvement.
 
-The observer keeps 7 days by default (`TOKENSCOPE_RETENTION_SECONDS`). `--days 30` on a 7-day ledger is reported as about 7 covered days, not 30, and the anomaly baseline is only scored where days are covered.
+The observer keeps 7 days by default (`TOKENSCOPE_RETENTION_SECONDS`), an ingest of agent files 90. `--days 30` on a 7-day ledger is reported as about 7 covered days, not 30, and the anomaly baseline is only scored where days are covered.
 
 ## Source capabilities
 

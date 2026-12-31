@@ -200,7 +200,9 @@ def test_agent_in_export_and_summary_not_in_hermes_views(tmp_path, capsys):
     assert [r['profile'] for r in sources.latest_main_by_profile(home)] == ['default']
     assert sources.load_sessions(home) == {}
     code, out = run(['context', '--json', '--home', str(home)], capsys)
-    assert 'agent:bot' not in out.out
+    said = json.loads(out.out)  # an SDK agent is named as unread: its events do not say which context a call is in
+    assert [c['profile'] for c in said['chats']] == ['default']
+    assert [(u['profile'], u['reason']) for u in said['unread']] == [('agent:bot', sources.SDK_CONTEXT)]
 
 
 # --- CLI ---------------------------------------------------------------------------------------------------------------

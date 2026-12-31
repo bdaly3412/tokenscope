@@ -8,7 +8,7 @@ from contextlib import closing
 import pytest
 from test_json_schemas import SCHEMAS, check, write_demo
 
-from tokenscope import core, health, observer, sdk
+from tokenscope import core, health, observer, sdk, sources
 from tokenscope.cli import main
 
 FULL = dict(input_tokens=100, output_tokens=10, cached_input_tokens=50, cache_write_tokens=0)
@@ -128,10 +128,12 @@ REPORTS = [['today'], ['week'], ['models'], ['sessions'], ['trend'], ['projects'
 @pytest.mark.parametrize('command', REPORTS, ids=lambda c: c[0])
 def test_reports_warn_only_when_data_is_partial(tmp_path, capsys, command):
     good, partial = tmp_path / 'good', tmp_path / 'partial'
-    sdk.record_many([ev('a', **FULL)], good)
-    sdk.record_many([ev('a', **FULL), ev('b', input_tokens=5)], partial)
+    began = dict(ev('first', **FULL), started_at=time.time() - 60 * 86400)  # recorded for longer than any window here
+    sdk.record_many([began, ev('a', **FULL)], good)
+    sdk.record_many([began, ev('a', **FULL), ev('b', input_tokens=5)], partial)
     assert 'DATA ' not in cli(capsys, good, *command)
-    assert 'DATA PARTIAL: 1 of 2 calls have missing or contradictory usage' in cli(capsys, partial, *command)
+    seen = 3 if command[0] in ('projects', 'waste', 'tools', 'compress-audit') else 2  # without --days these read everything
+    assert f'DATA PARTIAL: 1 of {seen} calls have missing or contradictory usage' in cli(capsys, partial, *command)
     data = json.loads(cli(capsys, partial, *command, '--json'))
     assert data['data_trust']['state'] == 'partial'
     schema = SCHEMAS / ('recommendations.json' if command[0] == 'optimise' else f'{command[0]}.json')
@@ -163,7 +165,7 @@ def test_trust_counts_only_the_window(tmp_path):
     sdk.record_many([dict(ev('old', input_tokens=5), started_at=time.time() - 10 * 86400), ev('new', **FULL)], tmp_path)
     assert health.trust(tmp_path)['unknown_usage_calls'] == 1
     assert health.trust(tmp_path, since=time.time() - 86400) == dict(
-        state='no_known_gaps', calls=1, unknown_usage_calls=0, dropped_events=None, unreadable_ledgers=[], reasons=[])
+        state='no_known_gaps', calls=1, undated_calls=0, unknown_usage_calls=0, dropped_events=None, unreadable_ledgers=[], stored_from={}, reasons=[])
 
 
 def test_a_drop_warns_only_windows_it_may_fall_in(tmp_path):
@@ -193,3 +195,41 @@ def test_the_observer_dates_its_drops(tmp_path):
     assert obs.close()
     with closing(sqlite3.connect(path)) as db:
         assert float(dict(db.execute('SELECT * FROM ledger_meta'))['last_dropped_at']) >= before
+
+
+@pytest.mark.parametrize('bad', [None, 'yesterday', float('inf'), float('-inf'), -1.0, 1e20],
+                         ids=['missing', 'text', 'inf', '-inf', 'negative', 'absurd'])
+def test_calls_without_a_usable_start_time_are_counted_apart(tmp_path, capsys, bad):
+    sdk.record_many([ev('a', **FULL), ev('b')], tmp_path)
+    with closing(sqlite3.connect(sdk.ledger_path(tmp_path, 'bot'))) as db, db:
+        db.execute("UPDATE requests SET started_at = ? WHERE event_id = 'b'", (bad,))
+    reason = '1 call has no usable start time, so it is in no period'
+    for since in (None, time.time() - 3600, time.time() + 3600):  # the last window holds no dated call
+        found = health.trust(tmp_path, since=since)
+        dated = 0 if since and since > time.time() else 1
+        assert (found['state'], found['calls'], found['undated_calls'], found['unknown_usage_calls']) == ('partial', dated, 1, 1)
+        assert found['reasons'] == [reason, f'1 of {dated + 1} calls have missing or contradictory usage']
+    data = view(capsys, tmp_path)
+    [entry] = data['ledgers']
+    assert (entry['observed_rows'], entry['undated_calls'], entry['unknown_usage_calls']) == (2, 1, 1)
+    assert entry['calls_last_24h'] == 1 and entry['first_call_at'] == entry['last_call_at']
+    text = cli(capsys, tmp_path, 'health')
+    assert '1 without a usable start time' in text and reason in text
+    for command in (['today'], ['sessions'], ['trend'], ['tools'], ['profile'], ['optimise'], ['latency']):
+        assert f'DATA PARTIAL: {reason}' in cli(capsys, tmp_path, *command), command
+    assert json.loads(cli(capsys, tmp_path, 'models', '--json'))['data_trust']['undated_calls'] == 1
+    assert len(sources.load_attempts(tmp_path)) == len(sources.load_attempts(tmp_path, since=0)) == 1
+    assert len(sources.load_latency_rows(tmp_path)) == 1
+    assert sources.profile_starts(tmp_path)['agent:bot'] == entry['first_call_at']
+
+
+def test_a_ledger_of_only_undated_calls_is_partial_not_empty(tmp_path, capsys):
+    sdk.record_many([ev('a', **FULL), ev('b', **FULL)], tmp_path)
+    with closing(sqlite3.connect(sdk.ledger_path(tmp_path, 'bot'))) as db, db:
+        db.execute('UPDATE requests SET started_at = NULL')
+    data = view(capsys, tmp_path)
+    assert data['data_trust']['state'] == 'partial' and data['data_trust']['calls'] == 0
+    assert data['data_trust']['reasons'] == ['2 calls have no usable start time, so they are in no period']
+    assert data['ledgers'][0]['first_call_at'] is None and data['ledgers'][0]['undated_calls'] == 2
+    assert data['efficiency_conclusion']['blockers'] == ['no call has a usable start time, so there is nothing to compare']
+    assert sources.profile_starts(tmp_path) == {}

@@ -31,7 +31,7 @@ Most commands are a lazy import of the module that owns them, so the parser is t
 
 ## Connected to
 
-- **owns:** `doctor`, `status`, `alert`, `handoff`, `task` wiring; `source_overlap.py` owns the read-only possible-overlap diagnostic for `doctor`.
+- **owns:** `doctor`, `status`, `alert`, `handoff`, `task` wiring; `source_overlap.py` owns the read-only possible-overlap diagnostic for `doctor` and `health`.
 - **owned-by:** none.
 - **joins:** [context-alert](context-alert.md), [mcp](mcp.md), [standalone-dashboard](standalone-dashboard.md), [statusline](statusline.md), [hooks-and-init](../ingest/hooks-and-init.md).
 - **looks-like-but-is-not:** the root `__init__.py:register` is the Hermes plugin entry, not `tokenscope/__init__.py`.

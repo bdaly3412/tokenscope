@@ -6,7 +6,7 @@
   "type": "object",
   "required": ["label", "tree", "total_sessions", "sessions"],
   "properties": {
-    "data_trust": {"type": "object", "description": "Whether the data behind this report has known gaps (docs/measurement.md, \"Data health\").", "required": ["state", "calls", "unknown_usage_calls", "dropped_events", "unreadable_ledgers", "reasons"], "additionalProperties": false, "properties": {"state": {"enum": ["no_known_gaps", "partial", "unreadable", "no_data"]}, "calls": {"type": "integer", "minimum": 0}, "unknown_usage_calls": {"type": "integer", "minimum": 0}, "dropped_events": {"type": ["integer", "null"], "minimum": 0}, "unreadable_ledgers": {"type": "array", "items": {"type": "string"}}, "reasons": {"type": "array", "items": {"type": "string"}}}},
+    "data_trust": {"type": "object", "description": "Whether the data behind this report has known gaps (docs/measurement.md, \"Data health\").", "required": ["state", "calls", "undated_calls", "unknown_usage_calls", "dropped_events", "unreadable_ledgers", "stored_from", "reasons"], "additionalProperties": false, "properties": {"state": {"enum": ["no_known_gaps", "partial", "unreadable", "no_data"]}, "calls": {"type": "integer", "minimum": 0}, "undated_calls": {"type": "integer", "minimum": 0}, "unknown_usage_calls": {"type": "integer", "minimum": 0}, "dropped_events": {"type": ["integer", "null"], "minimum": 0}, "unreadable_ledgers": {"type": "array", "items": {"type": "string"}}, "stored_from": {"type": "object", "description": "Ledgers that hold only a part of the window: name, and the time (epoch seconds) from which their calls are stored.", "additionalProperties": {"type": "number"}}, "reasons": {"type": "array", "items": {"type": "string"}}}},
     "unattributed": { "type": "object", "description": "Calls that carry no session id." },
     "unreadable_ledgers": { "type": "array", "items": { "type": "string" },
       "description": "Present only when a ledger could not be read. Every total is then a lower bound." },
@@ -44,7 +44,8 @@
         "session": { "type": "string" },
         "profile": { "type": ["string", "null"] },
         "model": { "type": ["string", "null"] },
-        "project": { "type": ["string", "null"] },
+        "project": { "type": ["string", "null"], "description": "The name of the project's folder; `name~identifier` when several projects here have that name." },
+        "project_id": { "type": ["string", "null"], "description": "Tells projects apart whatever their name: a hash with a key kept in this home, never a path. Null without a project, or while the home has no key." },
         "calls": { "type": "integer", "minimum": 0 },
         "weighted": { "type": ["number", "null"], "minimum": 0 },
         "weighted_unknown_rows": { "type": "integer", "minimum": 0 },

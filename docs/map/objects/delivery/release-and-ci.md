@@ -5,8 +5,8 @@ status: verified
 verified: 2026-12-30 2eb0975
 title: release-and-ci
 description: CI gate, release workflow, packaging metadata and the version and package checks.
-files: [.github, ci, pyproject.toml, plugin.yaml, scripts/release_check.py, scripts/check_dist.py]
-tests: [tests/test_release_check.py, tests/test_release_ready.py, tests/test_version_flag.py, tests/test_plugins.py]
+files: [.github, ci, pyproject.toml, plugin.yaml, scripts/release_check.py, scripts/check_dist.py, scripts/readme_sync.py, scripts/quickstart_check.py, scripts/released.json]
+tests: [tests/test_release_check.py, tests/test_release_ready.py, tests/test_version_flag.py, tests/test_plugins.py, tests/test_readme.py]
 ---
 
 # release-and-ci
@@ -27,6 +27,8 @@ One required check (`ci-ok`) lets the matrix change without editing the ruleset.
 - No workflow runs on macOS (a standing rule, see `CONTRIBUTING.md`); a macOS-only fault is not caught.
 - Versions: `scripts/release_check.py:versions` reads three files, `scripts/release_check.py:check` adds the changelog section.
 - `scripts/check_dist.py:main` installs the wheel or sdist clean. `release.yml` runs it on the files it will publish.
+- `scripts/readme_sync.py:render` writes the README's source table from `tokenscope/sources.py:SUPPORT` and marks what `scripts/released.json` lacks; `--record` rewrites that file from PyPI after a release.
+- `scripts/quickstart_check.py:main` runs the README's Quick start; `check_dist` calls it on the built package.
 - `pyproject.toml:tokenscope-ai` has no `[build-system]` on purpose (Hermes install).
 - `plugin.yaml:provides_hooks` is the Hermes manifest.
 

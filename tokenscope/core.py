@@ -489,7 +489,8 @@ def _has_split(db):
     return found
 
 
-def insert(db, row, retention_seconds):
+def insert(db, row, retention_seconds, retain_until=None):
+    """Store a row once; False when it was there. It is kept for `retention_seconds` from now, or until `retain_until`."""
     columns, values = REQUEST_COLUMNS, tuple(row)
     split = getattr(row, 'split', None)
     if split is not None and _has_split(db):  # absent only if this open's migration failed: the split is then dropped
@@ -498,7 +499,7 @@ def insert(db, row, retention_seconds):
            'ON CONFLICT(event_id) DO NOTHING')
     if not db.execute(sql, values).rowcount:
         return False
-    db.execute('INSERT INTO request_receipts VALUES (?, ?)', (row[0], time.time() + retention_seconds))
+    db.execute('INSERT INTO request_receipts VALUES (?, ?)', (row[0], time.time() + retention_seconds if retain_until is None else retain_until))
     timing = getattr(row, 'timing', None)
     if timing is not None and _has_table(db, 'request_timing'):  # absent only if this open's migration failed
         db.execute('INSERT OR REPLACE INTO request_timing VALUES (?, ?, ?)', (row[0], *timing))
@@ -550,6 +551,15 @@ def set_meta(db, items):
 PRUNE_BATCH = 32
 
 
+def prune(db, ids):
+    """Delete the rows of these ``(event_id,)`` with all that belongs to them, and count them."""
+    db.executemany('DELETE FROM requests WHERE event_id = ?', ids)
+    db.executemany('DELETE FROM request_receipts WHERE event_id = ?', ids)
+    if _has_table(db, 'request_timing'):
+        db.executemany('DELETE FROM request_timing WHERE event_id = ?', ids)
+    add_health(db, {'pruned': len(ids)})
+
+
 def maintain(db, path, max_bytes):
     """Checkpoint and prune one bounded batch of expired rows.
 
@@ -587,11 +597,7 @@ def maintain(db, path, max_bytes):
             stale = db.execute('''DELETE FROM cache_fingerprints WHERE rowid IN
                 (SELECT rowid FROM cache_fingerprints WHERE retain_until < ? LIMIT 64)''', (now,)).rowcount
         if ids:
-            db.executemany('DELETE FROM requests WHERE event_id = ?', ids)
-            db.executemany('DELETE FROM request_receipts WHERE event_id = ?', ids)
-            if _has_table(db, 'request_timing'):
-                db.executemany('DELETE FROM request_timing WHERE event_id = ?', ids)
-            add_health(db, {'pruned': len(ids)})
+            prune(db, ids)
             admit(db, path, max_bytes)
     if ids:
         blocked = wal_pressing(db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone())
@@ -630,6 +636,12 @@ def bind_task(db_path, hermes_task_id, task_id):
                       ON CONFLICT(hermes_task_id) DO UPDATE SET task_id = excluded.task_id''',
                    (hermes_task_id, task_id))
         admit(db, path, max_bytes, reserve=HEALTH_RESERVE)
+
+
+# A usable start time, as `_timestamp` accepts it: a number in range. SQLite orders text and blobs after every number, so
+# the upper bound leaves them out too. UNDATED is every other row; both can use the started_at index.
+DATED = 'started_at >= 0 AND started_at < 100000000000'
+UNDATED = 'started_at IS NULL OR started_at < 0 OR started_at >= 100000000000'
 
 
 @contextmanager

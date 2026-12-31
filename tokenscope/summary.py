@@ -4,12 +4,13 @@ import datetime
 import time
 from collections import defaultdict
 
+from . import codex, modelcaps
 from .attrib import _weighted_total, pct_text, projects_report, tools_report, used_text, waste_report, weighted_bounds, windows_report
 from .diagnose import DEFAULT_WEIGHTS, LABEL, usage_known
 from .diagnose import weighted as _weighted
 from .measure import add, answered, figure, model_of, pct_range, pct_range_text, public
-from .sources import (change_coverage, latest_main, latest_main_by_profile, load_attempts, load_config, load_sessions,
-                      load_tool_results, profile_starts, sid8, unreadable, unrecorded)
+from .sources import (NO_SIZE, change_coverage, latest_contexts, load_attempts, load_config, load_sessions, load_tool_results,
+                      profile_starts, sid8, unreadable, unrecorded)
 
 CAP = 160_000  # default reference size for the meter; set `cap` in <home>/tokenscope/alert-settings.json
 SOON, NOW = 120_000, 150_000
@@ -189,24 +190,52 @@ def _chat(row, now=None, lim=None):
     return out
 
 
-def context_meter(home, only=None):
-    """Latest main call across profiles (or only those named), newest by started_at."""
-    last, lim = latest_main(home, only), limits(home)
-    if not last or prompt_size(last) is None:
-        return dict(status='unknown', context_tokens=None, cap=lim['cap'], pct=None, session=None)
-    return _chat(last, lim=lim)
+def _limits_for(row, lim, windows):
+    """(cap, soon, now, where the cap is from) for one call. Hermes profiles keep the meter's own numbers. Another agent's
+    cap is its model's size where one is recorded, never a guess, with the hand-off points at the same share of it."""
+    source = 'default' if lim['cap'] == CAP else 'setting'
+    agent = row['profile'].removeprefix('agent:')
+    if agent != row['profile']:
+        size, source_of_size = windows['set'].get(row['model']), 'model'
+        if not size and agent == 'codex':
+            size, source_of_size = codex.context_windows(codex.default_dir(), row['session_id']).get(row['model']), 'recorded'
+        if size:
+            return dict(cap=size, soon=size * lim['soon'] // lim['cap'], now=size * lim['now'] // lim['cap']), source_of_size
+    return lim, source
 
 
-def context_chats(home, only=None, now=None, limit=3):
-    """Most recent main chat of each profile, at most `limit`. Fresh chats come first (the `default` profile, the hub
-    chat, pinned first and flagged main=True, then by recency); idle chats (last call > STALE_S ago, status 'idle')
-    follow, so an old chat never leads. A profile whose newest call reported no prompt size is left out.
-    Session ids are sid8 only."""
+def context_chats(home, only=None, now=None, limit=3, unread=None):
+    """The latest main chat of each ledger: at most `limit` Hermes profiles, and every other agent. Fresh chats come first
+    (the `default` profile, the hub chat, pinned first and flagged main=True, then by recency); idle chats (last call >
+    STALE_S ago, status 'idle') follow, so an old chat never leads. A ledger with no readable size goes into `unread`
+    (a list) as dict(profile, reason, started_at, age_s) instead. Session ids are sid8 only."""
     now = now or time.time()
-    lim = limits(home)
-    chats = [dict(_chat(r, now, lim), main=r['profile'] == 'default') for r in latest_main_by_profile(home, only) if prompt_size(r) is not None]
+    lim, windows = limits(home), dict(set=modelcaps.load(home)['explicit'])
+    chats = []
+    for row, why in latest_contexts(home, only):
+        why = why or (NO_SIZE if prompt_size(row) is None else None)
+        if why:
+            if unread is not None:
+                unread.append(dict(profile=row['profile'], reason=why, started_at=row['started_at'],
+                                   age_s=max(0, round(now - row['started_at']))))
+            continue
+        own, source = _limits_for(row, lim, windows)
+        chats.append(dict(_chat(row, now, own), main=row['profile'] == 'default', cap_source=source,
+                          handoff_soon=own['soon'], handoff_now=own['now']))
     chats.sort(key=lambda c: (c['status'] == 'idle', not c['main'], -c['started_at']))
-    return chats[:limit]
+    hermes = [c for c in chats if not c['profile'].startswith('agent:')][:limit]
+    return [c for c in chats if c['profile'].startswith('agent:') or c in hermes]
+
+
+def context_meter(home, only=None, now=None):
+    """The newest of ``context_chats``, with all of them and the ledgers that could not be read beside it. Unknown when
+    the newest call of a chat reported no size: an older reading is not the current one."""
+    unread = []
+    chats = context_chats(home, only, now, unread=unread)
+    last = max(chats, key=lambda c: c['started_at'], default=None)
+    if not last or any(u['reason'] == NO_SIZE and u['started_at'] > last['started_at'] for u in unread):
+        last = dict(status='unknown', context_tokens=None, cap=limits(home)['cap'], pct=None, session=None)
+    return dict(last, chats=chats, unread=unread)
 
 
 def digest_metrics(home, only, days, now):

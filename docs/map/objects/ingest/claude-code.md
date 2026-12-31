@@ -6,7 +6,7 @@ verified: 2026-12-26 514bcda
 title: claude-code
 description: Ingest Claude Code transcripts and derive their tool results
 files: [tokenscope/claudecode.py]
-tests: [tests/test_claudecode.py, tests/test_review_split.py, tests/test_integrity.py, tests/test_composition.py]
+tests: [tests/test_claudecode.py, tests/test_review_split.py, tests/test_integrity.py, tests/test_composition.py, tests/test_composition_sources.py]
 ---
 
 # claude-code
@@ -27,7 +27,7 @@ One response spans several transcript lines, may appear in several files and may
 - `ON CONFLICT DO NOTHING` cannot complete a row stored mid-stream, so `tokenscope/claudecode.py:_UPGRADE` fills unknowns and raises `output_tokens` directly in SQL (`tokenscope/claudecode.py:_upgrade`).
 - No checkpoint: every run reads every transcript.
 - `tokenscope/claudecode.py:complete` and `tokenscope/claudecode.py:combine` complete stored Codex and OpenCode rows; `tokenscope/claudecode.py:session_meta` gives a session's project.
-- `tokenscope/claudecode.py:load_tool_results` runs at report time, stores nothing; a subagent is its own session `<sessionId>:<agentId>`. `tokenscope/claudecode.py:load_contexts` (for [composition](../reports/composition.md)) maps responses to contexts and lists what was loaded.
+- `tokenscope/claudecode.py:load_tool_results` runs at report time, stores nothing; a subagent is its own session `<sessionId>:<agentId>`. `tokenscope/claudecode.py:load_contexts` (for [composition](../reports/composition.md)) maps responses to contexts and lists what was loaded, with the system prompt and tools of each recorded request.
 
 ## Connected to
 
@@ -38,7 +38,7 @@ One response spans several transcript lines, may appear in several files and may
 
 ## If you change this
 
-- **Hits:** the helpers `_int`, `_lines`, `_s`, `_epoch` and `transcripts` are imported by [codex](codex.md) (`_int` also by [opencode](opencode.md)). Changing the `event_id` recipe re-inserts stored history. New `requests` token columns need `tokenscope/claudecode.py:_UPGRADE`. `tokenscope/init.py:collect` calls `ingest` positionally. The tool-result shape (used by `tokenscope/cli.py:_tool_results`, profile and optimise) is shared with `tokenscope/sources.py:_load_tool_results`.
+- **Hits:** the helpers `_int`, `_lines`, `_s`, `_epoch` and `transcripts` are imported by [codex](codex.md) (`_int` also by [opencode](opencode.md)). Changing the `event_id` recipe re-inserts stored history. New `requests` token columns need `tokenscope/claudecode.py:_UPGRADE`. `tokenscope/init.py:collect` calls `ingest` positionally. The tool-result shape (used through `tokenscope/sources.py:load_outputs`) is shared with `tokenscope/sources.py:_load_tool_results`.
 - **Does not hit:** `tokenscope/sources.py:_load_tool_results` is Hermes `state.db` only; transcript parsing is not there. `plugins/claude-code/` only runs the hook.
 
 ## Surfaces

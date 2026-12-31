@@ -47,8 +47,8 @@ Next
 The finding is the top `investigate`, `experiment` or `verified` finding of `tokenscope optimise` over the last 7
 days, with the same evidence level and wording; observations and "collect evidence" items are never shown first. If
 nothing qualifies, `init` says so plainly; that is a result, not a failure. Tool-output findings need tool data, which
-today comes from Hermes and Claude Code; Codex and OpenCode contribute usage, cache and timing only (see
-[integration capabilities](integration-capabilities.md)).
+comes from Hermes, Claude Code, Codex and OpenCode; the last two are read from their own files (see
+[source capabilities](recommendations.md#source-capabilities)).
 
 Counts are numbers of recorded requests, not money. A count shown as `unknown` could not be read; a Hermes total
 shown as `at least N` means some ledgers could not be read.

@@ -23,7 +23,9 @@ tokenscope ingest codex --full           # ignore the checkpoint and re-read eve
 | `response_item` `function_call_output`, `custom_tool_call_output`, `local_shell_call_output` | size in characters (tokens are estimated as chars/4); an output with no call line takes its own `name` |
 | `token_usage_record`, `token_count` | how many model calls followed a result |
 | `compacted`, `event_msg` `context_compacted` | compaction boundary |
-| `session_meta.cwd` | project: the directory's base name, `inferred` |
+| `session_meta.base_instructions`, `response_item` `additional_tools` and the `developer` and `user` messages with instructions or listings | [`composition`](composition.md): their sizes, and the names of tools and skills |
+| `compacted.replacement_history` | [`composition`](composition.md): what the context held after a compaction |
+| `session_meta.cwd` | [project](projects.md), `inferred` |
 | `session_meta.source.subagent.thread_spawn.parent_thread_id`, else `parent_thread_id` of a subagent thread | the child session's parent. A fork (`forked_from_id`) is not a child |
 
 An output whose size cannot be told is left out and makes tool attribution `partial`, never 0. Codex has no whole-file read tool, so R02 (repeated reads) does not apply.
@@ -75,7 +77,7 @@ Subagent threads (`session_meta.source` is an object) are recorded as `main` und
 
 A response already stored is completed, never rewritten: a counter the row did not know is filled and `output_tokens` can only grow; a known value is never lowered or erased, and where two copies disagree the stored one stays (`upgraded` counts changed rows). A file read before is read again only when it changed, or with `--full`.
 
-A file whose size and mtime match the checkpoint (`<home>/tokenscope/agents/codex/tokenscope/codex-checkpoint.json`) is skipped. A grown file is re-read; idempotent ids make that safe. The checkpoint is written after a successful record only, and not on `--dry-run` or `--since`.
+A file whose size and mtime match the checkpoint (`<home>/tokenscope/agents/codex/tokenscope/codex-checkpoint.json`) is skipped. A grown file is re-read; idempotent ids make that safe. The checkpoint is written after a successful record only, and not on `--dry-run` or `--since`. It is not used, and every file is read, when the ledger was deleted, comes from an earlier version, or was filled under another retention time or byte limit. Calls are kept for [90 days, counted from the call](sdk.md#calls-read-from-an-agents-own-files).
 
 ## Plan windows
 

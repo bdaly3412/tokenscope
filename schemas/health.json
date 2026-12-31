@@ -46,9 +46,11 @@
       "required": [
         "state",
         "calls",
+        "undated_calls",
         "unknown_usage_calls",
         "dropped_events",
         "unreadable_ledgers",
+        "stored_from",
         "reasons"
       ],
       "additionalProperties": false,
@@ -65,9 +67,15 @@
           "type": "integer",
           "minimum": 0
         },
+        "undated_calls": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Calls without a usable start time: not in calls and in no period, whatever the window."
+        },
         "unknown_usage_calls": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "description": "Of the calls in calls and undated_calls, those with missing or contradictory usage."
         },
         "dropped_events": {
           "type": [
@@ -80,6 +88,13 @@
           "type": "array",
           "items": {
             "type": "string"
+          }
+        },
+        "stored_from": {
+          "type": "object",
+          "description": "Ledgers that hold only a part of the window: name, and the time (epoch seconds) from which their calls are stored. Empty here: this view has no window.",
+          "additionalProperties": {
+            "type": "number"
           }
         },
         "reasons": {
@@ -111,6 +126,7 @@
             "integer",
             "null"
           ],
+          "description": "Distinct rows that match at least one other row, in their ledger or in another: both sides of a match are counted, each row once. Not a number of surplus copies. null when it could not be checked.",
           "minimum": 0
         }
       }
@@ -179,6 +195,7 @@
         "first_call_at",
         "last_call_at",
         "calls_last_24h",
+        "undated_calls",
         "unknown_usage_calls",
         "dropped_events",
         "duplicate_events",
@@ -260,6 +277,14 @@
             "integer",
             "null"
           ],
+          "minimum": 0
+        },
+        "undated_calls": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "Retained calls without a usable start time; the rest of observed_rows are dated.",
           "minimum": 0
         },
         "unknown_usage_calls": {
