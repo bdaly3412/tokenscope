@@ -132,3 +132,25 @@ def test_the_folder_of_a_session_is_read_once_from_the_first_request_on(home, mo
     first = claudecode.session_meta(root, {'one', 'two', 'three'})
     assert claudecode.session_meta(root, {'one', 'two', 'three'}) == first and first['one']['cwd'] == '/w/one'
     assert sorted(reads) == ['one', 'three', 'two']
+
+
+def test_an_answer_whose_files_are_all_read_does_not_wait_for_the_files_of_another(home, monkeypatch):
+    root = claudecode.default_dir(None)
+    monkeypatch.setattr(sources, 'SCAN_TTL', 30)
+    sources.scan_cache_clear()
+    rows, got, taken, done = claudecode.load_tool_results(root), [], threading.Event(), threading.Event()
+
+    def reader():  # another range is being read, by a request that has no turn yet
+        with fanout.ONE:
+            taken.set()
+            done.wait(30)
+
+    threads = [threading.Thread(target=reader), threading.Thread(target=lambda: got.append(claudecode.load_tool_results(root)))]
+    threads[0].start()
+    taken.wait(30)
+    threads[1].start()
+    threads[1].join(5)
+    waited = threads[1].is_alive()
+    done.set()
+    [t.join() for t in threads]
+    assert got == [rows] and not waited

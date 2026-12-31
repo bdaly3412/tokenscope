@@ -609,14 +609,17 @@ def _results(paths, since, big_tokens):
     cache = sources.file_cache()
     if cache is None:
         return fanout.each(_file_results, paths, since, big_tokens)
-    with fanout.ONE:  # whoever waits here finds what was read meanwhile
-        keys = [(sources.file_state(p), big_tokens) for p in paths]
-        found = [cache.peek(k) for k in keys]
-        missing = [i for i, hit in enumerate(found) if hit is None]
-        for i, value in zip(missing, fanout.each(_file_results, [paths[i] for i in missing], None, big_tokens)):
-            found[i] = value
-            if keys[i][0] is not None and not value[2]['unreadable_file']:
-                cache.put(keys[i], value)
+    keys = [(sources.file_state(p), big_tokens) for p in paths]
+    found = [cache.peek(k) for k in keys]
+    if None in found:  # else there is nothing to wait for: another range may be read for long, and others wait for this answer
+        with fanout.ONE:  # whoever waits here finds what was read meanwhile
+            keys = [(sources.file_state(p), big_tokens) for p in paths]
+            found = [cache.peek(k) for k in keys]
+            missing = [i for i, hit in enumerate(found) if hit is None]
+            for i, value in zip(missing, fanout.each(_file_results, [paths[i] for i in missing], None, big_tokens)):
+                found[i] = value
+                if keys[i][0] is not None and not value[2]['unreadable_file']:
+                    cache.put(keys[i], value)
     # copies: callers add to their rows
     return [([dict(r) for r in rows if since is None or (r['ts'] or 0) >= since], seen, counted) for rows, seen, counted in found]
 
