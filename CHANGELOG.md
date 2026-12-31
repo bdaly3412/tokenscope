@@ -23,6 +23,7 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 - `compress-experiment plan` says how many different tasks a quality claim needs, has the power figures in `--json`, and no longer understates the runs per arm. `eval` manifests and the report also record models, prompt sizes, compressions and check time ([protocols](docs/experiment-protocols.md) for #144, #145, #146).
 
 ### Fixed
+- MCP tools named a Hermes profile in `totals.unreadable_ledgers` when its ledger could not be read (#216). They now say `hermes`, as everywhere else in MCP results.
 - `health --profile` and the dashboard with one agent selected counted the possibly duplicated rows of other agents too. They now count only the selected agent's rows that match another row, wherever that row is.
 - The dashboard no longer fails on a call whose start time is infinite.
 - `statusline` no longer counts a call with an infinite start time in its 24 h sum.
