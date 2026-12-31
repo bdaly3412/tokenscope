@@ -252,13 +252,14 @@ E = S + DAY  # stopped
 LATER = E + 7 * DAY
 
 
-def monitored(tmp_path, later, others=(), control=None, later_model='m', **kw):
+def monitored(tmp_path, later, others=(), control=None, later_model='m', thin=False, **kw):
     """An experiment that saved (CHEAPER), then `later` calls of the same sessions' shape after it was stopped."""
     measured_rows = build(*CHEAPER)
     r = ex.report(EXP, measured_rows, in_projects(measured_rows), {}, tmp_path, now=E, control='c')
     assert r['vs_same_length']['verdict'] == 'improved'
     kept = ex.kept(EXP, measured_rows, in_projects(measured_rows), {}, tmp_path, r)
-    rows = measured_rows + sessions('p', 30, E + 100, later, 'l') + sessions('c', 30, E + 100, control or SAME[0], 'cl')
+    rows = measured_rows + sessions('p', 30, E + 100, later, 'l') + sessions('c', 2 if thin else 30, E + 100, control or SAME[0], 'cl')
+    rows = rows_with_ids(rows) if 'tasks' in kw else rows
     for x in rows:
         if x['started_at'] >= E:
             x['model'] = later_model
@@ -310,3 +311,273 @@ def test_tasks_without_calls_are_set_against_held_and_regressed(after_passed, ex
     rows = rows_with_ids(build(*CHEAPER))
     q = rep(rows, tasks=tasks('b', 30, 30) + tasks('a', 30, after_passed) + extra)['quality']
     assert q['status'] == status
+
+
+# ---- which profile is the control ------------------------------------------------------------------------------------
+
+A, B = 1000, 2000
+
+
+def mains(profile, *at, **kw):
+    return [row(profile, 's', t, 1000, 0, 0, **kw) for t in at]
+
+
+def controls(rows, lost, vague=()):
+    return ex._controls(rows, lost, ['hit'], A, B, vague)
+
+
+def test_the_control_is_the_busiest_unaffected_profile_by_main_calls_in_the_period():
+    rows = [*mains('x', A, A + 1), *mains('y', A + 2), *mains('y', A + 3, A + 4, kind='auxiliary'), *mains('z', B, B + 1, B + 2),
+            *mains('hit', A, A, A)]
+    assert controls(rows, {}) == ['x']
+    assert controls([], {}) == []
+
+
+@pytest.mark.parametrize('began, end, counted', [(B - 1, B, True), (B, B + 1, False), (A - 1, A, True), (A - 2, A - 1, False)])
+def test_missing_calls_count_when_their_session_touched_the_period(began, end, counted):
+    rows = [*mains('x', A), *mains('y', A, A + 1)]
+    assert controls(rows, {('x', 'l'): (5, began, end, 'x')}) == (['x', 'y'] if counted else ['y'])
+
+
+def test_how_many_missing_calls_make_a_profile_a_possible_control():
+    rows = [*mains('x', A), *mains('y', A, A + 1, A + 2)]
+    assert controls(rows, {('x', 'l'): (1, A, A, 'x')}) == ['y']  # 2 at most, y made 3
+    assert controls(rows, {('x', 'l'): (2, A, A, 'x')}) == ['x', 'y']  # as many may have been the busiest too
+    assert controls(rows, {('x', 'l'): (1, A, A, 'x')}, vague={('x', 'l')}) == ['x', 'y']  # an unknown number
+    assert controls(mains('hit', A), {('x', 'l'): (1, A, A, 'x')}) == ['x']  # no call of another profile in the ledger
+
+
+@pytest.mark.parametrize('at, control, gone', [
+    (A, 'x', True), (B - 1, 'x', True), (B, 'x', False), (A - 1, 'x', False), (A, 'hit', False), (A, None, False), (None, 'x', False)])
+def test_when_the_control_noted_at_the_start_has_vanished(at, control, gone):
+    exp = dict(profiles=['hit'], control_at_start=dict(profile=control, last_call_at=at))
+    assert ex._vanished(exp, [], A, B) == ({(control, None): (1, at, at, control)} if gone else {})
+
+
+@pytest.mark.parametrize('rows, gone', [
+    (mains('x', A), False), (mains('x', B - 1), False), (mains('x', B), True), (mains('x', A - 1), True),
+    (mains('y', A), True), (mains('x', A, kind='auxiliary'), True)])
+def test_a_control_with_a_main_call_left_in_the_period_has_not_vanished(rows, gone):
+    exp = dict(profiles=['hit'], control_at_start=dict(profile='x', last_call_at=A + 1))
+    assert bool(ex._vanished(exp, rows, A, B)) is gone
+
+
+@pytest.mark.parametrize('order, says', [
+    (('steady', 'fell'), 'inconclusive (control moved similarly)'), (('fell', 'steady'), 'inconclusive (control moved similarly)'),
+    (('steady', 'thin'), 'improved (control not checked)'), (('thin', 'steady'), 'improved (control not checked)')])
+def test_of_several_possible_controls_the_one_that_withholds_the_most_counts(monkeypatch, order, says):
+    """Several only when calls are missing: any of them may have been the busiest, so the order must not matter."""
+    rows = build(*CHEAPER)
+    rows += sessions('steady', 30, S - DAY + 60, SAME[0], 'sb') + sessions('steady', 30, S + 60, SAME[0], 'sa')
+    rows += sessions('fell', 30, S - DAY + 60, CHEAPER[0], 'fb') + sessions('fell', 30, S + 60, CHEAPER[1], 'fa')
+    rows += sessions('thin', 2, S - DAY + 60, SAME[0], 'tb') + sessions('thin', 2, S + 60, SAME[0], 'ta')
+    monkeypatch.setattr(ex, '_controls', lambda *a: list(order))
+    r = rep(rows)
+    assert r['vs_same_length']['verdict'] == says and r['neutral_control']['profile'] == next(n for n in order if n != 'steady')
+
+
+# ---- what a report withholds -----------------------------------------------------------------------------------------
+
+def test_before_the_date_no_fall_in_cost_per_task_is_reported():
+    exp = dict(EXP, stopped_at=None, decision=dict(at=S + 14 * DAY, set_at=S, moved=[]))
+    q = rep(rows_with_ids(build(*CHEAPER)), exp, tasks=tasks('b', 30, 30) + tasks('a', 30, 30))['quality']
+    c = q['cost_per_accepted']
+    assert (c['result'], c['reason']) == ('unclear', 'no answer before the decision date')
+
+
+def test_usage_not_read_does_not_replace_not_due():
+    exp = dict(EXP, stopped_at=None, decision=dict(at=S + 14 * DAY, set_at=S, moved=[]))
+    assert rep(build(*CHEAPER), exp, missing='x')['verdict'] == ex.NOT_DUE
+
+
+# ---- the advice ------------------------------------------------------------------------------------------------------
+
+def advice(verdict='inconclusive (x)', state='due', sessions=(30, 30), quality='held', short=(), running=True, limit=None, before=None,
+           **more):
+    r = dict(name='e', verdict=verdict, quality=dict(status=quality), config_warnings=[], running=running, lever='x', comparable=limit,
+             before=before or dict(calls=60), decision=dict(state=state, at=S),
+             vs_same_length=dict(verdict='too little data' if min(sessions) < 10 else verdict, sessions=sessions), **more)
+    return ex.next_steps(r, short)
+
+
+@pytest.mark.parametrize('state, sessions, calls, says', [
+    ('due', (0, 30), 0, ['no ledger data before the start']),
+    ('due', (0, 30), 60, ['too few sessions up to the decision date: 0 before / 30 after']),
+    ('due', (3, 0), 0, ['too few sessions up to the decision date: 3 before']),
+    ('none', (0, 0), 0, ['keep it running: 0 sessions before / 0 after']),
+    ('waiting', (3, 3), 60, ['leave the change in place', 'keep it running']),
+    ('stopped_early', (3, 3), 60, [])])
+def test_what_to_do_with_too_few_sessions(state, sessions, calls, says):
+    got = advice('too little data', state, sessions, before=dict(calls=calls))
+    assert len(got) == len(says) and all(map(str.startswith, got, says)), got
+
+
+@pytest.mark.parametrize('running, limit, said', [(True, dict(until=S), True), (False, dict(until=S), False), (True, None, False)])
+def test_how_long_both_periods_are_stored_is_said_while_it_runs(running, limit, said):
+    (got,) = advice('too little data', 'none', (3, 3), running=running, limit=limit)
+    assert ('Both periods are stored whole until' in got) is said
+
+
+@pytest.mark.parametrize('verdict, more, says', [
+    ('inconclusive (some usage unknown)', dict(short=['p']), 'calls that Hermes counted are not in the ledger of p'),
+    ('inconclusive (some usage unknown)', dict(before=dict(calls=60, capture_gap_sessions=1)), 'the source counted use'),
+    ('inconclusive (some usage unknown)', {}, 'some usage is unknown'),
+    (ex.NO_IDS, {}, 'some calls name no session'),
+    ('inconclusive (outcome store damaged)', {}, 'repair the outcome store'),
+    ('inconclusive (total use disagrees)', {}, 'compare failed and auxiliary calls'),
+    ('inconclusive (periods recorded differently)', {}, 'compare two periods that the same source recorded'),
+    (f'{ex.SHIFTED}: other work)', {}, 'the two periods worked on different projects'),
+    (ex.STOPPED_EARLY, {}, 'to get a verdict, make the change again'),
+    (f'improved ({ex.UNFIXED})', {}, 'to verify it, start a new experiment'),
+    ('inconclusive (control moved similarly)', {}, 'name an unaffected profile with --control, or judge a longer period'),
+    ('inconclusive (control moved similarly)', dict(state='none'), 'run longer, or name an unaffected profile'),
+    ('rejected (cost per accepted task rose)', {}, 'revert the change: each call is cheaper'),
+    ('worse', dict(running=False), None), (ex.NOT_READ, {}, None)])
+def test_each_verdict_has_one_next_step(verdict, more, says):
+    got = advice(verdict, **more)
+    assert got == [] if says is None else len(got) == 1 and got[0].startswith(says), got
+
+
+@pytest.mark.parametrize('can, from_day, running, says', [
+    (True, None, True, 'days --days 9` can still answer: its daily sums hold every day before and since the change'),
+    (True, '2027-01-20', False, 'from 2027-01-20 on: its daily sums hold every day before and since the change, but its later period ends today, not when you stopped'),
+    (False, None, True, 'cannot answer either: nothing kept')])
+def test_what_history_can_still_answer_is_said(can, from_day, running, says):
+    got = advice(ex.DELETED, running=running, history=dict(days=9, can=can, from_day=from_day, why='nothing kept'))
+    assert len(got) == 3 and got[2].endswith(says.removeprefix('days --days 9` ')), got
+
+
+@pytest.mark.parametrize('state, verdict, status, part', [
+    ('due', 'worse', 'unclear', 'rule out a drop (only those of work done up to the decision date count)'),
+    ('none', 'worse', 'unclear', 'cannot yet rule out a drop'),
+    ('due', 'worse', 'not checked', 'record one outcome per agent session'),
+    ('waiting', ex.NOT_DUE, 'regressed', 'This is a warning and no verdict')])
+def test_what_to_do_about_outcomes(state, verdict, status, part):
+    got = advice(verdict, state, quality=status, running=False)
+    (line,) = [x for x in got if part in x]
+    assert line.endswith(part) or state != 'none'
+
+
+@pytest.mark.parametrize('since, days, too_long, later', [(2, 7, False, True), (7, 7, False, False), (180, 180, False, False),
+                                                          (181, 181, True, False)])
+def test_history_compares_a_week_at_least_and_180_days_at_most(monkeypatch, since, days, too_long, later):
+    now = T + 400 * DAY
+    change = ex.history.day_of(now - since * DAY)
+    seen = []
+    monkeypatch.setattr(ex.history, 'unrecorded', lambda home, profiles, first, last, meta, now: seen.append((first, last)))
+    h = ex._history('.', dict(EXP, started_at=now - since * DAY), {}, now)
+    assert h['days'] == days and h['can'] is not too_long and (h['why'] or '').startswith('it compares 180 days') is too_long
+    assert h['from_day'] == (ex.history.day_text(change + days) if later else None)
+    assert seen == ([] if too_long else [(change - days, change + since)])
+
+
+# ---- the decision date -----------------------------------------------------------------------------------------------
+
+def keeps(monkeypatch, keep=None, gone=None):
+    monkeypatch.setattr(ex.history, 'keeps', lambda *a: {'p': (keep, gone)})
+
+
+@pytest.mark.parametrize('lost_for, reaches', [(None, None), (DAY - 1, None), (DAY, DAY), (3 * DAY, 3 * DAY)])
+def test_calls_lost_before_the_change_limit_the_date_only_when_a_day_or_more_is_left(monkeypatch, lost_for, reaches):
+    keeps(monkeypatch, gone=lost_for and S - lost_for)
+    assert ex.latest_date('.', ['p'], S)[0] == (reaches and S + reaches)
+
+
+def test_the_latest_date_is_refused_only_when_it_is_passed(monkeypatch):
+    keeps(monkeypatch, keep=7 * DAY)
+    last = ex.latest_date('.', ['p'], S)[0]
+    assert last == S + 3 * DAY
+    assert ex._decide_at(None, S, S, '.', ['p']) == last
+    at = lambda days: ex._decide_at(f'{days}d', S, S, '.', ['p'])
+    assert at(3) == last and at(3 + 1 / DAY) == last + 1  # the second that printing and reading a date can lose
+    for late in (3 + 2 / DAY, 4):
+        with pytest.raises(ValueError, match='too late'):
+            at(late)
+    with pytest.raises(ValueError, match='not after the start'):
+        at(0)
+    keeps(monkeypatch)
+    assert at(400) == S + 400 * DAY and ex._decide_at(None, S, S, '.', ['p']) == S + ex.DECIDE_DAYS * DAY
+
+
+def dated(set_at=S, at=S + 10 * DAY, moved=(), now=S + 2 * DAY):
+    return ex.decision(dict(EXP, stopped_at=None, decision=dict(at=at, set_at=set_at, moved=list(moved))), now)
+
+
+def test_what_the_report_says_about_the_date():
+    d = dated()
+    assert d['fixed_in_advance'] and d['note'] == f'{ex._date(S + 10 * DAY)}, in 8.0 days: until then there are figures and no verdict'
+    assert dated(set_at=S + DAY)['fixed_in_advance'] and dated(set_at=S - DAY)['note'].endswith('no verdict')  # a tenth had passed, no more
+    late = dated(set_at=S + DAY + 1)
+    assert not late['fixed_in_advance']
+    assert late['note'].endswith('; set 1.0 days after the change, when figures could already be seen')
+    move = dict(at=S + 2 * DAY, was=S + 10 * DAY, to=S + 20 * DAY)
+    note = dated(at=S + 20 * DAY, moved=[move])['note']
+    assert note.endswith(f"; moved from {ex._date(S + 10 * DAY)} to {ex._date(S + 20 * DAY)} on {ex._date(S + 2 * DAY)}, "
+                         '2.0 days after the change, when figures could already be seen') and '; set ' not in note
+    assert dated(at=S + 20 * DAY, moved=[dict(move, at=S)])['note'].endswith('0.0 days after the change')
+
+
+def test_a_move_counts_against_the_earlier_of_the_two_dates():
+    """A tenth of the shorter period: a date that was pulled in after that was chosen with the figures in sight."""
+    move = lambda was, to: dated(at=to, moved=[dict(at=S + 2 * DAY, was=was, to=to)])['fixed_in_advance']
+    assert move(S + 30 * DAY, S + 25 * DAY) and not move(S + 30 * DAY, S + 15 * DAY) and not move(S + 15 * DAY, S + 30 * DAY)
+
+
+@pytest.mark.parametrize('now, first', [(S + 10 * DAY - 1, 'the verdict comes on '), (S + 10 * DAY, 'judged up to ')])
+def test_start_says_that_a_date_has_passed(monkeypatch, now, first):
+    keeps(monkeypatch)
+    lines = ex.start_lines(dict(EXP, stopped_at=None, decision=dict(at=S + 10 * DAY, set_at=S, moved=[])), '.', now=now)
+    assert lines[0].startswith(first) and len(lines) == 1
+    unfixed = ex.start_lines(dict(EXP, decision=dict(at=S + 10 * DAY, set_at=S + 2 * DAY, moved=[])), '.', now=now)
+    assert unfixed[1].endswith(f'`improved ({ex.UNFIXED})`')
+
+
+@pytest.mark.parametrize('until, says', [(T + 20 * DAY, 'the period before the change is no longer stored whole: p keeps its calls for 7 days'),
+                                         (T + 20 * DAY + 1, '`tokenscope experiment stop e` keeps the verdict')])
+def test_start_says_when_the_period_before_is_already_gone(monkeypatch, until, says):
+    monkeypatch.setattr(ex, 'comparable', lambda *a: dict(until=until, profile='p', kept_seconds=7 * DAY))
+    assert ex.start_lines(EXP, '.', now=T + 20 * DAY)[1].startswith(says)
+
+
+# ---- two earlier mixes -----------------------------------------------------------------------------------------------
+
+class Folders:
+    def current(self, stamp):
+        return stamp.startswith('k:')
+
+
+OLDER = 'the projects of these calls were recorded by an older version'
+UNSTORED = 'the project of these calls is not recorded'
+
+
+@pytest.mark.parametrize('earlier, later, says', [
+    ([{'k:a': 100}, {'k:a': 100}], {'k:a': 100}, None),
+    ([{'k:a': 100}, {'k:b': 100}], {'k:a': 100}, ex.OTHER_WORK),  # either one that differs is enough
+    ([{'k:b': 100}, {'k:a': 100}], {'k:a': 100}, ex.OTHER_WORK),
+    ([{'k:a': 50, 'k:b': 50}], {'k:c': 20, '': 80}, ex.OTHER_WORK),  # it differs whatever the unknown ones were
+    ([{'k:a': 100}, {'k:a': 80, '': 20}], {'k:a': 100}, UNSTORED),
+    ([{'k:a': 100}], {'k:a': 80, '': 10, 'old:a': 10}, UNSTORED),
+    ([{'k:a': 100}], {'k:a': 80, '': 9, 'old:a': 11}, OLDER),
+    ([{'k:a': 100}], {'k:a': 85, '': 15}, None),
+    ([{'k:a': 90, '': 10}, {'k:a': 70, '': 10, 'old:b': 20}], {'k:a': 90, '': 10}, OLDER),
+    ([{'k:a': 90, 'old:x': 10}, {'k:a': 74, 'k:b': 11, '': 15}], {'k:a': 90, 'old:x': 10}, ex.OTHER_WORK)])
+def test_whether_two_earlier_mixes_show_the_same_work_as_a_later_one(earlier, later, says):
+    got = ex.work_doubt(earlier, later, Folders())
+    assert got is None if says is None else got.startswith(says), got
+
+
+# ---- monitor: what else it says --------------------------------------------------------------------------------------
+
+def test_a_fall_in_the_pass_rate_ends_an_improvement_that_still_saves(tmp_path):
+    m = monitored(tmp_path, CHEAPER[1], tasks=tasks('a', 30, 30) + tasks('l', 30, 10))
+    assert (m['result'], m['quality']) == ('no_longer_holds', 'regressed') and m['reason'] == 'the pass rate fell since it was measured'
+
+
+def test_a_saving_with_the_pass_rate_held_still_holds(tmp_path):
+    m = monitored(tmp_path, CHEAPER[1], tasks=tasks('a', 30, 30) + tasks('l', 30, 30))
+    assert m['result'] == 'holds' and not any('control' in x for x in m['notes'])
+
+
+def test_a_control_with_too_few_calls_is_said_to_be_unchecked(tmp_path):
+    m = monitored(tmp_path, CHEAPER[1], tasks=tasks('a', 30, 30) + tasks('l', 30, 30), thin=True)
+    assert m['cost'] == 'improved (control not checked)' and m['result'] == 'cannot_tell' and 'control not checked: too little data' in m['notes']
