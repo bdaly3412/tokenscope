@@ -271,6 +271,24 @@ def test_r06_delegation_is_observed_overhead_not_proven_waste():
     assert any('quality' in t for t in f['recommendation']['tradeoffs'])
 
 
+@pytest.mark.parametrize('own', ['', '-b'])
+def test_r06_counts_the_children_of_two_profiles_that_use_the_same_ids(own):
+    """Ids shared by profiles were looked up under a name the metadata does not have, so their children were not seen."""
+    rows, meta = [], {}
+    for prof, end, parent, n in (('alpha', '', 'hub', 3), ('beta', own, 'hub' + own, 2), ('gamma', own * 2, None, 4)):
+        for i in range(n):
+            sid = f'k{i}{end}'
+            meta[prof, sid] = dict(profile=prof, model='m', cwd=None, root=None, parent=parent)
+            meta.setdefault(sid, meta[prof, sid])
+            rows += [dict(r, profile=prof, event_id=f'{prof}-{sid}-{r["event_id"]}') for r in long_session(sid, n=3)]
+        if parent:
+            meta[prof, parent] = dict(profile=prof, model='m', cwd=None, root=None, parent=None)  # it made no calls itself
+    (f,) = op.r06_delegation(snap(rows=rows, meta=meta))
+    o = f['observation']
+    assert (o['child_sessions'], o['parent_sessions'], o['max_children_per_parent']) == (5, 2, 3)
+    assert o['share_of_weighted'] == round(5 / 9, 4) and len(f['_sessions']) == 5  # those of gamma have no parent
+
+
 def test_r07_failure_accounting_is_marked_incomplete():
     failed = [dict(row('a', 100 + i, T0 + i, 0, known=False), outcome='error', error_type='rate_limit') for i in range(12)]
     (f,) = op.r07_failures(snap(rows=long_session('a', n=40), failed=failed))
@@ -1033,3 +1051,9 @@ def test_exposure_split_takes_only_the_later_calls_it_needs():
     r['later_calls'] = 9  # more later calls than the ledger has: the shortfall is unattributed, never guessed
     out = exposure_split(S(), [r])
     assert out['unattributed_tokens'] == 100 * (1 + 9 - 4) and out['cache_read_tokens'] == 150
+
+
+def test_a_call_that_lacks_one_counter_is_not_said_to_have_reported_no_usage():
+    rows = [dict(row(f'w{i}', 0, NOW - 3600 * (i + 1), 20_000, read=10_000), cache_write_tokens=None) for i in range(3)]
+    basis = doc_of(snap(rows=rows))['usage_context']['baseline']['basis']
+    assert '3 calls did not report all of their usage' in basis and 'reported no usage' not in basis

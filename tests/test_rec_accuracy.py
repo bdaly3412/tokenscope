@@ -553,7 +553,8 @@ def test_24_corrupt_rows_never_crash_and_never_become_zero_or_valid_usage():
     assert errors(d, SCHEMA) == [] and d['rule_errors'] == [], d['rule_errors']
     json.dumps(d, allow_nan=False)  # no NaN / Infinity in the output
     # unknown: nan, inf, negative input, negative output, text, truncated (no output). Known: 42 good rows + null ids/time/cache/end rows.
-    assert d['coverage']['unknown_usage_calls'] == 6, 'NaN/inf/negative/text/null usage must count as unknown, not as a number'
+    assert d['coverage']['unknown_usage_calls'] == 7  # and the row of the invalid cache counters, whose tokens are known
+    assert d['coverage']['unknown_token_calls'] == 6, 'NaN/inf/negative/text/null usage must count as unknown, not as a number'
     assert d['observed']['input_tokens'] == 47 * 60_000, 'a bad value leaked into the total'
     assert d['coverage']['cache_unreported_calls'] >= 1  # invalid cache fields are unreported, not 0 and not negative
     assert d['coverage']['calls'] == len(kw['rows']) and d['coverage']['tool_results'] == 5

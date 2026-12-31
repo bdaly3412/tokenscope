@@ -141,7 +141,7 @@ def render(data, home, ascii_only=False, now=None):
 def add_arguments(p):
     p.add_argument('--print-config', action='store_true', help='print the settings.json snippet; edits nothing')
     p.add_argument('--ascii', action='store_true', help='ASCII-only output')
-    p.add_argument('--home', help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
+    p.add_argument('--home', help='home folder (default: TOKENSCOPE_HOME, else HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
 
 
 def main(argv):

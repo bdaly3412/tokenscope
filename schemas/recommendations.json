@@ -24,7 +24,7 @@
         "cache_read_share_of_input": { "type": ["number", "null"], "minimum": 0, "maximum": 1, "description": "Share of input tokens for calls that reported a valid cache-read count; cache writes need not be reported. Null if none can be measured." },
         "cache_read_reported_input_tokens": { "type": ["integer", "null"], "minimum": 0, "description": "Denominator of the cache-read share, so partial coverage cannot be mistaken for total input. Null if no call reported a usable count." },
         "weighted_units": { "type": ["number", "null"], "minimum": 0 },
-        "unknown_usage_calls": { "type": "integer", "minimum": 0 },
+        "unknown_usage_calls": { "type": "integer", "minimum": 0, "description": "Answered calls whose usage is missing or contradictory: any of the four counters was not reported, or the cache counters exceed the input. The same rule as in `data_trust`, which also counts attempts without an answer and calls without a usable start time." },
         "unweighed_calls": { "type": "integer", "minimum": 0 }
       }
     },
@@ -41,7 +41,9 @@
         "covered_days": { "type": "number", "minimum": 0 },
         "retention_limited": { "type": "boolean" },
         "calls": { "type": "integer", "minimum": 0 },
-        "unknown_usage_calls": { "type": "integer", "minimum": 0 },
+        "unknown_usage_calls": { "type": "integer", "minimum": 0, "description": "Answered calls whose usage is missing or contradictory: any of the four counters was not reported, or the cache counters exceed the input. The same rule as in `data_trust`, which also counts attempts without an answer and calls without a usable start time." },
+        "unknown_usage_calls_left_out": { "type": "integer", "minimum": 0, "description": "The same among the attempts without an answer, which the totals leave out." },
+        "unknown_token_calls": { "type": "integer", "minimum": 0, "description": "Answered calls that did not report their input or output tokens. The token totals are lower bounds when this is not 0." },
         "cache_unreported_calls": { "type": "integer", "minimum": 0 },
         "failed_calls_recorded": { "type": "integer", "minimum": 0 },
         "tool_output": {"type": "object", "description": "Whether the tool output behind these calls was read. Where it was not, finding nothing about tool results does not mean there is nothing.", "required": ["status", "not_checked"], "properties": {"status": {"enum": ["checked", "partial", "not_checked", "no_calls"]}, "not_checked": {"type": "array", "items": {"type": "string"}}}},

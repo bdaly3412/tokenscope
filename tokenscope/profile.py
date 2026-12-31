@@ -480,16 +480,16 @@ def run(args):
         return 2
     only = [CLAUDE_AGENT] if source == 'claude-code' else args.profile  # usage and tool results describe one source
     if not any((d / 'tokenscope' / 'ledger.sqlite3').is_file() for _, d in sources.profile_dirs(home, only)):
-        hint = ('Run `tokenscope ingest claude-code` first' if source == 'claude-code' else
-                'Install and enable the plugin, restart Hermes, make one call')
-        print(f'tokenscope profile: no ledger under {home} yet. {hint}; or pass --home <hermes home>.', file=sys.stderr)
+        why = (f'no Claude Code ledger under {home} yet. Run `tokenscope ingest claude-code` first, or pass --home <hermes home>.'
+               if source == 'claude-code' else sources.no_ledger(home, only))
+        print(f'tokenscope profile: {why}', file=sys.stderr)
         return 3
     since = time.time() - args.days * 86400
     cfg = sources.load_config(home)
     mult = {**(cfg.get('multipliers') or {}), **(args.multipliers or {})}
     tasks, note = (None, None) if args.session else _load_outcomes(home, args)
-    meta = sources.load_sessions(home)
     every = sources.load_attempts(home, None if tasks else only, None if tasks else since, columns=COLUMNS)  # one read serves both
+    meta = sources.load_sessions(home, rows=None if args.session else every)
     rows = [r for r in every if r['started_at'] >= since and (not only or r['profile'] in only)]
     results, read = sources.load_outputs(home, only, since, source=source, claude_dir=claude_dir)
     session, lost = None, sources.unreadable(home, only)

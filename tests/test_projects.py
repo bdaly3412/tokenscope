@@ -20,7 +20,7 @@ from synthetic_homes import Home, scenario
 from test_json_schemas import SCHEMAS, check
 from test_measurement_integrity import Ledger, usage
 
-from tokenscope import (anomalies, attrib, cachebust, demo, experiment as ex, history, optimise as op, projects, sdk, sources,
+from tokenscope import (anomalies, attrib, cachebust, dashboard_data, demo, experiment as ex, history, optimise as op, projects, sdk, sources,
                         tasks)
 from tokenscope.cli import main
 from tokenscope.projects import Folders
@@ -461,3 +461,74 @@ def test_a_session_id_in_two_profiles_is_a_session_of_each_ones_project(tmp_path
         d = home.json('optimise', '--home', home.home, '--source', 'hermes', '--project', name, '--json')
         assert {p['project']: p['calls'] for p in d['project']['projects']} == dict(alpha=4, beta=6)
         assert (d['project']['status'], d['coverage']['calls']) == ('ok', calls)
+
+
+# ---- a project that an SDK event names ----------------------------------------------------------------------------------
+
+def bot(home, said, agent='my-bot', n=4, at=NOW - 7200, tokens=1000):
+    """n calls of each session: {id: the project its events name, or one for each call}."""
+    events = [dict(agent=agent, event_id=f'{sid}-{at}-{k}', outcome='success', session_id=sid, model='m', started_at=at + 60 * i + k, ended_at=at + 60 * i + k + 1,
+                   input_tokens=tokens, output_tokens=0, cached_input_tokens=0, cache_write_tokens=0,
+                   **{x: y for x, y in dict(project=p[k] if isinstance(p, tuple) else p).items() if y})
+              for i, (sid, p) in enumerate(said.items()) for k in range(n)]
+    assert sdk.record_many(events, home) == (len(events), [])
+    return home
+
+
+def test_a_project_that_an_sdk_event_names_is_in_every_report(tmp_path, capsys, clock):
+    """#235: only `history` read it. The rest said that the session is not in state.db."""
+    home = home_with(tmp_path / 'h', dict(chat='/gone/customer/shop'))  # a folder of that name is another project
+    bot(home, dict(a='shop', b='shop', c='acme/docs', moved=('docs', 'docs', 'shop', None), silent=None))
+    assert projects.make_key(home)
+    named = Folders(home).named
+    shop, docs = named('shop').id, named('acme/docs').id
+    d = report(capsys, 'projects', home)
+    assert {p['project_id']: (p['project'], p['sessions'], p['path_only_sessions']) for p in d['projects'] if p['project_id'] in (shop, docs)} == {
+        shop: (f'shop~{shop[:8]}', 3, 0), docs: ('docs', 1, 0)}
+    assert d['unmatched_sessions'] == 1 and sum(p['sessions'] for p in d['projects']) == 6  # the one that names none
+    of = {s['session']: s['project_id'] for s in report(capsys, 'sessions', home)['sessions']}
+    assert [of[sources.sid8(s)] for s in ('a', 'b', 'c', 'moved', 'silent')] == [shop, shop, docs, shop, None]
+    assert {p['project_id'] for p in report(capsys, 'anomalies', home, '--by-project')['projects']} >= {shop, docs}
+    one = report(capsys, 'optimise', home, '--project', 'docs')
+    assert (one['project']['status'], one['observed']['calls'], one['project']['attribution_sessions']) == ('ok', 4, dict(explicit=4, inferred=1, unavailable=1))
+    assert one['capabilities']['sdk']['project_attribution'] == 'available'  # of the sessions shown, which are those of `docs`
+    assert len(report(capsys, 'optimise', home, '--project', 'shop')['project']['matches']) == 2
+    assert ex.project_mix(sources.load_attempts(home), sources.load_sessions(home), ['agent:my-bot'], 0, NOW) == {
+        '': 20, **{Folders(home).stamp(named(x)): y for x, y in (('shop', 60), ('acme/docs', 20))}}
+    tasks.define('ship', home=home), tasks.bind('ship', 'agent:my-bot', 'c', home=home)
+    assert tasks.report(home, 'ship')['project']['id'] == docs
+    page = tmp_path / 'r.html'
+    cli(capsys, 'report', '--home', home, '--out', page, '--include-projects')
+    assert f'shop~{shop[:8]}' in page.read_text(encoding='utf-8')
+    week = dashboard_data.overview(home, None, 7, NOW)['week']['by_project']
+    assert week[0] == [f'shop~{shop[:8]}', 55], week  # 12 of 22 calls
+    ledger = home / 'tokenscope' / 'agents' / 'my-bot' / 'tokenscope' / 'ledger.sqlite3'
+    history.roll(ledger, now=NOW)
+    stored = dict(th.sql(ledger.with_name('ledger-history.sqlite3'), 'SELECT id, project FROM session'))
+    assert stored[history.digest('a')].split(':')[1] == shop and stored[history.digest('c')].split(':')[1] == docs  # as before #235
+    shared = cli(capsys, 'share', '--home', home, '--claude-dir', tmp_path / 'none') + cli(capsys, 'export', '--home', home, '--format', 'jsonl')
+    assert not any(x in shared for x in ('shop', 'docs', 'acme', shop, docs))
+
+
+@pytest.mark.parametrize('later, verdict', [('shop', 'improved per call'), ('docs', ex.SHIFTED), (None, 'improved per call (projects not known')])
+def test_an_experiment_on_an_sdk_agent_knows_the_projects_its_events_name(tmp_path, later, verdict):
+    start = NOW - 86400
+    home = bot(tmp_path / 'h', {f'b{i}': 'shop' for i in range(30)}, at=start - 40_000)
+    bot(home, {f'a{i}': later for i in range(30)}, at=start + 100, tokens=500)
+    exp = dict(name='e', lever='x', expected=None, profiles=['agent:my-bot'], started_at=start, created_at=start, stopped_at=None, config_at_start={})
+    r = ex.report(exp, sources.load_attempts(home), sources.load_sessions(home), {}, home, now=NOW)
+    assert r['verdict'].startswith(verdict) and ('projects not known' in r['verdict']) is (later is None), r['verdict']
+
+
+def test_only_the_asked_agents_projects_are_read_and_a_folder_comes_before_a_name(tmp_path, monkeypatch):
+    home = bot(bot(tmp_path / 'h', dict(a='shop')), dict(b='docs', c='docs'), agent='codex')
+    monkeypatch.setattr(sources._adapter('codex'), 'session_meta', lambda d, wanted: {'b': dict(cwd='/gone/x', parent=None, parent_known=True)})
+    meta = sources.load_sessions(home)
+    assert {s: projects.of(meta).project(meta[s]).name for s in 'abc'} == dict(a='shop', b='x', c='docs')
+    assert set(sources.load_sessions(home, ['agent:my-bot'])) == {'a'} and not sources.load_sessions(home, ['default'])
+
+
+def test_a_named_project_that_looks_like_a_path_shows_its_last_part(tmp_path):
+    named = Folders().named
+    assert [named(x).name for x in ('shop', 'acme/shop', 'C:/Users/someone/shop', 'shop/')] == ['shop'] * 4
+    assert len({named(x).id for x in ('shop', 'acme/shop', 'C:/Users/someone/shop')}) == 3

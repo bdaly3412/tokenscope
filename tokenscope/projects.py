@@ -134,14 +134,17 @@ class Folders:
         """The Project of one session, from its metadata (sources.load_sessions)."""
         if m is None:
             return MISSING
+        if m.get('project') and not (m['root'] or m['cwd']):
+            return self.named(m['project'])
         at = m['root'], m['cwd'], str(home_dir or Path.home())
         if at not in self._projects:
             self._projects[at] = self._of(*at)
         return self._projects[at]
 
     def named(self, name):
-        """The Project of a session whose source names it and gives no folder, as SDK events may."""
-        return Project(self._hash(f'name\0{name}'), name, True, False)
+        """The Project of a session whose source names it and gives no folder, as SDK events may. Of a name with slashes the last part
+        is shown, as of a folder; the identifier is that of the whole name."""
+        return Project(self._hash(f'name\0{name}'), name.rstrip('/').rpartition('/')[2] or name, True, False)
 
     def _hash(self, text):
         return hmac.digest(self._key[1], f'{SCHEME.decode()}\0{text}'.encode('utf-8', 'surrogatepass'), 'sha256')[:6].hex()

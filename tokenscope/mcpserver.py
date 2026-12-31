@@ -97,7 +97,7 @@ def _agg(home, only, days, now):
     """Aggregate of the requests in the window: calls, weighted, unknown counts, token sums, cache share, latency."""
     since = now - days * 86400
     rows = sources.load_attempts(home, only, since)  # totals: failed attempts used resources too
-    meta = sources.load_sessions(home, only)
+    meta = sources.load_sessions(home, only, folders=False)
     mult = sources.load_config(home).get('multipliers')
     w, w_unknown, span = breakdown._price(rows, meta, mult)
     sums, unknown = breakdown._sums(rows)
@@ -160,7 +160,7 @@ def expensive_sessions(home, a, now):
     only = _only(home, a['agent'])
     since = now - a['days'] * 86400
     rows = sources.load_attempts(home, only, since)
-    d = breakdown.sessions_report(rows, sources.load_sessions(home, only), sources.load_config(home).get('multipliers'), a['limit'])
+    d = breakdown.sessions_report(rows, sources.load_sessions(home, only, rows=rows), sources.load_config(home).get('multipliers'), a['limit'])
     keep = ('session', 'model', 'calls', 'weighted', 'weighted_bounds', 'weighted_unknown_rows', 'peak_prompt_tokens', 'cache_rebuilds',
             'duration_s', 'first_call', 'last_call', 'delegated')
     sessions = [dict({k: s[k] for k in keep}, agent=_label(s['profile'])) for s in d['sessions']]

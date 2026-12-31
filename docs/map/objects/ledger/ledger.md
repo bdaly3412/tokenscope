@@ -19,15 +19,16 @@ Hermes hooks, CLI ingests and older releases share the file, so writes are short
 
 ## Shape
 
-- One row per event; a repeated `event_id` is ignored: `tokenscope/core.py:insert`. Hermes event ids and field checks come from `tokenscope/core.py:project`; unknown values are NULL. `input_tokens` is the total prompt (`tokenscope/core.py:_usage`).
-- Version is `PRAGMA user_version` (`tokenscope/core.py:LEDGER_SCHEMA_VERSION`), steps in `tokenscope/core.py:UPGRADE_STEPS`. Released steps are frozen. `tokenscope/core.py:_upgrade` re-reads the version under the write lock.
-- A writer refuses a newer ledger (`tokenscope/core.py:LedgerTooNew`); `tokenscope/core.py:reader` opens read-only, no version check, and yields None if the file is missing.
+- One row per event; a repeated `event_id` is ignored: `tokenscope/core.py:insert`. Hermes ids and checks: `tokenscope/core.py:project`; unknown: NULL. `input_tokens` is the total prompt (`tokenscope/core.py:_usage`).
+- Version is `PRAGMA user_version` (`tokenscope/core.py:LEDGER_SCHEMA_VERSION`), steps in `tokenscope/core.py:UPGRADE_STEPS`. Released ones are frozen. `tokenscope/core.py:_upgrade` re-reads the version under the write lock.
+- A writer refuses a newer ledger (`tokenscope/core.py:LedgerTooNew`); `tokenscope/core.py:reader` opens read-only, checks no version and yields None for no file.
 - `requests_started` is deliberately not a numbered step, and is skipped if over budget: `tokenscope/core.py:ensure_request_index`.
 - Stream timing is a side table (`tokenscope/core.py:REQUEST_TIMING`), so older positional inserts still work.
 - `tokenscope/core.py:insert_setup` stores each distinct setup once, in `setups`, and counts its calls. Delete calls through `tokenscope/core.py:prune`.
-- Writes use `BEGIN IMMEDIATE` (`tokenscope/core.py:writer_transaction`) and wait only `tokenscope/core.py:WRITER_TIMEOUT` (50 ms) when busy.
-- Call `tokenscope/core.py:admit` inside the transaction, after the writes; it raises `tokenscope/core.py:LedgerFull` and rolls back. A few paths skip it on purpose (migrations in `tokenscope/core.py:connect_writer`).
-- Retention counts from receipt time, not call time (`tokenscope/core.py:insert`); `tokenscope/core.py:maintain` prunes a batch per call, keeping request rows under `tokenscope/core.py:study_mode`. Calls read from an agent's files expire by their own time instead: `tokenscope/sdk.py:record_files`.
+- Writes use `tokenscope/core.py:writer_transaction` and wait only `tokenscope/core.py:WRITER_TIMEOUT` when busy.
+- Call `tokenscope/core.py:admit` inside the transaction, after the writes; it raises `tokenscope/core.py:LedgerFull` and rolls back. Migrations in `tokenscope/core.py:connect_writer` skip it on purpose.
+- Retention counts from receipt time, not call time (`tokenscope/core.py:insert`); `tokenscope/core.py:maintain` prunes a batch per call, keeping request rows under `tokenscope/core.py:study_mode`. Calls from agents' files expire by their own time: `tokenscope/sdk.py:record_files`.
+- Size limit and retention: variable, else the ledger's, else default (`tokenscope/core.py:ledger_setting`).
 - Tasks are computed at read time (`tokenscope/core.py:ATTRIBUTED`); `tokenscope/core.py:bind_task` therefore applies to past rows too.
 
 ## Connected to

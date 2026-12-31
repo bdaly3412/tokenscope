@@ -296,7 +296,8 @@ def build(home, only=None, days=14, now=None, multipliers=None, include_session_
     cfg = sources.load_config(home)
     mult = {**(cfg.get('multipliers') if isinstance(cfg.get('multipliers'), dict) else {}), **(multipliers or {})}
     days = max(1, min(int(days), bd.MAX_DAYS))
-    rows, meta = sources.load_attempts(home, only, now - (days + 1) * 86400), sources.load_sessions(home)
+    rows = sources.load_attempts(home, only, now - (days + 1) * 86400)
+    meta = sources.load_sessions(home, rows=rows)
     starts = sources.profile_starts(home, only)
     start = min(starts.values(), default=None)
     trend = bd.trend_report(rows, meta, days, now, mult, covered_from=starts)
@@ -371,8 +372,7 @@ def run(args):
     text = build(home, args.profile, args.days, None, getattr(args, 'multipliers', None), args.include_session_ids,
                  args.include_projects)
     if text is None:
-        print(f'tokenscope: no ledger under {home} yet. Install and enable the plugin, restart Hermes, make one call; '
-              'or pass --home <hermes home>.', file=sys.stderr)
+        print(f'tokenscope: {sources.no_ledger(home, args.profile)}', file=sys.stderr)
         return 3
     if args.stdout:
         out = getattr(sys.stdout, 'buffer', None)

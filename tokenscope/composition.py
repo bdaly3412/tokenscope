@@ -174,7 +174,7 @@ def _load_hermes(home, wanted, begin, contexts, rows):
     state = _hermes_state(home, names, wanted)
     begin = min([begin] + [s['started'] for s in state.values() if s['started'] is not None])
     results = sources.load_tool_results(home, names, begin, BIG, read=read)
-    for key in wanted:
+    for key in sorted(wanted):  # a set: its order would decide between equally large contexts
         s = state.get(key)
         contexts[key] = _context('hermes', *key, covered=s is not None and key[0] in read, compactions=s['compactions'] if s else ())
         if s:
@@ -283,7 +283,7 @@ def _load_agent(home, agent, wanted, begin, contexts):
         found, used = mod.load_contexts(mod.default_dir(), {s for _, s in wanted})
     except (OSError, sqlite3.Error, ValueError):
         found, used = {}, {}
-    for key in wanted:
+    for key in sorted(wanted):  # a set: its order would decide between equally large contexts
         contexts[key] = _context(agent, *key, covered=key[1] in read)
         if key[1] in found:
             _describe(contexts[key], found[key[1]])
@@ -899,7 +899,7 @@ def render(d, top=5):
 def run(args):
     home = sources.hermes_home(args.home)
     if not any((d / 'tokenscope' / 'ledger.sqlite3').is_file() for _, d in sources.profile_dirs(home, args.profile)):
-        print(f'tokenscope composition: no ledger under {home} yet. Run `tokenscope init`, or pass --home <hermes home>.', file=sys.stderr)
+        print(f'tokenscope composition: {sources.no_ledger(home, args.profile)}', file=sys.stderr)
         return 3
     try:
         rows, contexts, facts = load(home, args.profile, args.days, args.session, args.claude_dir)

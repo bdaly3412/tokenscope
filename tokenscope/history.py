@@ -358,7 +358,7 @@ def kept_from(src, now):
     process with other settings, so the shortest time that the rows still there show counts too. Calls read from an agent's files
     are kept for longer, and the ledger notes what else may have been deleted from it (sdk.file_meta)."""
     try:
-        keep = core.retention_window()
+        keep = core.retention_window(src)
     except ValueError:
         keep = 0
     if core._has_table(src, 'request_receipts'):

@@ -24,7 +24,8 @@ def _default_db():
         from hermes_constants import get_hermes_home
     except ImportError:
         if not os.environ.get('HERMES_HOME'):
-            raise ValueError('set HERMES_HOME or pass --db when running outside Hermes') from None
+            raise ValueError('this command reads one ledger file: put --db <path to ledger.sqlite3> before the command, '
+                             'or set HERMES_HOME. `tokenscope health` covers every ledger') from None
         home = Path(os.environ['HERMES_HOME'])
     else:
         home = get_hermes_home()
@@ -62,6 +63,8 @@ def _health(db_path, doctor=False, cross=True):
             result['journal_mode'] = db.execute('PRAGMA journal_mode').fetchone()[0]
             result['schema_version'] = db.execute('PRAGMA user_version').fetchone()[0]
             result['schema_supported'] = LEDGER_SCHEMA_VERSION  # above it: a newer tokenscope wrote this ledger
+            from .health import limits
+            result['limits'] = limits(db)
             result['integrity'] = ('ok' if [row[0] for row in db.execute('PRAGMA quick_check')] == ['ok']
                                    else 'failed')
             if result["integrity"] == "ok" and result["schema_version"] <= LEDGER_SCHEMA_VERSION:
@@ -215,8 +218,9 @@ def _doctor_extras(db_path):
     out, warnings = {'study_mode': core.study_mode()}, []
     if out['study_mode']:
         try:
-            used, ceiling = core.ledger_bytes(db_path), core.max_ledger_bytes()
-        except (OSError, ValueError):
+            with reader(db_path) as db:
+                used, ceiling = core.ledger_bytes(db_path), core.max_ledger_bytes(db)
+        except (OSError, sqlite3.Error, ValueError):
             used = ceiling = None
         share = f' ({used / ceiling:.0%} of the {ceiling:,}-byte ceiling TOKENSCOPE_MAX_BYTES)' if ceiling else ''
         warnings.append('TOKENSCOPE_STUDY=1: time-based pruning is OFF, the ledger grows until its size ceiling' + share
@@ -255,6 +259,8 @@ V2 = {'tools', 'projects', 'waste', 'windows', 'today', 'week', 'context', 'what
 
 
 # Commands that read the ledger given by the global --db. Every other report reads the ledgers under a home.
+HOME_HELP = ('home folder (default: TOKENSCOPE_HOME, else HERMES_HOME root, '
+             'else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
 DB_COMMANDS = frozenset({'stats', 'status', 'doctor', 'diagnose', 'cachebust', 'task'})
 # Home-based reports that only read: --db may scope these to one ledger (see _scope_to_db). Commands that write
 # under the home (budgets --write) or elsewhere (ingest, alert) refuse --db rather than redirect their writes.
@@ -325,8 +331,7 @@ def _v2(args):
 
     home, only, now = sources.hermes_home(args.home), args.profile, time.time()
     if not any((d / 'tokenscope' / 'ledger.sqlite3').is_file() for _, d in sources.profile_dirs(home, only)):
-        print(f'tokenscope: no ledger under {home} yet. Install and enable the plugin, restart Hermes, make one call; '
-              'or pass --home <hermes home>.', file=sys.stderr)
+        print(f'tokenscope: {sources.no_ledger(home, only)}', file=sys.stderr)
     cfg = sources.load_config(home)
     cfg_mult = cfg.get('multipliers') if isinstance(cfg.get('multipliers'), dict) else {}
     cfg['routes'] = cfg.get('routes') if isinstance(cfg.get('routes'), dict) else {}
@@ -366,7 +371,7 @@ def _v2(args):
 
         rows = sources.load_requests(home, only, since)
         results, read = sources.load_outputs(home, only, since)
-        data = whatif.whatif(rows, results, sources.load_sessions(home), args.days, multipliers=mult,
+        data = whatif.whatif(rows, results, sources.load_sessions(home, folders=False), args.days, multipliers=mult,
                              summary=args.summary_tokens, refetch=args.refetch, rewrite_base=args.rewrite_base, read=read)
         text = whatif.render(data)
     elif args.command == 'compress-audit':
@@ -377,7 +382,8 @@ def _v2(args):
     elif args.command in ('models', 'sessions', 'trend'):
         from . import breakdown as bd
 
-        rows, meta = sources.load_attempts(home, only, now - (args.days + 1) * 86400), sources.load_sessions(home)
+        rows = sources.load_attempts(home, only, now - (args.days + 1) * 86400)
+        meta = sources.load_sessions(home, rows=rows, folders=args.command == 'sessions')
         if args.command == 'models':
             data = bd.models_report([r for r in rows if r['started_at'] >= since], meta, mult)
         elif args.command == 'sessions':
@@ -425,11 +431,11 @@ def _v2(args):
 
         left = collections.Counter()
         rows = sources.load_latency_rows(home, only, now - args.days * 86400, left)
-        data = latency.report(rows, sources.load_sessions(home), args.by, mult, args.days, left['auxiliary'])
+        data = latency.report(rows, sources.load_sessions(home, folders=False), args.by, mult, args.days, left['auxiliary'])
         text = latency.render(data)
     elif args.command == 'projects':
-        data = attrib.projects_report(sources.load_attempts(home, only, since), sources.load_sessions(home),
-                                      multipliers=mult)
+        rows = sources.load_attempts(home, only, since)
+        data = attrib.projects_report(rows, sources.load_sessions(home, rows=rows), multipliers=mult)
         text = '\n'.join([f"weighted units ({data['label']}); model multipliers: {mult or 'none configured'}"] +
                          [f"{p['project']:<34} sessions {p['sessions']:>4}  raw {_num(p['raw_tokens']):>12}  "
                           f"weighted {figure(p['weighted'], p['unknown_usage_rows']):>12}" + _left_out(p['unknown_usage_rows'])
@@ -458,7 +464,7 @@ def _v2(args):
     else:
         limits = {k: v for k, v in (('5h', args.limit_5h), ('week', args.limit_week)) if v}
         data = attrib.windows_report(sources.load_attempts(home, only, now - 7 * 86400), now, limits, multipliers=mult,
-                                     meta=sources.load_sessions(home), route_limits=cfg.get('routes'))
+                                     meta=sources.load_sessions(home, folders=False), route_limits=cfg.get('routes'))
         text = '\n'.join([f"weighted units ({data['label']}); reserve {data['interactive_reserve']:.0%} for interactive; "
                           'account not in ledgers, route = provider is the finest grain; limits from flags or limits.json, else unknown'] +
                          [f"{route}: {n} used {attrib.used_text(w)}{_left_out(w['unknown_usage_calls'])} limit {w['limit']} pct {attrib.pct_text(w, 'pct_of_limit')} peak {_num(w['peak_in_data'])}"
@@ -861,8 +867,8 @@ def build_parser():
     ):
         sub = commands.add_parser(name, help=help_text)
         if name == 'doctor':
-            sub.add_argument('--home', type=Path, help='Hermes home (default: the running Hermes profile, else HERMES_HOME, '
-                                                       'else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
+            sub.add_argument('--home', type=Path, help='home folder (default: TOKENSCOPE_HOME, else the running Hermes profile, '
+                                                       'else HERMES_HOME, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
     al = commands.add_parser('alert', help='show or switch the context-cost alert for the main chat (on/off/status)')
     al.add_argument('state', nargs='?', choices=('on', 'off', 'status'), default='status')
     al.add_argument('--auto-file', choices=('on', 'off'),
@@ -871,13 +877,13 @@ def build_parser():
                        ('--soon', "prompt tokens for the 'hand off soon' note (default 120000)"),
                        ('--now', "prompt tokens for the 'hand off now' note (default 150000)")):
         al.add_argument(flag, type=_positive_int, help=what)
-    al.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
+    al.add_argument('--home', type=Path, help=HOME_HELP)
     hp = commands.add_parser('handoff', help='write deterministic <cwd>/.hermes-handoff/auto-<ts>.md (no model)')
     hp.add_argument('--cwd', type=Path, required=True)
     ctx = commands.add_parser('context', help='last-call context size vs the meter cap (default 160K; see `alert --cap`) or `context inspect`')
     ctx.add_argument('--json', action='store_true')
     ctx.add_argument('--profile', action='append', help='only these profiles (default: all)')
-    ctx.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
+    ctx.add_argument('--home', type=Path, help=HOME_HELP)
     ctx.add_subparsers(dest='action').add_parser('inspect')
     for name, help_ in (('tools', 'tool/MCP result size and re-read cost'), ('projects', 'cost per project and delegation tree'),
                         ('waste', 'repeated reads, oversized results, idle cache rebuilds'),
@@ -892,7 +898,7 @@ def build_parser():
         sub = commands.add_parser(name, help=help_)
         sub.add_argument('--json', action='store_true')
         sub.add_argument('--profile', action='append', help='only these profiles (default: all)')
-        sub.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
+        sub.add_argument('--home', type=Path, help=HOME_HELP)
         if name in ('today', 'week'):
             sub.add_argument('--calendar', action='store_true', help='local calendar day / Mon-start week so far (default: rolling)')
         if name in ('projects', 'windows', 'today', 'week', 'whatif', 'models', 'sessions', 'trend', 'anomalies', 'latency'):
@@ -955,7 +961,7 @@ def build_parser():
                          'transcripts only when this home has ingested Claude Code, or with --claude-dir); claude-code also '
                          'limits usage to agent:claude-code')
     pf.add_argument('--claude-dir', type=Path, help='Claude Code transcripts (default: $CLAUDE_CONFIG_DIR/projects, else ~/.claude/projects)')
-    pf.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
+    pf.add_argument('--home', type=Path, help=HOME_HELP)
     cp = commands.add_parser('composition', help='what the context is made of: parts that repeat, break the cache, grow or show no use (read-only)')
     cp.add_argument('--days', type=_positive, default=7, help='sessions active in the last N days (default 7)')
     cp.add_argument('--session', help='only this session (id or 8-character hash prefix)')
@@ -963,7 +969,7 @@ def build_parser():
     cp.add_argument('--json', action='store_true', help='tokenscope.composition.v1 JSON (schemas/composition.json)')
     cp.add_argument('--profile', action='append', help='only these profiles, e.g. agent:claude-code (default: all)')
     cp.add_argument('--claude-dir', type=Path, help='Claude Code transcripts (default: $CLAUDE_CONFIG_DIR/projects, else ~/.claude/projects)')
-    cp.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
+    cp.add_argument('--home', type=Path, help=HOME_HELP)
     op = commands.add_parser('optimise', aliases=['optimize'],
                              help='evidence-based recommendations: what to change, why, and how to verify it (read-only)')
     op.add_argument('--days', type=_positive, default=7, help='last N days (default 7)')
@@ -980,7 +986,7 @@ def build_parser():
                     help='tool results from Hermes state.db, Claude Code transcripts, or both (default: all, which reads '
                          'transcripts only when this home has ingested Claude Code, or with --claude-dir)')
     op.add_argument('--claude-dir', type=Path, help='Claude Code transcripts (default: $CLAUDE_CONFIG_DIR/projects, else ~/.claude/projects)')
-    op.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
+    op.add_argument('--home', type=Path, help=HOME_HELP)
     hs = commands.add_parser('history', help='is the agent more efficient than before? daily aggregates that outlive the ledger (read-only; `update` writes them)')
     hs.add_argument('action', nargs='?', choices=('update',), help='bring the daily aggregates up to date now (they also are when the plugin or an ingest runs)')
     hs.add_argument('--days', type=_history_days, default=28, help='compare the last N whole days with the N before (default 28, 7-180)')
@@ -988,14 +994,14 @@ def build_parser():
     hs.add_argument('--json', action='store_true')
     hs.add_argument('--profile', action='append', help='only these profiles (default: all)')
     hs.add_argument('--store', type=Path, help='experiments.json with the results to list (default ~/Documents/TokenScope-Reports/experiments.json)')
-    hs.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
+    hs.add_argument('--home', type=Path, help=HOME_HELP)
     hl = commands.add_parser('health', help='can this data be trusted? every ledger of the home, with reasons (read-only)')
     hl.add_argument('--days', type=_positive, default=7, help='window of the capability list (default 7)')
     hl.add_argument('--profile', action='append', help='only these profiles (default: all)')
     hl.add_argument('--source', choices=('hermes', 'claude-code', 'all'), default='all',
                     help='tool histories the capability list may read, as for optimise (default: all)')
     hl.add_argument('--claude-dir', type=Path, help='Claude Code transcripts, as for optimise')
-    hl.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
+    hl.add_argument('--home', type=Path, help=HOME_HELP)
     hl.add_argument('--json', action='store_true', help='tokenscope.health.v1 JSON (schemas/health.json)')
     dm = commands.add_parser('demo', help='write a deterministic, clearly synthetic Hermes home (for screenshots, docs, tests)')
     dm.add_argument('--out', type=Path, required=True, help='directory to write (must be empty, or a previous demo with --force)')
@@ -1013,7 +1019,7 @@ def build_parser():
     when.add_argument('--days', type=_positive, help='only the last N days')
     when.add_argument('--since', help='only calls started at or after this ISO-8601 time (naive = UTC)')
     ex.add_argument('--profile', action='append', help='only these profiles (default: all)')
-    ex.add_argument('--home', type=Path, help='Hermes home (default: as for the report commands)')
+    ex.add_argument('--home', type=Path, help='home folder (default: as for the report commands)')
     ex.add_argument('--include-session-ids', action='store_true', help='export raw event/session/turn ids (default: short hashes)')
     ex.add_argument('--all-outcomes', action='store_true', help='include failed calls (default: successful only)')
     rp = commands.add_parser('report', help='one self-contained offline HTML report (no JavaScript, no external requests)')
@@ -1023,13 +1029,13 @@ def build_parser():
     rp.add_argument('--force', action='store_true', help='overwrite --out if it exists')
     rp.add_argument('--days', type=_positive_int, default=14, help='last N days (default 14, at most 366)')
     rp.add_argument('--profile', action='append', help='only these profiles (default: all)')
-    rp.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
+    rp.add_argument('--home', type=Path, help=HOME_HELP)
     rp.add_argument('--multipliers', type=_num_map, default={}, help='JSON model-substring multipliers, e.g. {"opus": 1.67}')
     rp.add_argument('--include-session-ids', action='store_true', help='show full session ids (default: 8-character hashes)')
     rp.add_argument('--include-projects', action='store_true', help='show project names (default: project 1..n)')
     xp = commands.add_parser('experiment', help='record a lever change and compare before/after (association, not proof)')
     xp.add_argument('--store', type=Path, default=None, help='experiments.json (default ~/Documents/TokenScope-Reports/experiments.json)')
-    xp.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
+    xp.add_argument('--home', type=Path, help=HOME_HELP)
     xa = xp.add_subparsers(dest='action', required=True)
     x = xa.add_parser('start', help='record that a lever was changed (tokenscope never edits config)')
     x.add_argument('name')
@@ -1047,9 +1053,9 @@ def build_parser():
     what.add_argument('--eval', nargs=2, metavar=('BASE', 'HEAD'), help='run ids of `eval run`, made or to be made')
     what.add_argument('--compress', metavar='NAME', help='a `compress-experiment` id, run or to be run')
     _finding_view(x)
-    xa.add_parser('stop').add_argument('name')
-    xa.add_parser('list').add_argument('--json', action='store_true')
-    x = xa.add_parser('report')
+    xa.add_parser('stop', help='end an experiment and keep its result').add_argument('name')
+    xa.add_parser('list', help='every experiment recorded').add_argument('--json', action='store_true')
+    x = xa.add_parser('report', help='compare before and after')
     x.add_argument('name')
     x.add_argument('--json', action='store_true')
     x.add_argument('--control', help='unaffected profile for the neutral-control check (default: busiest other profile)')
@@ -1061,13 +1067,12 @@ def build_parser():
         select = task_commands.add_parser(action).add_mutually_exclusive_group(required=True)
         select.add_argument('task_id', nargs='?')
         select.add_argument('--unallocated', action='store_true')
-    home_help = 'Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)'
     t = task_commands.add_parser('define', help='record a task, with an optional parent task and project')
     t.add_argument('task_id')
     t.add_argument('--parent', help='task this one is part of')
     t.add_argument('--project', help='project identifier')
     t.add_argument('--replace', action='store_true', help='change a recorded parent or project (exit 2 without it)')
-    t.add_argument('--home', type=Path, help=home_help)
+    t.add_argument('--home', type=Path, help=HOME_HELP)
     t = task_commands.add_parser('bind', help='tie recorded and future calls of any agent to a task')
     t.add_argument('task_id')
     t.add_argument('--profile', required=True, help='where the calls are recorded, as reports name it: default, a Hermes profile or agent:NAME')
@@ -1078,14 +1083,14 @@ def build_parser():
     t.add_argument('--attempt', type=int, metavar='N', help='which attempt at the task this was')
     t.add_argument('--agent-version', metavar='ID', help='version identifier of the agent')
     t.add_argument('--config-version', metavar='ID', help='identifier or hash of the configuration, never its contents')
-    t.add_argument('--home', type=Path, help=home_help)
+    t.add_argument('--home', type=Path, help=HOME_HELP)
     t = task_commands.add_parser('unbind', help='withdraw a binding')
     t.add_argument('binding', help='binding id, as `task show` lists it')
-    t.add_argument('--home', type=Path, help=home_help)
+    t.add_argument('--home', type=Path, help=HOME_HELP)
     t = task_commands.add_parser('show', help='whole cost of a task with its subtasks, across agents, and its outcomes')
     t.add_argument('task_id')
     t.add_argument('--json', action='store_true')
-    t.add_argument('--home', type=Path, help=home_help)
+    t.add_argument('--home', type=Path, help=HOME_HELP)
     dg = commands.add_parser('diagnose', help='weighted proxy, context growth and cache-rebuild diagnostics')
     dg.add_argument('--state-db', type=Path, help='Hermes state.db (read-only) to resolve missing model names')
     dg.add_argument('--weights', type=_diagnose_weights, default={},
@@ -1109,7 +1114,7 @@ def build_parser():
     ck.add_argument('--context-max-age-hours', type=_positive, default=6,
                     help='context rule is unknown when the latest main call is older than this (default 6, when `context` calls it idle)')
     ck.add_argument('--profile', action='append', help='only these profiles (default: all)')
-    ck.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
+    ck.add_argument('--home', type=Path, help=HOME_HELP)
     for flag, what in (('max-5h', 'weighted units per rolling 5h'), ('max-day', 'weighted units per rolling day'),
                        ('max-week', 'weighted units per rolling week'), ('max-context-pct', 'context %% of the meter cap'),
                        ('max-rebuilds-per-day', 'cache rebuilds (>=30K cache-write tokens) per day'),
@@ -1125,7 +1130,7 @@ def build_parser():
     bg.add_argument('--force', action='store_true', help='suggest --write: overwrite an existing budgets.json')
     bg.add_argument('--json', action='store_true')
     bg.add_argument('--profile', action='append', help='only these profiles (default: all)')
-    bg.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
+    bg.add_argument('--home', type=Path, help=HOME_HELP)
     oc = commands.add_parser('outcomes', help='join pass/fail results (jsonl, junit, promptfoo) to weighted cost per verified success')
     oc.add_argument('--results', type=Path, action='append', help='result file (repeatable); default: the outcome store written by `tokenscope outcome`')
     oc.add_argument('--baseline', type=Path, action='append', help='second result set for a paired comparison (repeatable)')
@@ -1136,7 +1141,7 @@ def build_parser():
     oc.add_argument('--since', type=_positive, metavar='DAYS', help='store only: rows recorded in the last DAYS days')
     oc.add_argument('--group-by', type=_group_by, metavar='model|profile|kind|label:KEY', help='per-group blocks (see docs/outcomes.md)')
     oc.add_argument('--profile', action='append', help='only these profiles for time-window joins; session joins always follow delegation across profiles (default: all)')
-    oc.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
+    oc.add_argument('--home', type=Path, help=HOME_HELP)
     cf = commands.add_parser('counterfactual', help='estimate what the recorded tasks would have cost on another model, with the quality evidence beside it')
     cf.add_argument('--to', action='append', metavar='MODEL', help='target model (repeatable; substring of its name, needs a multiplier); default: every model seen')
     cf.add_argument('--from', dest='from_', metavar='MODEL', help='base: tasks dominated by this model (default: every task not dominated by the target)')
@@ -1152,7 +1157,7 @@ def build_parser():
     cf.add_argument('--resamples', type=_positive_int, default=2000, help='bootstrap resamples (default 2000)')
     cf.add_argument('--json', action='store_true')
     cf.add_argument('--profile', action='append', help='only these profiles for time-window joins (default: all)')
-    cf.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
+    cf.add_argument('--home', type=Path, help=HOME_HELP)
     rt = commands.add_parser('route', help='offline routing-policy simulation over recorded traffic (never routes anything)').add_subparsers(dest='route', required=True)
     rs = rt.add_parser('simulate', help='replay recorded calls through a JSON routing policy; cost change with the quality evidence beside it')
     rs.add_argument('policy', type=Path, help='policy JSON: {"rules": [{"id", "when": {...}, "route_to": MODEL}], "default": MODEL|null}')
@@ -1166,7 +1171,7 @@ def build_parser():
     rs.add_argument('--quality-target', type=_unit, help='pass rate each target model must clearly reach before the policy counts as verified')
     rs.add_argument('--json', action='store_true')
     rs.add_argument('--profile', action='append', help='only these profiles (default: all)')
-    rs.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
+    rs.add_argument('--home', type=Path, help=HOME_HELP)
     rr = rt.add_parser('recommend', help='search for a routing policy that lowers simulated cost while recorded quality clears a target (offline; applies nothing)')
     rr.add_argument('--quality-target', type=_unit, required=True, help='pass rate (lower Wilson bound) each target model must reach to be admissible')
     rr.add_argument('--to', action='append', help='target model (repeatable); default: every model with a multiplier below the highest recorded one')
@@ -1184,7 +1189,7 @@ def build_parser():
     rr.add_argument('--since', type=_positive, metavar='DAYS', help='store only: rows recorded in the last DAYS days')
     rr.add_argument('--json', action='store_true')
     rr.add_argument('--profile', action='append', help='only these profiles (default: all)')
-    rr.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
+    rr.add_argument('--home', type=Path, help=HOME_HELP)
     cs = commands.add_parser('cache-sim', help='offline semantic-cache simulation: redundant traffic, what a cache would have saved, cost of wrong hits (builds no cache)')
     cs.add_argument('--days', type=_positive, default=30, help='turns from the last N days (default 30)')
     cs.add_argument('--thresholds', default='1.0,0.9,0.8,0.7', metavar='LIST', help='comma list of similarity thresholds in (0, 1]; 1.0 = exact only (default 1.0,0.9,0.8,0.7)')
@@ -1194,7 +1199,7 @@ def build_parser():
     cs.add_argument('--answer-agree', default='0.5', help='headline cut-off in [0, 1]: recorded answers with word-set Jaccard below it count as a wrong hit (default 0.5; 0.3 and 0.7 are always reported too)')
     cs.add_argument('--json', action='store_true')
     cs.add_argument('--profile', action='append', help='only these profiles (default: all)')
-    cs.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
+    cs.add_argument('--home', type=Path, help=HOME_HELP)
     ot = commands.add_parser('outcome', help='record outcomes (tests, exit codes, reviews) in the outcome store').add_subparsers(
         dest='outcome', required=True)
     for name, hlp in (('record', 'append one outcome to <home>/tokenscope/outcomes.jsonl'),
@@ -1203,8 +1208,8 @@ def build_parser():
         o.add_argument('--id', required=name == 'record', help='task id' + ('' if name == 'record' else ' (default run-<UTC time>-<8 hex>)'))
         o.add_argument('--kind', default='exit' if name == 'run' else None, help='test|exit|review|user|eval')
         o.add_argument('--label', action='append', metavar='KEY=VALUE', help='identifier labels, max 16 (repeatable)')
-        o.add_argument('--session', help='Hermes session id to join to')
-        o.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
+        o.add_argument('--session', help='session id to join to, as the agent names it (Claude Code: the transcript file name)')
+        o.add_argument('--home', type=Path, help=HOME_HELP)
         if name == 'record':
             g = o.add_mutually_exclusive_group(required=True)
             g.add_argument('--passed', dest='passed', action='store_true')
@@ -1218,7 +1223,7 @@ def build_parser():
     rc = commands.add_parser('record', help='record tokenscope.usage.v1 events (NDJSON or one JSON object) from any agent')
     rc.add_argument('file', nargs='?', help='file of events, or - / omitted for stdin')
     rc.add_argument('--dry-run', action='store_true', help='validate only; write nothing')
-    rc.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
+    rc.add_argument('--home', type=Path, help=HOME_HELP)
     ev = commands.add_parser('eval', help='regression eval harness: run a task suite, compare two runs (exit 1 on regression)').add_subparsers(
         dest='eval', required=True)
     x = ev.add_parser('run', help='run a suite file; records outcomes and a manifest under <home>/tokenscope/eval')
@@ -1234,7 +1239,7 @@ def build_parser():
     ev.add_parser('list', help='eval runs: suite, label, attempts, passes')
     for x in ev.choices.values():
         x.add_argument('--json', action='store_true')
-        x.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
+        x.add_argument('--home', type=Path, help=HOME_HELP)
     ce = commands.add_parser('compress-experiment', help='paired, order-balanced context-compression quality experiment over eval (spends quota on run)').add_subparsers(
         dest='compress', required=True)
     x = ce.add_parser('plan', help='print the arm/block schedule and attempt counts; runs nothing')
@@ -1252,41 +1257,40 @@ def build_parser():
     ce.add_parser('list', help='experiments under the home with status')
     for x in ce.choices.values():
         x.add_argument('--json', action='store_true')
-        x.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
-    home_help = 'Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)'
-    ig = commands.add_parser('ingest', help='ingest usage from other tools (OTLP, Claude Code, Codex) into agent ledgers').add_subparsers(dest='source', required=True)
+        x.add_argument('--home', type=Path, help=HOME_HELP)
+    ig = commands.add_parser('ingest', help='ingest usage from other tools (OTLP, Claude Code, Codex, OpenCode) into agent ledgers').add_subparsers(dest='source', required=True)
     io_ = ig.add_parser('otlp', help='OTLP/JSON traces (GenAI spans) or logs (Claude Code events), one document or NDJSON')
     io_.add_argument('file', nargs='?', help='OTLP/JSON file, or - / omitted for stdin')
     io_.add_argument('--agent', help='agent name (default: claude-code for Claude Code events, else the resource service.name)')
     io_.add_argument('--dry-run', action='store_true', help='map and validate only; write nothing')
     io_.add_argument('--json', action='store_true', help='print the counts as JSON')
-    io_.add_argument('--home', type=Path, help=home_help)
+    io_.add_argument('--home', type=Path, help=HOME_HELP)
     rv = commands.add_parser('otlp-receiver', help='opt-in loopback OTLP/JSON receiver (foreground; Ctrl-C stops)')
     rv.add_argument('--port', type=_port, default=4318, metavar='PORT', help='default 4318')
     rv.add_argument('--host', default='127.0.0.1', help='127.0.0.1 (default), ::1 or localhost; anything else is refused')
     rv.add_argument('--agent', help='agent name (default: claude-code for Claude Code events, else the resource service.name)')
     rv.add_argument('--max-bytes', type=_positive_int, default=4 * 1024 * 1024, help='largest request body (default 4 MiB)')
-    rv.add_argument('--home', type=Path, help=home_help)
+    rv.add_argument('--home', type=Path, help=HOME_HELP)
     cc = ig.add_parser('claude-code', help='Claude Code transcripts (read-only) as agent claude-code')
     cc.add_argument('--claude-dir', type=Path, help='transcripts dir (default: $CLAUDE_CONFIG_DIR/projects, else ~/.claude/projects)')
     cc.add_argument('--since', type=_positive, help='only calls from the last N days (default: everything on disk)')
     cc.add_argument('--dry-run', action='store_true', help='map and validate only; write nothing')
     cc.add_argument('--json', action='store_true', help='print the counts as JSON')
-    cc.add_argument('--home', type=Path, help=home_help)
+    cc.add_argument('--home', type=Path, help=HOME_HELP)
     cx = ig.add_parser('codex', help='OpenAI Codex sessions (read-only) as agent codex')
     cx.add_argument('--codex-dir', type=Path, help='Codex home (default: $CODEX_HOME, else ~/.codex)')
     cx.add_argument('--since', type=_positive, help='only calls from the last N days (default: everything on disk)')
     cx.add_argument('--dry-run', action='store_true', help='map and validate only; write nothing')
     cx.add_argument('--full', action='store_true', help='ignore the checkpoint and re-read every file')
     cx.add_argument('--json', action='store_true', help='print the counts and plan windows as JSON')
-    cx.add_argument('--home', type=Path, help=home_help)
+    cx.add_argument('--home', type=Path, help=HOME_HELP)
     oc = ig.add_parser('opencode', help='OpenCode session database (read-only) as agent opencode')
     oc.add_argument('--opencode-dir', type=Path,
                     help='OpenCode data dir or database file (default: $OPENCODE_DATA_DIR, else $XDG_DATA_HOME/opencode, else ~/.local/share/opencode)')
     oc.add_argument('--since', type=_positive, help='only calls from the last N days (default: everything on disk)')
     oc.add_argument('--dry-run', action='store_true', help='map and validate only; write nothing')
     oc.add_argument('--json', action='store_true', help='print the counts as JSON')
-    oc.add_argument('--home', type=Path, help=home_help)
+    oc.add_argument('--home', type=Path, help=HOME_HELP)
     it = commands.add_parser(
         'init', help='first run: find Claude Code, Codex, OpenCode and Hermes data, ingest it, show the top finding')
     it.add_argument('--claude-dir', type=Path,
@@ -1298,11 +1302,11 @@ def build_parser():
                     help='only ingest calls from the last N days (default: everything on disk)')
     it.add_argument('--dry-run', action='store_true', help='detect and report only; write nothing')
     it.add_argument('--json', action='store_true', help='print one tokenscope.init.v1 JSON object')
-    it.add_argument('--home', type=Path, help=home_help)
+    it.add_argument('--home', type=Path, help=HOME_HELP)
     sh = commands.add_parser('share', help='a sanitised summary safe to paste into an issue: counts and rule outcomes, no names or paths')
     sh.add_argument('--days', type=_positive, default=7, help='window, as for optimise (default 7)')
     sh.add_argument('--claude-dir', type=Path, help='Claude Code transcripts (default: $CLAUDE_CONFIG_DIR/projects, else ~/.claude/projects)')
-    sh.add_argument('--home', type=Path, help=home_help)
+    sh.add_argument('--home', type=Path, help=HOME_HELP)
     hk = commands.add_parser('hook', help='agent plugin entry: start one background ingest and return (always exits 0)')
     hk.add_argument('agent', choices=('claude-code', 'codex'))
     hk.add_argument('--event', help='hook event name, only for the one-line error log')
@@ -1312,9 +1316,9 @@ def build_parser():
     wd.add_argument('--port', type=_port, default=0, metavar='PORT', help='default 0: a free port')
     wd.add_argument('--no-open', action='store_true', help='print the URL and do not open a browser')
     wd.add_argument('--days', type=_days_arg, default=7, help='day range the page opens with, 1-90 (default 7)')
-    wd.add_argument('--home', type=Path, help=home_help)
+    wd.add_argument('--home', type=Path, help=HOME_HELP)
     mc = commands.add_parser('mcp', help='MCP server over stdio exposing these reports as tools (no network; writes only its own ledgers)')
-    mc.add_argument('--home', type=Path, help=home_help)
+    mc.add_argument('--home', type=Path, help=HOME_HELP)
     sl = commands.add_parser('statusline', help="one-line status for Claude Code's statusLine setting (reads its JSON on stdin)")
     from .statusline import add_arguments
     add_arguments(sl)
@@ -1420,6 +1424,10 @@ def main(argv=None, *, ingest_timeout=10.0):
 
 
 def _main(argv, ingest_timeout):
+    if argv is None:  # a real command line, not a host or a test calling in: it may start processes
+        from . import fanout
+
+        fanout.enable()
     argv = sys.argv[1:] if argv is None else list(argv)
     if argv[:1] == ['statusline']:  # runs on every Claude Code prompt: skip the ~80 ms full parser build
         from . import statusline

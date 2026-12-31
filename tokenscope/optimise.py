@@ -286,16 +286,21 @@ class Snapshot:
         return ({(r.get('profile'), r['session_id']) for rows in (self.attempts, self.all_rows) for r in rows if r['session_id']}
                 | {(r.get('profile'), r['session']) for r in self.recorded[1] if _valid_result(r)})
 
+    def meta_of(self, sid, profile=None):
+        """The metadata of a session, or None. Several profiles can use one id, also in the form separate_sessions gives it,
+        so name the profile: without it such an id has the metadata of whichever was read first."""
+        own = (sid or '').removesuffix(f'@{profile}')
+        return session_meta(self.meta, (profile, own if own in self.shared else sid), self.shared if profile is not None else ()) if sid else None
+
     def project_of(self, sid, profile=None):
-        """(label, attribution) of a session. explicit: state.db recorded a git repo root; inferred: only a working
-        directory; unavailable: no state.db session, or the home folder. A label is the name of a folder, never a path, and
-        stands for one project of this snapshot (projects.labels). Several profiles can use one id, also in the form
-        separate_sessions gives it, so name the profile: without it such an id has the project they agree on, or none."""
+        """(label, attribution) of a session. explicit: state.db recorded a git repo root, or the source named the project;
+        inferred: only a working directory; unavailable: no state.db session, or the home folder. A label is the name of a
+        folder or the one given, never a path, and stands for one project of this snapshot (projects.labels). Name the
+        profile (meta_of)."""
         if (profile, sid) not in self._proj:
-            own = (sid or '').removesuffix(f'@{profile}')
-            m = session_meta(self.meta, (profile, own if own in self.shared else sid), self.shared if profile is not None else ()) if sid else None
+            m = self.meta_of(sid, profile)
             p = projects.of(self.meta).project(m)
-            self._proj[profile, sid] = (self.projects().get(p.id, (p.name,))[0], 'unavailable' if p.id is None else 'explicit' if m['root'] else 'inferred')
+            self._proj[profile, sid] = (self.projects().get(p.id, (p.name,))[0], 'unavailable' if p.id is None else 'explicit' if m['root'] or not m['cwd'] else 'inferred')
         return self._proj[profile, sid]
 
     def projects(self):
@@ -389,8 +394,8 @@ def coverage(s):
     covered = round((s.now - covered_from) / 86400, 2) if covered_from is not None else 0.0
     ts = sorted(r['started_at'] for r in s.rows)
     gaps = [b - a for a, b in zip(ts, ts[1:]) if b - a > 12 * 3600]
-    known = sum(tokens_known(r) for r in s.rows)
-    _, failed, other = sources.split_answered(r for r in s.unanswered if r['started_at'] >= s.since)
+    left_out = [r for r in s.unanswered if r['started_at'] >= s.since]
+    _, failed, other = sources.split_answered(left_out)
     tool_rows = sum(s.reads_tools(r.get('profile')) for r in s.rows)
     tool_known = sum(tokens_known(r) and s.reads_tools(r.get('profile')) for r in s.rows)
     return dict(
@@ -398,7 +403,11 @@ def coverage(s):
         covered_days=covered, retention_limited=bool(start is not None and start > s.since + 3600),
         retention_note='the observer prunes rows older than its retention (default 7 days, 90 for calls ingested from agent files; TOKENSCOPE_RETENTION_SECONDS); '
                        'days before the earliest row are not observed, never zero',
-        calls=len(s.rows), main_calls=sum(r['kind'] == 'main' for r in s.rows), unknown_usage_calls=len(s.rows) - known,
+        calls=len(s.rows), main_calls=sum(r['kind'] == 'main' for r in s.rows),
+        # unknown usage is what `health.trust` counts in the data line: there answered calls and the others are one number
+        unknown_usage_calls=sum(not measure.usage_known(r) for r in s.rows),
+        unknown_usage_calls_left_out=sum(not measure.usage_known(r) for r in left_out),
+        unknown_token_calls=sum(not tokens_known(r) for r in s.rows),
         cache_unreported_calls=sum(tokens_known(r) and (r['cached_input_tokens'] is None or r['cache_write_tokens'] is None)
                                    for r in s.rows),
         failed_calls_recorded=len(s.failed), failed_calls_left_out=failed, other_attempts_left_out=other,
@@ -469,7 +478,7 @@ def capabilities(s):
                 reasons['failed_calls'] = 'a failed Codex turn carries no usage and is not recorded as a call'
             elif kind == 'opencode':
                 reasons['failed_calls'] = 'no errored message in this window'
-        placed = sum(bool(m.get('cwd') or m.get('root')) for m in metas)
+        placed = sum(bool(m.get('cwd') or m.get('root') or m.get('project')) for m in metas)
         projects = level(placed, len(keys))
         if kind in sources.RESULT_AGENTS and projects != 'available':
             reasons['project_attribution'] = f'{len(keys) - placed} of {len(keys)} sessions have no directory on record'
@@ -661,7 +670,7 @@ def usage_context(s):
     cost = (tied['total_weighted'] / tied['accepted_with_calls']
             if len(s.tied) >= MIN_TASKS and tied['accepted_with_calls'] and tied['total_weighted'] is not None else None)
     why = ([f"{', '.join(clean(p) for p in uncovered)} not recorded for part of the earlier days"] if uncovered else []) + (
-        [f'no change is given because {missing} calls reported no usage'] if missing else [])
+        [f'no change is given because {missing} calls did not report all of their usage'] if missing else [])
     return dict(
         weighted_units=None if weighted is None else round(weighted), active_days=len(cur_days),
         weighted_per_active_day=None if per_day is None else round(per_day),
@@ -1305,14 +1314,16 @@ def r05_model_allocation(s):
 
 
 def r06_delegation(s):
-    child_w, children, parents, n = 0.0, [], defaultdict(int), 0
+    child_w, children, parents, sids = 0.0, [], defaultdict(int), []
+    several = shared_ids(k for k in s.meta if isinstance(k, tuple))  # by what state.db says: a parent need not have calls
     for sid, rs in s.by_session.items():
-        parent = (s.meta.get(sid) or {}).get('parent')
-        if parent:
-            n += 1
-            parents[parent] += 1
+        m = s.meta_of(sid, rs[0].get('profile')) or {}
+        if parent := m.get('parent'):
+            sids.append(sid)
+            parents[(m.get('profile') if parent in several else None), parent] += 1
             child_w += sum(s.w[id(r)] or 0 for r in rs)
             children += rs
+    n = len(sids)
     share, least = s.weighted_share(children)
     if n < R06_MIN_CHILDREN or least < R06_MIN_SHARE:
         return []
@@ -1331,9 +1342,9 @@ def r06_delegation(s):
         limitations=['Similar token use by two agents does not show duplicate work',
                      'Delegation metadata comes from Hermes state.db only'],
         inspect=['tokenscope sessions', 'tokenscope outcomes --group-by profile'],
-        sessions=[sid for sid in s.by_session if (s.meta.get(sid) or {}).get('parent')],
+        sessions=sids,
         configuration=_settings(_setting(
-            s, _profiles_of(s, [sid for sid in s.by_session if (s.meta.get(sid) or {}).get('parent')]), 'delegation.max_spawn_depth',
+            s, _profiles_of(s, sids), 'delegation.max_spawn_depth',
             'Trial: set to 1 (flat delegation: no orchestrator-to-leaf nesting). Hermes notes that each depth level multiplies cost.',
             ['Tasks that relied on nested orchestration must be done by one level of children or the parent', 'Quality and wall-clock time can change'],
             'Change one profile only. Run the same task types before and after; compare child sessions, weighted units and verified outcomes.',
@@ -1994,9 +2005,9 @@ def project_block(s, name):
     ids = {label: projects.of(s.meta).public(p) for label, p in s.projects().values()}
     return dict(requested=clean(name), status=status, matches=[clean(k) for k in named], attribution_sessions=attr_sessions,
                 unallocated=dict(calls=un['calls'], share_of_calls=_share(un['calls'], total),
-                                 note='calls whose session has no state.db project (Claude Code and SDK sources, home folder, sessions missing from state.db); '
+                                 note='calls whose session has no recorded folder and names no project, or ran in the home folder; '
                                       'never assigned to any project'),
-                attribution_note='explicit = git repository root recorded; inferred = working directory only; unavailable = neither',
+                attribution_note='explicit = git repository root recorded, or the project named by the SDK event; inferred = working directory only; unavailable = neither',
                 projects=[dict(project=clean(k), project_id=ids[k], attribution=t['attribution'], sessions=len(t['sessions']), calls=t['calls'])
                           for k, t in sorted(tab.items(), key=lambda kv: (-kv[1]['calls'], kv[0]))[:10]]), named[0] if len(named) == 1 else None
 
@@ -2157,7 +2168,7 @@ def _observed(s):
                 cache_read_share_of_input=_share(sum(r['cached_input_tokens'] for r in cached), cached_input),
                 cache_read_reported_input_tokens=cached_input,
                 weighted_units=None if weighted is None else round(weighted),
-                unknown_usage_calls=sum(not tokens_known(r) for r in s.rows), unweighed_calls=sum(s.w[id(r)] is None for r in s.rows))
+                unknown_usage_calls=sum(not measure.usage_known(r) for r in s.rows), unweighed_calls=sum(s.w[id(r)] is None for r in s.rows))
 
 
 def build(home, only=None, days=7, now=None, source='hermes', claude_dir=None, multipliers=None, rules=None, snap=None,
@@ -2397,7 +2408,7 @@ def render(doc, top=DEFAULT_TOP, show_all=False):
                   f"  sessions by attribution: {a['explicit']} explicit, {a['inferred']} inferred, {a['unavailable']} unavailable",
                   f"  unallocated (never assigned to a project): {u['calls']:,} calls ({_pct(u['share_of_calls'])})", '']
         if p['status'] != 'ok':
-            return '\n'.join(lines + [('No session of this window could be attributed to any project (state.db session metadata is needed)'
+            return '\n'.join(lines + [('No session of this window could be attributed to any project (neither a folder nor a project name is recorded)'
                                        if p['status'] == 'attribution_unavailable' else
                                        f"{clean(p['requested'])} is the name of {len(p['matches'])} projects. Name one: {', '.join(p['matches'])}"
                                        if p['status'] == 'ambiguous' else
@@ -2412,12 +2423,13 @@ def render(doc, top=DEFAULT_TOP, show_all=False):
                       f"({cache_input:,} of {o['input_tokens']:,} observed input tokens)")
     else:
         cache_line = f"  {_pct(o['cache_read_share_of_input'])} of input was cache reads"
-    lines += ['Observed usage', f"  {figure(o['input_tokens'], c['unknown_usage_calls'])} input tokens, {figure(o['output_tokens'], c['unknown_usage_calls'])} output tokens",
+    lines += ['Observed usage', f"  {figure(o['input_tokens'], c['unknown_token_calls'])} input tokens, {figure(o['output_tokens'], c['unknown_token_calls'])} output tokens",
               cache_line, f"  {o['calls']:,} recorded calls",
               f"  {sources.left_out_text(c['failed_calls_left_out'], c['other_attempts_left_out'])}", '',
               'Coverage', f"  {c['covered_days']:g} of {c['requested_days']:g} requested days observed"
               + (' (retention-limited)' if c['retention_limited'] else ''),
-              f"  {c['unknown_usage_calls']:,} calls with unknown usage",
+              f"  {c['unknown_usage_calls'] + c['unknown_usage_calls_left_out']:,} calls with missing or contradictory usage"
+              + (f" ({c['unknown_usage_calls_left_out']:,} of them among the attempts left out)" if c['unknown_usage_calls_left_out'] else ''),
               f"  Verified outcomes: {c['outcomes']['joined']} joined task(s)" if c['outcomes']['joined'] else '  Verified outcomes: none recorded']
     if c['gaps_over_12h']:
         lines.append(f"  {c['gaps_over_12h']} gap(s) over 12h with no calls (longest {c['longest_gap_hours']}h)")

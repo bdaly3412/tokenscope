@@ -316,6 +316,7 @@ FACTS = {
     'calls of unknown usage': {
         'cli models': lambda d: d['weighted_unknown_rows'], 'cli week': lambda d: d['unknown_usage_calls'],
         'cli projects': lambda d: d['total']['unknown_usage_rows'], 'cli report': _html('unknown usage'),
+        'cli optimise': lambda d: d['coverage']['unknown_usage_calls'] + d['coverage']['unknown_usage_calls_left_out'],
         'dashboard overview': lambda d: d['week']['unknown_usage_calls'], 'dashboard models': lambda d: d['weighted_unknown_rows'],
         'dashboard trust': lambda d: d['data_trust']['unknown_usage_calls'], 'mcp usage_summary': lambda d: d['totals']['unknown_usage_calls']},
     'tool results': {
@@ -399,6 +400,7 @@ ALLOWED = [
     (INGESTED, r'prompt_start', None, 'Hermes does not record what a session starts with (`support.prompt_start.reason`)'),
     (('codex', 'opencode'), r'capture\.(sessions|missing_tokens)', None,
      'only these two keep a total of their own to compare the calls with; the others are always `not_checked` (docs/measurement.md)'),
+    (INGESTED, r'limits\.retention_seconds$', None, 'calls read from an agent\'s files are kept for 90 days, others for 7 (docs/sdk.md)'),
     (INGESTED, r'(^|\.)main$', None, 'the main chat is the one of the default Hermes profile'),
 ]
 
@@ -551,12 +553,15 @@ def test_6_no_count_of_rows_is_more_than_the_rows(home, seed, surface):
 
 # ---- 7. Different things stay different --------------------------------------------------------------------------------
 
-def mixed(change=lambda part, c: {}, ingested=INGESTED):
-    """Three pieces of work, two in the default profile and one in another. `change` gives two of them the same name for something."""
+def mixed(change=lambda part, c: {}, ingested=INGESTED, subagents=False):
+    """Three pieces of work, two in the default profile and one in another. `change` gives two of them the same name for something.
+    With `subagents`, each piece is the work of the subagents of one session."""
     def build(h):
         parts = [[replace(c, session=f's{i}-{c.session}', cwd=f'/work/{i}/{"abc"[i]}-project', n=c.n + 100 * i, at=c.at + i)
                   for c in scenario(4 + i, sessions=2)] for i in range(3)]
         parts = [[replace(c, **change(i, c)) for c in part] for i, part in enumerate(parts)]
+        if subagents:
+            parts = [[replace(c, parent=f'{c.session[:2]}-parent') for c in part] for part in parts]
         h.add('hermes', parts[0] + parts[1]).add('hermes', parts[2], profile='second')
         for agent in ingested:
             h.add(agent, sum(parts, []))
@@ -570,6 +575,7 @@ SAME = {
     'folder name but for its case': lambda i, c: dict(cwd=f'/work/{("project", "Project")[i]}') if i < 2 else {},
     'session id in two profiles': lambda i, c: dict(session=f's0-session-4-{c.session[-1]}') if i == 2 else {},
 }
+SAME['session id of subagents in two profiles'] = SAME['session id in two profiles']
 if os.name == 'nt':
     del SAME['folder name but for its case']  # one folder there
 
@@ -579,8 +585,13 @@ if os.name == 'nt':
 def test_7_a_shared_name_changes_no_number(home, surface, same):
     """The numbers of a report must not depend on what two different folders or sessions are called."""
     ingested = () if same.startswith('session') else INGESTED  # they have no profiles: there, one id is one session
-    different, alike = home(f'different {ingested}', mixed(ingested=ingested)), home(same, mixed(SAME[same], ingested))
-    wrong = difference(plain(different.once(surface)), plain(alike.once(surface)))
+    subagents = 'subagents' in same
+    different = home(f'different {ingested} {subagents}', mixed(ingested=ingested, subagents=subagents))
+    alike = home(same, mixed(SAME[same], ingested, subagents))
+    a, b = (dict(h.once(surface)) if surface == 'cli projects' and subagents else h.once(surface) for h in (different, alike))
+    if surface == 'cli projects' and subagents:  # docs/measurement.md: a session whose id several profiles use is placed in no tree
+        assert len(a.pop('delegation_trees')) == 3 and len(b.pop('delegation_trees')) == 1
+    wrong = difference(plain(a), plain(b))
     assert not wrong, f'{surface} changes when two things have the same {same}: {", ".join(wrong[:4])}'
 
 

@@ -236,6 +236,7 @@ The interval formula follows from linearity, as described above; there is no mac
 | missing counters, contradictory cache rows | retained rows | anything about calls that never reached the ledger |
 | calls without a usable start time | retained rows whose start time is missing, not a number, negative or out of range | that they fall outside your window: they may belong to any period |
 | dropped, duplicates refused, pruned | counts the observer saved; `null` means no count was recorded | zero |
+| how long calls are kept, size limit | what a process with your environment applies: its variable, else the value stored in the ledger, else the default | that a process with another value of the variable does the same |
 | possible double counting | rows that match at least one other row in the [overlap check](source-overlap.md), each counted once. With one agent selected, only its rows, wherever the other row is | proof either way |
 | every call recorded | the [capture state](#calls-that-were-never-recorded) of the ledger, and what is missing | with `not checked`: that calls are missing, or that none are |
 | capabilities | what `optimise` can read in the window | what a source can never provide |
