@@ -390,6 +390,8 @@ ALLOWED = [
     (INGESTED, r'last_successful_ingestion_at|rows_sampled|capabilities\.@\.reasons|^notes|\.bytes$', None,
      'how the rows came here, and the reasons themselves'),
     (INGESTED, r'prompt_start', None, 'Hermes does not record what a session starts with (`support.prompt_start.reason`)'),
+    (('codex', 'opencode'), r'capture\.(sessions|missing_tokens)', None,
+     'only these two keep a total of their own to compare the calls with; the others are always `not_checked` (docs/measurement.md)'),
     (INGESTED, r'(^|\.)main$', None, 'the main chat is the one of the default Hermes profile'),
 ]
 
@@ -514,13 +516,15 @@ def test_5_a_report_says_which_sources_it_was_not_asked_to_read(home, surface, a
 
 
 @pytest.mark.parametrize('agent', AGENTS)
-def test_5_a_known_gap_in_the_records_is_not_called_no_known_gaps(home, agent):
-    """What an agent never records, `health` lists as a capability it lacks. The state of the data has to follow from it."""
+def test_5_calls_that_an_agent_never_records_are_not_called_complete(home, agent):
+    """What an agent never records, `health` lists as a capability it lacks. No report may then say `no_known_gaps` and leave it at
+    that: `capture`, beside it, has to say that whether every call was recorded is not checked (docs/measurement.md)."""
     h = home('clean 1', everything(1, trouble=False))
     can = h.once('cli health', agent)['capabilities'][agent]
     lacks = [k for k in ('token_usage', 'failed_calls') if can[k] == 'unavailable' or f'{k}: a lower bound' in can.get('reasons', '')]
-    calm = [s for s in REPORTS if h.once(s, agent).get('data_trust', {}).get('state') == 'no_known_gaps']
-    assert not (lacks and calm), f'{agent} never records all of {lacks}, but `data_trust` is no_known_gaps in {", ".join(calm)}'
+    trust = {s: h.once(s, agent).get('data_trust', {}) for s in REPORTS}
+    calm = [s for s, t in trust.items() if t.get('state') == 'no_known_gaps' and not re.search('not_checked|known_gap', json.dumps(t.get('capture')))]
+    assert not (lacks and calm), f'{agent} never records all of {lacks}, but `data_trust` is no_known_gaps and no more in {", ".join(calm)}'
 
 
 # ---- 6. A count of rows is never more than the rows --------------------------------------------------------------------
