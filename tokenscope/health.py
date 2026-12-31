@@ -11,7 +11,7 @@ import sqlite3
 import time
 from pathlib import Path
 
-from . import capture, core, sources
+from . import capture, core, sdk, sources
 
 SCHEMA = 'tokenscope.health.v1'
 DAY = 86400
@@ -28,15 +28,33 @@ def _ledger(directory):
     return directory / 'tokenscope' / 'ledger.sqlite3'
 
 
-def trust(home, only=None, since=None):
+def _stored_from(db, since, now):
+    """The time from which the calls of this ledger are stored, when that is more than a day after ``since``; else None. It is
+    the first row's, or earlier where rows are known to be deleted only from before some time: a quiet week is not a gap."""
+    first = db.execute(f"SELECT min(started_at) FROM requests WHERE {core.DATED}").fetchone()[0]
+    if first is None or first <= since + DAY:
+        return None
+    known = sdk.file_meta(db).get('from')
+    if known is None and core._has_table(db, 'request_receipts') and core._has_table(db, 'observer_health') and db.execute(
+            "SELECT 1 FROM observer_health WHERE name = 'pruned' AND count > 0").fetchone():
+        row = db.execute(f'''SELECT a.retain_until - r.started_at FROM request_receipts a JOIN requests r USING (event_id)
+            WHERE {core.DATED} ORDER BY a.retain_until LIMIT 1''').fetchone()
+        known = now - row[0] if row else None
+    start = first if known is None else min(first, known)
+    return start if start > since + DAY else None
+
+
+def trust(home, only=None, since=None, window=None):
     """What the data behind one report lacks: calls without a usable start time (in no window, so counted apart whatever
     ``since`` is), those and the calls of the window (all dated ones without ``since``) with unusable usage, events the
     observer dropped (lifetime; None when no ledger recorded a count) and ledgers that cannot be read or are too new.
-    Drops are a reason only when some may fall in the window: the last one is later than ``since``, or undated.
+    Drops are a reason only when some may fall in the window: the last one is later than ``since``, or undated. ``stored_from``
+    names the ledgers that hold only a part of the window, which starts at ``window`` where the report reads further back.
     ``capture`` says per ledger whether every call was recorded (capture.check): a known gap is a reason, not_checked is not."""
     captured, gaps = {}, []
-    calls, undated, unknown, dropped, late, lost, newer = 0, 0, 0, None, False, [], []
-    window = core.DATED + (' AND started_at >= ?' if since is not None else '')
+    calls, undated, unknown, dropped, late, lost, newer, short, full = 0, 0, 0, None, False, [], [], {}, set()
+    window = since if window is None else window
+    dated = core.DATED + (' AND started_at >= ?' if since is not None else '')
     for name, directory in sources.profile_dirs(Path(home), only):
         try:
             with core.reader(_ledger(directory)) as db:
@@ -47,12 +65,16 @@ def trust(home, only=None, since=None):
                 # the SQL form of `not measure.usage_known`
                 (n, bad), (loose, loose_bad) = (db.execute(
                     f'SELECT count(*), count(CASE WHEN {_UNUSABLE} THEN 1 END) FROM requests WHERE {where}', args).fetchone()
-                    for where, args in ((window, () if since is None else (since,)), (core.UNDATED, ())))
+                    for where, args in ((dated, () if since is None else (since,)), (core.UNDATED, ())))
                 state = capture.check(db, name, since)
                 captured[name] = state['state']
                 if state['state'] == 'known_gap':
                     gaps.append(capture.reason(name, state))
                 calls, undated, unknown = calls + n, undated + loose, unknown + bad + loose_bad
+                start = None if window is None else _stored_from(db, window, time.time())
+                if start is not None:
+                    short[name] = start
+                    full |= {name} if sdk.file_meta(db).get('floor') else set()
                 if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'observer_health'").fetchone():
                     row = db.execute("SELECT count FROM observer_health WHERE name = 'dropped'").fetchone()
                     if row:
@@ -69,6 +91,10 @@ def trust(home, only=None, since=None):
     if undated:
         reasons.append(f"{undated:,} {'call has' if undated == 1 else 'calls have'} no usable start time, so "
                        f"{'it is' if undated == 1 else 'they are'} in no period")
+    if short:
+        day = lambda t: time.strftime('%Y-%m-%d', time.gmtime(t))  # noqa: E731
+        reasons.append(f'the window starts {day(max(0, window))}, but calls are stored only from ' + ', '.join(
+            f"{day(t)} ({name}{', whose ledger is full' if name in full else ''})" for name, t in short.items()))
     if unknown:
         reasons.append(f'{unknown:,} of {calls + undated:,} calls have missing or contradictory usage')
     if late:
@@ -76,7 +102,7 @@ def trust(home, only=None, since=None):
     reasons += gaps
     state = 'unreadable' if lost else 'partial' if reasons else 'no_known_gaps' if calls else 'no_data'
     return dict(state=state, calls=calls, undated_calls=undated, unknown_usage_calls=unknown, dropped_events=dropped,
-                unreadable_ledgers=lost, capture=captured, reasons=reasons)
+                unreadable_ledgers=lost, stored_from=short, capture=captured, reasons=reasons)
 
 
 def _last_drop(db):
@@ -100,9 +126,9 @@ def line(found, told=False):
     return f"DATA {state}: {'; '.join(reasons)}. See `tokenscope health`."
 
 
-def stamp(data, text, home, only=None, since=None, told=False):
+def stamp(data, text, home, only=None, since=None, told=False, window=None):
     """(data with `data_trust`, text with the warning line when there is one): what a report adds to itself."""
-    found = trust(home, only, since)
+    found = trust(home, only, since, window)
     warn = line(found, told)
     return dict(data, data_trust=found), f'{warn}\n{text}' if warn and text is not None else text
 

@@ -463,7 +463,7 @@ def test_merging_any_two_small_copies_keeps_one_or_fills_gaps():
 
 def test_duplicates_exclude_rejected(tmp_path, monkeypatch):  # review 5
     proj = write(tmp_path, [asst(0, 'm1', 'r1'), asst(1, 'm2', 'r2')])
-    monkeypatch.setattr(sdk, 'record_many', lambda events, home=None: (1, [(0, 'bad')]))
+    monkeypatch.setattr(sdk, 'record_files', lambda *a, **kw: dict(written=1, rejected=[(0, 'bad')], unstored=0, full_from=None))
     out = claudecode.ingest(proj, tmp_path / 'h')
     assert (out['calls'], out['written'], out['duplicates'], out['skipped']) == (2, 1, 0, {'rejected_invalid': 1})
 

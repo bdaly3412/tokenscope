@@ -123,16 +123,6 @@ def _source_of(profile_name):
 
 # ---- snapshot ------------------------------------------------------------------------------------------------------
 
-def _recorded(home):
-    """The profiles and agents of this home that have a ledger and are not excluded from reports."""
-    return {name for name, d in sources.profile_dirs(home) if (d / 'tokenscope' / 'ledger.sqlite3').is_file()}
-
-
-def _records_claude(home):
-    """True when this home holds a Claude Code ledger that is not excluded from reports."""
-    return profile.CLAUDE_AGENT in _recorded(home)
-
-
 class Snapshot:
     """Everything the rules read, loaded once for one bounded window. Rows are the ledger's successful calls."""
 
@@ -171,24 +161,17 @@ class Snapshot:
         self.meta = sources.load_sessions(self.home, self.only if scope_sessions and source != 'claude-code' else None,
                                           **({'dirs': dirs} if dirs else {}))
         self.gaps = capture.load(self.home, self.attempts, self.mult) if self.tasks else {}
-        self.results = list(sources.load_tool_results(self.home, self.only, self.since)) if source in ('hermes', 'all') else []
-        self.hermes_results = len(self.results)
-        # --home does not move Claude Code's transcripts, so 'all' reads them only for a home that records Claude Code (or
-        # for a folder that was named). A demo or other separate home would otherwise report this person's own work, and
-        # tool results without their calls have the wrong input to be a share of.
-        wanted = source == 'claude-code' or (source == 'all' and (claude_dir or _records_claude(self.home)))
-        if wanted and (not self.only or profile.CLAUDE_AGENT in self.only):
-            from . import claudecode
-            self.results += claudecode.load_tool_results(claudecode.default_dir(claude_dir), self.since)
-        self.agent_coverage = {}  # Codex and OpenCode: their own files, only for the sessions this home's ledgers hold
-        if source == 'all':
-            self.results += sources.load_agent_tool_results(self.home, self.only, self.since, dirs=dirs,
-                                                            covered=self.agent_coverage)
+        self.results, read = sources.load_outputs(self.home, self.only, self.since, source=source, claude_dir=claude_dir,
+                                                  dirs=dirs)
+        self.hermes_results, self.agent_coverage = read['hermes_results'], read['agents']  # Codex and OpenCode
+        self.tool_output = sources.output_coverage([r for r in self.attempts if r['started_at'] >= self.since
+                                                    and (not self.only or r['profile'] in self.only)], read)
+        wanted = sources.reads_claude(self.home, self.only, source, claude_dir)
         # whose tool results the rules saw (not how many there were): part of what R01, R02 and R15 are about (_subject).
         # By what this home records, not by which files are still there, so that an id outlives a cleaned-up history
-        self.tool_sources = tuple(sorted({*(('claude-code',) if wanted and (not self.only or profile.CLAUDE_AGENT in self.only) else ()),
+        self.tool_sources = tuple(sorted({*(('claude-code',) if wanted else ()),
                                           *(('hermes',) if source != 'claude-code' and self.only != [profile.CLAUDE_AGENT] else ()),
-                                          *(a for a in sources.RESULT_AGENTS if source == 'all' and f'agent:{a}' in _recorded(self.home)
+                                          *(a for a in sources.RESULT_AGENTS if source == 'all' and f'agent:{a}' in sources.recorded(self.home)
                                             and (not self.only or f'agent:{a}' in self.only))}))
         self.latency_rows = [_sane(r) for r in sources.load_latency_rows(self.home, self.only, self.since)]  # one read: failed calls and R13 timing
         self.failed = [r for r in self.latency_rows if r['outcome'] == 'failed']
@@ -220,6 +203,7 @@ class Snapshot:
         s.unanswered, s.starts = list(s.failed), None  # in-memory data: one start for every profile
         s.latency_rows = [_sane(r) if isinstance(r, dict) else r for r in latency_rows] if latency_rows is not None else [r for r in s.rows if r['kind'] == 'main'] + s.failed
         s.hermes_results, s.agent_coverage = len(s.results), {}
+        s.tool_output = dict(status='checked', not_checked=[])  # in memory: the results given are all there are
         s.tool_sources = dict(all=('claude-code', 'hermes')).get(source, (source,))
         s.start = start if start is not None else min((r['started_at'] for r in s.all_rows), default=None)
         s.limits = limits or dict(cap=summary.CAP, soon=summary.SOON, now=summary.NOW)
@@ -386,13 +370,13 @@ def coverage(s):
     return dict(
         requested_days=s.days, window_start=_iso(s.since), window_end=_iso(s.now), ledger_start=_iso(start),
         covered_days=covered, retention_limited=bool(start is not None and start > s.since + 3600),
-        retention_note='the observer prunes rows older than its retention (default 7 days, TOKENSCOPE_RETENTION_SECONDS); '
+        retention_note='the observer prunes rows older than its retention (default 7 days, 90 for calls ingested from agent files; TOKENSCOPE_RETENTION_SECONDS); '
                        'days before the earliest row are not observed, never zero',
         calls=len(s.rows), main_calls=sum(r['kind'] == 'main' for r in s.rows), unknown_usage_calls=len(s.rows) - known,
         cache_unreported_calls=sum(tokens_known(r) and (r['cached_input_tokens'] is None or r['cache_write_tokens'] is None)
                                    for r in s.rows),
         failed_calls_recorded=len(s.failed), failed_calls_left_out=failed, other_attempts_left_out=other,
-        tool_results=len(s.results), tool_results_source=s.source,
+        tool_results=len(s.results), tool_results_source=s.source, tool_output=s.tool_output,
         # denominator of R01/R02/R15 shares: input of profiles with tool data
         tool_result_input_tokens=None if tool_rows and not tool_known else s.tool_input_total,
         gaps_over_12h=len(gaps), longest_gap_hours=round(max(gaps) / 3600, 1) if gaps else None,
@@ -2217,6 +2201,8 @@ def build(home, only=None, days=7, now=None, source='hermes', claude_dir=None, m
                notes=['impacts are not additive: findings can describe the same calls (see overlaps_with and groups)',
                       'weighted units are a proxy, not billing; subscription plan, quota and remaining capacity are not visible',
                       'nothing is changed or run automatically'])
+    if full.tool_output['not_checked']:
+        doc['notes'].insert(0, sources.not_checked_text(full.tool_output))
     if getattr(full, 'unreadable', None):
         doc['notes'].insert(0, f"INCOMPLETE: the ledger of {', '.join(full.unreadable)} could not be read; findings and totals leave it out")
     if proj is not None:
@@ -2372,7 +2358,7 @@ def render(doc, top=DEFAULT_TOP, show_all=False):
     c, o = doc['coverage'], doc['observed']
     srcs = ', '.join(doc['capabilities']) or 'no source'
     lines = ['TOKENSCOPE / OPTIMISE', f"Last {doc['window_days']:g} days · {srcs} · {len(doc['profiles'])} profile(s)",
-             *(n for n in doc['notes'] if n.startswith('INCOMPLETE'))]
+             *(n for n in doc['notes'] if n.startswith(('INCOMPLETE', 'Tool output')))]
     if 'lifecycle' in doc:
         from . import findings
         lines += findings.alerts(doc)

@@ -40,14 +40,14 @@ def _name(text):
 
 # every attempt; a call counts as known only with both fields (measure.tokens_known), and SUM is NULL when nothing was reported
 SUM_24H = ('SELECT COUNT(*), COUNT(input_tokens + output_tokens), SUM(input_tokens), SUM(output_tokens) FROM requests '
-           "WHERE typeof(started_at) IN ('integer', 'real') AND started_at >= ?")
+           'WHERE {} AND started_at >= ?')
 BUDGET = 1.0  # seconds a refresh may take before it is abandoned (the stale value is served instead)
 STALE = 86400  # a cached value this old is still shown, marked with a trailing ~
 
 
 def _sum_24h(home, since):
     """(rows, rows with known usage, tokens or None when none was reported, a ledger was skipped) over every ledger, summed in SQL. Raises TimeoutError past BUDGET."""
-    from .core import reader
+    from .core import DATED, reader
     from .measure import total
     from .sources import profile_dirs
 
@@ -60,7 +60,7 @@ def _sum_24h(home, since):
                 if db is None:
                     continue
                 db.set_progress_handler(lambda: time.monotonic() > deadline, 20000)
-                n, k, *t = db.execute(SUM_24H, (since,)).fetchone()
+                n, k, *t = db.execute(SUM_24H.format(DATED), (since,)).fetchone()
         except (OSError, sqlite3.Error):
             if time.monotonic() > deadline:
                 raise TimeoutError from None

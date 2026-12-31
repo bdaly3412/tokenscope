@@ -306,6 +306,11 @@ def _finding_lines(waste):
     lines = []
     for key, title, what in names:
         f = next((f for f in findings if f['kind'].startswith(key)), None)
+        unread = not key.startswith('idle') and (waste.get('tool_output') or {}).get('not_checked')
+        if f is None and unread:
+            lines.append(f"{title}: {'not checked' if waste['tool_output']['status'] == 'not_checked' else 'none found in what was read'}"
+                         f" (tool output of {', '.join(p.removeprefix('agent:') for p in unread)} not read)")
+            continue
         if f is None:
             blind = key.startswith('idle') and waste['unknown_cache_write_calls']
             lines.append(f"{title}: {'unknown' if blind and waste['idle_gap_rebuilds'] is None else 'none found'}"
@@ -419,16 +424,9 @@ def render_session(d):
 # ---- CLI ----
 
 def collect_results(home, only, since, source='hermes', claude_dir=None):
-    """Tool results (sources.load_tool_results shape) from --source: Hermes state.db, Claude Code transcripts
-    (read at report time, never stored), or both. Claude Code results count as profile 'agent:claude-code'."""
-    out = list(sources.load_tool_results(home, only, since)) if source in ('hermes', 'all') else []
-    if source in ('claude-code', 'all') and (not only or CLAUDE_AGENT in only):
-        from . import claudecode
-
-        out += claudecode.load_tool_results(claudecode.default_dir(claude_dir), since)
-    if source == 'all':  # Codex and OpenCode, for the sessions their ledgers hold
-        out += sources.load_agent_tool_results(home, only, since)
-    return out
+    """Tool results (sources.load_tool_results shape) from --source; Claude Code and ingested agents are read at report
+    time, never stored (``sources.load_outputs``, which also says what was read)."""
+    return sources.load_outputs(home, only, since, source=source, claude_dir=claude_dir)[0]
 
 
 def resolve_session(rows, arg):
@@ -493,7 +491,7 @@ def run(args):
     meta = sources.load_sessions(home)
     every = sources.load_attempts(home, None if tasks else only, None if tasks else since, columns=COLUMNS)  # one read serves both
     rows = [r for r in every if r['started_at'] >= since and (not only or r['profile'] in only)]
-    results = collect_results(home, only, since, source, claude_dir)
+    results, read = sources.load_outputs(home, only, since, source=source, claude_dir=claude_dir)
     session, lost = None, sources.unreadable(home, only)
     if args.session:
         session, why = resolve_session(rows, args.session)
@@ -501,11 +499,14 @@ def run(args):
             print(f'tokenscope profile: {why}', file=sys.stderr)
             return 2
         # the session may straddle the window edge: its own rows and results are loaded without the cutoff
-        rows, results = sources.load_attempts(home, only, None, columns=COLUMNS), collect_results(home, only, None, source, claude_dir)
+        rows = sources.load_attempts(home, only, None, columns=COLUMNS)
+        results, read = sources.load_outputs(home, only, None, source=source, claude_dir=claude_dir)
         d = build(rows, meta, results, days=args.days, session=session, multipliers=mult, top=args.top)
+        rows = [r for r in rows if r['session_id'] == session]
     else:
         report = _outcome_report(tasks, every, meta, mult, only) if tasks else None
         d = build(rows, meta, results, report, days=args.days, multipliers=mult, top=args.top, outcome_note=note, lost=lost)
+    d['waste']['tool_output'] = sources.output_coverage(rows, read)
     if lost:
         d = dict(d, unreadable_ledgers=lost)
         print(f"tokenscope profile: the ledger of {', '.join(lost)} could not be read; totals are lower bounds", file=sys.stderr)
