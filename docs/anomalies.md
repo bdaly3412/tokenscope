@@ -147,13 +147,25 @@ exists, projects included. TokenScope sends nothing itself. A script for cron:
 #!/bin/sh
 # crontab: 0 7 * * * /path/to/this-script
 umask 077
+export LC_ALL=C  # one sort order for sort and comm
+seen=$HOME/.tokenscope-alerts
+touch "$seen" || exit 3
 out=$(mktemp) || exit 3
-trap 'rm -f "$out"' EXIT
+trap 'rm -f "$out" "$out.now" "$out.new"' EXIT
 tokenscope anomalies --fail-on-anomaly --strict --json > "$out"
 code=$?
-[ "$code" -ne 1 ] || jq -c '.alerts[]' "$out" | curl -s -X POST --data-binary @- https://example.invalid/hook
-exit "$code"
+[ "$code" -eq 1 ] || exit "$code"
+jq -c '.alerts[] | {scope, key, metric}' "$out" | sort -u > "$out.now"
+comm -13 "$seen" "$out.now" > "$out.new"
+if [ -s "$out.new" ]; then
+  curl -sf -X POST --data-binary "@$out.new" https://example.invalid/hook || exit 1
+fi
+cp "$out.now" "$seen"
+exit 1
 ```
+
+A flagged day or session stays in the window for up to 28 days, and the command exits 1 for as long. The script therefore remembers
+what it sent and sends only what is new; if sending fails, it tries again the next time.
 
 Without `--fail-on-anomaly` the command always exits 0. The script sends something on exit 1 only: exit 3 is a config error and
 exit 4 means that part of the answer is missing. Both say why on stderr, which cron mails.
