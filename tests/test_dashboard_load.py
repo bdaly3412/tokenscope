@@ -67,7 +67,8 @@ def test_routes_asked_at_once_read_each_file_once_and_answer_as_alone(home, monk
 
 def test_a_kept_file_is_read_again_when_it_changes_and_every_window_is_cut_alike(home, monkeypatch):
     root = claudecode.default_dir(None)
-    plain = {since: claudecode.load_tool_results(root, since) for since in (None, time.time() - 3999)}
+    middle = sorted({r['ts'] for r in claudecode.load_tool_results(root)})[1]  # from the files: they hold whole seconds, the clock does not
+    plain = {since: claudecode.load_tool_results(root, since) for since in (None, middle)}
     monkeypatch.setattr(sources, 'SCAN_TTL', 30)
     sources.scan_cache_clear()
     for since, rows in plain.items():
