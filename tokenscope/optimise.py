@@ -833,28 +833,33 @@ def exposure_split(s, rs):
     assumed spread evenly through each later prompt (an apportionment, not a measurement). Exposure that cannot be joined
     to recorded per-call cache fields (no ledger session such as a Claude Code subagent, fewer ledger calls than
     transcript turns, cache fields not reported) is `unattributed`, never guessed."""
-    ix = s.calls_index()
-    read = write = fresh = unatt = 0.0
+    ix, unatt = s.calls_index(), 0
+    turns = defaultdict(lambda: defaultdict(int))  # {session: {call: result tokens first re-sent there, less those last re-sent before it}}
     for r in rs:
         n, later = r['chars'] // 4, r['later_calls']
         if not later or not n:
             continue
-        starts, calls = ix.get(r['session'], ([], []))
-        ts = r.get('ts')
-        if not isinstance(ts, (int, float)):
-            taken = []
-        else:  # one slice of `later` calls: `calls[k:][:later]` copied the session's whole tail for every result
-            k = bisect.bisect_right(starts, ts)
-            taken = calls[k:k + later]
-        unatt += n * (later - len(taken))
-        for c in taken:
-            inp, cr, cw = c['input_tokens'], c['cached_input_tokens'], c['cache_write_tokens']
-            if not inp or cr is None or cw is None:
-                unatt += n
-                continue
-            fr = min(cr, inp) / inp
-            fw = min(cw, inp - min(cr, inp)) / inp
-            read, write, fresh = read + n * fr, write + n * fw, fresh + n * (1 - fr - fw)
+        starts, ts = ix.get(r['session'], ((), ()))[0], r.get('ts')
+        k = bisect.bisect_right(starts, ts) if isinstance(ts, (int, float)) else len(starts)
+        end = min(k + later, len(starts))
+        unatt += n * (later - (end - k))
+        if k < end:
+            turns[r['session']][k] += n
+            turns[r['session']][end] -= n
+    parts = []  # (cache read, cache write, uncached) tokens of every call that carried any of the results
+    for sid, change in turns.items():
+        calls, held, edges = ix[sid][1], 0, sorted(change)
+        for k, end in zip(edges, edges[1:]):
+            held += change[k]  # whole tokens, so the sum over many results is exact
+            for c in calls[k:end] if held else ():
+                inp, cr, cw = c['input_tokens'], c['cached_input_tokens'], c['cache_write_tokens']
+                if not inp or cr is None or cw is None:
+                    unatt += held
+                    continue
+                fr = min(cr, inp) / inp
+                fw = min(cw, inp - min(cr, inp)) / inp
+                parts.append((held * fr, held * fw, held * (1 - fr - fw)))
+    read, write, fresh = map(math.fsum, zip(*parts)) if parts else (0, 0, 0)
     known = not unatt or read or write or fresh  # nothing could be split: the parts are unknown, not 0
     return dict(cache_read_tokens=round(read) if known else None, cache_write_tokens=round(write) if known else None,
                 uncached_tokens=round(fresh) if known else None, unattributed_tokens=round(unatt),
@@ -2438,7 +2443,7 @@ def render(doc, top=DEFAULT_TOP, show_all=False):
     if u:
         b = u['baseline']
         lines += ['', 'Workload (your own observed usage)',
-                  f"  {figure(u['weighted_units'], o['unweighed_calls'])} weighted units (proxy, not billing), {_n(u['weighted_per_active_day'])} per active day over {u['active_days']} day(s)"
+                  f"  {figure(u['weighted_units'], o['unweighed_calls'])} weighted units (proxy, not billing), {figure(u['weighted_per_active_day'], o['unweighed_calls'])} per active day over {u['active_days']} day(s)"
                   + (f"; {b['change_ratio']:+.0%} vs your own {b['active_days']} earlier active days ({_n(b['weighted_per_active_day'])}/day)" if b['change_ratio'] is not None
                      else f"; {b['basis'].rsplit('; ', 1)[1]}" if 'no change is given' in b['basis'] or b['uncovered_profiles']
                      else '; no baseline yet (needs earlier active days of your own)')]

@@ -6,6 +6,7 @@ read, except at the call where a removed result first appeared (it comes out of 
 Assumptions bias toward lower simulated use (upper bound on savings): no cache-prefix invalidation, no quality loss, no re-summarising cost.
 """
 
+import bisect
 from collections import defaultdict
 from statistics import median
 
@@ -66,8 +67,8 @@ def _delta(sessions, results, weights, mult, meta, refetch, summary, **policy):
         events, pen = [], []
         for r in _results_of(results, key):
             t = (r['chars'] or 0) // 4
-            j = next((i for i, s in enumerate(starts) if s > (r['ts'] or 0)), None)
-            if j is None or (only and r['tool'] != only):
+            j = bisect.bisect_right(starts, r['ts'] or 0)  # the first call after it; whatif() has sorted them
+            if j == len(starts) or (only and r['tool'] != only):
                 continue
             if clip and t > clip:
                 events.append((j, t - clip, True)), pen.append((j, t - clip))

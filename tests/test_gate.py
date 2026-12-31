@@ -78,6 +78,21 @@ def test_unknown_is_reported_and_strict_exits_4(tmp_path, capsys):
     assert code == 1
 
 
+@pytest.mark.parametrize('at', [None, NOW + 3 * 86400], ids=['undated', 'dated later than now'])
+def test_ok_allows_for_calls_that_may_belong_to_the_window(tmp_path, capsys, at):
+    home = make_home(tmp_path)
+    used = check(capsys, home, '--max-day', '9e9')[1]['rules'][0]['observed_max']
+    call(home / 'tokenscope' / 'ledger.sqlite3', 9, 's9', NOW, 100_000, provider='other')
+    with closing(sqlite3.connect(home / 'tokenscope' / 'ledger.sqlite3')) as c, c:
+        c.execute("UPDATE requests SET started_at = ? WHERE session_id = 's9'", (at,))
+    most = used + 100_000 + 50
+    for limit, status, exits in ((most, 'ok', 0), (most - 1, 'unknown', 4), (1, 'breach', 1)):
+        code, d, _ = check(capsys, home, '--strict', '--max-day', str(limit))
+        [rule] = d['rules']
+        assert (code, rule['status'], rule['observed_max']) == (exits, status, most), limit
+        assert ('1 call without a usable start time may belong to this window' in rule['reason']) == (status == 'unknown')
+
+
 def test_route_budgets_and_unknown_route(tmp_path, capsys):
     home = make_home(tmp_path)
     (home / 'tokenscope' / 'budgets.json').write_text(json.dumps(

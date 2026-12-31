@@ -395,7 +395,7 @@
         isNum(reserve) ? h("span", { className: "ts-tick", style: { left: (100 * (1 - reserve)) + "%" }, "aria-hidden": "true" }) : null) : null,
       lim ? h("p", { className: "ts-fine" }, (isNum(reserve) ? Math.round(reserve * 100) + "% is reserved for interactive use" : "Interactive reserve not reported") +
         (isNum(w.background_budget_pct) ? "; background work may use up to " + Math.round(w.background_budget_pct) + "%" : "") + ".")
-        : h("p", { className: "ts-fine" }, "Highest seen in the last 7 days: " + (w.peak_in_data == null ? "unknown" : compact(w.peak_in_data)) + (isNum(w.pct_of_peak) ? "; now " + Math.round(w.pct_of_peak) + "% of that peak" : "") + "."));
+        : h("p", { className: "ts-fine" }, "Highest seen in the last 7 days: " + (w.peak_in_data == null ? "unknown" : (w.peak_lower_bound ? "at least " : "") + compact(w.peak_in_data)) + (isNum(w.pct_of_peak) ? "; now " + Math.round(w.pct_of_peak) + "% of that peak" : "") + "."));
   }
   function Windows({ res }) {
     return h(Async, { res, label: "subscription windows" }, (d) => {

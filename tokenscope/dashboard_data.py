@@ -11,6 +11,11 @@ MAX_RECS = 5
 TOP_SESSIONS = 10
 
 
+# The routes that read tool output, which takes longest: a server computes the others first. These are tiny and never wait.
+HEAVY = frozenset({'tools', 'composition', 'waste', 'optimise', 'recommendations', 'health'})
+NO_TURN = frozenset({'trust', 'context'})
+
+
 def _only(only):
     return list(only) if only else None
 

@@ -98,6 +98,7 @@
         "unknown_usage_calls": { "type": "integer", "minimum": 0 },
         "lower_bound": { "type": "boolean" },
         "peak_in_data": { "type": ["integer", "null"], "minimum": 0 },
+        "peak_lower_bound": { "type": "boolean" },
         "limit": { "type": ["number", "string"] },
         "pct_of_peak": { "type": ["number", "string"] },
         "pct_of_limit": { "type": ["number", "string"] },

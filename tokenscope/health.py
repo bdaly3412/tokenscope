@@ -35,14 +35,14 @@ def _ledger(directory):
 def _stored_from(db, since, now):
     """The time from which the calls of this ledger are stored, when that is more than a day after ``since``; else None. It is
     the first row's, or earlier where rows are known to be deleted only from before some time: a quiet week is not a gap."""
-    first = db.execute(f"SELECT min(started_at) FROM requests WHERE {core.DATED}").fetchone()[0]
+    first = db.execute(f"SELECT min(started_at) FROM requests WHERE {core.dated()}").fetchone()[0]
     if first is None or first <= since + DAY:
         return None
     known = sdk.file_meta(db).get('from')
     if known is None and core._has_table(db, 'request_receipts') and core._has_table(db, 'observer_health') and db.execute(
             "SELECT 1 FROM observer_health WHERE name = 'pruned' AND count > 0").fetchone():
         row = db.execute(f'''SELECT a.retain_until - r.started_at FROM request_receipts a JOIN requests r USING (event_id)
-            WHERE {core.DATED} ORDER BY a.retain_until LIMIT 1''').fetchone()
+            WHERE {core.dated()} ORDER BY a.retain_until LIMIT 1''').fetchone()
         known = now - row[0] if row else None
     start = first if known is None else min(first, known)
     return start if start > since + DAY else None
@@ -58,7 +58,7 @@ def trust(home, only=None, since=None, window=None):
     captured, gaps = {}, []
     calls, undated, unknown, dropped, late, lost, newer, short, full = 0, 0, 0, None, False, [], [], {}, set()
     window = since if window is None else window
-    dated = core.DATED + (' AND started_at >= ?' if since is not None else '')
+    dated = core.dated() + (' AND started_at >= ?' if since is not None else '')
     for name, directory in sources.profile_dirs(Path(home), only):
         try:
             with core.reader(_ledger(directory)) as db:
@@ -69,7 +69,7 @@ def trust(home, only=None, since=None, window=None):
                 # the SQL form of `not measure.usage_known`
                 (n, bad), (loose, loose_bad) = (db.execute(
                     f'SELECT count(*), count(CASE WHEN {_UNUSABLE} THEN 1 END) FROM requests WHERE {where}', args).fetchone()
-                    for where, args in ((dated, () if since is None else (since,)), (core.UNDATED, ())))
+                    for where, args in ((dated, () if since is None else (since,)), (core.undated(), ())))
                 state = capture.check(db, name, since)
                 captured[name] = state['state']
                 if state['state'] == 'known_gap':
@@ -237,8 +237,8 @@ def _entry(name, directory, now):
     try:
         with core.reader(path) as db:
             first, last, recent, loose, bad = db.execute(f"""SELECT
-                min(CASE WHEN {core.DATED} THEN started_at END), max(CASE WHEN {core.DATED} THEN started_at END),
-                count(CASE WHEN {core.DATED} AND started_at >= ? THEN 1 END), count(CASE WHEN {core.UNDATED} THEN 1 END),
+                min(CASE WHEN {core.dated()} THEN started_at END), max(CASE WHEN {core.dated()} THEN started_at END),
+                count(CASE WHEN {core.dated()} AND started_at >= ? THEN 1 END), count(CASE WHEN {core.undated()} THEN 1 END),
                 count(CASE WHEN {_UNUSABLE} THEN 1 END) FROM requests""", (now - DAY,)).fetchone()
             out.update(first_call_at=first, last_call_at=last, calls_last_24h=recent, undated_calls=loose,
                        unknown_usage_calls=bad)

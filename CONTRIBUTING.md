@@ -24,6 +24,7 @@ These keep TokenScope safe to install. Pull requests that break them will be ask
 5. **"Not checked" is never "none".** When a source is missing, cannot be read or was not asked for, no report looks as if there was nothing in it.
 6. **A count of rows is never more than the rows.**
 7. **Different things stay different.** Two folders with the same name, or two profiles with the same session id, are not added together.
+8. **A call dated later than the clock is in no period.** It is left out and named, like a call without a start time.
 
 If a rule cannot hold for your report, add it to the table of that rule in the test, with the reason. A reason has to be one that you can also tell the user.
 

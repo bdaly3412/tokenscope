@@ -13,7 +13,7 @@ import sqlite3
 import tempfile
 
 from . import sources
-from .core import DATED, SPLIT_COLUMNS, reader
+from .core import SPLIT_COLUMNS, dated, reader
 from .diagnose import DEFAULT_WEIGHTS, usage_known, weighted
 
 # GenAI conventions moved out of semantic-conventions into their own repo; attribute names below follow this release.
@@ -37,7 +37,7 @@ def load_rows(home, only=None, since=None, all_outcomes=False):
             with reader(d / 'tokenscope' / 'ledger.sqlite3') as db:
                 if db is None:
                     continue
-                q = f'SELECT * FROM requests WHERE {DATED}' + (' AND started_at >= ?' if since is not None else '')
+                q = f'SELECT * FROM requests WHERE {dated()}' + (' AND started_at >= ?' if since is not None else '')
                 rows += [dict(r, profile=name) for r in db.execute(q, (since,) if since is not None else ())]
         except (OSError, sqlite3.Error):
             continue
