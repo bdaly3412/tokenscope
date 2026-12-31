@@ -3,6 +3,7 @@ import json
 import os
 import shutil
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -16,7 +17,8 @@ def digest(root):
 
 
 def rows(root):
-    with sqlite3.connect(Path(root) / 'tokenscope' / 'ledger.sqlite3') as db:
+    # closed at once: an open connection keeps -wal and -shm files, which digest() would see until a garbage collection
+    with closing(sqlite3.connect(Path(root) / 'tokenscope' / 'ledger.sqlite3')) as db:
         return db.execute('SELECT session_id, model, started_at, input_tokens, cache_write_tokens FROM requests ORDER BY event_id').fetchall()
 
 
