@@ -252,14 +252,15 @@ E = S + DAY  # stopped
 LATER = E + 7 * DAY
 
 
-def monitored(tmp_path, later, others=(), control=None, later_model='m', thin=False, **kw):
+def monitored(tmp_path, later, others=(), control=None, later_model='m', thin=False, extra=(), tweak=None, **kw):
     """An experiment that saved (CHEAPER), then `later` calls of the same sessions' shape after it was stopped."""
     measured_rows = build(*CHEAPER)
     r = ex.report(EXP, measured_rows, in_projects(measured_rows), {}, tmp_path, now=E, control='c')
     assert r['vs_same_length']['verdict'] == 'improved'
     kept = ex.kept(EXP, measured_rows, in_projects(measured_rows), {}, tmp_path, r)
     rows = measured_rows + sessions('p', 30, E + 100, later, 'l') + sessions('c', 2 if thin else 30, E + 100, control or SAME[0], 'cl')
-    rows = rows_with_ids(rows) if 'tasks' in kw else rows
+    rows = rows_with_ids(rows + list(extra)) if 'tasks' in kw else rows + list(extra)
+    kept = dict(kept, **(tweak or {}))
     for x in rows:
         if x['started_at'] >= E:
             x['model'] = later_model
@@ -432,7 +433,8 @@ def test_how_long_both_periods_are_stored_is_said_while_it_runs(running, limit, 
     ('inconclusive (control moved similarly)', {}, 'name an unaffected profile with --control, or judge a longer period'),
     ('inconclusive (control moved similarly)', dict(state='none'), 'run longer, or name an unaffected profile'),
     ('rejected (cost per accepted task rose)', {}, 'revert the change: each call is cheaper'),
-    ('worse', dict(running=False), None), (ex.NOT_READ, {}, None)])
+    ('worse', dict(running=False), None), (ex.NOT_READ, {}, None),
+    (ex.NO_IDS, dict(short=['p'], before=dict(calls=60, capture_gap_sessions=1)), 'some calls name no session')])
 def test_each_verdict_has_one_next_step(verdict, more, says):
     got = advice(verdict, **more)
     assert got == [] if says is None else len(got) == 1 and got[0].startswith(says), got
@@ -560,7 +562,9 @@ UNSTORED = 'the project of these calls is not recorded'
     ([{'k:a': 100}], {'k:a': 80, '': 9, 'old:a': 11}, OLDER),
     ([{'k:a': 100}], {'k:a': 85, '': 15}, None),
     ([{'k:a': 90, '': 10}, {'k:a': 70, '': 10, 'old:b': 20}], {'k:a': 90, '': 10}, OLDER),
-    ([{'k:a': 90, 'old:x': 10}, {'k:a': 74, 'k:b': 11, '': 15}], {'k:a': 90, 'old:x': 10}, ex.OTHER_WORK)])
+    ([{'k:a': 90, 'old:x': 10}, {'k:a': 74, 'k:b': 11, '': 15}], {'k:a': 90, 'old:x': 10}, ex.OTHER_WORK),
+    ([{'k:a': 100}, {'k:b': 100}], {'k:a': 60, '': 40}, ex.OTHER_WORK),  # one of the two surely differs, unknown calls or not
+    ([{'k:a': 70, 'k:b': 30}], {'k:a': 50, 'k:c': 20, '': 30}, ex.OTHER_WORK)])  # one project of several is enough
 def test_whether_two_earlier_mixes_show_the_same_work_as_a_later_one(earlier, later, says):
     got = ex.work_doubt(earlier, later, Folders())
     assert got is None if says is None else got.startswith(says), got
@@ -581,3 +585,18 @@ def test_a_saving_with_the_pass_rate_held_still_holds(tmp_path):
 def test_a_control_with_too_few_calls_is_said_to_be_unchecked(tmp_path):
     m = monitored(tmp_path, CHEAPER[1], tasks=tasks('a', 30, 30) + tasks('l', 30, 30), thin=True)
     assert m['cost'] == 'improved (control not checked)' and m['result'] == 'cannot_tell' and 'control not checked: too little data' in m['notes']
+
+
+@pytest.mark.parametrize('kw, result, says', [
+    # one later call without a session id: how sure a rise is cannot be said
+    (dict(extra=[row('p', None, E + 90, 1000, 0, 1000)]), 'cannot_tell', 'session ids missing'),
+    # the mix of the measured period counts too, not only the one before the change
+    (dict(tweak=dict(after_model_mix={'n': 100.0})), 'cannot_tell', 'but the model mix shifted')])
+def test_more_that_keeps_a_rise_from_ending_an_improvement(tmp_path, kw, result, says):
+    m = monitored(tmp_path, SAME[0], **kw)
+    assert m['result'] == result and says in m['reason'], m
+
+
+def test_a_control_that_rose_does_not_put_a_saving_that_is_still_there_in_doubt(tmp_path):
+    m = monitored(tmp_path, CHEAPER[1], control=(2000, 0, 2000), tasks=tasks('a', 30, 30) + tasks('l', 30, 30))
+    assert m['result'] == 'holds', m
