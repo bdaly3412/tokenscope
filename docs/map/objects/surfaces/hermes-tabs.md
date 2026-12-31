@@ -6,7 +6,7 @@ verified: 2026-12-26 514bcda
 title: hermes-tabs
 description: Hermes web tab and desktop tab, their read-only API, and the shared payload builders.
 files: [tokenscope/dashboard_data.py, tokenscope/ttlcache.py, dashboard, desktop/plugin.js]
-tests: [tests/test_dashboard_backend.py, tests/test_dashboard_cache.py, tests/test_dashboard_profile_scope.py, tests/test_dashboard_v2.py, tests/test_dashboard_integration.py, tests/test_dashboard_render.py, tests/test_desktop_plugin.py, tests/test_use_api_behaviour.py, tests/test_optimise.py, tests/test_ttlcache.py, tests/desktop/runtime-registration.test.tsx]
+tests: [tests/test_dashboard_backend.py, tests/test_dashboard_cache.py, tests/test_dashboard_profile_scope.py, tests/test_dashboard_v2.py, tests/test_dashboard_integration.py, tests/test_dashboard_render.py, tests/test_desktop_plugin.py, tests/test_use_api_behaviour.py, tests/test_hermes_tabs.py, tests/test_optimise.py, tests/test_ttlcache.py, tests/desktop/runtime-registration.test.tsx]
 ---
 
 # hermes-tabs
@@ -35,7 +35,7 @@ The hosts ship the two halves separately and there is no build step, so the page
 
 ## If you change this
 
-- **Hits:** page logic, order or labels: edit both pages (`tests/test_desktop_plugin.py` and `tests/test_use_api_behaviour.py` run checks on both). A builder's payload may reach both pages, standalone and MCP. `TTLCache`: this router, the standalone server and the shared scans in `tokenscope/sources.py`. The installed desktop `plugin.js` may be a copy to re-sync (`docs/dashboard.md:desktop-plugins`). `dashboard/manifest.json` carries a release version.
+- **Hits:** page logic, order or labels: edit both pages (`tests/test_hermes_tabs.py` fails when they say different things; `tests/test_desktop_plugin.py` and `tests/test_use_api_behaviour.py` also check both). A builder's payload may reach both pages, standalone and MCP. `TTLCache`: this router, the standalone server and the shared scans in `tokenscope/sources.py`. The installed desktop `plugin.js` may be a copy to re-sync (`docs/dashboard.md:desktop-plugins`). `dashboard/manifest.json` carries a release version.
 - **Does not hit:** `tokenscope/web/app.js:SECTIONS` for a change to the Hermes pages. A route added here does not appear in `tokenscope/webdash.py:ROUTES`, or the reverse.
 
 ## Surfaces
