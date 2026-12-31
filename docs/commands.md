@@ -68,7 +68,7 @@ The last line of a text report, `tokenscope health`, the bar of the dashboard an
 
 **What it does.** It compares the size and time of each file with those of the last read. If something changed, one background ingest reads those files only. Codex and OpenCode sessions that changed are also [compared with their own totals](measurement.md#calls-that-were-never-recorded); an OpenCode session is read whole for that. It shares the lock of the [plugin hooks](plugins.md), so two never run at once, and a call read twice is counted once. An agent looked at less than 60 seconds ago is not looked at again, except by the Refresh button. If nothing changed for a day it runs anyway, so that calls past [their time](sdk.md#calls-read-from-an-agents-own-files) are deleted.
 
-**When it does not work,** the report shows what is stored and says why: another ingest holds the lock, a file cannot be read, the home cannot be written, or time ran out. A report waits 2 seconds at most. A slower ingest continues in the background, and the next report has its calls.
+**When it does not work,** the report shows what is stored and says why: another ingest holds the lock, a file cannot be read, the home cannot be written, or time ran out. A report waits 2 seconds at most. A slower ingest continues in the background, and the next report has its calls. Some commands [wait longer](#how-long-a-command-waits).
 
 **No verdict without the newest usage.** The figures are still shown, but what you or a script would act on is held back while an agent the command reads is not up to date for one of these reasons:
 
@@ -83,7 +83,29 @@ The last line of a text report, `tokenscope health`, the bar of the dashboard an
 | `outcomes --baseline`, `counterfactual`, `route simulate`, `route recommend` | no comparison, no quality verdict, nothing recommended or written |
 | `budgets suggest --write` | nothing is written, exit 3 |
 
-Usually this is the first update after a long time, which takes more than 2 seconds. Run the command again in a moment, or run `tokenscope ingest <agent>`, which returns when all is read. If a file can never be read, `tokenscope ingest <agent>` counts it: correct its permissions or move it away. `--no-ingest` gives the verdict on what is stored. An experiment that was stopped before the last update is not affected.
+Usually this is the first update after a long time, which takes longer than the command waits. Run the command again in a moment, or run `tokenscope ingest <agent>`, which returns when all is read. If a file can never be read, `tokenscope ingest <agent>` counts it: correct its permissions or move it away. `--no-ingest` gives the verdict on what is stored. An experiment that was stopped before the last update is not affected.
+
+### How long a command waits
+
+| Command | Waits at most |
+| --- | --- |
+| `check --strict`, `anomalies --fail-on-anomaly`, `experiment stop`, `experiment link`, `budgets suggest --write`, `route recommend --write` | 60 seconds: a script goes by the exit code, or the result is kept |
+| the same, called by an agent as a hook or status line | 2 seconds |
+| every other report, and `check` without `--strict` | 2 seconds |
+
+It is a limit, not a delay: the command goes on as soon as the files are read. After 2 seconds a line on stderr says what it waits for. If you press Ctrl-C then, the command ends with exit 130 and the files are still read in the background.
+
+`--wait SECONDS` sets another limit on `check`, `anomalies`, `budgets`, `experiment stop`, `experiment link` and `route recommend`. Less than 2 counts as 2.
+
+**In a hook or status line** of an agent, use `check` without `--strict`, or add `--wait 0`. TokenScope sees by itself that an agent calls it when `CLAUDE_PROJECT_DIR` is set, or when the JSON that agents write to a hook is waiting on stdin. It cannot see that when a script of yours has read this JSON before it calls TokenScope. `tokenscope statusline` and `tokenscope hook` never wait.
+
+**In a scheduled job,** read the files first. `tokenscope ingest` has no time limit and returns when all is read, so this holds for any amount of new files:
+
+```sh
+tokenscope ingest claude-code && tokenscope ingest codex && tokenscope check --strict
+```
+
+Name the agents you use. If an ingest fails, the job ends with its exit code and `check` does not run. `check` then looks for what changed in the meantime, and is still `unknown` if a file could not be read. Do not add `--no-ingest`: `ingest` counts a file it could not read but exits 0.
 
 **What it cannot show yet.** The newest response in a Claude Code transcript is left out until the file has been quiet for two minutes or another response follows, because it may still be growing.
 
@@ -109,4 +131,4 @@ Usually this is the first update after a long time, which takes more than 2 seco
 | 200 changed files in each of two agents | 0.5 s |
 | every file must be read again, as after an update from the last release | 2.0 s, the limit; the rest took 3 s in the background |
 
-The limit is 2 seconds: the ordinary cases took less than a fifth of it here, which leaves room for slower machines and larger histories.
+A report waits 2 seconds at most: the ordinary cases took less than a fifth of it here, which leaves room for slower machines and larger histories. The 60 seconds are for the last case and for a day of heavy use: 1.1 GB of new transcripts, read on one CPU core, took `check --strict` 5 to 6 seconds.

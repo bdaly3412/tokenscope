@@ -16,6 +16,7 @@ those and waits LIMIT seconds for it at most. It never raises and never fails th
 import json
 import os
 import sqlite3
+import stat
 import sys
 import threading
 import time
@@ -27,6 +28,7 @@ from . import claudecode, codex, core, hookrun, opencode, sdk, sources
 
 SWITCH = 'TOKENSCOPE_AUTO_INGEST'
 LIMIT = 2.0  # seconds a report waits at most; docs/commands.md has the measurements behind it
+WAIT = 60.0  # the same for a command whose exit code or kept result is the answer (`decides`)
 PAUSE = hookrun.DEBOUNCE_SECONDS
 DAY = 86400
 AGENTS = {'claude-code': ('Claude Code', claudecode, 'CLAUDE_CONFIG_DIR'), 'codex': ('Codex', codex, 'CODEX_HOME'),
@@ -52,6 +54,7 @@ REPORTS = {'today', 'week', 'models', 'sessions', 'trend', 'tools', 'projects', 
            'anomalies', 'latency', 'context', 'profile', 'optimise', 'composition', 'history', 'report', 'check', 'outcomes',
            'counterfactual'}
 NESTED = {'budgets': {'suggest'}, 'experiment': {'report', 'stop', 'link'}, 'route': {'simulate', 'recommend'}, 'task': {'show'}}
+WAITS = {'check', 'anomalies', 'budgets', 'experiment', 'route'}  # they take --wait, and wait by themselves when `decides`
 EVERY_PROFILE = {'outcomes', 'counterfactual', 'anomalies', 'optimise', 'optimize'}  # --profile does not limit all they read
 
 
@@ -99,6 +102,7 @@ class _Agent:
         self.hooks = home / 'tokenscope' / 'hooks'
         self.lock, self.note = self.hooks / f'{name}.lock', self.hooks / f'{name}.auto'
         self.proc, self.waited, self.changed, self.ours = None, False, True, None
+        self.ran = False  # an update that an earlier report started was still running
 
     def noted(self):
         try:
@@ -196,9 +200,10 @@ def _agents(home, only):
                 yield found
 
 
-def update(home, only=None, *, on=None, force=False, limit=None):
+def update(home, only=None, *, on=None, force=False, limit=None, longer=None):
     """Bring the agents of ``home`` up to date and return [{agent, label, state, updated_at, note}], one for each agent whose
-    ledger was filled from its files. ``force``: also when that was done less than PAUSE ago. ``on`` False only looks."""
+    ledger was filled from its files. ``force``: also when that was done less than PAUSE ago. ``on`` False only looks. ``longer``:
+    asked once, with the labels of the agents that are not done when the limit is over; returns the seconds to wait in all."""
     began, now = time.monotonic(), time.time()
     deadline, half = (began + (LIMIT if limit is None else limit) / d for d in (1, 2))
     home = Path(home).absolute()
@@ -216,6 +221,8 @@ def update(home, only=None, *, on=None, force=False, limit=None):
             a.state = 'off'
         if a.state is None and not force:
             a.rest(now)
+            if longer and a.state in TROUBLE:  # what a report was content with is no answer: see it through
+                a.ran, a.state = a.state == 'running', None
         if a.state is None:
             todo.append((a, linking, threading.Thread(target=a.link if linking else a.check, daemon=True)))
             todo[-1][2].start()
@@ -229,6 +236,7 @@ def update(home, only=None, *, on=None, force=False, limit=None):
             waiting.append(a)
         else:
             a.nothing_new(now)
+    pause = 0.01
     while waiting:
         for a in waiting:
             try:
@@ -238,11 +246,15 @@ def update(home, only=None, *, on=None, force=False, limit=None):
             except Exception:  # noqa: BLE001
                 a.state = 'failed'
         waiting = [a for a in waiting if a.state is None]
-        if not waiting or time.monotonic() >= deadline:
+        if not waiting:
             break
-        time.sleep(0.01)
+        if longer and time.monotonic() >= deadline:
+            deadline, longer, pause = began + longer([AGENTS[a.name][0] for a in waiting]), None, 0.1
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(pause)
     for a in waiting:
-        a.state = 'running' if a.proc else 'busy'
+        a.state = 'running' if a.proc or a.ran else 'busy'
         if a.proc:  # the dashboard and the MCP server live on: a killed child nobody waits for looks alive, and so does its lock
             threading.Thread(target=a.proc.wait, daemon=True).start()
     return [entry(a) for a in agents]
@@ -301,13 +313,22 @@ def line(entries, now=None):
 # ---- the command line ---------------------------------------------------------------------------------------------------
 
 def add_flags(commands):
-    """``--no-ingest`` on every command that brings the data up to date."""
+    """``--no-ingest`` on every command that brings the data up to date, ``--wait`` on those whose exit code or result is kept."""
+    def seconds(text):
+        value = float(text)
+        if not 0 <= value < 1e6:  # nor nan
+            raise ValueError
+        return value
     for name in {*REPORTS, *NESTED, 'dashboard', 'mcp'}:
         parser = commands.choices[name]
         for sub in ([p for a in parser._actions if type(a.choices) is dict for n, p in a.choices.items() if n in NESTED[name]]
                     if name in NESTED and name != 'budgets' else [parser]):
             sub.add_argument('--no-ingest', action='store_true',
                              help=f'show what is stored, without reading new agent files first ({SWITCH}=0 does it for every command)')
+            if name in WAITS and not sub.prog.endswith((' report', ' simulate')):
+                sub.add_argument('--wait', type=seconds, metavar='SECONDS',
+                                 help=f'wait at most this long for new agent files to be read (default {WAIT:g} where the exit code or a kept '
+                                      f'result depends on it, else {LIMIT:g}, which is also the least)')
 
 
 def applies(args):
@@ -316,6 +337,52 @@ def applies(args):
     if name == 'history':
         return action is None
     return name in REPORTS and action != 'inspect' or action in NESTED.get(name, ())
+
+
+def decides(args):
+    """Whether something goes by the exit code of this command, or it keeps what it finds: it then waits for the answer. A plain
+    `check` does not: it passes on unknown, and is what fits a hook."""
+    if args.command == 'anomalies':
+        return args.fail_on_anomaly or bool(getattr(args, 'strict', False))
+    return bool(args.command == 'check' and args.strict or args.command in ('budgets', 'route') and getattr(args, 'write', None)
+                or args.command == 'experiment' and args.action in ('stop', 'link'))
+
+
+def in_a_hook():
+    """Whether an agent runs this as its hook or status line, which must not take long. Agents write JSON to the stdin of those,
+    and no command here that updates first reads stdin, so it is still there. Claude Code also names the project in the environment."""
+    if os.environ.get('CLAUDE_PROJECT_DIR'):
+        return True
+    with suppress(Exception):  # no stdin, or one that cannot be asked
+        fd = sys.stdin.fileno()
+        if not (stat.S_ISFIFO(mode := os.fstat(fd).st_mode) or stat.S_ISSOCK(mode)):
+            return False
+        if os.name == 'nt':
+            import ctypes
+            import msvcrt
+            left = ctypes.c_ulong()
+            return bool(ctypes.windll.kernel32.PeekNamedPipe(ctypes.c_void_p(msvcrt.get_osfhandle(fd)), None, 0, None, ctypes.byref(left), None)
+                        and left.value)
+        import fcntl
+        import struct
+        import termios
+        return struct.unpack('i', fcntl.ioctl(fd, termios.FIONREAD, b'\0' * 4))[0] > 0
+    return False
+
+
+def patience(args):
+    """``longer`` of update() for this command: None when it answers with what it has after LIMIT."""
+    asked = getattr(args, 'wait', None)
+    if asked is None and (not decides(args) or in_a_hook()) or asked is not None and asked <= LIMIT:
+        return None
+
+    def longer(labels):
+        if asked is None and in_a_hook():  # its input may have come only now
+            return 0
+        most = WAIT if asked is None else asked
+        print(f"tokenscope: waiting for the new files of {', '.join(labels)} to be read, {most:g} seconds at most (--wait)", file=sys.stderr, flush=True)
+        return most
+    return longer
 
 
 def behind(args, until=None):
@@ -334,7 +401,11 @@ def around(args, run):
     """Bring the data up to date, run the report (which finds how that went in ``behind``), then say how old it is: in the text,
     or beside JSON and HTML on stderr when the update did not work."""
     only = None if args.command in EVERY_PROFILE | set(NESTED) else getattr(args, 'profile', None)
-    told = update(sources.hermes_home(getattr(args, 'home', None)), only, on=enabled() and not args.no_ingest)
+    try:
+        told = update(sources.hermes_home(getattr(args, 'home', None)), only, on=enabled() and not args.no_ingest, longer=patience(args))
+    except KeyboardInterrupt:
+        print('tokenscope: stopped before an answer; the files are still read in the background', file=sys.stderr)
+        return 130
     args.updates = told
     code = run()
     if getattr(args, 'json', False) or getattr(args, 'stdout', False):

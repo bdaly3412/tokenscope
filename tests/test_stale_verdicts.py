@@ -35,6 +35,12 @@ def entry(state='running', updated_at=0.0, agent='claude-code'):
                 note=why and why.format(agent=agent, variable=''))
 
 
+@pytest.fixture(autouse=True)
+def no_longer(monkeypatch):
+    """What happens when the time is over; tests/test_check_waits.py has the waiting."""
+    monkeypatch.setattr(refresh, 'WAIT', 0)
+
+
 def told(monkeypatch, *entries):
     """As if the automatic update had ended like that."""
     monkeypatch.setattr(refresh, 'update', lambda *a, **kw: list(entries))
@@ -325,7 +331,7 @@ def test_a_command_whose_verdict_reads_every_ledger_updates_every_agent(monkeypa
     from tokenscope.cli import build_parser
 
     asked = []
-    monkeypatch.setattr(refresh, 'update', lambda home, only=None, on=None: asked.append(only) or [])
+    monkeypatch.setattr(refresh, 'update', lambda home, only=None, **kw: asked.append(only) or [])
     for words in (['optimise', '--profile', 'coder'], ['optimize', '--profile', 'coder'], ['models', '--profile', 'coder']):
         refresh.around(build_parser().parse_args(words), lambda: 0)
     assert asked[:2] == [None, None] and asked[2]

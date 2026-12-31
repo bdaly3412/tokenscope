@@ -8,7 +8,7 @@ Two read-only commands. They never call a model or a network, never change Herme
 ```text
 tokenscope check [--max-5h N] [--max-day N] [--max-week N] [--max-context-pct N]
                  [--max-rebuilds-per-day N] [--max-waste-per-day N] [--strict] [--json]
-                 [--context-max-age-hours H]
+                 [--context-max-age-hours H] [--wait SECONDS]
                  [--profile P ...] [--home DIR]
 ```
 
@@ -69,7 +69,11 @@ quiet day with ledger rows older than 24 h is a real 0. Weighted rules count eve
 | `insufficient_coverage` | `unknown` | recorded use is within the limit, but a profile's record starts inside the window (`covered_hours`, `partly_recorded_profiles`) |
 | `measurement_unavailable` | `unknown` | something the rule needs was not recorded or could not be read, or the newest usage of an agent is missing |
 
-`check` first [reads new agent files](commands.md#automatic-update). If that did not finish or did not work, a limit may already be broken by calls it has not seen, so every rule that is not a breach is `unknown`. The reason names the agent, the last line says why and what to do, and `not_up_to_date` in `--json` has both. After a long time without a report the first `check` can end like this: run it again in a moment, or run `tokenscope ingest <agent>` before it. In a CI or cron job, do the second.
+`check` first [reads new agent files](commands.md#automatic-update). If that did not finish or did not work, a limit may already be broken by calls it has not seen, so every rule that is not a breach is `unknown`. The reason names the agent, the last line says why and what to do, and `not_up_to_date` in `--json` has both. With `--strict` it waits up to 60 seconds for the files, else 2; `--wait SECONDS` sets another limit ([how long a command waits](commands.md#how-long-a-command-waits), also for hooks). In a CI or cron job, read the files first, which has no limit:
+
+```sh
+tokenscope ingest claude-code && tokenscope ingest codex && tokenscope check --strict
+```
 
 So on a new ledger `--strict` exits 4 for a weekly rule until every profile has a week of history; start with `--max-5h`
 or `--max-day`, or leave a new profile out with `--profile`. The waste rule reads tool results as `waste` does ([mcp.md](mcp.md) lists where from). It is unknown unless the output of every session with calls in the last 24 h was read (Hermes `state.db`, Claude Code transcripts, Codex and OpenCode files), unless the waste that was seen already breaches. A profile with no reader (an SDK or OTLP agent) leaves it unknown. `budgets suggest` leaves out, and counts as unknown, every period whose output was not all read.
