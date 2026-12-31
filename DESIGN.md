@@ -2,7 +2,7 @@
 
 You open this page to learn three things: how much your agents used, what is unusual or costly about it, and what to look at first. The page answers in that order. Every chart answers one question, and its heading says the answer.
 
-This file is the standard for the standalone dashboard (`tokenscope/web/`). Why it looks like this, the directions that were not taken and the build order are in [docs/dashboard-redesign.md](docs/dashboard-redesign.md). The page is rebuilt to this standard step by step; that document says how far it is.
+This file is the standard for the standalone dashboard (`tokenscope/web/`). Why it looks like this, the directions that were not taken and what is still unchecked are in [docs/dashboard-redesign.md](docs/dashboard-redesign.md).
 
 ## Principles
 
@@ -79,19 +79,19 @@ Nothing is smaller than 11.5px. Sentence case everywhere, no uppercase labels. `
 ## Page order
 
 1. **Bar.** Mark, section links, agent menu, date range, time of the last update. Sticky on wide screens.
-2. **Lead.** Total tokens as the one large figure, four supporting figures, and context now: one row per agent with its size, limit marks and the age of the reading. A chat near its limit replaces the heading of that group and moves it to the front.
-3. **Timeline.** Three lanes on one axis, and the day panel.
+2. **Lead.** Total tokens as the one large figure, four supporting figures, and context now: one row per agent with its size, limit marks and the age of the reading. A chat near its limit replaces the heading of that group and moves it to the front. Under both stands one line on whether the data can be trusted, with its reasons behind it.
+3. **Timeline.** Three lanes on one axis, and the day panel. Exact values, unusual activity and what a weighted unit is open below the lanes.
 4. **What to look at first.** Findings as rows, then which agents were checked and which were not.
 5. **Context.** The largest prompt opened, then what was sent again.
 6. **Sessions.** The ten heaviest, each with its growth curve, and the open one in detail. Comparing two sessions happens here.
 7. **Before and after.** The days around a date you choose.
-8. **Tools.** The table and round trips, loaded when opened.
+8. **Tools and models.** Usage by model, then the tool table and round trips, loaded when opened.
 
 ## Chart rules
 
 - **Title.** Each chart answers one question. If you cannot write the question in the table below, leave the chart out.
 - **One scale.** Never two y axes. Marks that are compared share a scale: both sides of the cache lane, all ten session curves, both sessions in a comparison.
-- **Bars** are at most 28px wide, with a 2px gap in the sheet colour between stacked parts. Lines are 1.5 to 2px. Dots are 11px with a 2px ring in the sheet colour.
+- **Bars** are at most 28px wide, with a 2px gap in the sheet colour between stacked parts. Lines are 1.5 to 2px. Dots are 11px with a 2px ring in the sheet colour, and 8 or 6px where many sessions share the width.
 - **Gridlines** are solid hairlines, at most three with the baseline. Axis labels sit in a 44px gutter on the left, never over the marks. Round to clean values: 2.5M, not 2.38M.
 - **Reference lines** (the hand-off mark) are 1.5px, dashed 6 on 4 off, in `--ink-3`, and named in the lane text or the legend.
 - **Labels.** A legend names every series and carries its total, so it is also the table of totals. A label goes inside a mark only when it fits; otherwise the name and value go in a list beside it.
@@ -142,7 +142,7 @@ Headings made from numbers follow the same limits. "used 67% of the units" becom
 - **Loading.** First load: still blocks in the shape of the section, no shimmer. Later loads keep the old content at 55% until the new one is ready, so nothing jumps. A slow part (tool results, prompt contents) says what it is reading.
 - **Empty.** Say what is missing and the one command that fills it. No calls in the range is not the same as no ledger.
 - **Failed.** Only that section says so, with Retry. The rest of the page stays.
-- **Partial.** One line under the lead names the ledger that could not be read; totals say "at least".
+- **Partial.** Totals say "at least". The data line under the lead takes its words from the server (`/api/trust`). It is plain when there are no known gaps, has the warning icon and colour when the data is partial, and stands open in a frame when a ledger could not be read. When nothing at all can be read, that line is the page.
 - **Not checked.** Listed by agent beside the findings with the reason. Never folded into "nothing found".
 - **Self-updating.** The bar shows the age of the data. An update never moves the page, the selection or focus, and only changed values change.
 

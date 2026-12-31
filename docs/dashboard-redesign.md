@@ -2,7 +2,7 @@
 
 [Design standard](../DESIGN.md) · [How the page works today](dashboard-standalone.md) · issue #203
 
-Status, 2026-12-31: the direction is chosen and `DESIGN.md` is rewritten for it. **The page itself has not changed yet.** The build order is at the end.
+Status, 2026-12-31: built. The page follows `DESIGN.md`, every step below is done, and what nobody has checked yet is [at the end](#checked-and-not-checked).
 
 ## What was wrong
 
@@ -55,44 +55,31 @@ It borrows from the other two. Headings are sentences made from the data, as in 
 - **Briefing** would be the easiest to read and the most distinctive, and the best thing to send to someone else. Choose it if the page is mostly read once a week. The cost is exploration, and about ten sentence templates that each need rules for unknown data.
 - **Sessions** would be the fastest tool for finding an expensive session and the closest to Linear. Choose it if most visits start from "what was that session". The cost is that a new user sees a table first, and the API must send every session.
 
-To change the choice, only `DESIGN.md` from "Page order" to "Contracts" and the build plan below change. Colours, type, marks for uncertainty and states hold for all three.
+To change the choice, only `DESIGN.md` from "Page order" to "Contracts" and the page change. Colours, type, marks for uncertainty and states hold for all three.
 
-## Build plan
+## How it was built
 
-Wait for #194 (findings and tool results for every agent, "not checked") and #199 (context for every agent, age of the reading, self-updating). Both change what the page shows, and this plan uses their payloads as they are.
+### Data the API did not send
 
-### Data the API does not send yet
+All fields are additive and sent only to the standalone page, so the CLI and the Hermes tab keep their payloads.
 
-All fields are additive. `trend_report` and `sessions_report` also feed the CLI and the Hermes tab, so each addition is opt-in, as `profile_calls` is today, and other payloads stay as they are.
+| Needed for | Added |
+|---|---|
+| Usage lane | per day and agent: calls, weighted units, calls with unknown usage (`trend`) |
+| Cache lane, before and after | per day: units read from cache, rebuilds, what they wrote, calls that did not report it (`trend`), with the 30K limit of `sessions` |
+| Session lane | the largest prompt and start of every session, up to 1,000, and how many were left out (`sessions.sizes`) |
+| Session detail | every rebuild call beside the evenly spaced sample |
+| Context section | a route of its own, `composition` |
+| Findings | an observed finding whose size is characters / 4 no longer carries the "measured" mark |
 
-| Needed for | Missing | Where it comes from |
-|---|---|---|
-| Usage lane | Per bucket and agent: calls, weighted units, calls with unknown usage, recorded or not | `breakdown.trend_report`: the rows are already grouped by day and carry the profile; start dates are in `covered_from` |
-| Cache lane, before and after | Per bucket: tokens read from cache, rebuilds, tokens written by rebuilds, calls that did not report cache fields | the same rows. Use the 30K limit of `sessions_report` so both agree |
-| Session lane | For every session in the range: hash, agent, start, largest prompt, rebuilds, weighted units. Now only the top ten are sent | `breakdown.sessions_report`, before it cuts to `top`. Cap the list and send how many were left out |
-| Session detail | Rebuild calls that the 48-call sample leaves out | `breakdown._profile_calls`: always keep them, with a cap of their own |
-| Context section | What the largest prompt held, and what was sent again. No route has it | new route on `composition.load` and `composition.build`, sending only `components`, `unexplained`, `largest_request` and `support` per source. It reads session files, so it loads after the first paint, only when the section comes into view |
-| Findings row | An estimate must not carry the "measured" mark. `dashboard_data.plain` marks every `observed` finding as measured, also where the size is characters / 4 | the qualifier and metric in `impact`; decide it together with #194 |
-| Agent names | OpenCode is shown as "Agent · opencode" | `webdash.KNOWN_LABELS` |
+**The cost of `composition`** was measured before it was added, on synthetic homes and one Linux machine: 0.14 s on the demo at 14 days, 0.5 s on 10,000 sessions without transcripts, 0.9 s on the demo at 90 days, and 2.6 s on 59,600 calls with 184 MB of transcripts. So it is asked for only when the section comes into view, and is cached like the rest. The new daily fields add at most 20 ms to `trend`.
 
-`composition` took 90 to 140 ms on the demo home. On real transcripts it is unmeasured, and that must be known before the route is added. It must also use the same transcript rule as `--home` elsewhere: a demo home never reads your own transcripts.
+### Different from the plan
 
-### Sections, in order
-
-| Step | Section | Reads | Notes |
-|---|---|---|---|
-| 1 | Tokens, type, bar, page frame | - | `app.css` from the table in `DESIGN.md`, with a test that the two agree |
-| 2 | Data fields above | - | builders and their tests before any chart |
-| 3 | Timeline and day panel | `trend`, `sessions`, `anomalies` | replaces the trend, ranking, cache and unusual-activity panels. Keeps the table of exact values. Agent colours from `sources` |
-| 4 | Lead and context now | `models`, `overview`, `trend`, `context` | the comparison is `trend.change_pct` with its existing rules; when it is null, say why |
-| 5 | Findings | `optimise`, `recommendations` | rows, coverage by agent from #194 |
-| 6 | Sessions | `sessions` | list, open session, comparison of two on one scale |
-| 7 | Context | new route | loads on view; per source, because support differs by agent |
-| 8 | Before and after | `trend` | computed in the page from the new daily fields; no new route. Withheld when a day is not fully recorded or a call has unknown usage |
-| 9 | Tools, models, empty and failed states, onboarding | `tools`, `models` | the model table moves here |
-| 10 | Documentation and screenshots | - | `dashboard-standalone.md`, the map card, the dashboard skill, README images |
-
-Steps 1 to 3 already give a better page than today's, so they can ship first if the rest is late.
+- The comparison in the lead uses the period before the chosen range when it is recorded, and otherwise the last 7 days against the 7 before. The plan had only the second.
+- Findings with the same headline and advice are one row, so two tools with large results are not two findings.
+- Unusual activity is not a section. The day panel says it for the chosen day, and the list opens below the lanes.
+- The data check of #143 is the line under the lead. Its slow part is read when somebody opens it.
 
 ### How to look at it
 
@@ -104,11 +91,17 @@ python scripts/design_tokens.py --check
 
 `preview_dashboard.py` puts the shipped page and one home's payloads into a single file that opens without a server. `--drop trend` shows a failed section and `--run` runs a line of JavaScript first, for example to open the agent menu. Use the default 5-day demo with `--days 7` to see unrecorded days and calls without usage. It does not test the server, the security policy or real timing: do that in a browser against `tokenscope dashboard`.
 
-### Before it is called done
+### Checked and not checked
 
-- Each heading made from data has a test for complete, partly unknown and empty input.
-- Screens at 320, 390, 768, 1024 and 1440px, light and dark, forced colours, 200% zoom, keyboard only, and no message in the console under the real security policy.
-- `scripts/bench_dashboard.py` and the page timings before and after, against the budgets in `DESIGN.md`.
+Looked at as pictures, light and dark, at 320, 390, 768, 1024 and 1440px (not every pair): demo data for 5 and 30 days, 8 agents with 40-character names, one SDK agent, only OpenCode, 10,000 sessions over 90 days, usage that nobody reported, a day of zero usage, one ledger and every ledger unreadable, an empty home, failed sections, a chat near its limit, open details and two sessions compared.
+
+`tests/test_dashboard_page.py` runs the whole script under Node on what the server really answers for most of those homes. It opens every disclosure, uses every menu and presses the buttons in the timeline, the sessions and the context tabs.
+
+**Nobody has checked** the page in a real browser under the real security policy: keyboard only, a screen reader, forced colours, 200% zoom, touch, printing, scrolling with the sticky bar, and the timings against the budgets in `DESIGN.md`. The pictures come from a previewer that has no server.
+
+### The Hermes tab and the desktop tab
+
+They keep their layout and the look of their host. One thing carried over: a finding that was observed but whose size is estimated no longer has the "Measured" mark there. Not carried over: usage by agent and day, the cache and session lanes, and one row for findings with the same advice. Those need the new daily fields in the Hermes payload and a design inside the host theme, which is a change of its own.
 
 ## Before this redesign
 

@@ -12,15 +12,16 @@ Run `tokenscope --version`. If the command is not found, tell the user to instal
 
 ## Steps
 
-1. Refresh the ledgers if the user wants current data: `tokenscope ingest claude-code --since 2`, `tokenscope ingest codex --since 2`.
+1. Refresh the ledgers if the user wants current data: `tokenscope ingest claude-code --since 2`, `tokenscope ingest codex --since 2`, `tokenscope ingest opencode --since 2`.
 2. Start it: `tokenscope dashboard --days 7` (opens a browser; use `--no-open` to only print the URL, `--port N` for a fixed port).
 3. It runs in the foreground until Ctrl-C, so start it as a background process if your shell tool supports that, then give the user the printed URL (it carries a per-run token). Do not leave it running unasked: tell the user how to stop it.
-4. Explain what the page shows: a "what to look at" strip, measured versus estimated headline numbers, usage by agent and model, a daily trend that draws uncovered days as gaps, top sessions, context and cache, and anomalies.
+4. Explain what the page shows, from top to bottom: the total and how full each current chat is; a line on whether the data can be trusted; a timeline of usage by agent, cache use and sessions per UTC day (click a day to read it); what to look at first; what fills the largest prompt; the heaviest sessions, two of which can be compared; the days before and after a change; tools and models.
+5. Explain the marks if asked: solid is measured, hatched is estimated, a dashed cap means "at least", a dashed outline "not reported", an open bracket "not recorded", and orange a cache rebuild.
 
 ## Notes
 
 - Loopback only and read-only: it never changes a ledger and makes no external request.
-- Source switcher: Hermes profiles, Claude Code, Codex and SDK agents each show only what was ingested.
+- Source switcher: Hermes profiles, Claude Code, Codex, OpenCode and SDK agents each show only what was ingested.
 
 ## Honesty rules
 
