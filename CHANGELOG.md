@@ -58,6 +58,7 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 - `optimise` capabilities name `codex` and `opencode` separately instead of folding them into `sdk`.
 
 ### Added
+- MCP tool `explain_session`: why one session was heavy, as `tokenscope session` says it, by its 8-hex id or `latest`. It leaves out project, profile and file names. When no session or several fit, it lists those it could be ([docs/mcp.md](docs/mcp.md)).
 - The Hermes tab and the desktop tab show the last 14 days one by one: a row of bars for each profile in scope, and what was read from the cache against what was written to it again. Days that are not recorded, not reported or only partly reported have their own marks and words, and a table has the exact values. `/trend` of the Hermes plugin gains `agents` and `cache` for each day; it names only the profiles in scope.
 - Both tabs show findings of one rule with the same advice as one row, each with its own size and evidence mark, as the standalone dashboard does.
 - `tokenscope session ID` explains one session: what it used and how much of that is unknown, the calls where the prompt grew most with the tool results that entered just before, cache rebuilds with the gap before them, files read again, the children it started, and what to look at first by the rules of `waste`. ID is the short id of `sessions`, the agent's own id or `latest`; an unknown or ambiguous one ends with exit 3 and the candidates. `--compare OTHER` shows two sessions side by side without a verdict. It works for Hermes, Claude Code, Codex, OpenCode and SDK agents and says what each cannot provide. `--json` follows `schemas/session.json` ([docs/session.md](docs/session.md)).
@@ -105,6 +106,8 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 - Dashboard profiler: section navigation, a session explorer that compares two sessions call by call, and on-demand tool exposure in the standalone dashboard; matching section navigation in the Hermes tab and desktop page. See [docs/dashboard-redesign.md](docs/dashboard-redesign.md).
 
 ### Fixed
+- `tokenscope experiment` takes `--home` and `--store` after the action too, as in `experiment list --home DIR`. It said `unrecognized arguments`.
+- `experiment start --lever model=NAME` says that the expected value must be a number and what to write instead. It said `could not convert string to float`, and took `nan`.
 - `compress-experiment report` no longer says `non-inferior within margin`, or recommends the cheaper arm, when no attempt passed in either arm (#329). It says so, and that the check command may be at fault.
 - `compress-experiment run` refuses at once, with exit 3 and the process that runs it, when the same experiment is already running in that home. Two copies both spent quota and spoiled each other's runs. The lock goes when the process ends, also when it is killed, and `list` and `report` work meanwhile. The calibration in `benchmarks/focused/` and the experiment of issue #146 no longer run side by side either: they share a work folder.
 - `outcome record --session` and `outcome run --session` take the 8-character short id that reports print. When one recorded session has it, the full id is stored and the command says which session that was. A short id that several sessions or none have is stored as given, with a warning.
@@ -114,6 +117,14 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 - `tokenscope ingest codex` no longer says that a session whose files hold no token count was compared with its total, or gives `at least 0` tokens as missing. The note about sessions not compared says that only those with a total can be.
 - The header of `tokenscope anomalies` names the window and, apart from it, the days that were recorded in full.
 - Reports say `1 call` and `1 session`, not `1 calls` and `1 sessions`.
+- The dashboard and both Hermes tabs count what calls with incomplete usage did report, as `today`, `models` and `sessions` do. An agent that never reports cache writes had "not reported" where the commands say "at least", and sessions were listed out of order.
+- The HTML report does the same in its tables and its chart, and has a figure for all recorded calls.
+- The dashboards and MCP say that recorded outcomes are not read there. They said "0 recorded outcomes" on a home that has some.
+- The day panel of the dashboard says that today is judged when it has ended, and which measures of a day were not judged. It called a day "within the usual range" under weighted units that were not judged.
+- The advice of a finding about unusual days no longer sends you to flagged sessions when there are none.
+- MCP `usage_summary` and `compare_agents` name agents recorded through the SDK. Their calls were in the total and in no row. `usage_summary` also gives `weighted_bounds` for each model and day.
+- The peak of `windows` counts calls with incomplete usage, so it is no longer below what the current window used. Both Hermes tabs show the same use of a window as the command, and no longer call the part of the background budget that is used what "background work may use".
+- The dashboard no longer says "sent again" for two measures: the tool table and the findings, which count the call a result first entered in, say "sent as context".
 - `whatif` names every profile in its table. The names were cut to six letters, so every agent ledger read `agent:`.
 - `waste` says how many calls may be rebuilds after an idle gap that it could not judge. It said nothing, so a Claude Code or Codex report read as having none.
 - `projects` prints no `delegation trees` heading when there is no tree.

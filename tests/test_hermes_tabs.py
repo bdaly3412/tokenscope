@@ -82,9 +82,33 @@ def test_a_failed_refresh_says_that_the_numbers_are_old(tab, answers):
 @both
 def test_partly_unknown_usage_is_a_lower_bound(tab, answers):
     """The desktop tab showed it as the whole usage, and its shares as shares of everything."""
-    week = {**answers['overview']['week'], 'weighted': 2_200_000, 'unknown_usage_calls': 55, 'share_basis': 'known usage'}
+    week = {**answers['overview']['week'], 'weighted': 2_200_000, 'weighted_bounds': [2_200_000, None], 'unknown_usage_calls': 55, 'share_basis': 'known usage'}
     said = show(tab, {**answers, 'overview': {**answers['overview'], 'week': week}})['shown']['open']['sections']['ts-usage']
     assert 'at least 2.2M' in said and 'Shares are of known usage: 55 calls did not report theirs.' in said
+
+
+@both
+def test_incomplete_calls_count_what_they_did_report(tab, answers):
+    """Where no call reports all of its usage, the tabs said "unknown" and `tokenscope week` said how much it was at least."""
+    week = {**answers['overview']['week'], 'weighted': None, 'weighted_bounds': [1_147_134, 1_352_023], 'change_pct': None, 'unknown_usage_calls': 72}
+    day = bucket(3, {'default': (12, None, 12)}, weighted_bounds=[187_556, 221_331])
+    day['agents']['default']['weighted_bounds'] = [187_556, 221_331]
+    trend = dict(answers['trend'], days=1, buckets=[day])
+    said = show(tab, {**answers, 'overview': {**answers['overview'], 'week': week}, 'trend': trend})['shown']['open']
+    assert 'at least 1.1M' in said['sections']['ts-usage'] and 'at least 187.6K' in said['text']
+
+
+@both
+def test_a_window_with_incomplete_calls_says_what_the_command_says(tab, answers):
+    """The tabs said "at least 879.4K" of a week that `tokenscope windows` and their own Usage section gave as at least 906,848."""
+    w = dict(used=879_404, unknown_usage_calls=8, lower_bound=True, used_bounds=[906_848, None], peak_in_data=906_848, peak_lower_bound=True,
+             limit=1_000_000, pct_of_peak='unknown', pct_of_limit=87.9, background_budget_pct=117.3)
+    of = lambda **more: show(tab, {**answers, 'windows': {**answers['windows'], 'routes': {'r': {'week': {**w, **more}}}}})['shown']['open']['sections']['ts-win']  # noqa: E731
+    said = of()
+    assert 'at least 906.8K of 1M (at least 90%)' in said and '879' not in said
+    # it said "background work may use up to 117%" of a figure that is what was used
+    assert '25% is reserved for interactive use; use so far is at least 120% of the rest, which is for background work.' in said
+    assert 'at least 906.8K of 1' in of(used=None, lower_bound=False, used_bounds=[906_848, 990_000], pct_of_limit='unknown', background_budget_pct='unknown')
 
 
 @both
@@ -121,7 +145,7 @@ def test_a_problem_shows_every_finding_with_its_own_size_scope_and_id(tab, answe
     assert row.count(large[0]['action']) == 1  # two tools, one advice
     for p, r in zip(d['problems'], map(text, rows)):  # nothing of a finding is lost: its size, its scope and the command that explains it
         for f in (f for f in d['findings'] if f['problem'] == p['id']):
-            assert f['impact'] in r and f['scope'] in r and f['id'] in r and f['risk'] in r and f['relation_text'] in r
+            assert (f['impact'] or '') in r and f['scope'] in r and f['id'] in r and f['risk'] in r and f['relation_text'] in r
         assert p['note'] in r and r.index(p['findings'][0]) < min([r.index(i) for i in p['findings'][1:]] or [len(r)])
     assert any(p['note'] for p in d['problems'])
     assert [text(r['kids'][0]) for r in rows] == [str(i + 1) for i in range(len(rows))]

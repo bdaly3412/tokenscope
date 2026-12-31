@@ -285,13 +285,18 @@ class Home:
         profiles = [p.name for p in sorted((self.home / 'profiles').glob('*'))]
         return {n: self.rows(n) for n in ('default', *profiles, *(f'agent:{a}' for a in INGESTED)) if self.ledger(n).is_file()}
 
-    def ask(self, surface, agent=None, days=7, source=None):
+    def ask(self, surface, agent=None, days=7, source=None, session=None):
         """What `surface` answers about one agent (None: every ledger), as data: JSON as printed, the HTML report as `Page`, and
         in `said` what it says beside that: a command on standard error, an MCP tool in its text.
         Commands with a `--source` are told to read the agent's own data, or all of it; source='' leaves them their default."""
         kind, name = surface.split(' ', 1)
+        if surface == 'mcp explain_session' and session is None:  # as `cli session` below
+            listed = self.ask('mcp expensive_sessions', agent, days)['sessions']
+            docs = [self.ask(surface, s['agent'], session=s['session']) for s in listed]
+            updates = [d.pop('updates') for d in docs if 'updates' in d][:1]  # the same for every session
+            return dict(sessions=dict(enumerate(docs)), said='\n'.join(d.pop('said') for d in docs), **({'updates': updates[0]} if updates else {}))
         if kind == 'mcp':
-            args = {k: v for k, v in dict(agent=agent or 'all', days=days, limit=50).items() if k in mcpserver.BY_NAME[name]['inputSchema']['properties']}
+            args = {k: v for k, v in dict(agent=agent or 'all', days=days, limit=50, session=session).items() if k in mcpserver.BY_NAME[name]['inputSchema']['properties']}
             mcpserver._memo.clear()
             with self.world():
                 answer = mcpserver.call_tool(self.home, name, args, self.now)

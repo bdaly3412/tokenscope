@@ -1362,7 +1362,8 @@ def r05_model_allocation(s):
                         impact=dict(metric='weighted_units', value=used, qualifier='observed', share_of_window_weighted=share,
                                     basis='usage share only; says nothing about whether another model would do the work as well'),
                         action='Do not change routing on this evidence. Record task outcomes, then run tokenscope counterfactual and tokenscope route recommend.',
-                        reason=f'Only {len(s.joined)} verified tasks joined to reported usage (need {MIN_TASKS})',
+                        reason=(f'Only {len(s.joined)} verified tasks joined to reported usage (need {MIN_TASKS})' if getattr(s, 'shared_evidence', True)
+                                else 'Recorded outcomes are not read here, so nothing here says whether another model would do the work as well'),
                         tradeoffs=['A cheaper model can need more retries or fail more often'], verification=verify,
                         limitations=['Usage share is not evidence of inefficiency', 'Weighted units are a proxy, not billing'], **common)]
     from . import counterfactual
@@ -1498,7 +1499,7 @@ def r08_anomalies(s):
                          metrics_not_scored=(a.get('summary') or {}).get('metrics_not_scored'), window_days=s.days),
         impact=dict(metric='alerts', value=len(alerts), qualifier='observed', share_of_window_input=None,
                     basis='robust z-score outliers; unusual is not the same as wasteful'),
-        action='Open the flagged sessions and check whether the extra use matched extra work.',
+        action='Open the flagged days or sessions and check whether the extra use matched extra work.',
         reason='An outlier against your own history is a place to look first',
         tradeoffs=['An outlier can be legitimate work; reacting to it can cut useful use'],
         verification=dict(method='inspection', commands=['tokenscope anomalies', 'tokenscope profile --session <id>'], automatic=False),
@@ -1536,19 +1537,24 @@ def r09_budgets(s):
         inspect=['tokenscope windows', 'tokenscope check'])]
 
 
+UNREAD_OUTCOMES = 'Recorded outcomes are not read here, so efficiency is not judged'
+
+
 def r10_quality(s):
     if not s.rows:  # no calls in the window: there is nothing outcomes could be compared for
         return []
     if len(s.joined) < MIN_TASKS or s.damaged:
+        read = getattr(s, 'shared_evidence', True)  # not read is not none: then no count is given
         return [finding(
-            'R10', 'quality', category='quality_adjusted', title='Quality-adjusted efficiency cannot be established yet',
+            'R10', 'quality', category='quality_adjusted', title='Quality-adjusted efficiency cannot be established yet' if read else UNREAD_OUTCOMES,
             status='collect_evidence', level='insufficient_evidence', scope=dict(source=s.source),
-            observation=dict(outcome_tasks=len(s.tasks), joined_tasks=len(s.tied), tasks_without_usage=len(s.tied) - len(s.joined),
+            observation=dict(**(dict(outcome_tasks=len(s.tasks), joined_tasks=len(s.tied), tasks_without_usage=len(s.tied) - len(s.joined)) if read else {}),
                              min_tasks=MIN_TASKS, window_days=s.days),
-            impact=dict(metric='joined_tasks', value=len(s.tied), qualifier='observed', share_of_window_input=None,
+            impact=dict(metric='joined_tasks', value=len(s.tied) if read else None, qualifier='observed', share_of_window_input=None,
                         basis='tasks with a recorded pass/fail joined to their calls'),
-            action='Record outcomes for real tasks (tests, checks) so cost per verified success can be compared.',
-            reason=s.damaged or 'Without outcomes, fewer tokens cannot be told apart from worse work',
+            action=('Record outcomes for real tasks (tests, checks) so cost per verified success can be compared.' if read else
+                    'Run tokenscope outcomes in a terminal. It shows the cost per verified success of the outcomes you recorded, or how to record them.'),
+            reason=s.damaged or ('' if read else 'The outcomes of all profiles are in one store, so this report leaves them out. ') + 'Without outcomes, fewer tokens cannot be told apart from worse work',
             tradeoffs=['Recording outcomes costs test runs and discipline before it pays back'],
             verification=dict(method='evidence_collection',
                                             commands=['tokenscope outcome run --id <task-id> -- <test-command>', 'tokenscope outcomes'],

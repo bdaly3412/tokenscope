@@ -35,10 +35,11 @@ It has almost no calculation of its own, so it cannot disagree with the list, th
 ## If you change this
 
 - **Hits:** the schema, `docs/session.md`, and `tests/synthetic_homes.py:Home.ask`, which asks the command about every session.
-- **Does not hit:** no other module imports it. There is no MCP tool.
+- **Also hits:** the MCP tool `explain_session` (`tokenscope/mcpserver.py:explain_session`), which passes on every field but the names of files, projects and profiles.
 
 ## Surfaces
 
 | Surface | Role |
 |---|---|
 | [cli](../surfaces/cli.md) | `session` |
+| [mcp](../surfaces/mcp.md) | `explain_session` |

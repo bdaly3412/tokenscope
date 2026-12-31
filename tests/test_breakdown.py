@@ -299,8 +299,8 @@ def test_trend_detail_splits_a_day_by_agent_and_cache():
     plain = breakdown.trend_report(rows, {}, 2, T0, covered_from=0)
     d = breakdown.trend_report(rows, {}, 2, T0, covered_from=0, detail=True)
     quiet, busy = d['buckets']
-    assert busy['agents'] == {'one': dict(calls=1, weighted=56_000, weighted_unknown_rows=0),
-                              'two': dict(calls=2, weighted=100, weighted_unknown_rows=1)}
+    assert busy['agents'] == {'one': dict(calls=1, weighted_bounds=[56_000, 56_000], weighted=56_000, weighted_unknown_rows=0),
+                              'two': dict(calls=2, weighted_bounds=[113_500, None], weighted=100, weighted_unknown_rows=1)}
     assert sum(a['weighted'] for a in busy['agents'].values()) == busy['weighted']
     # the call without a prompt size is counted as unknown, not added as if it were complete
     assert busy['cache'] == dict(read_units=6100, rebuilds=1, rebuilt_tokens=40_000, rebuilt_units=50_000, unknown_calls=1, rebuild_unknown_calls=1)
@@ -310,6 +310,19 @@ def test_trend_detail_splits_a_day_by_agent_and_cache():
     assert [{k: v for k, v in b.items() if k not in ('agents', 'cache')} for b in d['buckets']] == plain['buckets']  # opt-in
     before = breakdown.trend_report(rows, {}, 3, T0, covered_from=T0 - DAY, detail=True)['buckets'][0]
     assert before['covered'] is False and 'agents' not in before  # unknown, not an empty day
+
+
+def test_a_day_uses_what_an_incomplete_call_says_about_the_cache():
+    """A call without an output count still says what it read and wrote, and `sessions` counts its rebuild."""
+    def row(i, **kw):
+        return dict(dict(profile='p', event_id=f'e{i}', session_id='s', model='m', provider='x', kind='main', started_at=T0 - 60 + i, ended_at=T0 - 59 + i,
+                         input_tokens=50_000, cached_input_tokens=1000, cache_write_tokens=0, output_tokens=10, reasoning_tokens=None, outcome='success'), **kw)
+    rows = [row(0, cache_write_tokens=40_000), row(1, cache_write_tokens=40_000, output_tokens=None), row(2, cache_write_tokens=None),
+            row(3, cached_input_tokens=60_000)]  # the last one contradicts itself
+    day = breakdown.trend_report(rows, {}, 1, T0, covered_from=0, detail=True)['buckets'][0]
+    assert day['cache'] == dict(read_units=300, rebuilds=2, rebuilt_tokens=80_000, rebuilt_units=100_000, unknown_calls=1, rebuild_unknown_calls=2)
+    assert breakdown.sessions_report(rows, {})['sessions'][0]['cache_rebuilds'] == 2
+    assert day['agents']['p']['weighted_bounds'] == day['weighted_bounds']
 
 
 def test_a_session_is_named_after_the_model_that_used_the_most():

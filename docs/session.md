@@ -51,7 +51,7 @@ A call number counts every attempt in the session, as the session detail of the 
 
 ## Privacy
 
-The output holds the short id, tool, model and project names, counts, and file names without their folder. It has no prompt, no tool output, no path and no full id. There is no MCP tool for it.
+The output holds the short id, tool, model and project names, counts, and file names without their folder. It has no prompt, no tool output, no path and no full id. The MCP tool [`explain_session`](mcp.md) gives the same without file, project and profile names.
 
 ## Speed
 

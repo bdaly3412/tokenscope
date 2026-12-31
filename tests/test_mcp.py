@@ -42,6 +42,10 @@ def call(home, name, **args):
     return r['result']
 
 
+def window(name, days=3):
+    return dict(days=days) if 'days' in mcpserver.BY_NAME[name]['inputSchema']['properties'] else {}
+
+
 def test_initialize_negotiates_version(home):
     for asked, want in (('2025-03-26', '2025-06-18'), ('2024-11-05', '2024-11-05'), ('2025-06-18', '2025-06-18'), ('1999-01-01', '2025-06-18')):
         (r,) = talk(home, rpc(1, 'initialize', protocolVersion=asked, capabilities={}))
@@ -57,7 +61,7 @@ def test_notification_gets_no_reply_and_ping(home):
 def test_tools_list_schemas_and_annotations(home):
     (r,) = talk(home, rpc(1, 'tools/list'))
     tools = r['result']['tools']
-    assert {t['name'] for t in tools} == {'usage_summary', 'expensive_sessions', 'context_waste', 'recommendations',
+    assert {t['name'] for t in tools} == {'usage_summary', 'expensive_sessions', 'explain_session', 'context_waste', 'recommendations',
                                           'cache_efficiency', 'compare_agents'}
     for t in tools:
         assert t['description'].startswith('Use when')
@@ -65,6 +69,9 @@ def test_tools_list_schemas_and_annotations(home):
         assert (a['readOnlyHint'], a['destructiveHint'], a['openWorldHint'], a['idempotentHint']) == (True, False, False, True)
         s = t['inputSchema']
         assert s['type'] == 'object' and s['additionalProperties'] is False
+        if t['name'] == 'explain_session':  # it reads one session whole, not a window
+            assert 'days' not in s['properties'] and s['properties']['session']['default'] == 'latest'
+            continue
         cap = 30 if t['name'] in ('context_waste', 'recommendations', 'cache_efficiency') else 90  # the transcript-backed scans
         assert (s['properties']['days']['minimum'], s['properties']['days']['maximum']) == (1, cap)
     props = {t['name']: t['inputSchema']['properties'] for t in tools}
@@ -75,7 +82,7 @@ def test_tools_list_schemas_and_annotations(home):
 
 @pytest.mark.parametrize('name', sorted(mcpserver.BY_NAME))
 def test_every_tool_runs_and_is_private(home, name):
-    res = call(home, name, days=3)
+    res = call(home, name, **window(name))
     assert res['isError'] is False
     text = res['content'][0]['text']
     blob = json.dumps(res['structuredContent'])
@@ -108,10 +115,91 @@ def test_agent_scoping_and_unknowns(home):
     assert [u['agent'] for u in ctx['unread']] == ['codex']
 
 
+def test_agents_recorded_through_the_sdk_are_named_beside_the_four_known_ones(tmp_path):
+    """Their calls were in the total of `usage_summary`, but no agent had them, and `compare_agents` said that nothing was recorded."""
+    sdk.record_many([dict(agent='bot', event_id=f'e{n}', session_id='s', model='m', outcome='success', started_at=time.time() - 600 + n,
+                          input_tokens=100, output_tokens=5, cached_input_tokens=0, cache_write_tokens=0) for n in range(3)], tmp_path)
+    use = call(tmp_path, 'usage_summary', days=3)['structuredContent']
+    assert sum(a['calls'] for a in use['by_agent'].values()) == use['totals']['calls'] == 3 == use['by_agent']['bot']['calls']
+    res = call(tmp_path, 'compare_agents', days=3)
+    bot = res['structuredContent']['agents']['bot']
+    assert (bot['calls'], bot['weighted'], bot['has_data']) == (3, 375, True) and 'SDK' in bot['caveat']
+    assert 'bot 3 calls, 375 units' in res['content'][0]['text']
+
+
+def test_a_model_and_a_day_carry_the_bounds_the_text_gives(tmp_path):
+    """`by_model` and `by_day` had `weighted: null` where the text and the commands say "between" or "at least"."""
+    sdk.record_many([dict(agent='codex', event_id=f'e{n}', session_id='s', model='m', outcome='success', started_at=time.time() - 600 + n,
+                          input_tokens=1000, output_tokens=5, cached_input_tokens=400) for n in range(3)], tmp_path)  # writes never reported
+    d = call(tmp_path, 'usage_summary', days=3)['structuredContent']
+    want = d['totals']['weighted_bounds']
+    assert want[0] > 0 and d['by_model'][0]['weighted'] is None and d['by_model'][0]['weighted_bounds'] == want
+    assert [sum(b['weighted_bounds'][i] for b in d['by_day'] if b['weighted_bounds']) for i in (0, 1)] == want
+
+
 def test_empty_home_is_unknown_not_error(tmp_path):
     res = call(tmp_path, 'compare_agents')
     assert res['isError'] is False
     assert res['structuredContent']['agents']['codex']['weighted'] is None
+
+
+def test_one_session_is_explained_with_the_figures_of_the_command_and_no_file_name(home, capsys):
+    top = call(home, 'expensive_sessions', days=3, limit=50, agent='hermes')['structuredContent']['sessions']
+    seen = set()
+    for row in top:
+        res = call(home, 'explain_session', session=row['session'])
+        capsys.readouterr()
+        assert main(['session', row['session'], '--home', str(home), '--no-ingest', '--json']) == 0
+        cli, d, text = json.loads(capsys.readouterr().out)['session'], res['structuredContent']['session'], res['content'][0]['text']
+        for key in ('session', 'model', 'calls', 'weighted', 'weighted_bounds', 'peak_prompt_tokens', 'counters', 'cache_read_share', 'rebuilds', 'started_by'):
+            assert d[key] == cli[key], key
+        assert d['growth'] == {**cli['growth'], 'jumps': [dict(j, entered_left_out=0) for j in cli['growth']['jumps']]}
+        assert d['read_again'] == {k: v for k, v in cli['read_again'].items() if k != 'files'}
+        assert [f['tokens'] for f in d['findings']] == [f['tokens'] for f in cli['findings']]
+        assert f"{row['calls']:,} calls, {mcpserver._units(row)} weighted units" in text
+        blob = text + json.dumps(res['structuredContent'])
+        assert not any(f['file'] in blob for f in cli['read_again']['files'] or ()) and cli['project'] not in blob and not any(b in blob for b in BAD)
+        seen |= {k for k, on in (('read again', cli['read_again']['files']), ('children', d['children']['count']), ('rebuilds', d['rebuilds']['count'])) if on}
+    assert seen == {'read again', 'children', 'rebuilds'}
+
+
+def test_no_one_session_is_an_answer_with_the_ones_it_could_be(home, tmp_path):
+    d = call(home, 'explain_session', session='00000000')
+    assert d['isError'] is False and d['structuredContent']['session'] is None and len(d['structuredContent']['candidates']) == 8
+    assert 'No session here has this id. The newest sessions: ' in d['content'][0]['text'] and '00000000' not in d['content'][0]['text']
+    d = call(tmp_path, 'explain_session')
+    assert d['structuredContent']['candidates'] == [] and 'No call here names a session.' in d['content'][0]['text']
+    at = time.time() - 60
+    for agent in ('codex', 'bot'):
+        sdk.record(dict(agent=agent, event_id='e', session_id=agent, outcome='success', started_at=at, input_tokens=1, output_tokens=1), tmp_path)
+    d = call(tmp_path, 'explain_session')
+    assert '2 sessions share the newest call time. Sessions it could be: ' in d['content'][0]['text']
+    assert {(c['agent'], c['calls']) for c in d['structuredContent']['candidates']} == {('codex', 1), ('bot', 1)}
+    assert call(tmp_path, 'explain_session', agent='codex')['structuredContent']['session']['calls'] == 1
+
+
+@pytest.mark.parametrize('bad', ['', 'LATEST', '123', '123456789', '../etc/x', 'zzzzzzzz', 7, None, ['latest'], 'latest\n'])
+def test_a_session_id_has_one_form(home, bad):
+    res = call(home, 'explain_session', session=bad)
+    assert res['isError'] is True and res['content'][0]['text'] == 'Invalid arguments: session must be 8 hexadecimal digits or latest.'
+
+
+def test_a_session_with_everything_stays_inside_the_limit(tmp_path, monkeypatch):
+    """200 tools with long names before every step, and more steps, rebuilds and children than are listed."""
+    real = mcpserver.session.explain
+
+    def full(*args, **more):
+        s = real(*args, **more)
+        part = dict(name='mcp__' + 'x' * 200, kind='tool result', est_tokens=9**9, items=9**9, image_results=0)
+        jump = dict(call=1, after_call=1, from_tokens=1, to_tokens=2, growth_tokens=1, subagent=None, model_changed=False, entered=[part] * 200,
+                    est_entered_tokens=1, not_named_tokens=None)
+        assert more['top'] == 5
+        return dict(s, growth=dict(s['growth'], jumps=[jump] * 5))
+    monkeypatch.setattr(mcpserver.session, 'explain', full)
+    sdk.record(dict(agent='codex', event_id='e', session_id='s', outcome='success', started_at=time.time() - 60, input_tokens=1, output_tokens=1), tmp_path)
+    res = call(tmp_path, 'explain_session')
+    assert res['isError'] is False and len(json.dumps(res['structuredContent'])) < mcpserver.MAX_TEXT // 4
+    assert [j['entered_left_out'] for j in res['structuredContent']['session']['growth']['jumps']] == [195] * 5
 
 
 @pytest.mark.parametrize('args', [dict(days=0), dict(days=91), dict(days='7'), dict(days=True), dict(agent='nobody'),
@@ -252,7 +340,7 @@ def test_hostile_names_from_logs_are_bounded_and_path_free(tmp_path):
         sdk.record(dict(agent='claude-code', event_id=f'h{i}', outcome='success', started_at=now - 60 * i, model=bad,
                         session_id=f's{i}', input_tokens=1000, output_tokens=10, cached_input_tokens=100, cache_write_tokens=900), tmp_path)
     for name in mcpserver.BY_NAME:
-        res = call(tmp_path, name, days=3)
+        res = call(tmp_path, name, **window(name))
         assert res['isError'] is False
         text, blob = res['content'][0]['text'], json.dumps(res['structuredContent'])
         for s in (text, blob):
@@ -308,7 +396,7 @@ def test_tools_create_no_files_in_the_data_dir(tmp_path):
         return {p for p in tmp_path.rglob('*') if p.is_file() and not p.name.endswith(('-wal', '-shm'))}
     before = files()
     for name in mcpserver.BY_NAME:
-        assert call(tmp_path, name, days=3)['isError'] is False
+        assert call(tmp_path, name, **window(name))['isError'] is False
     assert files() == before
 
 
@@ -317,7 +405,7 @@ def test_tools_create_no_files_in_the_data_dir(tmp_path):
 def test_fixed_text_is_never_truncated(home):
     assert all(len(v) <= 300 for v in mcpserver.CAVEATS.values())
     for name in mcpserver.BY_NAME:
-        res = call(home, name, days=3)
+        res = call(home, name, **window(name))
         blob = json.dumps(res['structuredContent'], ensure_ascii=False)
         assert '\u2026' not in blob and '\u2026' not in res['content'][0]['text']
     agents = call(home, 'compare_agents', days=3)['structuredContent']['agents']

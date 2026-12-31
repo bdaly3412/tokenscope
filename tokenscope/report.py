@@ -13,7 +13,7 @@ from pathlib import Path
 
 from . import breakdown as bd, export, health, sources
 from .attrib import NO_PROJECT
-from .measure import share_text
+from .measure import add, public, share_text, span_text, UNBOUNDED
 
 UTC = datetime.timezone.utc
 CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'"
@@ -132,6 +132,12 @@ def _partials(buckets, start, now):
     return {i: 'partial: ' + ' '.join(p) for i, p in parts.items()}
 
 
+def _least(b):
+    """The least weighted units of a day: what its calls did report, also those without a full usage report. None: nothing."""
+    pair = b.get('weighted_bounds')
+    return pair[0] if pair and pair[0] and b['weighted_unknown_rows'] else b['weighted']
+
+
 def chart(buckets, start=None, now=None):
     """Bar chart of known weighted units per day at a fixed 1:1 pixel size (scrolls when narrow; text stays 12px).
     The y-axis is its own fixed column beside the scroll region. Days before ledger coverage are a hatched background
@@ -142,7 +148,7 @@ def chart(buckets, start=None, now=None):
     h = top + ph + bottom
     step = max(36, (900 - ax - right) / n)
     w = round(n * step + right)
-    hi = max((b['weighted'] for b in buckets if b['weighted']), default=0)
+    hi = max((_least(b) or 0 for b in buckets), default=0)
     ymax = _nice(hi * 1.1) if hi else 1  # strictly above the tallest bar
     pi, cov = _partial(start, buckets)
     bands, run = [], None  # [x0, x1] of each unknown stretch, merged across neighbouring days
@@ -177,7 +183,7 @@ def chart(buckets, start=None, now=None):
     for i, b in enumerate(buckets):
         if not b['covered']:
             continue
-        x, bw, wt = i * step + step * 0.12, step * 0.76, b['weighted']
+        x, bw, wt = i * step + step * 0.12, step * 0.76, _least(b)
         if i == pi:  # the bar starts after the unknown pre-start hours
             x = max(x, i * step + (1 - cov) * step + 3)
             bw = (i + 1) * step - step * 0.12 - x
@@ -187,11 +193,11 @@ def chart(buckets, start=None, now=None):
                          f'<text class="q" x="{x + bw / 2:.1f}" y="{top + ph / 2 + 5:.1f}" text-anchor="middle">?</text></g>')
             continue
         bh = max(wt / ymax * ph, 2) if wt else 0  # a non-zero day is never thinner than 2px; exact values are in the table
-        tip = f"{b['day']}: {wt:,} weighted units, {b['calls']} calls"
+        tip = f"{b['day']}: {'at least ' if b['weighted_unknown_rows'] else ''}{wt:,} weighted units, {b['calls']} calls"
         if i in part:
             tip += f", {part[i]} (not a full day)"
         if b['weighted_unknown_rows']:
-            tip += f", {b['weighted_unknown_rows']} calls with unknown usage left out"
+            tip += f", {b['weighted_unknown_rows']} calls did not report all of their usage"
         cls = 'part' if i in part else 'bar'
         bar = f'<rect class="{cls}" x="{x:.1f}" y="{top + ph - bh:.1f}" width="{bw:.1f}" height="{bh:.1f}"/>' if bh else ''
         mark = f'<circle class="mark" cx="{x + bw / 2:.1f}" cy="{top - 9}" r="4"/>' if b['weighted_unknown_rows'] else ''
@@ -217,19 +223,19 @@ def _sw(inner):
 
 
 def has_unknown_day(buckets):
-    return any(b['covered'] and b['weighted'] is None for b in buckets)
+    return any(b['covered'] and _least(b) is None for b in buckets)
 
 
 def legend(buckets, start=None, now=None):
     """Entries only for what the chart actually shows."""
-    items = [(_sw('<rect class="sw" x="2" y="2" width="10" height="12"/>'), 'weighted units (known usage)')]
+    items = [(_sw('<rect class="sw" x="2" y="2" width="10" height="12"/>'), 'weighted units')]
     if any(not b['covered'] for b in buckets) or _partial(start, buckets)[0] is not None:
         items.append((_sw('<defs>' + _hatch('hatch2') + '</defs><rect class="gap" x="1" y="1" width="12" height="12"/>'
                           '<rect fill="url(#hatch2)" x="1" y="1" width="12" height="12"/>'), NOT_COVERED))
     if _partials(buckets, start, now):
         items.append((_sw('<rect class="part" x="2" y="2" width="10" height="11"/>'), 'partial day (ledger starts or day still running)'))
-    if any(b['covered'] and b['weighted_unknown_rows'] and b['weighted'] is not None for b in buckets):
-        items.append((_sw('<circle class="mark" cx="7" cy="7" r="4"/>'), 'calls of unknown usage left out of the bar'))
+    if any(b['covered'] and b['weighted_unknown_rows'] and _least(b) is not None for b in buckets):
+        items.append((_sw('<circle class="mark" cx="7" cy="7" r="4"/>'), 'some calls did not report all of their usage: at least this much'))
     if has_unknown_day(buckets):
         items.append((_sw('<rect class="gap" x="1" y="1" width="12" height="12"/><text class="q" x="7" y="11" '
                           'text-anchor="middle" font-size="11">?</text>'), 'unknown-usage day (every call lacks usage)'))
@@ -237,7 +243,7 @@ def legend(buckets, start=None, now=None):
 
 
 def _projects(sessions, include_names):
-    """[(label, sessions, weighted or None, unknown calls)] grouped from sessions_report rows, most first (by the least each can have used)."""
+    """[(label, sessions, weighted units as text, unknown calls)] grouped from sessions_report rows, most first (by the least each can have used)."""
     g = defaultdict(list)
     for s in sessions:
         g[s['project']].append(s)
@@ -245,13 +251,13 @@ def _projects(sessions, include_names):
     out, k = [], 0
     for name, ss in ranked:
         count, unk = len(ss), sum(s['weighted_unknown_rows'] for s in ss)
-        ws = [s['weighted'] for s in ss if s['weighted'] is not None]
+        lo, hi = add((s['weighted_bounds'][0], UNBOUNDED if s['weighted_bounds'][1] is None else s['weighted_bounds'][1]) for s in ss)
         if include_names or name in ('unmatched', NO_PROJECT):
             label = name
         else:
             k += 1
             label = f'project {k}'
-        out.append((label, count, sum(ws) if ws else None, unk))
+        out.append((label, count, span_text(public((lo, hi))) if unk else _n(sum(s['weighted'] for s in ss)), unk))
     return out
 
 
@@ -327,6 +333,8 @@ def build(home, only=None, days=14, now=None, multipliers=None, include_session_
     kpis = [(f'recorded calls{since}' if since else 'calls in window', f"{models['calls']:,}", ''),
             ('weighted units, known usage' + (' (same period)' if since else ''), _n(models['weighted']), ''),
             (f"of the {models['calls']:,} recorded calls have unknown usage, left out", f'{left_out:,}', ' class="u"' if left_out else '')]
+    if left_out:
+        kpis.append(('weighted units of all recorded calls, by what they did report', bd._wt(models), ''))
     if unc:
         kpis.append(('days not covered by the ledger (unknown, not zero)', f'{unc} of {len(b)}', ' class="u"'))
     stats = ''.join(f'<div{c}><dt>{e(k)}</dt><dd>{e(v)}</dd></div>' for k, v, c in kpis)
@@ -336,18 +344,18 @@ def build(home, only=None, days=14, now=None, multipliers=None, include_session_
             ('Profiles', f'<details><summary>{len(names)} profile{"" if len(names) == 1 else "s"}</summary>'
                          f'{e(", ".join(names))}</details>')]
     meta_dl = ''.join(f'<dt>{e(k)}</dt><dd>{v}</dd>' for k, v in info)
-    mrows = [[m['model'], f"{m['calls']:,}", _n(m['weighted']), share_text(None if m['share_pct'] is None else m['share_pct'] / 100, 1),
+    mrows = [[m['model'], f"{m['calls']:,}", bd._wt(m), share_text(None if m['share_pct'] is None else m['share_pct'] / 100, 1),
               m['weighted_unknown_rows'], _pct(m['cache_read_share']), _n(m['avg_prompt_tokens']), _s(m['latency_p50_s']),
               _s(m['latency_p95_s'])] for m in models['models']]
     trows = [[d['day'], ('not covered by the ledger \u2014 unknown', 5)] if not d['covered'] else
-             [d['day'], f"{d['calls']:,}", _n(d['weighted']), d['weighted_unknown_rows'], bd._field(d, 'input_tokens'),
+             [d['day'], f"{d['calls']:,}", bd._wt(d), d['weighted_unknown_rows'], bd._field(d, 'input_tokens'),
               partial.get(i, 'covered')]
              for i, d in enumerate(b)]
     top = sess['sessions'][:SESSIONS]
     srows = [[ids.get(s['session'], s['session']) if include_session_ids else s['session'], s['profile'], s['model'],
-              f"{s['calls']:,}", _n(s['weighted']), s['weighted_unknown_rows'], _n(s['peak_prompt_tokens']),
+              f"{s['calls']:,}", bd._wt(s), s['weighted_unknown_rows'], _n(s['peak_prompt_tokens']),
               s['first_call'], s['last_call']] for s in top]
-    prows = [[lab, f'{c:,}', _n(w), u] for lab, c, w, u in _projects(sess['sessions'], include_projects)]
+    prows = [[lab, f'{c:,}', w, u] for lab, c, w, u in _projects(sess['sessions'], include_projects)]
     sections = [
         _recommendations(home, only, days, now, multipliers, include_projects),
         f'<h2>Weighted units per day</h2>{chart(b, start, now)}{legend(b, start, now)}'

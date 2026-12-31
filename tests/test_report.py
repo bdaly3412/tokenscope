@@ -12,7 +12,8 @@ from test_budgets import call as bcall
 from test_v2 import call
 from tests.test_optimise import doc_of
 from tests.test_optimise_workload import combine, drift
-from tokenscope import optimise, report
+from tokenscope import breakdown as bd
+from tokenscope import optimise, report, sdk, sources
 from tokenscope.cli import main
 
 NASTY = '<script>alert(1)</script>'
@@ -61,6 +62,22 @@ def test_kpis_are_scoped_to_covered_calls(home):
     assert '<dd>12 of 14</dd>' in out and 'days not covered by the ledger (unknown, not zero)' in out
 
 
+def test_incomplete_calls_count_what_they_did_report(tmp_path):
+    """An agent that never reports its cache writes: the report said "unknown" where the commands say how much it was at least,
+    and gave sessions in an order that the figures beside them did not have."""
+    sizes = (('mute', 9000, None), ('full', 5000, 0), ('mute', 9000, None))
+    sdk.record_many([dict(agent='bot', event_id=f'e{i}', session_id=sid, model='m', outcome='success', started_at=T0 - 5000 + i, ended_at=T0 - 4999 + i,
+                          input_tokens=size, output_tokens=0, cached_input_tokens=0, cache_write_tokens=wrote)
+                     for i, (sid, size, wrote) in enumerate(sizes)], tmp_path)
+    out = report.build(tmp_path, None, 7, T0)
+    d = bd.sessions_report(sources.load_attempts(tmp_path, None, 0), {})['sessions']
+    assert [(s['calls'], bd._wt(s)) for s in d] == [(2, 'between 18,000 and 22,500'), (1, '5,000')]
+    for table in ('Models', 'Top sessions', 'Projects', 'Daily trend'):
+        cells = re.search(rf'<h2>{table}.*?</table>', out, re.S).group(0)
+        assert re.search(r'>(between 18,000 and 22,500|between 23,000 and 27,500)<', cells), table
+    assert 'weighted units of all recorded calls' in out and '23,000 weighted units' in svg_chart(out) and '?</text>' not in svg_chart(out)
+
+
 def test_uncovered_days_are_a_background_band_not_value_bars(home):
     svg = svg_chart(page(home))
     bars = re.findall(r'<rect class="(?:bar|part)" [^>]*height="([\d.]+)"', svg)
@@ -103,7 +120,7 @@ def test_legend_icons_are_sized_and_conditional(home):
     legend = re.search(r'<ul class="legend">.*?</ul>', out, re.S).group(0)
     svgs = re.findall(r'<svg [^>]*>', legend)
     assert len(svgs) >= 3 and all('width="14"' in s and 'height="14"' in s for s in svgs)
-    assert 'weighted units (known usage)' in legend and 'unknown-usage day' not in legend  # no such day here
+    assert 'weighted units' in legend and 'known usage' not in legend and 'unknown-usage day' not in legend  # no such day here
     assert report.legend([dict(day='2026-12-01', covered=True, weighted=None, weighted_unknown_rows=2, calls=2)]).count('<svg') == 2
 
 

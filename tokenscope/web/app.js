@@ -44,6 +44,7 @@ function num(n, { pct = false, full = false } = {}) {
   s.title = pct ? (n * 100).toFixed(1) + '%' : exact(n);
   return s;
 }
+const orMore = (n, partial) => { const s = num(n); if (partial && n != null) { s.textContent = '\u2265 ' + s.textContent; s.setAttribute('aria-label', 'at least ' + compact(n)); } return s; };  // where there is no room for the words
 const atLeast = (n, partial) => partial && n != null ? el('span', '', el('small', '', 'at least '), num(n)) : num(n);
 // An image in a tool result has no recorded size: with one, 0 is unknown and any other size is the least it can be.
 const least = (n, images) => (images && !n ? 'unknown' : atLeast(n, images));
@@ -70,6 +71,14 @@ const few = (ids) => (ids.length > 3 ? `${ids.length} agents` : names(ids));  //
 const project = (s) => (/^unmatched/.test(s.project) ? 'no project recorded' : s.project);
 
 // ---- API ----
+// A total of calls that did not all report their usage is what they did report, at least: the lower end of `weighted_bounds`.
+// `weighted` alone leaves those calls out. Only the calls that reported nothing at all stay unknown.
+function leastUsed(d) {
+  if (!d || typeof d !== 'object') return d;
+  if (Array.isArray(d.weighted_bounds) && d.weighted_bounds[0] > (d.weighted || 0) && (d.weighted_unknown_rows || d.unknown_usage_calls)) d.weighted = d.weighted_bounds[0];
+  for (const k of Object.keys(d)) if (d[k] && typeof d[k] === 'object') leastUsed(d[k]);
+  return d;
+}
 async function api(route, extra = {}, signal) {
   const p = new URLSearchParams(extra);
   if (state.source) p.set('source', state.source);
@@ -77,7 +86,7 @@ async function api(route, extra = {}, signal) {
   let body = null;
   try { body = await res.json(); } catch { /* keep null */ }
   if (res.status === 403) return { status: 'error', issues: ['this page\'s token was rejected: reopen the URL that tokenscope dashboard printed'] };
-  return body || { status: 'error', issues: ['no response'] };
+  return leastUsed(body) || { status: 'error', issues: ['no response'] };
 }
 
 // ---- section scaffolding ----
@@ -252,6 +261,7 @@ function renderHead(models, overview, trend) {
       el('p', 'sub', last ? `The last recorded call was on ${when(last)}. Choose a longer range to see it.` : 'Nothing has been recorded here yet.'));
   }
   const lost = !!models.unreadable_ledgers, missing = Math.max(input.unknown_rows, output.unknown_rows);
+  const lacking = Math.max(missing, models.weighted_unknown_rows || 0);  // the cache counts belong to a full report too
   const total = input.value == null && output.value == null ? null : (input.value || 0) + (output.value || 0);
   const split = !read.unknown_rows && !input.unknown_rows && read.value != null && input.value >= read.value;
   const fact = (value, text) => el('div', '', el('dt', '', text), el('dd', '', value));
@@ -267,7 +277,7 @@ function renderHead(models, overview, trend) {
       fact(change.pct == null ? change.head : signed(change.pct), change.why + (silent.length ? `; no calls from ${few(silent)} now` : '')),
       fact(num(split ? t.cache_read_share : null, { pct: true }), split ? 'of input was read from cache' : 'read from cache: not every call reported it'),
       split ? fact(num(input.value - read.value), 'input tokens were not read from cache') : fact(atLeast(output.value, output.unknown_rows), 'output tokens'),
-      fact(num(t.calls, { full: true }), (missing ? `calls, ${missing === t.calls ? 'none' : exact(t.calls - missing)} with a full usage report` : 'calls, all with a usage report')
+      fact(num(t.calls, { full: true }), (lacking ? `calls, ${lacking === t.calls ? 'none' : exact(t.calls - lacking)} with a full usage report` : 'calls, all with a usage report')
         + (models.failed_calls ? `; ${exact(models.failed_calls)} failed` : ''))),
     part.length ? el('p', 'sub part', `All calls are stored only from ${part.join(', ')}, not for all of ${range(state.days)}.`) : null);
 }
@@ -444,9 +454,7 @@ function usageLane(agents) {
   const bs = tl.d.buckets, all = sum(agents.map(([, w]) => w || 0)), order = new Map([...slots.keys()].map((id, i) => [id, i]));
   const unsure = new Set(bs.flatMap((b) => Object.entries(b.agents || {}).filter(([, a]) => a.weighted_unknown_rows).map(([id]) => id)));
   const rows = [...agents].sort((a, b) => (order.get(a[0]) ?? 99) - (order.get(b[0]) ?? 99)).map(([id, w]) => {
-    const value = num(w);
-    if (w != null && unsure.has(id)) { value.textContent = '\u2265 ' + value.textContent; value.setAttribute('aria-label', 'at least ' + compact(w)); }
-    const line = [dot(id), el('span', 'name', short(id)), value, el('span', 'p num', w && all ? (w / all < 0.005 ? '<1' : Math.round((100 * w) / all)) + '%' : '')];
+    const line = [dot(id), el('span', 'name', short(id)), orMore(w, unsure.has(id)), el('span', 'p num', w && all ? (w / all < 0.005 ? '<1' : Math.round((100 * w) / all)) + '%' : '')];
     if (state.source) return el('li', '', el('div', 'it', line));
     const b = button('', '', () => applyPick(id));
     b.append(...line);
@@ -556,10 +564,15 @@ function pick(i) {
 function usualLine(day) {
   if (tl.unusual === undefined) return 'Reading your baseline\u2026';
   const found = tl.unusual && (tl.unusual.days || []).find((x) => x.day === day), all = found ? Object.entries(found.metrics) : [];
-  const why = all.length ? all[0][1].reason : null;
+  const why = all.length ? all[0][1].reason : tl.unusual?.excluded?.partial_start_day === day ? 'only part of it is recorded' : null;
   const off = all.filter(([, m]) => m.flagged);
-  if (off.length) return off.map(([k, m]) => `Unusually ${m.direction || 'different'} ${titled(k)}: ${fmt(k, m.value)}, usually ${fmt(k, m.baseline_median) ?? 'unknown'}.`).join(' ');
-  return (found && found.judged) || all.some(([, m]) => m.score != null) ? 'Within the usual range.' : tl.unusual ? `Could not be judged${why ? ': ' + why : ''}.` : 'The baseline could not be loaded.';
+  // A flat or zero baseline gives no score, and the value was judged all the same.
+  const [open, known] = [true, false].map((want) => all.filter(([, m]) => (m.score == null && !m.flagged && !/baseline$/.test(m.reason || '')) === want));
+  const rest = open.length ? ` Not judged: ${open.map(([k, m]) => titled(k) + (m.reason ? ` (${m.reason})` : '')).join(', ')}.` : '';
+  if (off.length) return off.map(([k, m]) => `Unusually ${m.direction || 'different'} ${titled(k)}: ${fmt(k, m.value)}, usually ${fmt(k, m.baseline_median) ?? 'unknown'}.`).join(' ') + rest;
+  if ((found && found.judged) || all.some(([, m]) => m.score != null)) return `${rest && known.length ? upper(known.map(([k]) => titled(k)).join(' and ')) + ' within' : 'Within'} the usual range.${rest}`;
+  if (tl.unusual && !found && day === tl.d.buckets[tl.d.buckets.length - 1].day) return 'Today is judged when it has ended.';
+  return tl.unusual ? `Could not be judged${why ? ': ' + why : ''}.` : 'The baseline could not be loaded.';
 }
 function readDay() {
   const bs = tl.d.buckets, b = bs[tl.day], c = b.cache || {}, last = tl.day === bs.length - 1;
@@ -571,7 +584,7 @@ function readDay() {
   const full = bs.filter((x) => x.covered && x.calls && x.weighted != null), rank = full.filter((x) => x.weighted > b.weighted).length + 1;
   const about = [plural(b.calls, 'call') + (b.failed_calls ? `, ${exact(b.failed_calls)} failed` : '') + '.',
     b.calls && b.weighted != null && full.length > 1 ? `${rank === 1 ? 'Heaviest' : 'Number ' + rank} of ${full.length} days with known usage.` : '',
-    b.weighted_unknown_rows ? (b.weighted_unknown_rows === b.calls ? 'None of them reported usage.' : `${exact(b.weighted_unknown_rows)} of them did not report usage.`) : '',
+    b.weighted_unknown_rows ? (b.weighted == null ? 'None of them reported usage.' : `${b.weighted_unknown_rows === b.calls ? 'None of them reported' : exact(b.weighted_unknown_rows) + ' of them did not report'} all of their usage.`) : '',
     notYet(b).length ? `${names(notYet(b))} not recorded yet.` : '', last ? 'Today is still running.' : ''].filter(Boolean).join(' ');
   const agents = Object.entries(b.agents || {}).sort((x, y) => (y[1].weighted || 0) - (x[1].weighted || 0));
   const of = tl.sizes && tl.sizes.sizes.sessions.filter((s) => s.first_call.slice(0, 10) === b.day), cut = tl.sizes && tl.sizes.sizes.left_out;
@@ -818,7 +831,7 @@ function renderContext(data, ctx) {
     el('p', 'sub', 'What enters the context stays there and is sent again with every later call. The size of a prompt is measured. The sizes of its parts are estimated from the length of their text.')), tabs,
     l ? el('div', '', el('h3', '', 'The largest prompt, opened: ', num(l.measured_prompt_tokens), ' tokens'),
       el('p', 'sub', `Session ${l.session}, ${short(l.profile)}${l.subagent ? ' (a subagent)' : ''}, call ${exact(l.request)}. \u201cNot named\u201d is the system prompt, messages, replies and the error of the estimate.`), promptBar(l, ctx)) : null,
-    el('div', '', el('h3', '', `Sent again, ${range(data.days)}`), el('p', 'sub', 'Estimated size of each part, times the later calls that carried it. An upper bound where no compaction was recorded.'),
+    el('div', '', el('h3', '', `Sent again, ${range(data.days)}`), el('p', 'sub', 'Estimated size of each part, times the later calls that carried it. It leaves out the call it first entered in. An upper bound where no compaction was recorded.'),
       el('div', 'gapt', table('Parts sent again', head, rows.slice(0, 8))), rows.length > 8 ? disclose(plural(rows.length - 8, 'smaller part'), table('Smaller parts', head, rows.slice(8))) : null, imagesNote(parts, 'component') ? el('p', 'hint', imagesNote(parts, 'component')) : null),
     s.support.state === 'partial' ? el('p', 'hint', `Incomplete: ${s.support.reason}.`) : null, unable);
 }
@@ -904,10 +917,10 @@ function drawSessions() {
   const peak = Math.max(1, ...all.map((s) => s.peak_prompt_tokens || 0));
   ss.list.replaceChildren(el('div', 'hd', el('i'), el('span', '', 'Session'), el('span', '', 'Prompt size, call by call'), el('span', 'r', 'Largest'), el('span', 'r o', 'Units')), ...all.map((s) => {
     const row = button('', '', () => { openSession(s, true); });
-    row.append(dot(s.profile), el('span', 'id', s.session), chart('', (w) => curve(s, w, peak)), el('span', 'r num', num(s.peak_prompt_tokens)), el('span', 'r num o', num(s.weighted)), el('small', '', whose(s)));
+    row.append(dot(s.profile), el('span', 'id', s.session), chart('', (w) => curve(s, w, peak)), el('span', 'r num', num(s.peak_prompt_tokens)), el('span', 'r num o', orMore(s.weighted, s.weighted_unknown_rows)), el('small', '', whose(s)));
     row.title = `${s.session}, ${whose(s)}`;
     row.setAttribute('aria-pressed', s === a);
-    row.setAttribute('aria-label', `Session ${s.session}, ${whose(s)}: largest prompt ${compact(s.peak_prompt_tokens) || 'not reported'}, ${s.weighted == null ? 'usage not reported' : compact(s.weighted) + ' weighted units'}`);
+    row.setAttribute('aria-label', `Session ${s.session}, ${whose(s)}: largest prompt ${compact(s.peak_prompt_tokens) || 'not reported'}, ${s.weighted == null ? 'usage not reported' : (s.weighted_unknown_rows ? 'at least ' : '') + compact(s.weighted) + ' weighted units'}`);
     return row;
   }));
   const other = el('select', '', set(el('option', '', 'no other session'), { value: '' }), all.filter((s) => s !== a).map((s) => set(el('option', '', `${s.session}, ${short(s.profile)}`), { value: keyOf(s) })));
@@ -1011,8 +1024,8 @@ function renderUsage(models) {
   };
   const heads = ['Model', ['', 'mw'], 'Share', 'Weighted units', 'Calls', ['Input', 'o'], ['Output', 'o'], ['Read from cache', 'o']];
   const known = models.share_basis === 'known usage';
-  settle(sec, el('div', '', intro(titleOf(leadClause(all.map((x) => [x.model, x.weighted]), (x) => x, known, 'models')) || 'Models and tools'),
-    el('p', 'sub', `Usage by model in ${range(state.days)}.${models.weighted_unknown_rows ? ` ${plural(models.weighted_unknown_rows, 'call')} did not report usage: they count as calls and add nothing to the units.` : ''}`)),
+  settle(sec, el('div', '', intro(titleOf(leadClause(all.map((x) => [x.model, x.share_pct]), (x) => x, known, 'models')) || 'Models and tools'),
+    el('p', 'sub', `Usage by model in ${range(state.days)}.${models.weighted_unknown_rows ? ` ${plural(models.weighted_unknown_rows, 'call')} did not report all of their usage: the units hold what they did report.` : ''}`)),
     el('div', 'gapt', table('Usage by model', heads, all.slice(0, 6).map(row))), all.length > 6 ? disclose(plural(all.length - 6, 'more model'), table('More models', heads, all.slice(6).map(row))) : null);
 }
 function roundTrips(d) {
@@ -1039,8 +1052,8 @@ function prepareTools(get, days, ctl) {
     const gap = unread(data.tool_output);
     if (!data.tool_results) return body.replaceChildren(el('p', 'hint', gap || `No tool results were recorded in ${range(state.days)}.`));
     const rows = data.tools.map((t) => cells([t.tool, num(t.calls), least(t.result_tokens, t.image_results), t.image_results ? least(t.reread_tokens, t.image_results && !(t.upper_bound && t.reread_tokens)) : el('span', '', t.upper_bound ? 'up to ' : '', num(t.reread_tokens))]));
-    body.replaceChildren(el('div', 'more-body', gap ? el('p', 'hint', gap) : null, el('p', 'hint', 'Sizes are estimated from the length of the text. \u201cSent again\u201d is the size of the results times the later calls: do not add it to measured tokens.'), imagesNote(data.tools, 'tool') ? el('p', 'hint', imagesNote(data.tools, 'tool')) : null,
-      table('Tools', ['Tool', 'Calls', 'Result tokens (est.)', 'Sent again (est.)'], rows), roundTrips(data.round_trips)));
+    body.replaceChildren(el('div', 'more-body', gap ? el('p', 'hint', gap) : null, el('p', 'hint', 'Sizes are estimated from the length of the text. \u201cSent as context\u201d is the size of the results times the calls after them, the first of these included: do not add it to measured tokens.'), imagesNote(data.tools, 'tool') ? el('p', 'hint', imagesNote(data.tools, 'tool')) : null,
+      table('Tools', ['Tool', 'Calls', 'Result tokens (est.)', 'Sent as context (est.)'], rows), roundTrips(data.round_trips)));
   }
   report.addEventListener('toggle', load, { signal: ctl.signal });
   load();

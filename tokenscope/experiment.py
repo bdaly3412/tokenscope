@@ -228,13 +228,20 @@ def start(path, name, lever, from_text, profiles, note, home, now=None, decide=N
     if any(e['name'] == name for e in exps):
         raise ValueError(f'experiment {name!r} already exists')
     key, _, want = lever.partition('=')
+    try:
+        expected = float(want) if want else None
+    except ValueError:
+        expected = math.nan
+    if expected is not None and not math.isfinite(expected):
+        raise ValueError(f'the expected value of --lever {key} must be a number, not {want!r}. For any other change give --lever {key} and '
+                         'write the value in --note')
     key = key.rsplit('.', 1)[-1]  # compression.threshold_tokens -> threshold_tokens
     profiles = profiles or ['default']
     dirs = dict(sources.profile_dirs(Path(home), agents=False))
     snap = {p: config_snapshot(dirs[p]) if p in dirs else dict.fromkeys(LEVER_KEYS) for p in profiles}
     began = parse_time(from_text, now)
     at = _decide_at(decide, began, now, Path(home), profiles)
-    exp = dict(name=name, lever=key, expected=float(want) if want else None, profiles=profiles, note=note or '',
+    exp = dict(name=name, lever=key, expected=expected, profiles=profiles, note=note or '',
                started_at=began, created_at=now, stopped_at=None, config_at_start=snap, control_at_start=_control_at_start(home, profiles, began),
                decision=dict(at=at, set_at=now, moved=[]))
     save(path, exps + [exp])

@@ -305,7 +305,7 @@ OBSERVED = {
 }
 METRIC_WORDS = {
     'cache_write_tokens': '{v} cache-write tokens', 'weighted_units': '{v} weighted units',
-    'estimated_context_exposure_tokens': '{v} tokens of tool output sent again as context', 'failed_calls': '{v} failed model calls',
+    'estimated_context_exposure_tokens': '{v} tokens of tool output sent as context', 'failed_calls': '{v} failed model calls',
     'mean_result_est_tokens': '{v} tokens per tool result on average', 'pct_of_configured_limit': '{v}% of a configured budget',
     'alerts': 'Days or sessions flagged: {v}', 'joined_tasks': '{v} recorded outcomes', 'joined_outcomes_in_comparable_strata': '{v} comparable recorded outcomes',
 }
@@ -337,7 +337,7 @@ def plain(f, days):
         key = 'R05:half'
     kind = next((k for k in ('tool', 'model', 'project', 'profiles', 'models', 'routes') if f['scope'].get(k)), None)
     about = [f['scope'][kind]] if isinstance(f['scope'].get(kind), str) else list(f['scope'].get(kind) or [])
-    head = PLAIN.get(key) or PLAIN.get(f['rule']) or f['title']
+    head = (None if key == 'R10:collect_evidence' and i.get('value') is None else PLAIN.get(key) or PLAIN.get(f['rule'])) or f['title']
     pattern = head if '{name}' in head and about else None
     if '{name}' in head:
         head = head.replace('{name}', about[0]) if about else f['title']
@@ -417,7 +417,7 @@ def problems_payload(doc, days):
     return dict(days=days, label=LABEL, schema=doc['schema'], conclusion=doc['conclusion'], order=ORDER_NOTE,
                 tool_output=c['tool_output'],
                 coverage=dict(covered_days=c['covered_days'], requested_days=c['requested_days'],
-                              retention_limited=c['retention_limited'], outcomes_joined=c['outcomes']['joined'],
+                              retention_limited=c['retention_limited'], outcomes_joined=c['outcomes']['joined'], outcomes_read=False,
                               failed_calls_left_out=c['failed_calls_left_out'], not_judged=c['not_judged']),
                 total=len(doc['findings']), total_problems=len(doc['groups']), problems=problems, findings=findings,
                 note='impacts overlap and are not additive; nothing is changed automatically')

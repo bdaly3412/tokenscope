@@ -110,13 +110,20 @@ def _each_session(d):
     return sum(s['calls'] for s in found) + sum({s['profile']: s['calls_without_session'] for s in found}.values())
 
 
+def _by_profile(d):
+    """The answers of `explain_session` with the ledger name the other surfaces use. No profile here is a second Hermes one."""
+    return dict(sessions={i: dict(session=dict(x['session'], profile='default' if x['session']['agent'] == 'hermes' else f"agent:{x['session']['agent']}",
+                                               cache_rebuilds=x['session']['rebuilds']['count'], cache_write_unknown_calls=x['session']['rebuilds']['unknown_calls']))
+                          for i, x in d['sessions'].items()})
+
+
 # surface -> the calls it accounts for: those it shows and those it says it left out. Without an entry: `calls` at the top.
 COUNT = {
     'cli stats': lambda d: d['requests'],
     'cli doctor': lambda d: d['measurement_health']['observed_rows'],
     'cli projects': lambda d: d['total']['calls'],
     'cli sessions': _sessions, 'dashboard sessions': _sessions, 'mcp expensive_sessions': _sessions,
-    'cli session': _each_session,
+    'cli session': _each_session, 'mcp explain_session': lambda d: _each_session(_by_profile(d)),
     'cli trend': lambda d: sum(b['calls'] or 0 for b in d['buckets']),
     'dashboard trend': lambda d: sum(b['calls'] or 0 for b in d['buckets']),
     'cli latency': lambda d: d['total']['calls'] + d['total']['other_attempts'] + d['total']['failed_attempts']['attempts'] + (
@@ -335,7 +342,8 @@ FACTS = {
         'dashboard overview': lambda d: d['week']['unknown_usage_calls'], 'dashboard models': lambda d: d['weighted_unknown_rows'],
         'dashboard trust': lambda d: d['data_trust']['unknown_usage_calls'], 'mcp usage_summary': lambda d: d['totals']['unknown_usage_calls']},
     'usage of each session': {
-        'cli sessions': _entries, 'dashboard sessions': _entries, 'cli session': lambda d: _entries(dict(sessions=[x['session'] for x in d['sessions'].values()]))},
+        'cli sessions': _entries, 'dashboard sessions': _entries, 'cli session': lambda d: _entries(dict(sessions=[x['session'] for x in d['sessions'].values()])),
+        'mcp explain_session': lambda d: _entries(dict(sessions=[x['session'] for x in _by_profile(d)['sessions'].values()]))},
     'tool results': {
         'cli tools': lambda d: d['tool_results'], 'cli profile': lambda d: d['consumers']['tool_results'],
         'cli optimise': lambda d: d['coverage']['tool_results'], 'dashboard tools': lambda d: d['tool_results']},
@@ -615,6 +623,10 @@ def test_7_a_shared_name_changes_no_number(home, surface, same):
     subagents, priced = 'subagents' in same, 'price' in same
     different = home(f'different {ingested} {subagents} {priced}', mixed(ingested=ingested, subagents=subagents, priced=priced))
     alike = home(same, mixed(SAME[same], ingested, subagents, priced))
+    if surface == 'mcp explain_session' and same.startswith('session'):  # it may not name a profile, so it refuses to choose and gives no number
+        twice = [d for d in alike.once(surface)['sessions'].values() if d['session'] is None]
+        assert twice and all(d['reason'] == '2 sessions have this id' and len(d['candidates']) == 2 for d in twice)
+        return
     wrong = difference(plain(different.once(surface)), plain(alike.once(surface)))
     assert not wrong, f'{surface} changes when two things have the same {same}: {", ".join(wrong[:4])}'
 

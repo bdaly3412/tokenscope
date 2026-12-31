@@ -13,7 +13,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import breakdown, dashboard_data as dd, health, refresh, sources
+from . import breakdown, dashboard_data as dd, health, refresh, session, sources
 from .attrib import waste_size
 from .measure import answered, figure, incomplete, public, share_text, weighted_text
 from .optimise import clean
@@ -27,7 +27,7 @@ ANNOTATIONS = {'readOnlyHint': True, 'destructiveHint': False, 'openWorldHint': 
 ERR_READ = 'TokenScope could not read the ledgers. Run `tokenscope doctor` for details.'
 ERR_BIG = 'The result was too large. Use a smaller days value, or pick one agent.'
 WORST_KINDS = re.compile(r'idle_gap_cache_rebuilds|results_over_\d+k_tokens|unreferenced_large_results_heuristic')
-PROSE = frozenset({'reasons', 'action', 'fix', 'verify', 'limitations', 'risk', 'note', 'heuristic_note', 'caveat', 'conclusion', 'text', 'title', 'not_judged'})
+PROSE = frozenset({'reasons', 'action', 'fix', 'verify', 'limitations', 'risk', 'note', 'heuristic_note', 'caveat', 'conclusion', 'text', 'title', 'not_judged', 'reason', 'not_named', 'counted', 'entered_basis'})
 NOTE = 'Weighted units are a proxy for token load, not billing. Unknown usage is counted, never treated as zero.'
 CAVEATS = {
     'hermes': 'Hermes ledgers record request timing, so latency is available where the route reports it.',
@@ -35,6 +35,7 @@ CAVEATS = {
     'codex': 'Read from Codex session files: no request timing, so no latency; cache writes are unknown on some builds.',
     'opencode': 'Read from the OpenCode database: token totals are a lower bound.',
 }
+SDK_CAVEAT = 'Recorded by the agent itself through the SDK or OTLP: only what it sends is known.'
 
 _DAYS = {'type': 'integer', 'minimum': 1, 'maximum': 90, 'default': 7, 'description': 'How many days back to look (1-90).'}
 # Tools that also read transcripts / tool results (the slow scan) look back at most 30 days.
@@ -42,6 +43,9 @@ _DAYS30 = dict(_DAYS, maximum=30, description='How many days back to look (1-30)
 _AGENT = {'type': 'string', 'enum': list(AGENTS), 'default': 'all',
           'description': "Which agent's ledgers: 'all', 'hermes', 'claude-code', 'codex' or 'opencode'."}
 _LIMIT = {'type': 'integer', 'minimum': 1, 'maximum': 50, 'default': 10, 'description': 'How many rows to return (1-50).'}
+_SESSION = {'type': 'string', 'pattern': '^(latest|[0-9a-f]{8})$', 'default': session.LATEST,
+            'description': "The 8-hex session id that expensive_sessions returns, or 'latest' for the session with the newest call."}
+STEPS = 5  # steps, rebuilds, children and parts of a step that `explain_session` lists
 
 
 def _tool(name, title, description, props):
@@ -57,6 +61,10 @@ TOOLS = [
           'Use when the user asks which sessions used the most tokens. Returns the top sessions by weighted tokens '
           '(an 8-hex session id, model, calls, peak prompt size, cache rebuilds); no session content.',
           {'days': _DAYS, 'agent': _AGENT, 'limit': _LIMIT}),
+    _tool('explain_session', 'Explain one session',
+          'Use when the user asks why one session was heavy: its usage, the steps in which its prompt grew most and what entered just '
+          'before, cache rebuilds, files read again, what it delegated and its waste findings. Reads the whole session, not a window; no '
+          'session content.', {'session': _SESSION, 'agent': _AGENT}),
     _tool('context_waste', 'Context waste findings',
           'Use when the user asks why context fills up or what is wasted: repeated file reads, very large tool results '
           'and idle-gap cache rebuilds, with counts and token estimates, plus the current context-window meter.',
@@ -69,7 +77,7 @@ TOOLS = [
           'Use when the user asks about prompt caching: cache-read share of input, cache-write tokens, per day and per '
           'model, and idle-gap cache rebuilds.', {'days': _DAYS30, 'agent': _AGENT}),
     _tool('compare_agents', 'Compare agents',
-          'Use when the user asks how Hermes, Claude Code, Codex and OpenCode compare: calls, weighted tokens, cache share, '
+          'Use when the user asks how Hermes, Claude Code, Codex, OpenCode and agents recorded through the SDK compare: calls, weighted tokens, cache share, '
           'unknown counts and what each source can and cannot measure (for example no latency from transcripts).',
           {'days': _DAYS}),
 ]
@@ -113,8 +121,10 @@ def _agg(home, only, days, now):
     return incomplete(out, _agents(sources.unreadable(home, only, since)))
 
 
-def _by_agent(home, days, now, names=COMPARED):
-    return {a: _agg(home, _only(home, a), days, now) for a in names}
+def _by_agent(home, days, now):
+    """The four known agents, each also when nothing is recorded for it, then every agent recorded through the SDK."""
+    others = [n[6:] for n, _ in sources.profile_dirs(home) if n.startswith('agent:') and n[6:] not in COMPARED]
+    return {a: _agg(home, _only(home, a), days, now) for a in (*COMPARED, *others)}
 
 
 def _num(v):
@@ -147,11 +157,11 @@ def usage_summary(home, a, now):
     total = _agg(home, only, a['days'], now)
     models = dd.models(home, only, a['days'], now)['models'][:10]
     trend = dd.trend(home, only, a['days'], now)
-    days = [{k: b[k] for k in ('day', 'covered', 'calls', 'weighted', 'weighted_unknown_rows', 'input_tokens', 'output_tokens')}
+    days = [{k: b[k] for k in ('day', 'covered', 'calls', 'weighted', 'weighted_bounds', 'weighted_unknown_rows', 'input_tokens', 'output_tokens')}
             | {'unrecorded_profiles': _agents(b.get('unrecorded_profiles', ()))} for b in trend['buckets']]
     out = dict(days=a['days'], agent=a['agent'], note=NOTE, totals=total,
                by_agent=_by_agent(home, a['days'], now) if a['agent'] == 'all' else None,
-               by_model=[{k: m[k] for k in ('model', 'calls', 'weighted', 'weighted_unknown_rows', 'share_pct', 'input_tokens', 'output_tokens')} for m in models],
+               by_model=[{k: m[k] for k in ('model', 'calls', 'weighted', 'weighted_bounds', 'weighted_unknown_rows', 'share_pct', 'input_tokens', 'output_tokens')} for m in models],
                by_day=days)
     text = (f"Last {a['days']} days ({a['agent']}): {total['calls']:,} calls, {_units(total)} weighted units "
             f"({total['unknown_usage_calls']} calls with unknown usage). " +
@@ -177,14 +187,91 @@ def expensive_sessions(home, a, now):
     return text, out
 
 
+def _unnamed(reason):
+    """A reason that names ledgers, with agent names: a Hermes profile name is not sent."""
+    return reason and re.sub(r'(?<=the ledger of )(.*?)(?= could not be read| was written by a newer tokenscope)',
+                             lambda m: ', '.join(_agents(m[1].split(', '))), reason)
+
+
+def explain_session(home, a, now):
+    """`tokenscope session` without the names of files and projects."""
+    index, loose = sources.session_index(home)
+    asked = {n for n, _ in sources.profile_dirs(home, _only(home, a['agent']))}
+    mine = {k: v for k, v in index.items() if k[0] in asked}
+    newest = max((v['last'] for v in mine.values() if v['last'] is not None), default=None)
+    hits = [k for k, v in mine.items() if (newest is not None and v['last'] == newest if a['session'] == session.LATEST else sources.sid8(k[1]) == a['session'])]
+    if len(hits) != 1 or mine[hits[0]]['first'] is None:
+        return _no_session(a, mine, hits, now)
+    (key,) = hits
+    s = session.explain(home, key, session.load(home, [key], index)[key], index, loose.get(key[0], 0),
+                        multipliers=sources.load_config(home).get('multipliers'), top=STEPS, lost=sources.unreadable(home))
+    grew, again, kids = s['growth'], s['read_again'], s['children']
+    keep = ('session', 'model', 'other_models', 'calls', 'failed_calls', 'weighted', 'weighted_bounds', 'weighted_unknown_rows', 'peak_prompt_tokens',
+            'first_call', 'last_call', 'duration_s', 'delegated', 'started_by', 'undated_calls', 'calls_without_session', 'counters', 'cache_read_share',
+            'cache_read_unknown_calls', 'rebuilds')
+    jumps = grew['jumps'] and [dict(j, entered=j['entered'] and j['entered'][:STEPS], entered_left_out=len((j['entered'] or ())[STEPS:])) for j in grew['jumps']]
+    out = dict(agent=a['agent'], note=NOTE, session=dict(
+        {k: s[k] for k in keep}, agent=_label(key[0]), growth=dict(grew, jumps=jumps), read_again={k: v for k, v in again.items() if k != 'files'},
+        children=dict(kids, reason=_unnamed(kids['reason']),
+                      largest=kids['largest'] and [dict({k: v for k, v in c.items() if k != 'profile'}, agent=_label(c['profile'])) for c in kids['largest']]),
+        findings=_findings(dict(f, what=f['kind'].replace('_', ' '), heuristic=bool(f.get('heuristic'))) for f in s['findings']),
+        tool_output=_unread(s['tool_output'])))
+    text = (f"Session {s['session']} ({_label(key[0])}, {_scrub(s['model'])}): {s['calls']:,} calls, {_units(s)} weighted units, largest prompt "
+            f"{_num(s['peak_prompt_tokens'])} tokens, cache-read share {_pct(s['cache_read_share'])}. " + _grew(grew)
+            + f" Cache rebuilds: {figure(s['rebuilds']['count'], s['rebuilds']['unknown_calls'])}."
+            + (f" Files read again: not checked, {again['reason']}." if again['count'] is None else
+               f" Files read again: {session._count(again)}" + (f", {session._least(again['est_repeat_tokens'], again['image_results'])} tokens (estimated)" if again['count'] else '') + '.')
+            + (f" Children: unknown, {_unnamed(kids['reason'])}." if kids['count'] is None else
+               f" Children: {session._count(kids)}, {_units(kids)} units; {kids['counted']}." if kids['count'] else
+               f" Children: none {'found' if kids['reason'] else 'recorded'}.")
+            + ' Waste findings: ' + ('; '.join(f"{f['what']}: {f['count']} ({'' if f.get('image_results') else '~'}{waste_size(f)}), {f['fix']}"
+                                               for f in out['session']['findings'])
+                                     or ('none' if s['tool_output']['status'] == 'checked' else 'none in what could be checked'))
+            + (f". What tools returned was not all read: {s['tool_output']['reason']}" if s['tool_output']['reason'] else '') + f'. {NOTE}')
+    return text, out, ([key[0]], index[key]['first'])
+
+
+def _no_session(a, mine, hits, now):
+    """Nothing is guessed: why there is no one session to explain, and those it could be."""
+    latest = a['session'] == session.LATEST
+    why = ('No call here names a session' if not mine else
+           'No call of this session has a usable start time, so they have no order' if len(hits) == 1 else
+           ('No call here has a usable start time' if latest else 'No session here has this id') if not hits else
+           f"{len(hits)} sessions {'share the newest call time' if latest else 'have this id'}")
+    could = sorted(hits if len(hits) > 1 else mine, key=lambda k: (-(mine[k]['last'] or 0), k))
+    rows = [dict(session=sources.sid8(k[1]), agent=_label(k[0]), calls=mine[k]['calls'], last_call=breakdown._iso(mine[k]['last'])) for k in could[:session.SHOWN]]
+    more = len(could) - len(rows)
+    same = len(hits) > 1 and not latest and len({r['agent'] for r in rows}) < len(rows)
+    text = (f'{why}.' + (' Sessions it could be: ' if len(hits) > 1 else ' The newest sessions: ' if rows else '')
+            + '; '.join(f"{r['session']} ({r['agent']}), {r['calls']:,} calls, last {r['last_call'] or 'unknown'}" for r in rows)
+            + (f'; and {more:,} more' if more else '') + ('.' if rows else '')
+            + (' `tokenscope session PROFILE/ID` in a terminal tells them apart.' if same else ''))
+    out = dict(agent=a['agent'], note=NOTE, session=None, reason=why, candidates=rows, total_candidates=len(could))
+    return text, out, (sorted({k[0] for k in mine}), min((v['first'] for v in mine.values() if v['first'] is not None), default=now))
+
+
+def _grew(g):
+    if not g['jumps']:
+        return f"Where its prompt grew is unknown: {g['reason']}." if g['jumps'] is None else 'No call had a larger prompt than the one before it.'
+    j = g['jumps'][0]
+    part, rest = (j['entered'] or [None])[0], j['not_named_tokens']
+    return (f"Its prompt grew most at call {j['call']:,}, by {j['growth_tokens']:,} tokens" + ('' if j['entered'] is None else '; just before it entered '
+            + (f"{_scrub(part['name'])} {session._least(part['est_tokens'], part['image_results'])} (estimated)" if part else 'nothing with a recorded size')
+            + (f', and ~{rest:,} are not named (messages, replies)' if rest else '')) + '.')
+
+
 def _waste(home, only, days, now):
     d = dd.waste(home, only, days, now)
+    return d, _findings(d['findings'])
+
+
+def _findings(findings):
     found = []
-    for f in d['findings']:  # 'worst' only for kinds known to carry a tool name or an idle-gap bucket, never a file or command
+    for f in findings:  # 'worst' only for kinds known to carry a tool name or an idle-gap bucket, never a file or command
         found.append({k: f[k] for k in ('kind', 'what', 'count', 'tokens', 'heuristic', 'fix')} |
                      ({'worst': f['worst']} if WORST_KINDS.fullmatch(f['kind']) else {}) |
                      ({'image_results': f['image_results']} if f.get('image_results') else {}))
-    return d, found
+    return found
 
 
 def context_waste(home, a, now):
@@ -260,7 +347,7 @@ def cache_efficiency(home, a, now):
 def compare_agents(home, a, now):
     agents = {}
     for name, v in _by_agent(home, a['days'], now).items():
-        agents[name] = dict(v, latency_available=v['latency_p50_s'] is not None, caveat=CAVEATS[name],
+        agents[name] = dict(v, latency_available=v['latency_p50_s'] is not None, caveat=CAVEATS.get(name, SDK_CAVEAT),
                             has_data=v['calls'] > 0)
     out = dict(days=a['days'], note=NOTE + ' Agents report different fields, so compare shares, not absolute totals.', agents=agents)
     text = (f"Last {a['days']} days: " + '; '.join(f"{n} {v['calls']:,} calls, {_units(v)} units, cache {_pct(v['cache_read_share'])}"
@@ -268,7 +355,7 @@ def compare_agents(home, a, now):
     return text, out
 
 
-RUN = dict(usage_summary=usage_summary, expensive_sessions=expensive_sessions, context_waste=context_waste,
+RUN = dict(usage_summary=usage_summary, expensive_sessions=expensive_sessions, explain_session=explain_session, context_waste=context_waste,
            recommendations=recommendations, cache_efficiency=cache_efficiency, compare_agents=compare_agents)
 
 
@@ -327,6 +414,9 @@ def _args(tool, given):
                 v = int(v)
             if type(v) is not int or not spec['minimum'] <= v <= spec['maximum']:
                 return None, f"{name} must be an integer from {spec['minimum']} to {spec['maximum']}"
+        elif 'pattern' in spec:
+            if type(v) is not str or not re.fullmatch(spec['pattern'][1:-1], v):
+                return None, f'{name} must be 8 hexadecimal digits or latest'
         elif v not in spec['enum'] or type(v) is not str:
             return None, f"{name} must be one of: {', '.join(spec['enum'])}"
         out[name] = v
@@ -352,9 +442,9 @@ def _stamp(home):
     return tuple(out)
 
 
-def _trusted(home, args, now, text, data, told):
+def _trusted(home, only, since, text, data, told):
     """(text, data) with the data line, the same for every tool. A Hermes profile name is not sent here either."""
-    found = health.trust(home, _only(home, args.get('agent', 'all')), now - args['days'] * 86400)
+    found = health.trust(home, only, since)
     found['reasons'] = [re.sub(r'^(the ledger of )(.*)( could not be read| was written by a newer tokenscope)$',
                                lambda m: m[1] + ', '.join(_agents(m[2].split(', '))) + m[3], r) for r in found['reasons']]
     for name in found['stored_from']:
@@ -385,9 +475,11 @@ def call_tool(home, name, arguments, now=None, ingest=None):
     if key not in _memo:
         saved, sources.SCAN_TTL = sources.SCAN_TTL, 30  # the loads inside one call share a ledger scan
         try:
-            text, data = RUN[name](home, args, now)
-            lost = sources.unreadable(home, _only(home, args.get('agent', 'all')))
-            text, data = _trusted(home, args, now, text, data, bool(lost))
+            only = _only(home, args.get('agent', 'all'))
+            text, data, *about = RUN[name](home, args, now)
+            lost = sources.unreadable(home, only)
+            only, since = about[0] if about else (only, now - args['days'] * 86400)  # a session is read whole, not cut at a window
+            text, data = _trusted(home, only, since, text, data, bool(lost))
             if lost:  # here, so that no tool can leave it out
                 text = f"INCOMPLETE: the ledger of {', '.join(map(_label, lost))} could not be read; totals are lower bounds. {text}"
                 data = incomplete(data, [_label(x) for x in lost])

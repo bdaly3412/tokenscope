@@ -21,10 +21,12 @@ tokenscope report (--out PATH | --stdout) [--force] [--days N] [--profile P ...]
   covered, as in `trend`; only the hours before the start are banded (a line marks where coverage begins). Partial days
   (the ledger-start day and the day still running) are outlined bars labelled "partial" under the date and
   "partial: from HH:MM UTC" / "partial: to HH:MM UTC" in the table. A dot marks a day
-  with calls whose usage is unknown; those calls are left out of the bar and counted. A day where every call lacks
-  usage shows "?". Non-zero days keep a 2 px minimum bar; exact values are in the table.
+  with calls that did not report all of their usage: the bar has what they did report, so it is the least the day can
+  have used. A day where no call reported any usage shows "?". Non-zero days keep a 2 px minimum bar; exact values are in the table.
 - Models, top sessions (up to 10) and a projects summary. The numbers come from the same code as `models`, `sessions`
-  and `trend`. Anything the ledger did not record is shown as `unknown`, with the count of rows left out.
+  and `trend`, which say "at least" or "between" where calls did not report all of their usage. Anything the ledger did not
+  record is shown as `unknown`, with the count of such calls. In the summary row, "known usage" is the sum over the calls
+  with a full report, and "of all recorded calls" also counts what the others did report.
 - The top findings of [`optimise`](recommendations.md). As there, the tool output of every agent is read from its own files,
   and Claude Code transcripts only when the home has ingested Claude Code. The section names the agents whose tool output
   could not be read.

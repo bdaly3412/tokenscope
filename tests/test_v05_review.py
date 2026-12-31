@@ -5,7 +5,7 @@ import time
 
 from test_anomalies import home_of, rep
 from test_budgets import DAY, call as bcall, make_home, run as brun, suggest_json, rule
-from tokenscope import dashboard_data, summary
+from tokenscope import attrib, dashboard_data, summary
 from tokenscope.budgets import percentile
 from tokenscope.cli import main
 from tokenscope.core import record
@@ -161,3 +161,13 @@ def test_has_rules_is_shared_by_check_and_show():
     from tokenscope import gate
     assert not gate.has_rules({}) and not gate.has_rules({'routes': {}})
     assert gate.has_rules({'max_weighted_day': 1}) and gate.has_rules({'routes': {'p': {'max_weighted_5h': 1}}})
+
+
+def test_the_highest_window_is_not_below_what_the_current_one_used():
+    """A call that did not report its cache writes was in `used` ("at least 1,100") and not in the peak ("at least 100")."""
+    whole = dict(provider='p', model='m', kind='main', outcome='success', input_tokens=100, output_tokens=0, cached_input_tokens=0, cache_write_tokens=0)
+    rows = [dict(whole, started_at=NOW - 60), dict(whole, started_at=NOW - 30, input_tokens=1000, cache_write_tokens=None)]
+    for w in attrib.windows_report(rows, NOW)['routes']['p'].values():
+        assert w['used_bounds'][0] == 1100 <= w['peak_in_data'] and w['peak_lower_bound'] and w['pct_of_peak'] == 'unknown'
+    (w, _) = attrib.windows_report(rows[1:], NOW)['routes']['p'].values()  # none is whole, but what was not said has a limit
+    assert w['used'] is None and w['used_bounds'] == [1000, 1250] and w['peak_in_data'] == 1000 and w['peak_lower_bound']
