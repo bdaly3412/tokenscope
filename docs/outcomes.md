@@ -170,6 +170,7 @@ the store exits 2 unless `--replace` (rewrites the store through a temp file and
 
 `outcome run` runs CMD (argv list, **no shell**; CMD is resolved with `shutil.which` first; on Windows batch files (`.bat`/`.cmd`) would be parsed by cmd.exe, so they are refused with exit 3: use `outcome run -- cmd /c script.bat` explicitly), records passed = exit code 0 and the wall-clock window around
 it, and returns the command's own exit code **verbatim**: 127 if not found on PATH, including an existing file that is not executable (recorded as failed), 126 if it cannot be started, 130 on Ctrl-C (recorded as failed), 128+N when a POSIX signal N kills it. Because of that, the child's own 2 or 3 cannot be told apart from tokenscope's; tokenscope's own pre-launch errors (exit 2 id exists, 3 invalid) print `tokenscope outcome:` on stderr. The default
+When it has recorded, it says so on stderr: `tokenscope outcome: recorded <id>: passed (exit 0)`. The default
 id is `run-<UTC time>-<8 hex>`. A time-window join counts every ledger call that started in the window, **including unrelated
 concurrent work**; pass `--session` when you know it. If the store write fails the command's exit code is still returned and a warning is printed.
 

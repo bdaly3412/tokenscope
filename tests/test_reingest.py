@@ -449,7 +449,7 @@ def test_a_window_longer_than_the_record_is_said_first(tmp_path, capsys, clock, 
     first = time.strftime('%Y-%m-%d', time.gmtime(START - 20 * DAY))
     assert main([*command, '--days', '40', '--home', str(home)]) == 0
     head = capsys.readouterr().out.splitlines()[0]
-    assert head.startswith('DATA PARTIAL: ') and f'but calls are stored only from {first} (agent:codex)' in head
+    assert head.startswith(f'Data is stored from {first} (agent:codex): the window starts ')
     data = report(capsys, home, *command, '--days', '40')
     assert data['data_trust']['stored_from'] == {'agent:codex': pytest.approx(spread(20)[0], abs=1)}
     assert data['data_trust']['state'] == 'partial'

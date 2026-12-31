@@ -568,6 +568,7 @@ def test_cli_survives_a_legacy_code_page(tmp_path, monkeypatch):
 
 
 def test_cli_missing_ledger_is_no_data(tmp_path):
+    (tmp_path / 'nothing').mkdir()
     r = cli(tmp_path / 'nothing', 'optimise', '--json')
     assert r.returncode == 0 and json.loads(r.stdout)['conclusion'] == 'no_data'
 

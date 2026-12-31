@@ -250,6 +250,8 @@ The interval formula follows from linearity, as described above; there is no mac
 | Weekly digest (`scripts/tokenscope_digest.py`) | the text line under the title |
 | SDK | `home_health` and `measurement_health` are the data view; the other calls only write |
 
+When the only thing to say is that the window reaches back before the first stored call, as on a new history, the line says so plainly: `Data is stored from ...`, not `DATA PARTIAL`. The state in JSON stays `partial`, and a figure that needs the whole window is still withheld. A full ledger, missing counts, a known gap or an unreadable ledger keep the strong word.
+
 `--db` commands check the one ledger they read. A file that is not at `<dir>/tokenscope/ledger.sqlite3` cannot be checked: `data_trust` is `null` and the line says `DATA UNKNOWN`.
 
 Without the line, and why:

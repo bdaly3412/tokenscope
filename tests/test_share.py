@@ -115,6 +115,7 @@ def test_a_failed_analysis_is_reported_not_raised(env, capsys, monkeypatch):
         raise RuntimeError('SECRET')
 
     monkeypatch.setattr(optimise, 'build', boom)
+    (env / 'h').mkdir(exist_ok=True)
     assert main(['share', '--home', str(env / 'h')]) == 0
     out = capsys.readouterr().out
     data = json.loads(out)

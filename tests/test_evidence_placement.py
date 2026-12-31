@@ -1232,7 +1232,7 @@ def test_argparse_keeps_its_own_colours(capsys, monkeypatch):
     from tokenscope.cli import main
     monkeypatch.setenv('FORCE_COLOR', '1')
     monkeypatch.delenv('NO_COLOR', raising=False)
-    for args in (['today', '--help'], ['no-such-command'], ['latency', '--percentile', '0']):
+    for args in (['today', '--help'], ['today', '--no-such-option'], ['latency', '--percentile', '0']):
         with pytest.raises(SystemExit):
             main(args)
         got = capsys.readouterr()

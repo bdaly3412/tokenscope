@@ -193,6 +193,7 @@ def test_waste_sees_repeated_read_and_old_code_would_not(tmp_path, monkeypatch):
 def test_cli_tools_and_waste_source(tmp_path, capsys):
     proj = write(tmp_path, [asst(0, 'm1', 'r1', [use('a', 'Read', file_path='/w/a.py'), use('b', 'Read', file_path='/w/a.py')]),
                             result(1, 'a', 'x' * 400), result(2, 'b', 'x' * 400)])
+    (tmp_path / 'h').mkdir()
     args = ['--source', 'claude-code', '--claude-dir', str(proj), '--home', str(tmp_path / 'h'), '--json']
     assert main(['waste', *args]) == 0
     assert json.loads(capsys.readouterr().out)['findings'][0]['kind'] == 'repeated_file_reads'

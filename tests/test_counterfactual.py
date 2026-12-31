@@ -176,6 +176,7 @@ def test_cli_errors_exit_3_without_traceback(tmp_path, capsys):
     home = write_home(tmp_path)
     assert main(['counterfactual', '--home', str(home), '--token-ratio', '2,1']) == 3
     assert 'LOW <= 1 <= HIGH' in capsys.readouterr().err
+    (tmp_path / 'none').mkdir()
     assert main(['counterfactual', '--home', str(tmp_path / 'none')]) == 3
     assert 'outcome store' in capsys.readouterr().err
     assert main(['counterfactual', '--home', str(home), '--results', str(tmp_path / 'x.jsonl'), '--since', '3']) == 3

@@ -1373,7 +1373,8 @@ def run_outcome(args):
             code = 126
     try:
         win = {} if args.session else dict(start=start, end=time.time())
-        record_outcome(home, id_, code == 0, **win, **rec)
+        o = record_outcome(home, id_, code == 0, **win, **rec)
+        print(f"tokenscope outcome: recorded {o['id']}: {'passed' if o['passed'] else 'failed'} (exit {code})", file=sys.stderr)
     except (ValueError, FileExistsError, OSError) as e:  # the command's own exit code still wins
         print(f'tokenscope outcome: result not recorded ({type(e).__name__}: {e})', file=sys.stderr)
     return code

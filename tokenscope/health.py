@@ -120,12 +120,28 @@ def _last_drop(db):
         return None
 
 
+def short_only(found):
+    """Whether the one thing to say is that the window reaches back before the first stored call, as with every new history:
+    said plainly, not as a defect. The state stays `partial`, so nothing that is withheld for it comes back."""
+    reasons = found['reasons']
+    return (found['state'] == 'partial' and len(reasons) == 1 and reasons[0].startswith('the window starts ')
+            and 'whose ledger is full' not in reasons[0])  # a full ledger refuses calls: that is a real gap
+
+
+def headline(found):
+    """The state of `trust` in plain words, for a page."""
+    return 'Data is stored for only part of this period' if short_only(found) else HEADLINES.get(found['state'], found['state'])
+
+
 def line(found, told=False):
     """The one line a text report prints above itself, None when there is nothing to say. ``told``: the report already
     names the unreadable ledgers, so the line does not repeat them."""
     reasons = found['reasons'][1 if told and found['unreadable_ledgers'] else 0:]  # unreadable is the first reason
     if not reasons:
         return None
+    if short_only(found):
+        window, stored = reasons[0].split(', but calls are stored only from ')
+        return f'Data is stored from {stored}: {window}, and nothing earlier is counted. See `tokenscope health`.'
     state = 'PARTIAL' if told else found['state'].upper()
     return f"DATA {state}: {'; '.join(reasons)}. See `tokenscope health`."
 
@@ -414,7 +430,7 @@ def render(d):
               f"Capabilities, last {d['capability_window_days']:g} days:",
               *(f'  {x}' for x in _capability_lines(d['capabilities']))]
     found, (answer, notes) = d['data_trust'], _conclusion_text(d['efficiency_conclusion'])
-    lines += ['', f"Data: {found['state'].replace('_', ' ')}", *(f'  {r}' for r in found['reasons']), '',
+    lines += ['', f"Data: {'stored for part of the period' if short_only(found) else found['state'].replace('_', ' ')}", *(f'  {r}' for r in found['reasons']), '',
               f'Efficiency conclusion: {answer}', *(f'  {x}' for x in notes)]
     return '\n'.join(lines)
 
