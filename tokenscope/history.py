@@ -836,8 +836,9 @@ def _compare(home, records, wanted, live, mult, first, middle, last, now, short)
               for rec in records if rec.name in wanted for day, d in rec.days.items() if day != UNDATED
               for n, rebuild, silent in ((d['rebuilt'], True, False), (d['kept'], False, False), (d['silent'], None, True),
                                          (d['compressions'] - d['rebuilt'] - d['kept'] - d['silent'], None, False)) for _ in range(n)]
-    lost = outcomes.may_have_run(outcomes.lost_calls(rows, meta, now=now, named=wanted), rows, meta)
-    absent = {**outcomes.may_have_run(outcomes.without_rows(rows, meta, now=now, named=wanted), rows, meta), **lost}
+    held = outcomes.kept_from(home, now)
+    lost = outcomes.may_have_run(outcomes.lost_calls(rows, meta, now=now, named=wanted, kept=held), rows, meta)
+    absent = {**outcomes.may_have_run(outcomes.without_rows(rows, meta, now=now, named=wanted, kept=held), rows, meta), **lost}
     before, after, _ = ex._compare_profiles(rows, meta, mult, wanted, windows, modelcaps.load(home), lost, events, short)
     cost = ex.compare(before, after)
     quality = ex.quality(tasks, rows, meta, mult, wanted, windows, why or (None if tasks else 'no outcomes recorded'), absent, short)

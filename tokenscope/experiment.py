@@ -1050,8 +1050,9 @@ def report(exp, rows, meta, mult, home, control=None, now=None, tasks=None, outc
     length = max(e - s, 0)
     wins = (s - length, s, e)
     caps = modelcaps.load(home)  # a recorded context size bounds what a failed call can have used
-    lost = outcomes.may_have_run(outcomes.lost_calls(rows, meta, now=now, named=exp['profiles']), rows, meta)
-    absent = {**outcomes.may_have_run(outcomes.without_rows(rows, meta, now=now, named=exp['profiles']), rows, meta), **lost}
+    held = outcomes.kept_from(home, now)
+    lost = outcomes.may_have_run(outcomes.lost_calls(rows, meta, now=now, named=exp['profiles'], kept=held), rows, meta)
+    absent = {**outcomes.may_have_run(outcomes.without_rows(rows, meta, now=now, named=exp['profiles'], kept=held), rows, meta), **lost}
     gaps = capture.load(home, rows, mult)
     names = [control] if control else _controls(rows, lost, exp['profiles'], s - length, e) or [None]
     cut = capture.deleted(home, {*exp['profiles'], *filter(None, names)}, s - max(length, BASELINE_DAYS * 86400), meta, now)
@@ -1188,7 +1189,7 @@ def _control_rose(before, later):
 def kept(exp, rows, meta, mult, home, r):
     """What monitor() needs from a result that improved, taken when the experiment is stopped. `r`: report() of it."""
     s, e, ps = exp['started_at'], exp['stopped_at'], exp['profiles']
-    caps, lost = modelcaps.load(home), outcomes.may_have_run(outcomes.lost_calls(rows, meta, now=e, named=ps), rows, meta)
+    caps, lost = modelcaps.load(home), outcomes.may_have_run(outcomes.lost_calls(rows, meta, now=e, named=ps, kept=outcomes.kept_from(home, e)), rows, meta)
     gaps = capture.load(home, rows, mult)
     of = lambda names: _compare_profiles(rows, meta, mult, names, (2 * s - e, s, e), caps, lost, gaps=gaps)
     before, after, _ = of(ps)
@@ -1207,8 +1208,9 @@ def monitor(exp, kept, rows, meta, mult, home, now=None, tasks=None, outcomes_re
     now, s, e, ps = now or time.time(), exp['started_at'], exp['stopped_at'], exp['profiles']
     start = max(e, now - max(e - s, HOLD_DAYS * 86400))
     before, caps = thaw(kept['before']), modelcaps.load(home)
-    lost = outcomes.may_have_run(outcomes.lost_calls(rows, meta, now=now, named=ps), rows, meta)
-    absent = {**outcomes.may_have_run(outcomes.without_rows(rows, meta, now=now, named=ps), rows, meta), **lost}
+    held = outcomes.kept_from(home, now)
+    lost = outcomes.may_have_run(outcomes.lost_calls(rows, meta, now=now, named=ps, kept=held), rows, meta)
+    absent = {**outcomes.may_have_run(outcomes.without_rows(rows, meta, now=now, named=ps, kept=held), rows, meta), **lost}
     gaps = capture.load(home, rows, mult)
     cut = capture.deleted(home, {*ps, *([kept['control']['profile']] if kept['control'] else ())}, start, meta, now)
     of = lambda names: _compare_profiles(rows, meta, mult, names, (start, start, now), caps, lost, gaps=gaps, deleted=cut)[1]
