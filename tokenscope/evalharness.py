@@ -537,10 +537,10 @@ def _verdict(lo, hi, point, thr, n, bad_when_up):
     (which includes a change below the threshold)."""
     if n < MIN_N:
         return 'inconclusive'
-    up, down = lo > 0, hi < 0
-    if (up or down) and abs(point) >= thr:
+    up, down, material = lo > 0, hi < 0, abs(point) >= thr - 1e-12  # 0.9 - 1.0 is a little under 0.1
+    if (up or down) and material:
         return 'regression' if up == bad_when_up else 'improvement'
-    if abs(point) >= thr and not (up or down):
+    if material and not (up or down):
         return 'inconclusive'
     return 'no detectable change'
 
