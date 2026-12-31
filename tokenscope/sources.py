@@ -1002,7 +1002,7 @@ def _load_tool_results(home, only=None, since=None, big_tokens=20_000, read=None
                         later |= atext.get(mid, set())
                         seen = True
                     elif role == 'tool' and name and not (since is not None and (ts or 0) < since):
-                        row = dict(session=sid, profile=profile, tool=name, chars=n, ts=ts, later_calls=later_n, bounded=cut, path=None)
+                        row = dict(session=sid, profile=profile, tool=tool_name(name), chars=n, ts=ts, later_calls=later_n, bounded=cut, path=None)
                         if name == 'terminal':
                             row['family'] = 'other'
                         fix.append((row, cid))
