@@ -446,6 +446,9 @@ def run_experiment(home, path, confirm, restart, force, show, sleep=time.sleep, 
     version_cmd = e['agent_version']['cmd'] if 'agent_version' in e else None
     if version_cmd and llm and not all(completed.values()):
         _check_version(home, e, sp.parent, {**ev.child_env(), **env_of[e['baseline']]}, [r for r, ok in completed.items() if ok])
+    used = set() if all(completed.values()) else _used_run_ids(home)
+    if cut := next((r for r, ok in completed.items() if not ok and r in used), None):  # run_suite would refuse it too, after the wait
+        raise FileExistsError(cut)
     ran = False
     for i, s in enumerate(sched):
         rid = s['run_id']

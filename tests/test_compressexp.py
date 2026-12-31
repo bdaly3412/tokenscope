@@ -1335,6 +1335,16 @@ def test_a_resumed_run_still_waits_until_the_cache_is_cold(tmp_path, ago, waits)
     cx.run_experiment(home, p, False, False, False, False, sleep=stop, log=lambda x: None)  # nothing left to run, nothing to wait for
 
 
+def test_an_arm_block_that_was_cut_off_is_refused_before_the_wait(tmp_path):
+    p, home = setup(tmp_path, tasks=[{'id': 'a', 'cmd': [PY, '-c', 'pass'], 'llm': False}], blocks=1, cooldown_s=600), tmp_path / 'h'
+    cx.run_experiment(home, p, False, False, False, False, sleep=lambda s: None, log=lambda x: None)
+    (home / 'tokenscope' / 'eval' / 'e1.prune.b0.json').unlink()  # its outcomes are there
+    waits = []
+    with pytest.raises(FileExistsError, match='e1.prune.b0'):
+        cx.run_experiment(home, p, False, False, False, False, sleep=waits.append, log=lambda x: None)
+    assert not waits
+
+
 def flaky(tmp_path, *fails):
     """An experiment whose version command fails on the calls numbered in `fails`."""
     code = ('import pathlib, sys; p = pathlib.Path(sys.argv[1]); n = int(p.read_text()) + 1 if p.exists() else 1; p.write_text(str(n)); '
