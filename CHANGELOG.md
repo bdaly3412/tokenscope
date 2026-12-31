@@ -105,6 +105,7 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 - Dashboard profiler: section navigation, a session explorer that compares two sessions call by call, and on-demand tool exposure in the standalone dashboard; matching section navigation in the Hermes tab and desktop page. See [docs/dashboard-redesign.md](docs/dashboard-redesign.md).
 
 ### Fixed
+- `compress-experiment report` no longer says `non-inferior within margin`, or recommends the cheaper arm, when no attempt passed in either arm (#329). It says so, and that the check command may be at fault.
 - `compress-experiment run` refuses at once, with exit 3 and the process that runs it, when the same experiment is already running in that home. Two copies both spent quota and spoiled each other's runs. The lock goes when the process ends, also when it is killed, and `list` and `report` work meanwhile. The calibration in `benchmarks/focused/` and the experiment of issue #146 no longer run side by side either: they share a work folder.
 - `outcome record --session` and `outcome run --session` take the 8-character short id that reports print. When one recorded session has it, the full id is stored and the command says which session that was. A short id that several sessions or none have is stored as given, with a warning.
 - `tokenscope ingest claude-code`, `codex` and `opencode` exit 2 when a folder named with `--claude-dir`, `--codex-dir` or `--opencode-dir` is not there. They used to report nothing read and exit 0.
