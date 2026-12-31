@@ -1469,6 +1469,8 @@ def r09_budgets(s):
 
 
 def r10_quality(s):
+    if not s.rows:  # no calls in the window: there is nothing outcomes could be compared for
+        return []
     if len(s.joined) < MIN_TASKS or s.damaged:
         return [finding(
             'R10', 'quality', category='quality_adjusted', title='Quality-adjusted efficiency cannot be established yet',
@@ -2438,7 +2440,10 @@ def render(doc, top=DEFAULT_TOP, show_all=False):
                                        if p['status'] == 'ambiguous' else
                                        'No such project in this window. Known: ' + (', '.join(x['project'] for x in p['projects']) or 'none')) + '.'])
     if doc['conclusion'] == 'no_data':
-        return '\n'.join(lines + ['No calls recorded in this window. Make a few agent calls with the plugin enabled, or pass --days / --home.'])
+        lines.append('No calls recorded in this window. Make a few agent calls with the plugin enabled, or pass --days / --home.')
+        for g in doc['groups'][:top]:  # a completed experiment needs no calls in the window
+            lines += ['', *render_group(g, doc)]
+        return '\n'.join(lines)
     cache_input = o.get('cache_read_reported_input_tokens', o['input_tokens'])
     if o['cache_read_share_of_input'] is None:
         cache_line = '  Cache-read share unknown (no valid nonzero input with cache-read counts)'

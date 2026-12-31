@@ -599,6 +599,23 @@ def test_cli_missing_ledger_is_no_data(tmp_path):
     assert r.returncode == 0 and json.loads(r.stdout)['conclusion'] == 'no_data'
 
 
+def test_no_calls_is_no_problem_on_every_surface(tmp_path):
+    """The text said that there were no calls; the dashboard, the MCP server and the HTML report asked for outcomes as problem 1."""
+    from tokenscope import core, dashboard_data, report
+    core.connect_writer(tmp_path / 'tokenscope' / 'ledger.sqlite3').close()
+    doc = op.build(tmp_path, source='all')
+    assert doc['conclusion'] == 'no_data' and doc['findings'] == doc['groups'] == []
+    assert 'No calls recorded in this window.' in op.render(doc) and 'No calls in this window.' in report.build(tmp_path)
+    assert dashboard_data.optimise(tmp_path)['findings'] == []
+
+
+def test_an_experiment_is_shown_when_the_window_has_no_calls():
+    rep = dict(status='complete', baseline='full', margin=0.05, recommendations={'coding': {'arm': 'c'}}, comparisons=[], caveats=[])
+    doc = op.build(None, snap=snap(experiments=[('e1', rep)]), days=7, now=NOW)
+    text = op.render(doc)
+    assert [f['rule'] for f in doc['findings']] == ['R12'] and 'No calls recorded' in text and doc['groups'][0]['id'] in text
+
+
 def test_dashboard_route_shares_the_backend_contract(tmp_path, monkeypatch):
     import importlib.util
     import types
