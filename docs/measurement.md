@@ -128,7 +128,7 @@ A claim is a direction: improved, worse, cheaper, regression. `tokenscope/claims
 2. The same drop in **everything consumed per answered main call** (failed and auxiliary calls included), with every missing number set against the claim: the least possible before the change, the most possible after it.
 3. Pass rate held, and less spent **per accepted task**, unsuccessful tasks included. Without task outcomes the result reads `improved per call (quality not checked)`: cheaper calls are not a cheaper task, because the change may need more of them.
 4. The rebuild and control checks described in [experiments.md](experiments.md).
-5. The same work: no model's and no [project's](projects.md) share of the main calls differs by more than 15 points. With other projects there is no `worse` and no `no detectable change` either. If the projects are not recorded, the result is `improved (projects not known)`.
+5. The same work: no model's and no [project's](projects.md) share of the main calls differs by more than 15 points. With other projects or models there is no `worse` and no `no detectable change` either, unless [the model is the change under test](experiments.md). If the projects are not recorded, the result is `improved (projects not known)`.
 
 `worse` must pass the same worst-case test the other way round. If a claim holds only when missing numbers are ignored, the result is `inconclusive`, and `break_even_per_failed_call` says how much each failed call would have to have used to cancel the saving.
 
