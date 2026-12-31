@@ -541,7 +541,7 @@ def _experiment(args, parser):
             from . import health
 
             r, text = health.stamp(dict(r, finding=fid) if fid else r, None if args.json else ex.render(r)
-                                   + (f'\nFINDING: {fid} (`tokenscope optimise --explain {fid}`)' if fid else ''), home)
+                                   + (f'\nFINDING: {fid} (`tokenscope optimise --explain {fid}`)' if fid else ''), home, window=ex.window_start(e, now))
             print(json.dumps(r, indent=2) if args.json else text)
     except (ValueError, OSError, sqlite3.DatabaseError) as error:
         parser.error(str(error))

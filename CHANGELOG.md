@@ -26,6 +26,7 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 - `compress-experiment plan` says how many different tasks a quality claim needs, has the power figures in `--json`, and no longer understates the runs per arm. `eval` manifests and the report also record models, prompt sizes, compressions and check time ([protocols](docs/experiment-protocols.md) for #144, #145, #146).
 
 ### Fixed
+- `experiment report` says in its data line when the period before the change is only partly stored. It said `no_known_gaps`, also when most of that period had been deleted.
 - MCP results showed the end of a Hermes profile name when another profile's name is how it begins (`work` and `work-client`), in the reason that a period is not all stored. They now say `hermes`.
 - `experiment report` and `history` compare the shares of all models of the two periods (#221). Only the six most used counted, so a model that dropped to seventh place could overstate the shift and withhold a verdict.
 - MCP tools named a Hermes profile in `totals.unreadable_ledgers` when its ledger could not be read (#216). They now say `hermes`, as everywhere else in MCP results.

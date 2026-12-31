@@ -356,6 +356,18 @@ def test_a_window_longer_than_the_record_is_said_first(tmp_path, capsys, clock, 
     assert report(capsys, home, *command, '--days', '15')['data_trust']['stored_from'] == {}
 
 
+def test_an_experiment_whose_earlier_period_is_not_all_stored_says_so(tmp_path, capsys, clock):
+    root, home, store = files('codex', tmp_path / 'files', {'s': spread(20)}), tmp_path / 'home', ['--store', str(tmp_path / 'e.json')]
+    ingest(capsys, 'codex', root, home)
+    for name, days in (('long', 15), ('short', 9)):  # its two periods reach back 30 and 18 days
+        at = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(START - days * DAY))
+        assert main(['experiment', *store, '--home', str(home), 'start', name, '--lever', 'x', '--profile', 'agent:codex', '--from', at]) == 0
+        capsys.readouterr()
+        assert main(['experiment', *store, '--home', str(home), 'report', name, '--json']) == 0
+        found = json.loads(capsys.readouterr().out)['data_trust']
+        assert (list(found['stored_from']), found['state']) == ((['agent:codex'], 'partial') if name == 'long' else ([], 'no_known_gaps'))
+
+
 def test_the_dashboard_is_told_too(tmp_path, capsys, clock):
     root, home = files('codex', tmp_path / 'files', {'s': spread(20)}), tmp_path / 'home'
     ingest(capsys, 'codex', root, home)
