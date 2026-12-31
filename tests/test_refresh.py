@@ -473,6 +473,24 @@ def test_only_recent_and_updated_opencode_messages_are_read(tmp_path, monkeypatc
     assert run() == (0, ['new', 'old', 'open', 'other'])  # `tokenscope ingest opencode` reads all of it
 
 
+def test_a_second_opencode_database_is_read_whole(tmp_path, monkeypatch, no_pause):
+    root, home = tmp_path / 'opencode', tmp_path / 'home'
+    root.mkdir()
+    monkeypatch.setenv(VARIABLE['opencode'], str(root))
+
+    def database(name, session, at):
+        data = {'time': {'created': at * 1000, 'completed': at * 1000 + 9}, 'model': {'id': 'm'},
+                'tokens': {'input': 10, 'output': 5, 'reasoning': 0, 'cache': {'read': 0, 'write': 0}}}
+        with closing(sqlite3.connect(root / name)) as db, db:
+            db.execute('CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER, '
+                       'time_created INTEGER, time_updated INTEGER, data TEXT)')
+            db.execute("INSERT INTO session_message VALUES (?, ?, 'assistant', 1, ?, ?, ?)", (f'{session}-1', session, int(at * 1000), int(at * 1000), json.dumps(data)))
+    database('opencode.db', 'new', time.time() - 7200)
+    opencode.ingest(root, home)
+    database('opencode-beta.db', 'old', time.time() - 20 * 86400)
+    assert only(refresh.update(home))['state'] == 'updated' and len(stored(home, 'opencode')) == 2
+
+
 def gaps(home, agent):
     with core.reader(sdk.ledger_path(home, agent)) as db:
         return capture.check(db, f'agent:{agent}')
