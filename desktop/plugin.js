@@ -227,10 +227,11 @@ const imageNote = (n) => (n ? full(n) + (n === 1 ? " result" : " results") + " h
 const isNum = (v) => typeof v === "number" && isFinite(v);
 const cls = (...a) => a.filter(Boolean).join(" ");
 const cap1 = (s) => String(s).replace(/^./, (c) => c.toUpperCase());
-// Server strings are untrusted display text: user-name paths become ~, and length is capped at 120.
+// Server strings are untrusted display text: user-name paths become ~, and length is capped far above any sentence
+// of the server. A long name is shortened by its own style, which keeps the whole of it in the title.
 const safe = (s) => {
   const t = String(s == null ? "" : s).replace(/[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s]+/gi, "~").replace(/\/(?:Users|home)\/[^/\s]+/g, "~");
-  return t.length > 120 ? t.slice(0, 119) + "\u2026" : t;
+  return t.length > 1000 ? t.slice(0, 999) + "\u2026" : t;
 };
 
 // ---- data ----------------------------------------------------------------------------------------------
