@@ -351,7 +351,8 @@ def _roll_config(db, ledger, today):
 
 def _kept_since(src, now):
     """The last day of which rows may have expired by now. How long a row is kept was decided when it was written, perhaps by a
-    process with other settings, so the shortest time that the rows still there show counts too."""
+    process with other settings, so the shortest time that the rows still there show counts too. Calls read from an agent's files
+    are kept for longer, and the ledger notes what else may have been deleted from it (sdk.file_meta)."""
     try:
         keep = core.retention_window()
     except ValueError:
@@ -360,7 +361,13 @@ def _kept_since(src, now):
         least = src.execute('''SELECT min(a.retain_until - max(r.started_at, coalesce(r.ended_at, 0))) FROM requests r
             JOIN request_receipts a ON a.event_id = r.event_id WHERE typeof(r.started_at) IN ('integer', 'real')''').fetchone()[0]
         keep = min(keep, max(least, 0)) if least is not None else keep
-    return day_of(now - keep)
+    from . import sdk
+    files, live = sdk.file_meta(src), 0
+    if 'gone' not in files:
+        return day_of(now - keep)
+    for value, in src.execute('SELECT value FROM ledger_meta WHERE name = ?', (sdk.LIVE_AT,)):
+        live = float(value)  # no call of another source came later than this
+    return day_of(max(now - files['keep'], files['gone'], min(now - keep, live)))
 
 
 def _roll(db, ledger, now, live=None):

@@ -120,6 +120,44 @@ def test_calls_are_added_and_then_stay_with_only_the_short_ingest(tmp_path, caps
         assert calls(capsys, home, 90) == 60
 
 
+@pytest.mark.parametrize('case, last', [('files only', 90), ('a live call beside them', 7), ('a live call long ago', 30),
+                                        ('an earlier version', 17), ('an earlier version, with a live call', 10),
+                                        ('a shorter time before', 1), ('cut when full', 1)])
+def test_calls_the_history_never_saw_are_a_gap_as_far_as_calls_were_deleted(tmp_path, capsys, clock, monkeypatch, case, last):
+    """#210: the gap ended 7 days ago, when calls of other sources go, and so took in days whose calls are all there."""
+    monkeypatch.setenv('TOKENSCOPE_HISTORY', '0')
+    root, home = files('codex', tmp_path / 'files', {'old': spread(89, 2), 'new': spread(0, 2)}), tmp_path / 'home'
+    path = sdk.ledger_path(home, 'codex')
+
+    def live():
+        sdk.record(dict(agent='codex', event_id=f'otel-{clock[0]}', outcome='success', started_at=clock[0]), home)
+    ingest(capsys, 'codex', root, home)
+    if case == 'a live call long ago':
+        live()
+    clock[0] = START + 20 * DAY
+    if case.startswith('an earlier version'):  # it says nothing about files, and deletes 7 days after the receipt
+        if case.endswith('live call'):
+            live()
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute('DELETE FROM ledger_meta')
+    if case == 'a shorter time before':
+        monkeypatch.setenv('TOKENSCOPE_RETENTION_SECONDS', str(DAY))
+    ingest(capsys, 'codex', root, home)
+    monkeypatch.delenv('TOKENSCOPE_RETENTION_SECONDS', raising=False)
+    clock[0] = START + 30 * DAY
+    if case == 'a live call beside them':
+        live()
+    if case == 'cut when full':
+        files('codex', root, {'big': [START + 29 * DAY + i for i in range(2000)]})
+        monkeypatch.setenv('TOKENSCOPE_MAX_BYTES', str(440 * 1024))
+    ingest(capsys, 'codex', root, home)
+    monkeypatch.delenv('TOKENSCOPE_HISTORY')
+    assert history.update(home) == [('agent:codex', 'updated')]
+    with closing(sqlite3.connect(history.path_of(path))) as db:
+        (first, end), = db.execute("SELECT first, last FROM gap WHERE why = 'pruned'")
+    assert (first, history.day_of(clock[0]) - end) == (0, last)
+
+
 @pytest.mark.parametrize('agent', AGENTS)
 def test_the_first_read_still_gives_old_calls_to_the_daily_history(tmp_path, capsys, clock, agent):
     root, home = files(agent, tmp_path / 'files', {'ancient': spread(500, 3), 'old': spread(200, 7), 'new': spread(2, 4)}), tmp_path / 'home'

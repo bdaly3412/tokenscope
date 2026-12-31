@@ -249,6 +249,8 @@ def record_many(events, home=None):
                             db.execute('INSERT INTO task_bindings VALUES (?, ?) ON CONFLICT DO NOTHING', (row[6], row[6]))
                     described += insert_setup(db, row)
                 set_meta(db, {'last_ingest_at': repr(time.time())})  # the batch was accepted, new or already recorded
+                if saved and agent in FILE_IDS:  # beside calls read from its files, these are deleted sooner
+                    set_meta(db, {LIVE_AT: repr(time.time())})
                 if saved or described:
                     admit(db, path.resolve(), max_bytes, reserve=HEALTH_RESERVE)
             written += saved
@@ -268,12 +270,14 @@ FILE_DAYS = 90       # the longest range the dashboard offers
 FILE_IDS = {'claude-code': 'cc-', 'codex': 'cx-', 'opencode': 'oc-'}  # how the event ids of these calls begin
 FILE_BATCH = 5000    # rows per transaction
 FILE_META = 'files'  # the ledger_meta entry, JSON: see file_meta
+LIVE_AT = 'live_at'  # the ledger_meta entry for when a call from another source was last recorded beside them
 
 
 def file_meta(db):
     """What the last ingests of an agent's files noted in its ledger. ``full``: the settings under which every file was read;
     ``keep``: the seconds its rows are kept; ``from``: older calls existed and are not stored; ``floor``: [the same, because the
-    ledger was full; the byte limit then]; ``filled``: calls older than that were given to the daily history."""
+    ledger was full; the byte limit then]; ``filled``: calls older than that were given to the daily history; ``gone``: the time
+    before which calls were, or may have been, deleted under other settings, by an earlier version or for a full ledger."""
     if not _has_table(db, 'ledger_meta'):
         return {}
     row = db.execute('SELECT value FROM ledger_meta WHERE name = ?', (FILE_META,)).fetchone()
@@ -344,10 +348,17 @@ class _Files:
         if self.meta.get('full') != settings:
             self.meta.pop('full', None)
         if self.meta.get('keep') != self.keep:  # another setting, or rows of an earlier version, which counted from the receipt
+            before, others = self.meta.get('keep'), False
+            if before is None:  # nothing says how the calls got here
+                others = db.execute('SELECT 1 FROM requests WHERE event_id < ? OR event_id >= ? LIMIT 1', self.range).fetchone()
+                used = db.execute("SELECT 1 FROM requests UNION ALL SELECT 1 FROM observer_health WHERE name = 'pruned' LIMIT 1").fetchone()
+                before = retention_window() if used else None
             with writer_transaction(db):
                 db.execute('INSERT OR REPLACE INTO request_receipts SELECT event_id, started_at + ? FROM requests '
                            'WHERE event_id >= ? AND event_id < ?', (self.retain, *self.range))
-            self.meta['keep'] = self.keep
+                if others:
+                    set_meta(db, {LIVE_AT: repr(time.time())})
+            self.meta.update(keep=self.keep, gone=max(self.meta.get('gone', 0), 0 if before is None else now - before))
 
     def checkpoint(self):
         """Empty the write-ahead log, which counts against the byte limit. False while a reader holds it."""
@@ -385,7 +396,7 @@ class _Files:
             if row is None or not self.forget(row[0], live):
                 return False
             self.low = row[0]
-            self.meta['floor'] = [self.low, self.max_bytes]
+            self.meta.update(floor=[self.low, self.max_bytes], gone=max(self.meta.get('gone', 0), self.low))
             self.save()
         try:
             with writer_transaction(self.db):
