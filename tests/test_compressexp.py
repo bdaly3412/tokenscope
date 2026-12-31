@@ -3,6 +3,7 @@ import json
 import math
 import re
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -1313,6 +1314,25 @@ def test_the_agent_version_is_recorded_per_attempt_and_checked_before_quota_is_s
     assert code == 3 and 'version agent 1.1; this experiment started with agent 1.0' in err
     code, _, err = cli(capsys, 'run', versioned(tmp_path, 'agent 2'), '--confirm-spend', '--home', tmp_path / 'other')
     assert code == 3 and 'this experiment declares agent 2' in err and not (tmp_path / 'other' / 'tokenscope' / 'eval').exists()
+
+
+@pytest.mark.parametrize('ago, waits', [(100, [500]), (601, []), (-3600, [600])], ids=['during the wait', 'after it', 'clock set back'])
+def test_a_resumed_run_still_waits_until_the_cache_is_cold(tmp_path, ago, waits):
+    """The wait between arm-blocks was skipped when the experiment was stopped during it and started again at once."""
+    tasks = [{'id': 'a', 'cmd': [PY, '-c', 'pass'], 'llm': False}]
+    p, home, slept = setup(tmp_path, tasks=tasks, blocks=1, cooldown_s=600), tmp_path / 'h', []
+
+    def stop(seconds):
+        raise KeyboardInterrupt
+    with pytest.raises(KeyboardInterrupt):
+        cx.run_experiment(home, p, False, False, False, False, sleep=stop, log=lambda x: None)
+    path = home / 'tokenscope' / 'eval' / 'e1.full.b0.json'
+    m = json.loads(path.read_text(encoding='utf-8'))
+    m['attempts'][0].update(started_at=time.time() - ago - 1, ended_at=time.time() - ago)
+    write(path, m)
+    cx.run_experiment(home, p, False, False, False, False, sleep=slept.append, log=lambda x: None)
+    assert slept == [pytest.approx(x, abs=30) for x in waits]
+    cx.run_experiment(home, p, False, False, False, False, sleep=stop, log=lambda x: None)  # nothing left to run, nothing to wait for
 
 
 def flaky(tmp_path, *fails):

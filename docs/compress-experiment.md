@@ -37,7 +37,8 @@ Strict: unknown keys, duplicate keys, `NaN`, files over 1 MiB and bad values are
 naming it in any case is refused). Every suite task needs an entry in `task_types`; a task
 without one is grouped as `untyped` with a warning. `blocks` (default twice the number of arms) is how many times the whole suite runs per arm; `plan` and `run` warn when it is
 not a multiple of the number of arms (the arm order is then not fully balanced);
-`margin` (default 0.05) is the non-inferiority margin on pass rate; `cooldown_s` sleeps between arm-blocks.
+`margin` (default 0.05) is the non-inferiority margin on pass rate; `cooldown_s` sleeps between arm-blocks, also when a stopped experiment goes on: then what is
+left of it since the last finished attempt.
 
 Optional, for cost power and treatment checks (see [experiment design](experiment-design.md)):
 

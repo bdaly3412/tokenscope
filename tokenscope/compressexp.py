@@ -454,8 +454,10 @@ def run_experiment(home, path, confirm, restart, force, show, sleep=time.sleep, 
             log(f'skip {rid}: already complete')
             continue
         _save(home, m)
-        if ran and e.get('cooldown_s', 0):
-            sleep(e['cooldown_s'])
+        wait = _wait(home, e, completed, ran)
+        if wait > 0:
+            log(f'wait {wait:.0f} s (cooldown_s)')
+            sleep(wait)
         log(f"run  {rid} (block {s['block']}, arm {s['arm']})")
         ev.run_suite(home, sp, label=s['arm'], run_id=rid, show=show, extra_env={**arm_env[s['arm']], 'TOKENSCOPE_ARM': s['arm']},
                      profiles=arm_profiles.get(s['arm']), **({'exposure': arm_exposure[s['arm']]} if s['arm'] in arm_exposure else {}),
@@ -465,6 +467,16 @@ def run_experiment(home, path, confirm, restart, force, show, sleep=time.sleep, 
     m['status'] = 'complete'
     _save(home, m)
     return m
+
+
+def _wait(home, e, completed, ran):
+    """Seconds until the next arm-block may start. A resumed experiment waits for what is left since its last finished attempt, or
+    the block would start on a warm cache that the others did not have."""
+    cooldown = e.get('cooldown_s', 0)
+    if ran or not cooldown:
+        return cooldown
+    ended = [a['ended_at'] for r, ok in completed.items() if ok for a in ev.load_manifest(home, r)['attempts']]
+    return min(cooldown, max(ended) + cooldown - time.time()) if ended else 0  # at most all of it: the clock may have been set back
 
 
 def _check_version(home, e, base, env, done):
