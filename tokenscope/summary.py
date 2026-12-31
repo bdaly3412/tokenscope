@@ -52,8 +52,10 @@ def build(home, only=None, days=1, now=None, home_dir=None, calendar=False, mult
     else:
         start, pstart, pend = now - days * 86400, now - 2 * days * 86400, now - days * 86400
     rows = load_attempts(home, only, since=pstart)  # what was used, so failed attempts too
-    cur = [r for r in rows if r['started_at'] > start]
-    prev = [r for r in rows if pstart <= r['started_at'] <= pend and r['started_at'] <= start]
+    # a rolling window is (start, now], as in `windows` and `check`; a calendar day begins with its midnight, as in `trend`
+    begun = (lambda t: t >= start) if calendar else (lambda t: t > start)
+    cur = [r for r in rows if begun(r['started_at'])]
+    prev = [r for r in rows if pstart <= r['started_at'] <= pend and not begun(r['started_at'])]
     meta = load_sessions(home, only if scope_sessions else None, rows=rows)  # scope_sessions: session metadata stays inside `only`
     results, read = ([], None) if light else load_outputs(home, only, since=start)  # light: the caller wants no tools/waste
     by = _weigh(cur, meta, mult)

@@ -164,6 +164,17 @@ def test_calendar_windows():
     assert d(calendar_bounds(7, now)[0]) == datetime.datetime(2026, 12, 7) and d(calendar_bounds(7, now)[1]) == datetime.datetime(2026, 11, 30)
 
 
+def test_a_call_at_midnight_is_in_the_day_that_begins(tmp_path, monkeypatch, capsys):
+    midnight = calendar_bounds(1, NOW)[0]
+    for n, at in enumerate((midnight, midnight - 1)):
+        call(tmp_path / 'tokenscope' / 'ledger.sqlite3', n, 'a', at, at + 1, 1000)
+    now = midnight + 3600
+    assert [build(tmp_path, days=1, now=now, calendar=c)['calls'] for c in (True, False)] == [1, 2]
+    monkeypatch.setattr(time, 'time', lambda: now)
+    assert main(['trend', '--local', '--json', '--home', str(tmp_path)]) == 0
+    assert [b['calls'] for b in json.loads(capsys.readouterr().out)['buckets']][-2:] == [1, 1]
+
+
 def test_calendar_flag_and_unmatched_line(tmp_path, capsys):
     home = make_home(tmp_path)
     assert 'unmatched' not in capsys.readouterr().out
