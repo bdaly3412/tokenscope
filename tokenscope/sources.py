@@ -309,8 +309,25 @@ def load_sessions(home, only=None, dirs=None, *, strict=False):
 
 # ---- ingested agents: what their own files say, read at report time, never stored ----------------------------------
 
+# The most each source can reach; `optimise.capabilities` says what one window reached. The README table is written from
+# this (scripts/readme_sync.py, checked by tests/test_readme.py). `results`: where tool output is read at report time.
+SUPPORT = {
+    'claude-code': dict(name='Claude Code', doc='docs/claude-code.md', arrives='`init`, or the plugin',
+                        results='transcripts', note='Transcripts hold no request timing or failed calls'),
+    'codex': dict(name='Codex', doc='docs/codex.md', arrives='`init`, or the plugin', results='session files',
+                  note='Some builds do not report cache writes. No repeated-read finding'),
+    'opencode': dict(name='OpenCode', doc='docs/opencode.md', arrives='`init`, or `ingest opencode`', results='session files',
+                     note='OpenCode v2. Usage is a lower bound'),
+    'hermes': dict(name='Hermes Agent', doc='#hermes-agent', arrives='Recorded live by the plugin', results='state.db',
+                   note='Adds a context alert and cache-bust diagnosis'),
+    'otlp': dict(name='OpenTelemetry GenAI', doc='docs/otel.md', arrives='`ingest otlp`, or a loopback receiver', results=None,
+                 note='OTLP/JSON only'),
+    'sdk': dict(name='Your own agent', doc='docs/sdk.md', arrives='Python SDK, or `tokenscope record`', results=None,
+                note='Usage events, no content'),
+}
 AGENT_READERS = ('claude-code', 'codex', 'opencode')
-RESULT_AGENTS = ('codex', 'opencode')  # Claude Code transcripts keep their own loader (claudecode.load_tool_results)
+# Claude Code transcripts keep their own loader (claudecode.load_tool_results)
+RESULT_AGENTS = tuple(k for k, v in SUPPORT.items() if v['results'] == 'session files')
 
 
 def _adapter(agent):
