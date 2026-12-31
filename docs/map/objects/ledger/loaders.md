@@ -23,6 +23,7 @@ Reports span profiles and SDK agents; one unreadable database must not break the
 - `tokenscope/sources.py:profile_dirs` lists `default`, `profiles/*`, then `agent:<name>` from `tokenscope/agents/*`; a `tokenscope/exclude` file hides one (`tokenscope/sources.py:EXCLUDE_MARKER`).
 - `agents=False` for Hermes-only reads: `tokenscope/sources.py:latest_main_by_profile`, `tokenscope/sources.py:_each_state`. So agent ledgers have no session metadata or tool results here.
 - `tokenscope/sources.py:_load_requests` returns successful rows only; `tokenscope/sources.py:load_latency_rows` returns main calls including failures. Unreadable ledgers are skipped silently; a missing requested column raises.
+- A row without a usable start time (`tokenscope/core.py:DATED`) is left out by every loader, so it is in no total; `tokenscope/health.py:trust` counts it.
 - Days before `tokenscope/sources.py:ledger_start` are unknown, not zero.
 - `tokenscope/sources.py:_load_tool_results` reads Hermes `state.db` (`messages`). It returns sizes, read path and command family, never content. Its docstring says `path` is a basename; the code returns the whole path argument.
 - Commands are reduced to an allow-list (`tokenscope/sources.py:command_family`, `tokenscope/sources.py:FAMILIES`); it memoizes raw command text in process.

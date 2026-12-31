@@ -62,6 +62,11 @@ Hermes home; `--home`, `TOKENSCOPE_HOME` or `--db <ledger>` choose another. Only
 - `possible_cross_ledger_overlap`: pairs across all ledgers of the selected ledger's home, which is what reports sum
   (excluded profiles and agents are left out). Counts are rows of the first family in a pair (`x/x`: of the earlier
   ledger). When something is found, `warnings` says so too. `not_checked`: the file is not in a home's layout.
+- `matched_rows`, in both: distinct rows on either side of a match, each counted once. The `pairs` counts are not additive.
+
+`tokenscope health` shows one figure (`possible_duplicates.rows`): the distinct rows that either check matched, so a row
+matched in its own ledger and in another counts once. Both sides of a match are counted. It is not a number of surplus
+copies: four records of one request give 4.
 
 **Matching.** Two records match when session, provider, model and known input and output totals are equal, their
 completion times are within two seconds (start times too, unless one side only has a usage timestamp: Claude Code
