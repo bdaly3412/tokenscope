@@ -138,9 +138,29 @@ function section(name, routes, render, what, get, ctl) {
     sec.removeAttribute('aria-busy');
   });
 }
-// How old the figures are: when they came in, and how long the server had held them by then.
-const age = { at: null, held: 0 };
-function drawAge() { byId('age').textContent = age.at == null ? '' : `Updated ${ago((Date.now() - age.at) / 1000 + age.held)}`; }
+// How old the figures are: when they came in, how long the server had held them by then, and when the agents' own files were
+// last read. It is quiet when that went well. An agent that could not be brought up to date is named instead of the age.
+const age = { at: null, held: 0, updates: [] };
+const FINE = ['updated', 'current', 'stored', 'off', 'missing'];  // the states of docs/dashboard-v2-api.md that are no surprise
+function drawAge() {
+  if (age.at == null) return byId('age').replaceChildren();
+  const since = (iso) => (iso ? (Date.now() - Date.parse(iso)) / 1000 : null), shown = age.updates.filter((u) => !state.source || u.agent === state.source);
+  const late = shown.filter((u) => !FINE.includes(u.state)), reading = late.length && late.every((u) => u.state === 'running');
+  // the newest of the agents in scope speaks for the page: one that is recorded as it happens is as new as the answer
+  const live = state.sources.some((s) => (!state.source || s.id === state.source) && !shown.some((u) => u.agent === s.id));
+  const read = live ? [] : shown.map((u) => since(u.updated_at)).filter((s) => s != null);
+  byId('updates').className = 'upd' + (late.length && !reading ? ' late' : '');
+  byId('age').replaceChildren(...(reading ? ['Still reading new files'] : late.length ? [alertIcon(), late.length === 1 ? `${late[0].label} not up to date` : `${late.length} agents not up to date`]
+    : [`Updated ${ago(Math.max((Date.now() - age.at) / 1000 + age.held, read.length ? Math.min(...read) : 0))}`]));
+  byId('updates-list').replaceChildren(el('p', 'pl', shown.length ? 'Last brought up to date with the agent\u2019s own files' : 'These calls are recorded as they happen. There are no agent files to read.'),
+    shown.length ? el('ul', '', shown.map((u) => el('li', '', dot(u.agent), el('b', '', u.label), el('span', '', ago(since(u.updated_at)) || 'time unknown'), u.note ? el('p', '', commands(sentence(u.note))) : null))) : '');
+}
+const sentence = (s) => s[0].toUpperCase() + s.slice(1) + (s.endsWith('.') ? '' : '.');
+function wireUpdates() {
+  const box = byId('updates'), close = (focus) => { box.open = false; if (focus) byId('age').focus(); };
+  box.addEventListener('keydown', (e) => { if (e.key === 'Escape' && box.open) { e.preventDefault(); close(true); } });
+  document.addEventListener('click', (e) => { if (box.open && !box.contains(e.target)) close(false); });
+}
 // The first block in view outside `sec` stays where it is while `paint` changes the page above it.
 function steady(sec, paint) {
   const place = (n) => n.getBoundingClientRect().top;
@@ -1089,6 +1109,9 @@ function refreshAll(hard = false) {
   prepareTools(get, d, ctl);
 }
 
+// The one request that writes: the server reads new agent files into its ledgers. force: also when it did so under a minute ago.
+const update = (force) => fetch(`/api/update${force ? '?force=1' : ''}`, { method: 'POST', headers: { 'X-TokenScope-Token': TOKEN } }).catch(() => null);
+
 // Fetch the ledger list (hard: bypass the server cache, so a ledger created while the page is open shows up).
 async function loadSources(hard) {
   const res = await api('sources', hard ? { refresh: '1' } : {}, state.ctl.signal).catch(() => null);
@@ -1100,6 +1123,7 @@ async function loadSources(hard) {
     // the four agents with the most recorded calls own a colour, whatever the range or the filter
     [...res.sources].sort((a, b) => b.calls - a.calls || a.id.localeCompare(b.id)).forEach((s, i) => slots.set(s.id, i < 4 ? 'c' + (i + 1) : 'cx'));
     if (state.source && !labels.has(state.source)) state.source = '';
+    age.updates = res.updates || [];
   }
   return res;
 }
@@ -1122,8 +1146,15 @@ async function start() {
   }
   window.addEventListener('scroll', markSection, { passive: true });
   markSection();
-  byId('refresh').addEventListener('click', async () => { await loadSources(true); refreshAll(true); });
+  byId('refresh').addEventListener('click', async () => {
+    byId('age').replaceChildren('Reading new files\u2026');
+    await update(true);
+    await loadSources(true);
+    refreshAll(true);
+  });
+  wireUpdates();
   seg(byId('days'), DAY_CHOICES.map((n) => [n, n === 1 ? '24h' : n + 'd']), state.days, () => {});
+  await update(false);
   const res = await loadSources(false);
   if (!res || res.status !== 'ok') return onboarding(res ? (res.issues || ['the server refused the request']).join('; ') : 'The local server did not answer');
   if (!res.sources.length) {

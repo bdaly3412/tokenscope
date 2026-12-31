@@ -204,6 +204,7 @@
         "counter_coverage",
         "contradictory_cache_rows",
         "last_successful_ingestion_at",
+        "brought_up_to_date_at",
         "first_call_at",
         "last_call_at",
         "calls_last_24h",
@@ -271,6 +272,13 @@
             "null"
           ],
           "description": "When TokenScope last accepted a write; null when not recorded."
+        },
+        "brought_up_to_date_at": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "When an ingest last took in every new file of the agent's folder, or found none; null when unknown and for ledgers that are not filled from files."
         },
         "first_call_at": {
           "type": [

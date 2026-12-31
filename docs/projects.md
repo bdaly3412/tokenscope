@@ -44,7 +44,9 @@ A removed worktree, or a transcript from another machine, leaves only a path. Th
 
 Only commands that write to the home make the key: the Hermes plugin, `ingest`, `history update` and stopping an experiment that is linked to a finding. Reports only read. Without a key (a new or read-only home, `demo`) they still tell projects apart, but `project_id` is `null`, the letters after `~` are new in every report, and hidden names read `project 1`, `project 2`.
 
-If you delete the key, a new one is made. Old and new identifiers are then never compared.
+The same key makes the hash by which a ledger knows the folder of agent files it was filled from ([automatic update](commands.md#automatic-update)).
+
+If you delete the key, a new one is made. Old and new identifiers are then never compared, and the automatic update may ask for one `tokenscope ingest <agent>`.
 
 ## Results from before this
 
