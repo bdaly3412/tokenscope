@@ -78,6 +78,7 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 - Dashboard profiler: section navigation, a session explorer that compares two sessions call by call, and on-demand tool exposure in the standalone dashboard; matching section navigation in the Hermes tab and desktop page. See [docs/dashboard-redesign.md](docs/dashboard-redesign.md).
 
 ### Fixed
+- `optimise` (R03) no longer reports pressure above 100% of a model's context size. A session with prompts over the recorded size ran on a larger variant, such as `[1m]`, so its capacity counts as unknown.
 - A verified improvement no longer reads `NO LONGER HOLDS`, or `holds`, because its suite was run again on another model: `optimise --status` says `cannot tell` and names both models.
 - `compress-experiment` does not recommend an arm, and `optimise` does not call it verified, when its attempts ran on other models than the baseline's: the saving may be the model's (`other_models`). An arm of kind `other` may still compare models.
 - `sessions` and the dashboard's session list name the model that used the most of a session, not the first one it called, and `sessions` says how many others there were (`other_models` in JSON).

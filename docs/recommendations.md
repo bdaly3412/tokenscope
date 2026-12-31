@@ -130,7 +130,7 @@ Each project finding carries `scope.project` and `scope.project_attribution`; it
 
 ### R03: model-aware context
 
-Capacity comes only from (1) `limits.json` `"context_windows": {"<exact model name>": tokens}` (`explicit`, wins) and (2) Hermes' `context_length_cache.yaml` (`recorded`; one field, no credentials; a model with conflicting values is unknown). Matching is exact; no prefix or family guessing. Otherwise `unknown`. Capacity is resolved per call, so model switches and mixed-capacity sessions are judged call by call; a cache break at a model switch is R04's, not a rewrite.
+Capacity comes only from (1) `limits.json` `"context_windows": {"<exact model name>": tokens}` (`explicit`, wins) and (2) Hermes' `context_length_cache.yaml` (`recorded`; one field, no credentials; a model with conflicting values is unknown). A session with a prompt more than 5% over that size ran on a larger variant, so there the capacity is `unknown`. Matching is exact; no prefix or family guessing. Otherwise `unknown`. Capacity is resolved per call, so model switches and mixed-capacity sessions are judged call by call; a cache break at a model switch is R04's, not a rewrite.
 
 Separate metrics, none alone a verdict: absolute input tokens; pressure (input / capacity, only when known); the configured `handoff_soon` threshold; uncached input (input minus cache read); cache read and write; growth per call; rebuild and drop frequency. A large, stable, heavily cached context does not fire, and no finding recommends compaction because of a token count. Each finding names the firing metric in `observation.triggers` and each top session's `triggers`; `capacity_sources` counts explicit/recorded/unknown sessions. Fields are additive within `tokenscope.recommendations.v1`.
 
