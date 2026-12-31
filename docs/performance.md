@@ -10,6 +10,26 @@ The v0.8.2 hardening (bounded dashboard caches, windowed tool-result scan) is me
 is idle 16 MB -> 2 MB, and lock/cache entries stay bounded over 400 refresh cycles. The table below is the v0.8.1 measurement
 (Python 3.13) and is kept for comparison. Benchmark the dashboard with `scripts/bench_dashboard.py`.
 
+## Compared with 0.10.0
+
+Reports check more than in 0.10.0: calls that were not recorded, deleted calls, and how complete a period is. Median seconds and peak memory of 5 to 7 runs in a fresh process (one run for `waste` and `optimise` on the large home), without the automatic update, on one Linux machine (Python 3.14, load average 1 to 3). "Before" is `main` before the changes of this section. The data is synthetic, from Hermes and Claude Code: 30,000 calls in 90 days, and about 1,017,000 calls.
+
+| Command | 30,000 calls: 0.10.0 | Before | Now | 1,017,000 calls: 0.10.0 | Before | Now |
+| --- | --- | --- | --- | --- | --- | --- |
+| `statusline`, a new line | 0.047 s | 0.048 s | 0.039 s | 0.050 s | 0.101 s | 0.042 s |
+| `today` | 0.089 s | 0.123 s | 0.103 s | 0.89 s, 201 MB | 1.38 s, 218 MB | 1.00 s, 181 MB |
+| `week` | 0.137 s | 0.200 s | 0.162 s | 2.48 s, 426 MB | 3.46 s, 451 MB | 2.61 s, 341 MB |
+| `sessions` | 0.080 s | 0.103 s | 0.087 s | 0.69 s | 0.99 s | 0.77 s |
+| `check` | 0.082 s | 0.115 s | 0.099 s | 0.62 s | 1.01 s | 0.81 s |
+| `context` | 0.062 s | 0.081 s | 0.070 s | 0.063 s | 0.266 s | 0.160 s |
+| `usage_summary` over MCP | 0.133 s | 0.174 s | 0.158 s | 2.31 s | 2.84 s | 2.39 s |
+| `waste` | 0.40 s | 0.57 s | 0.57 s | 9.9 s | 13.0 s | 13.0 s |
+| `optimise` | 0.25 s | 0.53 s | 0.44 s | 10.5 s | 21.0 s | 18.6 s |
+
+`--version`, `--help` and what an agent waits for in a hook take the same 0.05 s in all three. `waste` and `optimise` do more work than in 0.10.0: they also read the tool output in Claude Code transcripts, and `optimise` reads the whole history when outcomes are recorded.
+
+`today` takes seconds only when the calls themselves are recent, because it weighs every call of its period. With 994,000 calls in the last two days it took 14.9 s and 3,061 MB in 0.10.0, 18.0 s and 3,224 MB before, and 10.5 s and 1,749 MB now (3 runs).
+
 ## Measured (v0.8.1)
 
 Windows 11, Python 3.13, one process per command, `scripts/bench_cli.py` (peak working set, including a 34 MB interpreter and import baseline). Data is synthetic and reproducible:

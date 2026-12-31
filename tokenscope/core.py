@@ -915,12 +915,21 @@ DATED = 'started_at >= 0 AND started_at < 100000000000'
 def dated(column='started_at'):
     """SQL for the calls a report can place in time: DATED, and not later than now. A call from a clock that was ahead began at
     an unknown time; counted as dated, it would be the newest use of every period. `undated` is every other row. Both can
-    use the started_at index."""
-    return f'{column} >= 0 AND {column} <= {time.time()!r}'
+    use the started_at index. The unary + leaves the lower end of the search to a report's own `started_at >= ?`: given two,
+    SQLite takes the first, and a report on one day would walk the whole index."""
+    return f'+{column} >= 0 AND {column} <= {time.time()!r}'
 
 
 def undated():
     return f'started_at IS NULL OR started_at < 0 OR started_at > {time.time()!r}'
+
+
+def read_only(path):
+    """The SQLite address that opens an absolute path for reading only. ``Path.as_uri`` loads an HTTP client on Python 3.14,
+    a sixth of the time a status line takes."""
+    from urllib.parse import quote  # here: what opens no ledger, such as a hook, does not wait for it
+
+    return ('file://' + quote(os.fsencode(path)) if os.name == 'posix' else path.as_uri()) + '?mode=ro'
 
 
 @contextmanager
@@ -929,7 +938,7 @@ def reader(db_path):
     if not path.exists():
         yield None
         return
-    with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
+    with closing(sqlite3.connect(read_only(path), uri=True)) as db:
         db.row_factory = sqlite3.Row
         db.execute('BEGIN')
         yield db

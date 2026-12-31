@@ -306,9 +306,14 @@ def windows_report(rows, now, limits=None, reserve=0.25, weights=None, multiplie
     for route in sorted({r['provider'] or 'unknown' for r in rows}):
         mine = [r for r in rows if (r['provider'] or 'unknown') == route and r['started_at']]
         # unknown is not zero: rows with unknown usage are left out of every sum and counted per window
-        pts = [(r['started_at'], _weighted_total(r, weights, multipliers, meta)) for r in mine if usage_known(r)]
-        unknown_ts = [r['started_at'] for r in mine if not usage_known(r)]
-        spans_known = [(r['started_at'], weighted_bounds(r, weights, multipliers, meta)) for r in mine]
+        pts, unknown_ts, spans_known = [], [], []
+        for r in mine:
+            t, mult = r['started_at'], _multiplier(model_of(r, meta), multipliers)
+            spans_known.append((t, bounds(r, weights, mult)))
+            if usage_known(r):
+                pts.append((t, sum(_weighted(r, weights, mult).values())))
+            else:
+                unknown_ts.append(t)
         # the peak: with calls that did not report all they used, each counts what it did report, as in `used_bounds`
         sizes = [(t, b[0]) for t, b in spans_known] if unknown_ts else pts
         blank = bool(unknown_ts) and not pts and public(add(b for _, b in spans_known))[1] is None  # as period_text: unknown, not 0

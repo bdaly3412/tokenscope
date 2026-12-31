@@ -9,6 +9,7 @@ import time
 from contextlib import closing, contextmanager
 from pathlib import Path
 
+from .core import read_only
 from .outcomes import _try_lock, _unlock
 from .sources import sid8
 from .summary import CAP, NOW, SOON
@@ -96,7 +97,7 @@ def last_main(db_path, session_id):
     """(prompt tokens, completion ts) of this session's latest successful main call, read-only; None if absent, or if that
     call reported no size: an older reading is not the current one (as in sources.latest_main_by_profile)."""
     try:
-        with closing(sqlite3.connect(Path(db_path).resolve().as_uri() + '?mode=ro', uri=True)) as db:
+        with closing(sqlite3.connect(read_only(Path(db_path).resolve()), uri=True)) as db:
             r = db.execute("SELECT input_tokens, coalesce(ended_at, started_at) FROM requests WHERE session_id = ? "
                            "AND kind = 'main' AND outcome = 'success' "
                            'ORDER BY started_at DESC, rowid DESC LIMIT 1', (session_id,)).fetchone()

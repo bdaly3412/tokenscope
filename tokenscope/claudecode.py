@@ -44,10 +44,11 @@ def _s(v):
 _isjunction = getattr(os.path, 'isjunction', lambda p: False)  # Python 3.12+; older: junctions are not detected
 
 
-def transcripts(claude_dir, skipped=None, suffixes=('.jsonl',)):
+def transcripts(claude_dir, skipped=None, suffixes=('.jsonl',), sessions=None):
     """Every ``*.jsonl`` under the directory: ``<slug>/<session>.jsonl`` and ``<slug>/<session>/subagents/*.jsonl``.
     Symlinks and junctions (files or directories) and anything resolving outside the directory are not followed;
-    they are counted in ``skipped['link']``, unreadable directories in ``skipped['unreadable_dir']``."""
+    they are counted in ``skipped['link']``, unreadable directories in ``skipped['unreadable_dir']``. ``sessions``: only the
+    files named after one of these, the others are not looked at."""
     skipped = Counter() if skipped is None else skipped
     root = Path(claude_dir)
     try:
@@ -71,7 +72,7 @@ def transcripts(claude_dir, skipped=None, suffixes=('.jsonl',)):
         skipped['link'] += len(dirs) - len(kept)
         dirs[:] = kept
         for n in names:
-            if not n.endswith(suffixes):
+            if not n.endswith(suffixes) or sessions is not None and os.path.splitext(n)[0] not in sessions:
                 continue
             path = Path(here, n)
             try:
@@ -497,7 +498,7 @@ def main_calls(claude_dir, sid):
     if path is None:
         if time.monotonic() - _GONE.get(key, -GONE_S) < GONE_S:
             return None
-        path = next((p for p in transcripts(claude_dir) if p.stem == sid and p.parent.name != 'subagents'), None)
+        path = next((p for p in transcripts(claude_dir, None, ('.jsonl',), {sid}) if p.parent.name != 'subagents'), None)
         if path is None:
             if len(_GONE) >= 1024:
                 _GONE.clear()
@@ -533,8 +534,8 @@ def session_meta(claude_dir, wanted):
     carry its parent's session id, so there is no child session to name."""
     out, cache = {}, sources.file_cache()
     with nullcontext() if cache is None else _META:  # hundreds of small reads: threads doing them side by side are far slower
-        for path in transcripts(claude_dir):
-            if path.stem not in wanted or path.parent.name == 'subagents':
+        for path in transcripts(claude_dir, sessions=wanted):
+            if path.parent.name == 'subagents':
                 continue
             state = None if cache is None else sources.file_state(path)  # an empty cache is false
             cwd = cache.get_or_compute(('cwd', state), lambda path=path: _cwd(path)) if state else _cwd(path)

@@ -51,7 +51,9 @@ def build(home, only=None, days=1, now=None, home_dir=None, calendar=False, mult
         pend = pstart + (now - start)
     else:
         start, pstart, pend = now - days * 86400, now - 2 * days * 86400, now - days * 86400
-    rows = load_attempts(home, only, since=pstart)  # what was used, so failed attempts too
+    week = now - 7 * 86400  # `windows` always looks back that far, so one read serves both
+    loaded = load_attempts(home, only, since=pstart if light else min(pstart, week))  # what was used, so failed attempts too
+    rows = [r for r in loaded if r['started_at'] >= pstart]
     # a rolling window is (start, now], as in `windows` and `check`; a calendar day begins with its midnight, as in `trend`
     begun = (lambda t: t >= start) if calendar else (lambda t: t > start)
     cur = [r for r in rows if begun(r['started_at'])]
@@ -96,7 +98,7 @@ def build(home, only=None, days=1, now=None, home_dir=None, calendar=False, mult
                 tools=tools['tools'], waste=waste['findings'], waste_unknown_calls=waste.get('unknown_cache_write_calls', 0),
                 # no main call is 0; main calls that all reported nothing are unknown
                 top_context=max((n for n in sizes if n is not None), default=None if sizes else 0),
-                windows=[] if light else windows_report(load_attempts(home, only, since=now - 7 * 86400), now,
+                windows=[] if light else windows_report([r for r in loaded if r['started_at'] >= week], now,
                                                         multipliers=mult, meta=meta, route_limits=cfg.get('routes'))['routes'])
     if not light:  # as `waste` says it: without this an empty list reads as good news
         out['tool_output'] = output_coverage(cur, read)

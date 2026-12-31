@@ -435,13 +435,14 @@ def _unused(m):
     return m.get('calls') == 0 and m.get('messages') == 0
 
 
-def _tree(rows, meta, multipliers=None, elsewhere=None):
+def _tree(rows, meta, multipliers=None, elsewhere=None, wanted=None):
     """(session -> [(row key, weighted units or None when usage is unknown)] of that session plus every delegated
     descendant, the sessions the ledger may cover only in part). The first follows the parents as attrib.tree_ids does, inverted: only sessions
     with at least one ledger row below them appear, and rows under an id that several ledgers use have an unknown weight, as
     they may belong to someone else's work. The second: recorded sessions without a ledger row (unless
     they were never used), those that may be a parent of calls whose parent is in conflict, and every session above one. A
-    session that nobody delegated logs in its own profile, so another profile's calls under its id are not its calls."""
+    session that nobody delegated logs in its own profile, so another profile's calls under its id are not its calls. With
+    `wanted`, only those sessions are in the first: a store names a few, and weighing every call of a ledger for them takes long."""
     own, owners = defaultdict(list), defaultdict(set)
     for r in rows:
         if r['session_id']:
@@ -451,16 +452,17 @@ def _tree(rows, meta, multipliers=None, elsewhere=None):
         owners[sid] |= names
     listed, tree, doubt = _listed(meta), defaultdict(list), set()
     for (profile, sid), calls in own.items():
-        items = [(_key(r), None if len(owners[sid]) > 1 else attrib.weighted_or_none(r, DEFAULT_WEIGHTS, multipliers, meta))
-                 for r in calls]
-        seen = set()
+        shared, seen = len(owners[sid]) > 1, set()
         while sid is not None and sid not in seen:
             seen.add(sid)
-            tree[sid] += items
             up = _parents(sid, profile, meta, listed, owners)
             sid, profile = next(iter(up)) if len(up) == 1 else None, None
             if len(up) > 1:  # not added to any of them: each may or may not have used this
                 doubt |= up - {None}
+        if seen := seen if wanted is None else seen & wanted:
+            items = [(_key(r), None if shared else attrib.weighted_or_none(r, DEFAULT_WEIGHTS, multipliers, meta)) for r in calls]
+            for sid in seen:
+                tree[sid] += items
     todo = [(sid, None) for sid in doubt]
     for sid, m in meta.items():
         if not isinstance(sid, tuple):
@@ -831,7 +833,7 @@ def join(tasks, rows, meta, multipliers=None, window_profiles=None, gaps=None, d
             sid, profile, sessions = t['session_id'], t.get('profile'), {}
             if profile is None:
                 if tree is None:
-                    tree, missing = _tree(rows, meta, multipliers, elsewhere)
+                    tree, missing = _tree(rows, meta, multipliers, elsewhere, {t['session_id'] for t in tasks})
                 key, calls, here, part = sid, tree.get(sid), sid in owners, sid in missing
                 sessions.update(dict.fromkeys((p, sid) for p in elsewhere.get(sid, ())))
             else:
