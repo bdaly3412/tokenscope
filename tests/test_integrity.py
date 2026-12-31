@@ -46,10 +46,10 @@ def test_v3_ledger_upgrades_in_place_and_split_stays_null(tmp_path):
     assert [r['request_id'] for r in got] == ['old', 'new']
     assert all(r[c] is None for r in got for c in core.SPLIT_COLUMNS)  # unknown, never 0
     with closing(sqlite3.connect(path)) as db:
-        assert db.execute('PRAGMA user_version').fetchone()[0] == core.LEDGER_SCHEMA_VERSION == 4
+        assert db.execute('PRAGMA user_version').fetchone()[0] == core.LEDGER_SCHEMA_VERSION == 5
 
 
-def test_this_code_refuses_a_schema_5_ledger_it_does_not_know(tmp_path):
+def test_this_code_refuses_a_newer_schema_it_does_not_know(tmp_path):
     path = tmp_path / 'ledger.sqlite3'
     record(path, 'post_api_request', {'api_request_id': 'a', 'started_at': NOW})
     with closing(sqlite3.connect(path)) as db:
@@ -184,7 +184,7 @@ def test_last_error_is_shown_by_status_and_doctor(tmp_path, capsys, monkeypatch)
     assert json.loads(capsys.readouterr().out)['last_errors'] == {'last_write_error': 'OSError: disk I/O error'}
     assert main(['--db', str(path), 'doctor']) == 0
     out = json.loads(capsys.readouterr().out)
-    assert out['schema_version'] == 4 and out['last_errors']['last_write_error'].startswith('OSError')
+    assert out['schema_version'] == 5 and out['last_errors']['last_write_error'].startswith('OSError')
 
 
 @pytest.mark.parametrize('how', ['default', 'flag', 'TOKENSCOPE_HOME', 'HERMES_HOME'])

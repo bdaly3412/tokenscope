@@ -240,7 +240,7 @@ CREATE TABLE IF NOT EXISTS request_timing (event_id TEXT PRIMARY KEY, first_chun
 FROZEN = [SCHEMA_BASELINE, SCHEMA_RETENTION, SCHEMA_CACHE_FINGERPRINTS, SCHEMA_FINGERPRINTS_TIMING]
 FROZEN_IDS = ['baseline', 'retention', 'draft-fingerprints', 'fingerprints-timing']
 # The steps an unversioned ledger of each schema is missing (core.UPGRADE_STEPS numbers).
-STEPS_NEEDED = [[2, 3, 4], [3, 4], [3, 4], [4]]
+STEPS_NEEDED = [[2, 3, 4, 5], [3, 4, 5], [3, 4, 5], [4, 5]]
 
 
 def _version(path):
@@ -279,7 +279,7 @@ def test_fresh_ledger_is_created_at_the_current_version_and_reopen_is_a_noop(tmp
     ran = _count_steps(monkeypatch)
     core.connect_writer(path).close()
     assert _version(path) == core.LEDGER_SCHEMA_VERSION == max(n for n, _ in core.UPGRADE_STEPS)
-    assert ran == [1, 2, 3, 4]
+    assert ran == [1, 2, 3, 4, 5]
     ran.clear()
     before = path.read_bytes()
     core.connect_writer(path).close()
@@ -301,7 +301,7 @@ def test_a_second_opener_arriving_mid_upgrade_applies_no_step_twice(tmp_path, mo
         return real(db)
     monkeypatch.setattr(core, 'writer_transaction', racing)
     core.connect_writer(path).close()
-    assert raced and ran == [2, 3, 4]  # each once, by the rival
+    assert raced and ran == [2, 3, 4, 5]  # each once, by the rival
     assert _version(path) == core.LEDGER_SCHEMA_VERSION
     with core.reader(path) as db:
         assert db.execute('SELECT count(*) FROM ledger_retention').fetchone()[0] == 1
@@ -371,7 +371,7 @@ def test_cachebust_off_on_a_newer_ledger_says_to_upgrade_not_retention(tmp_path)
 
 
 def test_v3_ledger_gains_the_started_at_index_without_a_version_bump_and_reads_use_it(tmp_path, monkeypatch):
-    """A ledger stamped 3 by 0.8.x gets only step 4 (the cache-write split columns), keeps every row, and gains
+    """A ledger stamped 3 by 0.8.x gets only the later steps (the cache-write split columns, the setup table), keeps every row, and gains
     requests_started without that index being a step of its own: the window and latest-call reads become index searches, not a scan and a sort."""
     path = tmp_path / 'ledger.sqlite3'
     _old_ledger(path, SCHEMA_FINGERPRINTS_TIMING, time.time())
@@ -380,7 +380,7 @@ def test_v3_ledger_gains_the_started_at_index_without_a_version_bump_and_reads_u
     before = _snapshot(path)
     ran = _count_steps(monkeypatch)
     core.connect_writer(path).close()
-    assert ran == [4] and _version(path) == 4 == core.LEDGER_SCHEMA_VERSION
+    assert ran == [4, 5] and _version(path) == 5 == core.LEDGER_SCHEMA_VERSION
     assert _snapshot(path) == before
     with core.reader(path) as db:
         plans = [' '.join(r[-1] for r in db.execute('EXPLAIN QUERY PLAN ' + q)) for q in (
@@ -388,6 +388,28 @@ def test_v3_ledger_gains_the_started_at_index_without_a_version_bump_and_reads_u
             "SELECT * FROM requests WHERE outcome = 'success' AND kind = 'main' AND session_id IS NOT NULL "
             'AND started_at IS NOT NULL ORDER BY started_at DESC LIMIT 1')]
     assert all('USING INDEX requests_started' in p and 'TEMP B-TREE' not in p for p in plans), plans
+
+
+# Schema 4 as 0.10.0 wrote it: frozen like the others, and stamped.
+SCHEMA_SPLIT = SCHEMA_FINGERPRINTS_TIMING + '''ALTER TABLE requests ADD COLUMN cache_write_5m_tokens INTEGER;
+ALTER TABLE requests ADD COLUMN cache_write_1h_tokens INTEGER;
+CREATE TABLE IF NOT EXISTS ledger_meta (name TEXT PRIMARY KEY, value TEXT) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS requests_started ON requests(started_at);
+PRAGMA user_version = 4;
+'''
+
+
+def test_a_schema_4_ledger_gains_only_the_setup_table_and_its_calls_have_no_setup(tmp_path, monkeypatch):
+    path = tmp_path / 'ledger.sqlite3'
+    _old_ledger(path, SCHEMA_FINGERPRINTS_TIMING, time.time())
+    with closing(sqlite3.connect(path)) as db:
+        db.executescript(SCHEMA_SPLIT.removeprefix(SCHEMA_FINGERPRINTS_TIMING))
+    before = _snapshot(path)
+    ran = _count_steps(monkeypatch)
+    core.connect_writer(path).close()
+    assert ran == [5] and _version(path) == core.LEDGER_SCHEMA_VERSION and _snapshot(path) == before
+    with core.reader(path) as db:
+        assert db.execute('SELECT count(*) FROM request_setup').fetchone()[0] == 0
 
 
 def test_request_index_is_never_built_past_the_disk_budget_and_is_retried(tmp_path):

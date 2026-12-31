@@ -609,8 +609,9 @@ def _days_arg(text):
 
 def _history_days(text):
     value = _positive_int(text)
-    if not 7 <= value <= 180:
-        raise argparse.ArgumentTypeError('must be an integer 7-180')
+    from .history import MAX_PERIOD, MIN_PERIOD
+    if not MIN_PERIOD <= value <= MAX_PERIOD:
+        raise argparse.ArgumentTypeError(f'must be an integer {MIN_PERIOD}-{MAX_PERIOD}')
     return value
 
 

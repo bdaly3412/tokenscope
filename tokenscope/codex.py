@@ -20,7 +20,7 @@ from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
 
-from . import sdk, sources
+from . import core, sdk, sources
 from .claudecode import _epoch, _int, _lines, _s, combine, complete, transcripts
 
 try:  # Python 3.14+; older interpreters count archived .zst files as skipped instead of adding a dependency
@@ -29,7 +29,8 @@ except ImportError:
     zstd = None
 
 AGENT = 'codex'
-KEEP = ('"session_meta"', '"turn_context"', '"token_usage_record"', '"token_count"', '"task_complete"')
+KEEP = ('"session_meta"', '"turn_context"', '"token_usage_record"', '"token_count"', '"task_complete"',
+        '"task_started"')
 CHECKPOINT = 'codex-checkpoint.json'
 MAX_EPOCH = 32503680000  # 3000-01-01; Windows gmtime fails a little past it, so later values are treated as absent
 MAX_LIMIT_FILES = 50
@@ -79,7 +80,7 @@ def _scan(path, skipped, stats):
     lines count. A token_count line describes the response of the record just before it, so it counts only when that
     record is absent (older builds) or the ledger would not take it. File order decides, not timestamps: they can be
     equal, out of order or missing."""
-    state = {'provider': 'openai', 'model': None, 'turn': None, 'session': None}
+    state = {'provider': 'openai', 'model': None, 'turn': None, 'session': None, 'setup': {}}
     records, counts, seen, paired, ancestors = [], [], [], set(), set()
     last_total, covered, spare, done, reported = None, False, None, False, False
     try:
@@ -94,6 +95,7 @@ def _scan(path, skipped, stats):
                     ancestors.update((_s(p.get('forked_from_id')), _s(p.get('parent_thread_id'))))
                     if sdk.identifier(p.get('model_provider')):
                         state['provider'] = p['model_provider']
+                    state['setup'] = {'agent_version': p.get('cli_version')}
                     if type(p.get('source')) is dict:
                         stats['subagent_threads'] += 1
                 else:
@@ -101,6 +103,12 @@ def _scan(path, skipped, stats):
             elif kind == 'turn_context':
                 state['model'] = _s(p.get('model')) or state['model']
                 state['turn'] = _s(p.get('turn_id')) or state['turn']
+                sandbox, plan = p.get('sandbox_policy'), p.get('collaboration_mode')
+                state['setup'] = {**state['setup'], 'effort': p.get('effort'), 'permission_mode': p.get('approval_policy'),
+                                  'sandbox': sandbox.get('type') if type(sandbox) is dict else None,
+                                  'mode': plan.get('mode') if type(plan) is dict else None}
+            elif kind == 'event_msg' and p.get('type') == 'task_started':
+                state['setup'] = {**state['setup'], 'context_window': p.get('model_context_window')}
             elif kind == 'task_complete' or (kind == 'event_msg' and p.get('type') == 'task_complete'):
                 done = done or p.get('error') is None
                 if type(p.get('error')) is dict:
@@ -154,7 +162,12 @@ def _replayed(own, parent):
     return n
 
 
-def _file_events(path, skipped, stats, related):
+def _setup(raw, key):
+    """The setup fields of an event from what ``_scan`` read; a value in another shape is left out."""
+    return {k: core._integer(v) or None if k == 'context_window' else sdk.setup_word(k, v, key) for k, v in raw.items()}
+
+
+def _file_events(path, skipped, stats, related, key):
     """``(events, paired)`` of one session file (before ``since`` and validation). ``related(session_id)`` gives the
     scans of the other files of that session: a fork's copy of its parent's token_count lines is the parent's usage,
     and a token_count that a copy of this session paired with a record is that record's response."""
@@ -170,7 +183,9 @@ def _file_events(path, skipped, stats, related):
         if use is None or not rid or not thread:
             skipped['no_usage'] += 1
             continue
-        events.append(_event(ts, _record_id(thread, rid), use, model or st['model'], thread, turn or st['turn'],
+        # a line that a fork copied from its parent: the header and turn context it follows here are not the ones it was made under
+        setup = _setup(st['setup'], key) if thread == st['session'] else {}
+        events.append(_event(ts, _record_id(thread, rid), {**use, **setup}, model or st['model'], thread, turn or st['turn'],
                              st['provider'], skipped))
     for ts, use, total, st, eid, at in scan['counts']:
         if use is None or total is None or not st['session']:
@@ -179,6 +194,7 @@ def _file_events(path, skipped, stats, related):
         if at is not None and at < replayed:
             skipped['fork_replay'] += 1
             continue
+        use = {**use, **_setup(st['setup'], key)}
         events.append(_event(ts, eid or _count_id(st['session'], total), use, st['model'], st['session'], st['turn'],
                              st['provider'], skipped))
     return [e for e in events if e], paired
@@ -264,6 +280,7 @@ def ingest(codex_dir, home=None, since_days=None, dry_run=False, full=False, now
     old = {} if full else _load_checkpoint(home)
     old = {k: v for k, v in old.items() if type(v) is dict}  # an old/foreign checkpoint is just a full re-read
     new, paired, scans, named = {}, set(), {}, defaultdict(list)
+    key = sdk.setup_key(home, AGENT, dry_run)
     for path in files:  # Codex ends a rollout's name with its thread id: index every dash-separated ending
         parts = path.name.split('.', 1)[0].split('-')
         for i in range(len(parts)):
@@ -294,7 +311,7 @@ def ingest(codex_dir, home=None, since_days=None, dry_run=False, full=False, now
             continue
         bad = skipped['unreadable_file']
         # read errors inside a file are counted as unreadable_file
-        events, described = _file_events(path, skipped, stats, partial(related, current=path))
+        events, described = _file_events(path, skipped, stats, partial(related, current=path), key)
         paired |= described
         for e in events:
             # one call per response, even across forked/archived copies; an unusable one never takes a usable one's place,
