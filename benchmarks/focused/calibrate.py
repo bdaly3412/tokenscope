@@ -75,7 +75,11 @@ def screen(state, run_id):
     if path.exists():
         m = evalharness.load_manifest(state / 'home', run_id)
     else:
-        m = run(state, tasks.ids('screen'), 'broad', REPEATS, 'broad', run_id)
+        try:
+            m = run(state, tasks.ids('screen'), 'broad', REPEATS, 'broad', run_id)
+        except FileExistsError:
+            print(f'run {run_id!r} is still running or was interrupted. Resume it, or start a new one with --run-id.')
+            return 1
     out = summarise(m['attempts'])
     out.pop('tasks_for_full_run')
     out['failed_by_task'] = {n: sum(not a['passed'] for a in m['attempts'] if a['task'] == n) for n in tasks.ids('screen')}

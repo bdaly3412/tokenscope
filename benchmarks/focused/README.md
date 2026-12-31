@@ -32,6 +32,9 @@ python3 benchmarks/focused/calibrate.py --screen                  # checks their
 python3 benchmarks/focused/calibrate.py --screen --confirm-spend  # 12 runs on your quota
 ```
 
+On 2026-12-31 the six passed all 12 runs (mean 80,959 weighted units and 6.5 calls a run), so they too are too easy to
+show harm.
+
 The summary (`screen-1-summary.json`) lists failures per task. The screen only decides what kind of task to write next;
 its runs are part of no comparison. Calibration starts again, under a new `--run-id`, once 20 new tasks are written.
 

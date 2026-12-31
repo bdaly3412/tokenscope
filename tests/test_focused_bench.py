@@ -128,3 +128,6 @@ def test_screen_runs_the_new_tasks_twice(tmp_path, monkeypatch, capsys):
     assert calibrate.main(['--screen', '--confirm-spend']) == 0, capsys.readouterr().out
     out = json.loads((tmp_path / 'state' / 'screen-1-summary.json').read_text())
     assert (out['attempts'], out['passed']) == (12, 12) and set(out['failed_by_task'].values()) == {0}
+    (tmp_path / 'state' / 'home' / 'tokenscope' / 'eval' / 'screen-1.json').unlink()  # as after an interrupted run
+    capsys.readouterr()
+    assert calibrate.main(['--screen', '--confirm-spend']) == 1 and '--run-id' in capsys.readouterr().out
