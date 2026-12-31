@@ -163,3 +163,10 @@ def test_steady_use_is_no_change_in_trend_whatever_the_time_of_day(hour):
     assert d['change_pct'] == 0 and d['change_pct_bounds'] == [0, 0]
     assert 'last 7d vs previous 7d to the same time of day +0%' in breakdown.render_trend(d)
     assert sum(b['calls'] for b in d['buckets']) == sum(r['started_at'] >= 19_987 * DAY for r in rows)  # the days shown stay whole
+
+
+@pytest.mark.parametrize('median, words', [(0, 'baseline is zero (median 0,'), (1000, 'baseline is too small to compare with (median 1,000,')])
+def test_anomalies_does_not_call_a_baseline_of_1000_tokens_about_zero(median, words):
+    from tokenscope import anomalies
+    m = anomalies._metric(90_000, (90_000, 90_000), [(median, median)] * 29, 3.5, 7, floor=anomalies.FLOORS['peak_prompt_tokens'], log=True)
+    assert m['state'] == 'new_activity' and words in anomalies._line('session a', 'peak_prompt_tokens', m)

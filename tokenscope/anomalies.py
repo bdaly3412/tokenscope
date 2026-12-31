@@ -748,7 +748,8 @@ def _val(name, v):
 
 def _line(who, name, m):
     if m['state'] == 'new_activity':
-        return (f"{who}  {name.replace('_', ' ')} {_val(name, m['value'])} is new activity: baseline is about zero "
+        base = 'too small to compare with' if m['baseline_median'] else 'zero'  # NEAR_ZERO of a floor can be 2,000 tokens
+        return (f"{who}  {name.replace('_', ' ')} {_val(name, m['value'])} is new activity: baseline is {base} "
                 f"(median {_val(name, m['baseline_median'])}, {m['baseline_days']} baseline values); not scored as an outlier")
     return (f"{who}  {name.replace('_', ' ')} {_val(name, m['value'])} is {m['direction']}: unusual compared with your "
             f"recent baseline (median {_val(name, m['baseline_median'])}, score {m['score']:+.2f}, "
