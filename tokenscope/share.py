@@ -50,6 +50,15 @@ def _num(v):
     return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
 
 
+def _trust(home, days):
+    """``data_trust`` as counts only: the reasons name ledgers, so no text of it is copied."""
+    from . import health
+
+    found = health.trust(home, since=time.time() - days * 86400)
+    return dict({k: found[k] for k in ('state', 'calls', 'undated_calls', 'unknown_usage_calls', 'dropped_events')},
+                unreadable_ledgers=len(found['unreadable_ledgers']), stored_from=len(found['stored_from']))
+
+
 def build(home, days=7, claude_dir=None):
     from . import optimise
 
@@ -68,6 +77,7 @@ def build(home, days=7, claude_dir=None):
     out = {'schema': SCHEMA, 'note': NOTE, 'tokenscope': ver if VERSION.fullmatch(ver) else 'unknown',
            'python': '.'.join(map(str, sys.version_info[:2])), 'os': system if system in OS_NAMES else 'other',
            'generated_on': time.strftime('%Y-%m-%d', time.gmtime()), 'ledger_rows': agents,
+           'data_trust': _guarded(lambda: _trust(home, days)),
            'optimise': {'error': error, 'seconds': seconds}}
     if doc is None:
         return out

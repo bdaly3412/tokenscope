@@ -57,7 +57,7 @@ whether `check` would accept it (exit 3 when missing or invalid).
 
 Each rule is `ok` (observed <= limit), `breach` (observed > limit) or `unknown`, with `observed`, `limit` and a one-line
 `reason`. Unknown means no data: no ledger rows in the last 7 days (or none for that route), no context reading,
-`cache_write_tokens` not recorded, or waste without a readable `state.db`. Unknown is never treated as zero. A
+`cache_write_tokens` not recorded, or waste whose tool output was not all read. Unknown is never treated as zero. A
 quiet day with ledger rows older than 24 h is a real 0. Weighted rules count every attempt, failed calls included. Missing usage gives an interval ([measurement.md](measurement.md)): the rule is `ok` only if the most it could be is within the limit, `breach` if the least it could be is above it, and otherwise `unknown`, with `observed_max` and `headroom_per_unknown_call` (what each unreported call may have used without breaking the limit).
 
 `state` says why a rule has its status:
@@ -70,9 +70,7 @@ quiet day with ledger rows older than 24 h is a real 0. Weighted rules count eve
 | `measurement_unavailable` | `unknown` | something the rule needs was not recorded or could not be read |
 
 So on a new ledger `--strict` exits 4 for a weekly rule until every profile has a week of history; start with `--max-5h`
-or `--max-day`, or leave a new profile out with `--profile`. The waste rule reads tool results from `state.db` only: a
-profile with calls in the last 24 h and no readable `state.db`, which includes every `agent:` profile, leaves it unknown
-unless the waste that was seen already breaches.
+or `--max-day`, or leave a new profile out with `--profile`. The waste rule reads tool results as `waste --source all` does ([mcp.md](mcp.md) lists where from). It is unknown unless the output of every session with calls in the last 24 h was read (Hermes `state.db`, Claude Code transcripts, Codex and OpenCode files), unless the waste that was seen already breaches. A profile with no reader (an SDK or OTLP agent) leaves it unknown. `budgets suggest` leaves out, and counts as unknown, every period whose output was not all read.
 
 | Exit | Meaning |
 | --- | --- |

@@ -36,7 +36,7 @@ Reports span profiles and SDK agents; one unreadable database must not break the
 - **owned-by:** every report
 - **joins:** [ledger](ledger.md) through `tokenscope/core.py:reader`
 - **looks-like-but-is-not:** `tokenscope/claudecode.py:load_tool_results` produces the same row shape from transcripts.
-- `tokenscope/sources.py:load_outputs` is the one loader for every agent (CLI `waste`, `tools`, `profile`, `optimise`, dashboard, MCP). `tokenscope/sources.py:reads_claude` decides when transcripts are read; `tokenscope/sources.py:output_coverage` says whose output was not.
+- `tokenscope/sources.py:load_outputs` is the one loader for every agent (CLI `waste`, `tools`, `profile`, `optimise`, `today`, `week`, `check`, `budgets suggest`, `whatif`, dashboard, MCP). `tokenscope/sources.py:reads_claude` decides when transcripts are read; `tokenscope/sources.py:output_coverage` says whose output was not.
 
 ## If you change this
 
