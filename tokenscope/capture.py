@@ -10,9 +10,9 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-from . import core, sources
+from . import core, sdk, sources
 from .diagnose import DEFAULT_WEIGHTS
-from .history import MAX_DAYS, digest
+from .history import DAY, MAX_DAYS, UNDATED, Record, day_of, digest, kept_from, path_of
 from .measure import COUNTERS, UNBOUNDED, bounds
 
 # Beside the requests, like core.REQUEST_TIMING, so no schema step: a ledger without it was never compared. No input count means
@@ -166,6 +166,46 @@ def load(home, rows=(), mult=None, hashed=False):
             out[name, ids.get(r['session'], r['session'])] = (most, -UNBOUNDED if r['first_at'] is None else r['first_at'],
                                                              UNBOUNDED if r['last_at'] is None else r['last_at'])
     return out
+
+
+def deleted(home, profiles, since, meta=None, now=None):
+    """{profile: [(from, to)]}: the times after `since` whose calls TokenScope has deleted, or may have: they expired, or the
+    ledger was full. Not the time before a record began, nor one of which the daily history shows that nothing went. Whole days,
+    as the history has them, but the last ends where calls are still kept."""
+    out, now = {}, time.time() if now is None else now
+    for name, folder in sources.profile_dirs(Path(home), sorted(profiles)):
+        ledger = folder / 'tokenscope' / 'ledger.sqlite3'
+        try:
+            with core.reader(ledger) as db:
+                if db is None:
+                    continue
+                first = db.execute(f'SELECT min(started_at) FROM requests WHERE {core.DATED}').fetchone()[0]
+                files, kept, stored = sdk.file_meta(db), kept_from(db, now), path_of(ledger).is_file()
+                if first is not None and max(first, kept) <= since or not (stored or files.get('from') or _pruned(db)):
+                    continue
+            rec = Record(name, folder, now, meta or {})
+        except (OSError, sqlite3.Error):
+            continue  # the report itself refuses a ledger that cannot be read
+        spans = [(d, d) for d, x in rec.days.items() if d != UNDATED and x['calls'] > x['live']]
+        spans += [(g['first'], g['last']) for g in rec.gaps if g['why'] in ('pruned', 'replaced')]
+        spans = [(a * DAY, kept if b == day_of(kept) else (b + 1) * DAY) for a, b in spans]
+        if files.get('from') and not (stored and files.get('filled')):  # calls that were never stored, and that no history has
+            spans.append((0, files['from']))
+        if rec.lost:
+            spans.append((0, kept))
+        if spans := sorted(s for s in spans if s[1] > since):
+            out[name] = spans
+    return out
+
+
+def _pruned(db):
+    return core._has_table(db, 'observer_health') and db.execute(
+        "SELECT 1 FROM observer_health WHERE name = 'pruned' AND count > 0").fetchone() is not None
+
+
+def gone_before(spans, profiles, a, b):
+    """The time up to which calls of a <= t < b are, or may be, among the `deleted` ones of these profiles; None when none are."""
+    return max((min(hi, b) for p in profiles for lo, hi in (spans or {}).get(p, ()) if lo < b and hi > a), default=None)
 
 
 def within(gaps, profiles, a, b):

@@ -26,6 +26,7 @@ Reports need a cheap answer (one query per ledger); the full view may load more.
 - Ingestion time: `ledger_meta.last_ingest_at`, written by `tokenscope/observer.py:Observer._write` and `tokenscope/sdk.py:record_many`, `tokenscope/sdk.py:record_files`. Absent means unknown.
 - A window longer than the record: `tokenscope/health.py:_stored_from`, in `data_trust.stored_from` and the dashboard overview.
 - Whether all calls were recorded, apart from filled counters: `tokenscope/capture.py:check`, from the side table `tokenscope/capture.py:TABLE` that the Codex and OpenCode ingests fill (`tokenscope/capture.py:save`). Comparisons take the amount from `tokenscope/capture.py:load` and the words beside a verdict from `tokenscope/capture.py:beside`.
+- Whether TokenScope deleted calls of a compared period: `tokenscope/capture.py:deleted`, from the [history](history.md), and `tokenscope/capture.py:gone_before`.
 - Schema: `schemas/health.json:efficiency_conclusion`.
 
 ## Connected to

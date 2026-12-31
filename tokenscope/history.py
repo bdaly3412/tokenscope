@@ -353,8 +353,8 @@ def _roll_config(db, ledger, today):
             db.execute('INSERT OR REPLACE INTO config VALUES (?, ?, ?)', (today, key, value))
 
 
-def _kept_since(src, now):
-    """The last day of which rows may have expired by now. How long a row is kept was decided when it was written, perhaps by a
+def kept_from(src, now):
+    """The time before which calls may have expired by now. How long a row is kept was decided when it was written, perhaps by a
     process with other settings, so the shortest time that the rows still there show counts too. Calls read from an agent's files
     are kept for longer, and the ledger notes what else may have been deleted from it (sdk.file_meta)."""
     try:
@@ -368,10 +368,10 @@ def _kept_since(src, now):
     from . import sdk
     files, live = sdk.file_meta(src), 0
     if 'keep' not in files:
-        return day_of(max(now - keep, files.get('gone', 0)))
+        return max(now - keep, files.get('gone', 0))
     for value, in src.execute('SELECT value FROM ledger_meta WHERE name = ?', (sdk.LIVE_AT,)):
         live = float(value)  # no call of another source came later than this
-    return day_of(max(now - files['keep'], files['gone'], min(now - keep, live)))
+    return max(now - files['keep'], files['gone'], min(now - keep, live))
 
 
 def _roll(db, ledger, now, live=None):
@@ -427,7 +427,7 @@ def _roll(db, ledger, now, live=None):
         if unseen > 0:
             # an import may bring rows of any day; rows recorded as calls are made belong to the time since the last roll
             imported = _agent_of(ledger)[1].removeprefix('agent:') in sources.AGENT_READERS
-            _gap(db, 0 if then is None or imported else max(began - 1, 0), _kept_since(src, now), 'pruned', unseen)
+            _gap(db, 0 if then is None or imported else max(began - 1, 0), day_of(kept_from(src, now)), 'pruned', unseen)
         elif unseen < 0:
             _gap(db, began, today, 'replaced', -unseen)
         fresh = dropped - meta.get('dropped', 0)
@@ -556,7 +556,7 @@ class Record:
             db.row_factory = sqlite3.Row
             read = lambda sql: [dict(r) for r in db.execute(sql)]  # noqa: E731
             self.usage = [dict(r, profile=name) for r in read('SELECT * FROM usage')]
-            self.days = {r['day']: r for r in read('SELECT day, calls, compressions, rebuilt, kept, silent FROM day')}
+            self.days = {r['day']: r for r in read('SELECT day, calls, live, compressions, rebuilt, kept, silent FROM day')}
             self.sessions = {r['id']: r for r in read('SELECT * FROM session')}
             self.gaps, self.config = read('SELECT * FROM gap ORDER BY first, last'), read('SELECT * FROM config ORDER BY day')
             self.setup = read('SELECT * FROM setup ORDER BY day')
