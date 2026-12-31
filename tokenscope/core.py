@@ -234,6 +234,7 @@ DEFAULT_LEDGER_BYTES = 64 * 1024**2
 DEFAULT_RETENTION = 7 * 86400
 MAX_BYTES, RETENTION = 'TOKENSCOPE_MAX_BYTES', 'TOKENSCOPE_RETENTION_SECONDS'
 LEDGER_SETTINGS = {MAX_BYTES: (MIN_LEDGER_BYTES, 1024**4), RETENTION: (1, 3650 * 86400)}
+STUDY = 'TOKENSCOPE_STUDY'
 SETTINGS_META = 'settings'  # the ledger_meta entry, JSON {variable: [value, None for the default; where it came from]}
 
 
@@ -293,6 +294,8 @@ def _settings_to_store(db):
         value, source = ledger_setting(name, db)
         if source == 'environment':
             out[name] = [value, source]
+    if study_mode():
+        out[STUDY] = [1, 'environment']
     if limit := _outgrown(db):
         out[MAX_BYTES] = [limit, 'ledger_size']
     return out
@@ -309,15 +312,34 @@ def setting_errors():
     return out
 
 
-def study_mode():
+def study_mode(db=None):
     """Opt-in (``TOKENSCOPE_STUDY=1``): no time-based pruning, so a study keeps its data. The size ceiling
     (TOKENSCOPE_MAX_BYTES) still applies: a full ledger refuses new rows (`doctor` warns) rather than grow without
-    bound. Off unless the variable is exactly ``1``; the default retention is unchanged."""
-    return os.environ.get('TOKENSCOPE_STUDY') == '1'
+    bound. Off unless the variable is exactly ``1``; the default retention is unchanged. A writer with the variable notes the
+    study in the ledger ``db``, and from then on it holds for every process, whatever its own variable says (``end_study``)."""
+    return os.environ.get(STUDY) == '1' or db is not None and STUDY in _stored_settings(db)
+
+
+def end_study(db_path):
+    """Forget the study that a ledger notes, so that it deletes calls again. Only for what a person types: see sdk.settle_study."""
+    with closing(connect_writer(db_path)) as db, writer_transaction(db):
+        set_meta(db, {SETTINGS_META: json.dumps({k: v for k, v in _stored_settings(db).items() if k != STUDY})})
 
 
 class LedgerFull(sqlite3.DatabaseError):
     """A write was refused by the ledger's disk admission policy."""
+
+
+STUDY_FULL = f'; it keeps all its calls for a study, so nothing new is recorded until {MAX_BYTES} is higher or the study ends'
+
+
+def disk_full(db=None):
+    return LedgerFull('TokenScope ledger disk budget exhausted' + (STUDY_FULL if study_mode(db) else ''))
+
+
+def why(error):
+    """What is said of a failed write: the class name only, and the fixed text of a full ledger."""
+    return f'{type(error).__name__}: {error}' if isinstance(error, LedgerFull) else type(error).__name__
 
 
 class LedgerTooNew(sqlite3.DatabaseError):
@@ -357,7 +379,7 @@ def admit(db, path, max_bytes, *, reserve=0):
     page_size = db.execute('PRAGMA page_size').fetchone()[0]
     growth = max(0, pages * page_size - Path(path).stat().st_size)
     if ledger_bytes(path) + growth + _budget(pages, page_size) + reserve > max_bytes:
-        raise LedgerFull('TokenScope ledger disk budget exhausted')
+        raise disk_full(db)
 
 
 def _budget(pages, page_size):
@@ -410,7 +432,7 @@ def connect_writer(db_path, *, max_bytes=None, retention_seconds=None):
     path = Path(db_path).resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
     if not path.exists() and ledger_bytes(path) + 256 * 1024 > max_bytes:
-        raise LedgerFull('TokenScope ledger disk budget exhausted')
+        raise disk_full()
     db = sqlite3.connect(path, timeout=WRITER_TIMEOUT, factory=_Connection)
     try:
         # First, before any pragma or write that could touch a ledger from a newer tokenscope.
@@ -421,7 +443,7 @@ def connect_writer(db_path, *, max_bytes=None, retention_seconds=None):
         mode = db.execute('PRAGMA journal_mode').fetchone()[0]
         if mode != 'wal':
             if ledger_bytes(path) + 256 * 1024 > max_bytes:
-                raise LedgerFull('TokenScope ledger disk budget exhausted')
+                raise disk_full(db)
             if _switch_to_wal(db) != 'wal':
                 raise sqlite3.OperationalError('TokenScope ledger requires WAL')
         db.execute('PRAGMA synchronous=FULL')
@@ -694,12 +716,12 @@ def maintain(db, path, max_bytes):
     blocked = wal_pressing(db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone())
     now = time.time()
     with writer_transaction(db):
-        ids = [] if study_mode() else db.execute('''SELECT event_id FROM request_receipts WHERE retain_until < ?
+        ids = [] if study_mode(db) else db.execute('''SELECT event_id FROM request_receipts WHERE retain_until < ?
                             ORDER BY retain_until LIMIT ?''', (now, PRUNE_BATCH)).fetchall()
         # A ledger whose retention row is missing (written by an older `tokenscope demo`) has no legacy deadline.
         row = db.execute('SELECT legacy_retain_until FROM ledger_retention').fetchone()
         legacy = row[0] if row else None
-        if not ids and legacy is not None and legacy < now and not study_mode():
+        if not ids and legacy is not None and legacy < now and not study_mode(db):
             ids = db.execute('''SELECT r.event_id FROM requests r WHERE NOT EXISTS
                 (SELECT 1 FROM request_receipts a WHERE a.event_id = r.event_id) LIMIT ?''', (PRUNE_BATCH,)).fetchall()
             if not ids:

@@ -23,12 +23,13 @@ from . import capture, claims, compress, modelcaps, outcomes, projects, sources
 from .attrib import _weighted
 from .diagnose import DEFAULT_WEIGHTS, _multiplier, usage_known
 from .measure import (UNBOUNDED, answered, bounds, cache_write, claim_bounds, figure, from_transcript, model_of, session_key,
-                      silent_writers, tally)
+                      session_meta, shared_ids, silent_writers, tally)
 
 LEVER_KEYS = ('threshold_tokens', 'proactive_prune_tokens', 'idle_compact_after_seconds', 'target_ratio', 'protect_last_n')
 STORE = Path.home() / 'Documents' / 'TokenScope-Reports' / 'experiments.json'
 BASELINE_DAYS, BOOT, SEED, CAP, IDLE_GAP, REBUILD_MIN = 14, 2000, 20260101, 160_000, 3600, 30_000
 MIN_SESSIONS, MIN_SESSIONS_DAYS, MIN_DAYS, THRESHOLD, MIX_FLAG = 30, 10, 3, 0.10, 15.0
+DELETED = 'inconclusive (calls no longer stored)'
 NOTE = 'association, not proof; proxy, not billing'
 # Quality guard, declared before looking: >= QUALITY_MIN joined outcomes each side; 'held' when the 90% Newcombe interval
 # of (after - before) pass rate rules out a drop larger than QUALITY_MARGIN, 'regressed' when it lies entirely below 0.
@@ -385,6 +386,13 @@ def _uncaptured(*sides):
     return sum(m.get('capture_gap_sessions', 0) for m in sides)
 
 
+def _deleted(*sides):
+    """What TokenScope no longer stores of these periods, in words; None when it has all it recorded."""
+    # a window frozen by an earlier version does not have it
+    ends = [t for m in sides if (t := m.get('no_longer_stored_before')) is not None]
+    return f'calls from before {time.strftime("%Y-%m-%d %H:%M", time.gmtime(max(ends)))} UTC are no longer all stored' if ends else None
+
+
 def _missing(*sides):
     """True when some number the comparison needs was never reported."""
     return any(m['outcome_unknown_calls'] or any(u[2] != u[3] for u in m['_units']) for m in sides)
@@ -440,7 +448,7 @@ def _control(control, before, after):
         return 'may have moved' if cb['calls_not_in_ledger'] or ca['calls_not_in_ledger'] else 'control insufficient; not checked'
     if cb['calls_without_session'] or ca['calls_without_session']:
         return 'may have moved'  # its sessions, and so its spread, are not known: it cannot be cleared
-    vague = any(_unreported(m) or m['calls_not_in_ledger'] for m in (cb, ca, before, after))
+    vague = _deleted(cb, ca) or any(_unreported(m) or m['calls_not_in_ledger'] for m in (cb, ca, before, after))
     moved = 'may have moved' if vague else 'moved'
     if any(u[1] == UNBOUNDED for u in _side(cb, False)) or _cheaper(_best(cb, True), _best(ca, False)):
         return moved
@@ -451,6 +459,8 @@ def _control(control, before, after):
         sure, no = (mid, no) if _cheaper(less(dear, mid), cheap) else (sure, mid)
     if not _cheaper(_side(ca, True), less(_side(cb, False), sure)):
         return moved
+    if _deleted(cb, ca):
+        return 'control has calls that are no longer stored; not checked'
     if not _enough(cb, ca):
         return 'control insufficient; not checked'
     if _unreported(cb) or _unreported(ca):
@@ -484,6 +494,7 @@ def compare(before, after, control=None):
     if not _enough(before, after):
         loose = before['calls_without_session'] + after['calls_without_session']
         out['note'] += f'; {loose} calls without a session id do not count as sessions' if loose else ''
+        out['note'] += f'; {_deleted(before, after)}' if _deleted(before, after) else ''
         return out
     silent, bt, base = _missing(before, after), bootstrap(sb, sa), _ratio(sb) if sb else 0
     seen = bt is not None and base > 0
@@ -493,6 +504,8 @@ def compare(before, after, control=None):
     out.update(break_even_per_failed_call=None if even is None else round(even, 1), note='')
     if seen:
         out.update(diff=round(diff, 2), rel=round(diff / base, 4), interval_rel=(round(lo / base, 4), round(hi / base, 4)))
+    if why := _deleted(before, after):  # those that are left are not a sample of the period
+        return dict(out, verdict=DELETED, note=f'{why}: no change can be shown or ruled out')
     why = _differently(before, after)
     if why:
         return dict(out, verdict='inconclusive (periods recorded differently)', note=why)
@@ -594,7 +607,7 @@ def _lost_in(lost, profiles, a, b):
     return {key: n for key, (n, began, end, profile) in lost.items() if (profile is None or profile in profiles) and began < b and end >= a}
 
 
-def _compare_profiles(rows, meta, mult, profiles, windows, caps, lost, events=None, gaps=None):
+def _compare_profiles(rows, meta, mult, profiles, windows, caps, lost, events=None, gaps=None, deleted=None):
     sel = [r for r in rows if r['profile'] in profiles]
     b0, a0, e = windows
     events, base = compress.events(sel) if events is None else events, a0 - BASELINE_DAYS * 86400
@@ -603,6 +616,7 @@ def _compare_profiles(rows, meta, mult, profiles, windows, caps, lost, events=No
         gone = _lost_in(lost, profiles, a, b)
         out.append(window_metrics(sel, meta, mult, a, b, events=events, caps=caps, lost=gone,
                                   gaps=capture.within(gaps, profiles, a, b)))
+        out[-1]['no_longer_stored_before'] = capture.gone_before(deleted, profiles, a, b)
         if any(lost[key][3] is None for key in gone):  # a delegated child: any of the profiles may have logged it
             out[-1]['_loggers'] = set(profiles)
     return out
@@ -988,6 +1002,9 @@ def next_steps(r, short=()):
         out.append('the source counted use that it stored no call for: a larger change, or periods without such sessions, can still be shown')
     elif v.startswith('inconclusive (some usage unknown)'):  # a control cannot recover what was never reported
         out.append('some usage is unknown: find the provider or route that reports none, then compare windows without it')
+    elif v.startswith(DELETED):
+        out.append('TokenScope deleted calls of these periods: `tokenscope history` compares periods from the daily sums it keeps for longer; '
+                   'for the next experiment set TOKENSCOPE_RETENTION_SECONDS to at least twice its length')
     elif v.startswith(NO_IDS):
         out.append('some calls name no session: record each with its session id (`session_id` in the SDK), then compare periods recorded that way')
     elif v == 'inconclusive (outcome store damaged)':
@@ -1033,10 +1050,13 @@ def report(exp, rows, meta, mult, home, control=None, now=None, tasks=None, outc
     length = max(e - s, 0)
     wins = (s - length, s, e)
     caps = modelcaps.load(home)  # a recorded context size bounds what a failed call can have used
-    lost = outcomes.may_have_run(outcomes.lost_calls(rows, meta, now=now, named=exp['profiles']), rows, meta)
-    absent = {**outcomes.may_have_run(outcomes.without_rows(rows, meta, now=now, named=exp['profiles']), rows, meta), **lost}
+    held = outcomes.kept_from(home, now)
+    lost = outcomes.may_have_run(outcomes.lost_calls(rows, meta, now=now, named=exp['profiles'], kept=held), rows, meta)
+    absent = {**outcomes.may_have_run(outcomes.without_rows(rows, meta, now=now, named=exp['profiles'], kept=held), rows, meta), **lost}
     gaps = capture.load(home, rows, mult)
-    before, after, base = _compare_profiles(rows, meta, mult, exp['profiles'], wins, caps, lost, gaps=gaps)
+    names = [control] if control else _controls(rows, lost, exp['profiles'], s - length, e) or [None]
+    cut = capture.deleted(home, {*exp['profiles'], *filter(None, names)}, s - max(length, BASELINE_DAYS * 86400), meta, now)
+    before, after, base = _compare_profiles(rows, meta, mult, exp['profiles'], wins, caps, lost, gaps=gaps, deleted=cut)
     folders = projects.of(meta)
 
     def work(names):  # the doubts about the same-length and the 14-day comparison, and how far the first two mixes are apart
@@ -1047,10 +1067,10 @@ def report(exp, rows, meta, mult, home, control=None, now=None, tasks=None, outc
     doubt, doubt14, moved = work(exp['profiles'])  # moved: None when the projects are not known, or one side has no calls
     swapped = lambda b, a: not _tests_model(exp['lever']) and _swapped(b, a)  # noqa: E731
     tried = []
-    for name in [control] if control else _controls(rows, lost, exp['profiles'], s - length, e) or [None]:
+    for name in names:
         ctl, cpair, cpair14 = None, None, None
         if name:
-            cb, ca, cbase = _compare_profiles(rows, meta, mult, [name], wins, caps, lost, gaps=gaps)
+            cb, ca, cbase = _compare_profiles(rows, meta, mult, [name], wins, caps, lost, gaps=gaps, deleted=cut)
             cpair, cpair14 = (cb, ca), (cbase, ca)
             ctl = dict(profile=name, **_same_work(compare(cb, ca), work([name])[0], _swapped(cb, ca)), calls=(cb['calls'], ca['calls']))
         tried.append((_same_work(compare(before, after, cpair), doubt, swapped(before, after)),
@@ -1069,6 +1089,8 @@ def report(exp, rows, meta, mult, home, control=None, now=None, tasks=None, outc
         conf.append(f"no calls of {', '.join(gone)} after the change: it stopped working or stopped recording")
     strip = lambda m: {k: v for k, v in m.items() if not k.startswith('_')}
     q = quality(tasks, rows, meta, mult, exp['profiles'], wins, outcomes_reason or (None if tasks else 'no outcomes recorded'), absent, gaps)
+    if (cost := q['cost_per_accepted']) and cost['result'] in ('fell', 'rose') and (why := _deleted(before, after)):  # a task may be there in part
+        q['cost_per_accepted'] = dict(cost, result='unclear', diff=None, interval=None, reason=why)
     r = dict(name=exp['name'], lever=exp['lever'], profiles=exp['profiles'], running=exp['stopped_at'] is None, note=NOTE,
              started_at=s, days_elapsed=round(length / 86400, 2), verdict=gated(cmp_['verdict'], q, 'models' if swapped(before, after) else 'work' if doubt == OTHER_WORK else None), vs_same_length=cmp_, vs_14d_baseline=cmp14,
              quality=q, before=strip(before), after=strip(after), baseline_14d=strip(base), neutral_control=ctl, model_mix_shift_points=round(shift, 1),
@@ -1119,10 +1141,10 @@ def thaw(d):
 
 def project_mix(rows, meta, profiles, a, b):
     """{projects.Folders.stamp: percent of the main calls in a <= t < b}. '' stands for calls without a recorded project."""
-    n, folders = Counter(), projects.of(meta)
+    n, folders, shared = Counter(), projects.of(meta), shared_ids({session_key(r) for r in rows if r['session_id']})
     for r in rows:
         if r['kind'] == 'main' and r['profile'] in profiles and a <= r['started_at'] < b:
-            n[folders.stamp(folders.project(meta.get(r['session_id']) if r['session_id'] else None)) or ''] += 1
+            n[folders.stamp(folders.project(session_meta(meta, session_key(r), shared) if r['session_id'] else None)) or ''] += 1
     return {k: round(100 * v / sum(n.values()), 1) for k, v in sorted(n.items())}
 
 
@@ -1160,14 +1182,14 @@ def _control_rose(before, later):
     """None when the control surely rose by less than 10%, else why it does not clear a rise."""
     if not (before['answered_calls'] and later['answered_calls'] and _enough(before, later)):
         return 'too little data'
-    doubt = any(m['calls_without_session'] or m['calls_not_in_ledger'] for m in (before, later)) or _differently(before, later)
+    doubt = _deleted(before, later) or any(m['calls_without_session'] or m['calls_not_in_ledger'] for m in (before, later)) or _differently(before, later)
     return 'may have risen too' if doubt or not _cheaper(_less(_side(before, True), -THRESHOLD), _side(later, False)) else None
 
 
 def kept(exp, rows, meta, mult, home, r):
     """What monitor() needs from a result that improved, taken when the experiment is stopped. `r`: report() of it."""
     s, e, ps = exp['started_at'], exp['stopped_at'], exp['profiles']
-    caps, lost = modelcaps.load(home), outcomes.may_have_run(outcomes.lost_calls(rows, meta, now=e, named=ps), rows, meta)
+    caps, lost = modelcaps.load(home), outcomes.may_have_run(outcomes.lost_calls(rows, meta, now=e, named=ps, kept=outcomes.kept_from(home, e)), rows, meta)
     gaps = capture.load(home, rows, mult)
     of = lambda names: _compare_profiles(rows, meta, mult, names, (2 * s - e, s, e), caps, lost, gaps=gaps)
     before, after, _ = of(ps)
@@ -1186,10 +1208,12 @@ def monitor(exp, kept, rows, meta, mult, home, now=None, tasks=None, outcomes_re
     now, s, e, ps = now or time.time(), exp['started_at'], exp['stopped_at'], exp['profiles']
     start = max(e, now - max(e - s, HOLD_DAYS * 86400))
     before, caps = thaw(kept['before']), modelcaps.load(home)
-    lost = outcomes.may_have_run(outcomes.lost_calls(rows, meta, now=now, named=ps), rows, meta)
-    absent = {**outcomes.may_have_run(outcomes.without_rows(rows, meta, now=now, named=ps), rows, meta), **lost}
+    held = outcomes.kept_from(home, now)
+    lost = outcomes.may_have_run(outcomes.lost_calls(rows, meta, now=now, named=ps, kept=held), rows, meta)
+    absent = {**outcomes.may_have_run(outcomes.without_rows(rows, meta, now=now, named=ps, kept=held), rows, meta), **lost}
     gaps = capture.load(home, rows, mult)
-    of = lambda names: _compare_profiles(rows, meta, mult, names, (start, start, now), caps, lost, gaps=gaps)[1]
+    cut = capture.deleted(home, {*ps, *([kept['control']['profile']] if kept['control'] else ())}, start, meta, now)
+    of = lambda names: _compare_profiles(rows, meta, mult, names, (start, start, now), caps, lost, gaps=gaps, deleted=cut)[1]
     later, control, rose, notes = of(ps), None, None, []
     if kept['control']:
         control = thaw(kept['control']['before']), of([kept['control']['profile']])
@@ -1197,7 +1221,7 @@ def monitor(exp, kept, rows, meta, mult, home, now=None, tasks=None, outcomes_re
     v = compare(before, later, control)
     q = quality(tasks, rows, meta, mult, ps, (s, start, now), outcomes_reason or (None if tasks else 'no outcomes recorded'), absent, gaps)
     missing = max(before['calls_not_in_ledger'], later['calls_not_in_ledger'])
-    dearer = (v['verdict'] != 'too little data' and not _differently(before, later) and not before['calls_without_session'] + later['calls_without_session']
+    dearer = (v['verdict'] != 'too little data' and not _deleted(before, later) and not _differently(before, later) and not before['calls_without_session'] + later['calls_without_session']
               and (not missing or _surely_alike(before, later)) and lapsed(before, later))
     fell = q['status'] == 'regressed'
 

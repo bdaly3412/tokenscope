@@ -499,8 +499,13 @@ def run(args):
             print(f'tokenscope profile: {why}', file=sys.stderr)
             return 2
         # the session may straddle the window edge: its own rows and results are loaded without the cutoff
+        owner = next(r['profile'] for r in rows if r['session_id'] == session)
         rows = sources.load_attempts(home, only, None, columns=COLUMNS)
         results, read = sources.load_outputs(home, only, None, source=source, claude_dir=claude_dir)
+        # before the window another profile may have used the id. Results can be in the state.db of the session that delegated this one
+        others = {r['profile'] for r in rows if r['session_id'] == session} - {owner}
+        rows = [r for r in rows if r['profile'] not in others]
+        results = [r for r in results if r['session'] != session or r.get('profile') not in others]
         d = build(rows, meta, results, days=args.days, session=session, multipliers=mult, top=args.top)
         rows = [r for r in rows if r['session_id'] == session]
     else:

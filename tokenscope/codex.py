@@ -875,7 +875,7 @@ def run(args):
         print(f'tokenscope ingest codex: could not read Codex files: {exc}', file=sys.stderr)
         return 2
     except (OSError, sqlite3.Error) as exc:
-        print(f'tokenscope ingest codex: could not write ledger: {type(exc).__name__}', file=sys.stderr)
+        print(f'tokenscope ingest codex: could not write ledger: {core.why(exc)}', file=sys.stderr)
         return 2
     except ValueError:  # an invalid TOKENSCOPE_MAX_BYTES / TOKENSCOPE_RETENTION_SECONDS setting; fixed text only
         print('tokenscope ingest codex: invalid TOKENSCOPE_MAX_BYTES or TOKENSCOPE_RETENTION_SECONDS setting',

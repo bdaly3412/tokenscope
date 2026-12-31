@@ -136,7 +136,7 @@ def _doctor_home(home=None):
     good = next((entry['db_path'] for entry in ledgers if not entry['damaged']), None)
     if good:
         top['possible_cross_ledger_overlap'] = _cross_overlap(good)
-    top.update(_doctor_extras(max((path for _, path in found), key=core.ledger_bytes, default=own)))
+    top.update(_doctor_extras(dict(found) or {'default': own}))
     if not ledgers:
         top['warnings'].append('no ledger found: record with the Hermes plugin or run `tokenscope init`')
     top['warnings'] += [f"ledger {entry['name']} fails the check: {entry['reason']}"
@@ -219,17 +219,29 @@ def _shim_problem():
     return exe, core.error_text(RuntimeError(line or f'exit {code}'))
 
 
-def _doctor_extras(db_path):
-    """Checks beyond the ledger itself: study mode, and a PATH launcher whose environment is gone. Warnings only."""
-    out, warnings = {'study_mode': core.study_mode()}, []
-    if out['study_mode']:
+def _in_study(path):
+    try:
+        with reader(path) as db:
+            return core.study_mode(db)
+    except (OSError, sqlite3.Error):
+        return core.study_mode()
+
+
+def _doctor_extras(ledgers):
+    """Checks beyond the ledger itself: study mode, and a PATH launcher whose environment is gone. Warnings only.
+    ``ledgers``: {name: path}."""
+    studies = {name: path for name, path in ledgers.items() if _in_study(path)}
+    out, warnings = {'study_mode': bool(studies)}, []
+    if studies:
+        db_path = max(studies.values(), key=core.ledger_bytes) if len(studies) > 1 else next(iter(studies.values()))
         try:
             with reader(db_path) as db:
                 used, ceiling = core.ledger_bytes(db_path), core.max_ledger_bytes(db)
         except (OSError, sqlite3.Error, ValueError):
             used = ceiling = None
         share = f' ({used / ceiling:.0%} of the {ceiling:,}-byte ceiling TOKENSCOPE_MAX_BYTES)' if ceiling else ''
-        warnings.append('TOKENSCOPE_STUDY=1: time-based pruning is OFF, the ledger grows until its size ceiling' + share
+        noted = f"study noted in {', '.join(studies)}; it holds until an ingest or init with {core.STUDY}=0"
+        warnings.append((f'{core.STUDY}=1' if core.study_mode() else noted) + ': time-based pruning is OFF, the ledger grows until its size ceiling' + share
                         + '; at the ceiling new rows are REFUSED (counted as dropped). Export or archive before then.')
         if ceiling and used / ceiling >= 0.9:
             warnings.append('study mode: the ledger is above 90% of its size ceiling; raise TOKENSCOPE_MAX_BYTES or export now')
@@ -370,7 +382,8 @@ def _v2(args):
             from . import roundtrip
 
             data['round_trips'] = roundtrip.public(roundtrip.analyse(
-                sources.load_requests(home, only, since, columns=roundtrip.COLUMNS), results, multipliers=mult))
+                sources.load_requests(home, only, since, columns=roundtrip.COLUMNS), results, multipliers=mult,
+                meta=sources.load_sessions(home, folders=False)))
             text += '\n\n' + roundtrip.render(data['round_trips'])
     elif args.command == 'whatif':
         from . import whatif
@@ -674,7 +687,7 @@ def _record(args):
         else:
             written, bad = sdk.record_many(events, args.home)
     except (OSError, sqlite3.Error) as exc:
-        print(f'tokenscope record: could not write ledger: {type(exc).__name__}', file=sys.stderr)
+        print(f'tokenscope record: could not write ledger: {core.why(exc)}', file=sys.stderr)
         return 2
     except ValueError as exc:  # an invalid TOKENSCOPE_MAX_BYTES / TOKENSCOPE_RETENTION_SECONDS setting
         print(f'tokenscope record: {exc}', file=sys.stderr)
@@ -1373,6 +1386,28 @@ def _roll_history(args):
         print(f'tokenscope: the history of {name} was {what}', file=sys.stderr)
 
 
+def _settle_study(args):
+    """Say that the ledger keeps its calls for a study, or end that. False when it could not be ended."""
+    from . import sdk, sources
+
+    agent, dry = args.agent if args.source == 'otlp' else args.source, getattr(args, 'dry_run', False)
+    ends = os.environ.get(core.STUDY) == '0' and not dry
+    if agent is None:  # each record names its own
+        if ends:
+            print(f'tokenscope ingest: {core.STUDY}=0 ends no study here; name the agent with --agent, or run `tokenscope init`', file=sys.stderr)
+        return True
+    try:
+        if sources.valid_agent(agent):
+            path = sdk.ledger_path(sources.hermes_home(args.home), agent)
+            if line := sdk.settle_study(f'agent:{agent}', path, agent, dry):
+                print(f'tokenscope ingest: {line}', file=sys.stderr)
+    except (OSError, sqlite3.Error) as exc:
+        if ends:
+            print(f'tokenscope ingest: could not end the study, nothing was ingested: {core.why(exc)}', file=sys.stderr)
+            return False
+    return True
+
+
 def _ingest(args):
     if args.source == 'opencode':
         from . import opencode
@@ -1422,14 +1457,15 @@ class _Plain:
         return getattr(self._stream, name)
 
 
-def main(argv=None, *, ingest_timeout=10.0):
-    """``ingest_timeout``: seconds an ingest waits for a busy ledger. The hook's child passes the short default."""
+def main(argv=None, *, ingest_timeout=10.0, person=True):
+    """``ingest_timeout``: seconds an ingest waits for a busy ledger. The hook's child passes the short default, and that no
+    ``person`` asked for it: such an ingest never ends a study."""
     wrap = lambda s: s and _Plain(s)  # None under pythonw
     with contextlib.redirect_stdout(wrap(sys.stdout)), contextlib.redirect_stderr(wrap(sys.stderr)):
-        return _main(argv, ingest_timeout)
+        return _main(argv, ingest_timeout, person)
 
 
-def _main(argv, ingest_timeout):
+def _main(argv, ingest_timeout, person):
     if argv is None:  # a real command line, not a host or a test calling in: it may start processes
         from . import fanout
 
@@ -1453,11 +1489,11 @@ def _main(argv, ingest_timeout):
     from . import refresh
 
     if refresh.applies(args):
-        return refresh.around(args, lambda: _dispatch(args, parser, ingest_timeout))
-    return _dispatch(args, parser, ingest_timeout)
+        return refresh.around(args, lambda: _dispatch(args, parser, ingest_timeout, person))
+    return _dispatch(args, parser, ingest_timeout, person)
 
 
-def _dispatch(args, parser, ingest_timeout):
+def _dispatch(args, parser, ingest_timeout, person):
     if args.command == 'mcp':
         from . import mcpserver
 
@@ -1530,6 +1566,8 @@ def _dispatch(args, parser, ingest_timeout):
         _roll_history(args)
         previous, core.WRITER_TIMEOUT = core.WRITER_TIMEOUT, ingest_timeout  # a person is waiting: outwait a background ingest
         try:
+            if person and not _settle_study(args):
+                return 2
             code = _ingest(args)
             if not code and not getattr(args, 'dry_run', False):  # the first calls of a home: reports can name their projects from now on
                 from . import projects, sources
@@ -1651,7 +1689,7 @@ def _dispatch(args, parser, ingest_timeout):
         else:
             health = _health(db, doctor=args.command == 'doctor')
             if args.command == 'doctor':
-                health.update(_doctor_extras(db))
+                health.update(_doctor_extras({'this ledger': db}))
                 health['warnings'] += _overlap_warnings(health)
             print(json.dumps(health, indent=2))
             return int(args.command == 'doctor' and _damaged(health) is not None)

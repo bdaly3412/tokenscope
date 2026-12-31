@@ -33,9 +33,11 @@ def _register_cachebust(ctx, worker, data_dir):
         if not cachebust.enabled(data_dir):
             cachebust.clear_status(data_dir)
             return False
-        from .tokenscope.core import retention_window
+        from .tokenscope.core import reader, retention_window
 
-        fingerprinter = cachebust.Fingerprinter(cachebust.load_key(data_dir), retention_window(), data_dir=data_dir)
+        with reader(data_dir / 'ledger.sqlite3') as db:  # a process without the variable goes by what the ledger stores
+            keep = retention_window(db)
+        fingerprinter = cachebust.Fingerprinter(cachebust.load_key(data_dir), keep, data_dir=data_dir)
         ctx.register_hook('pre_api_request', worker.fingerprint_callback(fingerprinter))
     except Exception as exc:  # health: allow BLE001 -- class name only; diagnosis must never stop the observer
         try:

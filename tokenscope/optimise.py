@@ -1526,7 +1526,7 @@ def _num(v):
 def _timed_calls(s):
     """One dict per successful main call with usable start time: source, model, prompt bucket, latency.classify status and
     the intervals. A malformed row (no numeric started_at) is skipped and counted, never fabricated."""
-    failed_ids = {(r.get('session_id'), r['request_id']) for r in s.latency_rows
+    failed_ids = {(r.get('profile'), r.get('session_id'), r['request_id']) for r in s.latency_rows
                   if isinstance(r, dict) and r.get('outcome') == 'failed' and r.get('request_id') is not None}
     out, bad = [], 0
     for r in s.latency_rows:
@@ -1535,7 +1535,7 @@ def _timed_calls(s):
         if not _num(r.get('started_at')):
             bad += 1
             continue
-        st, ttfc, gen = latency.classify(r, r.get('request_id') is not None and (r.get('session_id'), r['request_id']) in failed_ids)
+        st, ttfc, gen = latency.classify(r, r.get('request_id') is not None and (r.get('profile'), r.get('session_id'), r['request_id']) in failed_ids)
         end = r.get('ended_at')
         total = end - r['started_at'] if _num(end) and end >= r['started_at'] and st != 'retried' else None
         out.append(dict(source=_source_of(str(r.get('profile') or '')), model=breakdown._model(r, s.meta), bucket=latency._bucket(r),
@@ -1682,7 +1682,7 @@ def _batch_verdicts(s):
 def _batching_candidate(s):
     """Runs of small single results from one tool in back-to-back calls (tokenscope/roundtrip.py). The figure is a ceiling
     on re-sent prompt. Whether the steps were independent is not recorded, so this only ever proposes an experiment."""
-    d = roundtrip.analyse(s.rows, s.rs, multipliers=s.mult)
+    d = roundtrip.analyse(s.rows, s.rs, multipliers=s.mult, meta=s.meta)
     b = d['batching']
     if b['runs'] < R15_RUNS or b['sessions'] < R15_RUN_SESSIONS or (b['known_share'] or 0) < R15_RUN_SHARE:
         return []

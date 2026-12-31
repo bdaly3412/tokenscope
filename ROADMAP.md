@@ -14,22 +14,22 @@ This is a direction, not a commitment. Items are ordered by dependency, not by d
 
 ## Where we are
 
-Observe-only recording for Hermes Agent: per-model, profile, project and tool usage; cache accounting; context size and handoff alerts; budgets; cost anomalies; an offline HTML report; and a what-if simulator. See the [README](README.md) and [CHANGELOG](CHANGELOG.md).
+TokenScope reads the history of Claude Code, Codex and OpenCode, records Hermes Agent as it works, and takes OpenTelemetry GenAI data and your own agent's events. It says where the usage went, what to change first, and whether a change helped without costing quality. Every report says how far its data can be trusted. The [README](README.md#supported-agents) lists what each source supports, and the [1.0 issue](https://github.com/bdaly3412/tokenscope/issues/147) what is left before 1.0.
 
 ## Phase 1: Measure quality alongside cost
 
 The foundation for everything else. Without a trustworthy quality signal, efficiency cannot be judged.
 
-- **Outcome signals.** Capture task success from tests, exit codes, user accept/reject and other verifiable results, building on the existing cost-per-verified-success report.
+- **Outcome signals.** *Shipped as `tokenscope outcome` and `outcomes` ([docs](docs/outcomes.md)).* Capture task success from tests, exit codes, user accept/reject and other verifiable results, building on the existing cost-per-verified-success report.
 - **Quality-adjusted cost benchmarks.** Cost per successful task, per accepted change and per quality point, with confidence intervals and sample sizes. Small samples are flagged, not hidden.
 - **Automated cost anomaly detection.** Extend current anomaly reports with seasonal baselines, per-project thresholds and alerting hooks, plus a quality-aware view (a cost spike with no quality gain is different from one with).
 - **Inference latency analysis.** Time to first token, decode throughput and queueing, separated from provider and network effects, so latency can be weighed against cost and quality.
 
 ## Phase 2: Standard plumbing
 
-- **OpenTelemetry integration.** Export (and optionally ingest) usage, cost, latency and cache data using the OpenTelemetry GenAI semantic conventions, so TokenScope data can flow into existing observability stacks.
-- **Provider-independent core and SDK.** A small, stable schema and library for recording usage from any provider or agent, with Hermes as one adapter rather than the only one.
-- **Regression evaluation harness.** Replayable task suites that run against a pinned configuration and report quality, cost and latency deltas, so a model, prompt or routing change can be gated in CI.
+- **OpenTelemetry integration.** *Shipped: `ingest otlp`, `otlp-receiver` and `export` ([docs](docs/otel.md)).* Export (and optionally ingest) usage, cost, latency and cache data using the OpenTelemetry GenAI semantic conventions, so TokenScope data can flow into existing observability stacks.
+- **Provider-independent core and SDK.** *Shipped as `tokenscope.sdk` and `tokenscope record` ([docs](docs/sdk.md)).* A small, stable schema and library for recording usage from any provider or agent, with Hermes as one adapter rather than the only one.
+- **Regression evaluation harness.** *Shipped as `tokenscope eval` ([docs](docs/eval.md)).* Replayable task suites that run against a pinned configuration and report quality, cost and latency deltas, so a model, prompt or routing change can be gated in CI.
 
 ## Phase 3: Counterfactuals and optimisation experiments
 
@@ -47,10 +47,8 @@ These need Phase 1 outcome data and Phase 2 replay to be credible.
 
 Adapters built on the provider-independent core, each documented with what it can and cannot observe.
 
-- Hermes Agent (current)
-- Claude Code
-- OpenAI Codex CLI
-- OpenCode
+- Hermes Agent, Claude Code, OpenAI Codex CLI and OpenCode: done; [what each supports](README.md#supported-agents)
+- OpenTelemetry GenAI and your own agent through [the SDK](docs/sdk.md): done, usage only
 - Direct provider SDKs and OpenAI-compatible gateways
 
 Where a tool does not expose usage data, the adapter says so rather than estimating silently.

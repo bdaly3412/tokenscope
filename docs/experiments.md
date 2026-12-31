@@ -92,6 +92,12 @@ ingested from agent files) unless you raise `TOKENSCOPE_RETENTION_SECONDS`, so a
 - **Calls that were never recorded.** The verdict is followed by the [capture state](measurement.md#calls-that-were-never-recorded) of each profile. Use that the
   source counted and stored no call for is set against the claim (`capture_gap_sessions`, `capture_gap_at_most` per side). `not_checked`
   is stated and withholds nothing.
+- **Calls that are no longer stored.** If TokenScope deleted calls of either period, because they expired or the ledger was full, the
+  verdict is `inconclusive (calls no longer stored)`: what is left is the end of the period, not a sample of it. `no_longer_stored_before`
+  per side says up to when calls may be gone (`null`: none known). A record that began inside the period, or that lost only calls from before it, keeps its
+  verdict. Hermes and SDK calls are kept for seven days, so an experiment there compares at most about three and a half days on each side.
+  For a longer one, set `TOKENSCOPE_RETENTION_SECONDS` to at least twice its length before the calls are made; [`tokenscope history`](history.md) compares longer periods
+  from the daily sums it keeps.
 - **Quality guard.** Outcomes (the outcome store written by `tokenscope outcome record|run`, or `--results` files) are
   joined to the ledger as in `tokenscope outcomes`. An outcome counts only if it covers at least one call of an affected
   profile (known usage or not) and ALL its calls fall inside BEFORE or inside AFTER, so its cost never crosses the start;
