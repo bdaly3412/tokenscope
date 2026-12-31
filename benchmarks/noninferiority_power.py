@@ -23,9 +23,10 @@ RULES for "no worse within the margin", all at 2.5% one-sided (a 95% interval)
   code     what compress-experiment applied before it took `guarded`: the lower of its task bootstrap and its attempt-level
            Newcombe interval, with at least 10 tasks and 30 pairs. Still the report's `interval95`; calls those functions
   plain_t  Student-t interval on the per-task difference in pass rate
-  guarded  the same interval with one imaginary task added in which the arm loses everything, and at least
-           ln(0.025) / ln(1 - margin) tasks. compress-experiment applies this one. Sizes are planned only where its exact
-           false-claim rate is at most 2.5%
+  added_t  the same interval with one imaginary task added in which the arm loses everything, and at least
+           ln(0.025) / ln(1 - margin) tasks. Exact worst case 4.6% at 5 points, when tasks are lost and none is gained
+  guarded  added_t, and the exact binomial bound on the share of tasks lost is within the margin too. Gains cancel
+           losses, except the largest gain. compress-experiment applies this one
 RULE for "cheaper": the shipped one (paired t interval below 1 and additive bootstrap below 0), without price corners.
 "Saving" is the typical (geometric-mean) one. If the arm changes some tasks more than others, the total falls by less.
 
@@ -49,9 +50,11 @@ from tokenscope import compressexp, paired  # noqa: E402
 
 ALPHA, POWER, SIGMA_TASK = 0.025, 0.8, 0.35
 MARGINS = (0.05, 0.10, 0.15)
+EXACT_MARGINS, EXACT_TO = (0.05, 0.08, 0.10, 0.15, 0.20, 0.30), 400
 SCENARIOS = {'steady': (0.90, 0.7), 'middle': (0.85, 0.5), 'noisy': (0.80, 0.2)}  # (pass rate, rho), assumed
 NULLS, SUITE = ('uniform', 'halved', 'broken'), ('suite_broken', 'suite_uniform')
 SIZES = (24, 30, 36, 40, 46, 50, 56, 60, 66, 72, 76, 86, 90, 102, 114, 120, 130, 144, 156, 180, 210, 234, 266, 292, 340, 394)
+GAINS = (0.0, 0.001, 0.002, 0.003, 0.005, 0.01, 0.02, 0.05)  # share of tasks only the arm passes, for the exact rates
 _t = {}
 
 
@@ -176,8 +179,23 @@ def bound_t(d, alpha=ALPHA):
     return m - tq(n - 1, alpha) * math.sqrt(sum((x - m) ** 2 for x in d) / (n - 1) / n)
 
 
-def guarded(d, margin, alpha=ALPHA):
+def net_lost(d):
+    """Tasks lost, less the tasks gained, the largest gain left out."""
+    return max(0.0, -sum(x for x in d if x < 0) - sum(sorted(x for x in d if x > 0)[:-1]))
+
+
+def bound_guarded(d, alpha=ALPHA):
+    return min(bound_t([*d, -1.0], alpha), -paired.share_upper(net_lost(d), len(d), 1 - alpha))
+
+
+def added_t(d, margin, alpha=ALPHA):
     return len(d) >= least_tasks(margin, alpha) and bound_t([*d, -1.0], alpha) >= -margin
+
+
+def guarded(d, margin, alpha=ALPHA):
+    """bound_guarded(d) >= -margin, without the search for the bound"""
+    k = net_lost(d)
+    return added_t(d, margin, alpha) and k < len(d) and paired._ibeta(len(d) - k, k + 1, 1 - margin) <= alpha
 
 
 def code_rule(cells, margin, seed, boot):
@@ -222,12 +240,42 @@ def exact_false_claims(margin, tasks, runs, rule, boot=400):
     k = -1
     while k + 1 <= tasks:
         broken = k + 1
-        ok = (guarded([-1.0] * broken + [0.0] * (tasks - broken), margin) if rule == 'guarded' else
+        ok = ((guarded if rule == 'guarded' else added_t)([-1.0] * broken + [0.0] * (tasks - broken), margin) if rule != 'code' else
               code_rule([[0, 0, runs, 0]] * broken + [[runs, 0, 0, 0]] * (tasks - broken), margin, 0, boot))
         if not ok:
             break
         k = broken
     return binomial_below(k, tasks, margin) if k >= 0 else 0.0
+
+
+def lost_allowed(margin, tasks, rule, most_gained):
+    """For 0, 1, 2 ... tasks gained: the most tasks that can be lost while `rule` still says "no worse" (-1: not even none)."""
+    out, k = [], -1
+    for up in range(most_gained + 1):
+        while k + 1 + up <= tasks and rule([-1.0] * (k + 1) + [1.0] * up + [0.0] * (tasks - k - 1 - up), margin):
+            k += 1
+        out.append(k)
+    return out
+
+
+def exact_with_gains(margin, tasks, rule, gains):
+    """The highest false-claim rate over `gains`: a share g of all possible tasks passes only under the arm, a share margin + g
+    only under the baseline, and every other task gives the same result twice."""
+    allowed, worst = lost_allowed(margin, tasks, rule, math.ceil(tasks * max(gains) + 6 * math.sqrt(tasks * max(gains)))), 0.0
+    for g in gains:
+        rate = 0.0
+        for up, k in enumerate(allowed):
+            p_up = math.comb(tasks, up) * g ** up * (1 - g) ** (tasks - up)
+            if k >= 0 and p_up > 1e-12:
+                rate += p_up * (1.0 if k >= tasks - up else binomial_below(k, tasks - up, (margin + g) / (1 - g)))
+        worst = max(worst, rate)
+    return worst
+
+
+def _exact(job):
+    margin, sizes = job
+    return {name: max((dict(rate=round(exact_with_gains(margin, t, rule, GAINS), 5), tasks=t) for t in sizes), key=lambda r: r['rate'])
+            for name, rule in (('guarded', guarded), ('added_t', added_t))}
 
 
 # ---- cost and both -----------------------------------------------------------------------------------------------------
@@ -319,14 +367,21 @@ def build(reps, boot, seed, workers, quick=False):
     joints = [(t, r, s, k, sp[k], sv, MARGINS, few, boot, seed, 0.0) for t, r, s, k, sv in pick(plans, [(60, 2, 'steady', main_case, 0.2)])]
     # and failed runs that cost about half as much again
     joints += [(t, 2, 'middle', main_case, sp[main_case], 0.2, MARGINS, few, boot, seed, 0.4) for t in pick((72, 86, 102), ())]
+    # every size, split into eight so that no job is much longer than the others
+    exact_jobs = [(mg, range(least_tasks(mg) + i, 101 if quick else EXACT_TO + 1, 8)) for mg in EXACT_MARGINS for i in range(8) if least_tasks(mg) + i <= (100 if quick else EXACT_TO)]
     if workers > 1:  # fork: nothing but this module is needed, and it works where helper sockets are not allowed
         kind = 'fork' if 'fork' in multiprocessing.get_all_start_methods() else None
         with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context(kind)) as pool:
             # the slowest first, so no long job is left for the end
             results = [pool.map(f, sorted(x, key=lambda j: str(j[0]).zfill(4), reverse=True)) for f, x in ((joint, joints), (_size, sizes), (quality, checks), (quality, fixed))]
+            exact_rows = pool.map(_exact, exact_jobs)
             joints, sizes, checks, fixed = (list(r) for r in results)
+            exact_rows = list(exact_rows)
     else:
         joints, sizes, checks, fixed = ([f(x) for x in xs] for f, xs in ((joint, joints), (_size, sizes), (quality, checks), (quality, fixed)))
+        exact_rows = [_exact(x) for x in exact_jobs]
+    worst_exact = {str(mg): {rule: max((r[rule] for (m2, _), r in zip(exact_jobs, exact_rows) if m2 == mg), key=lambda r: r['rate']) for rule in ('guarded', 'added_t')}
+                   for mg in EXACT_MARGINS}
     order = lambda r: json.dumps([r.get(k) for k in ('margin', 'scenario', 'spread', 'saving', 'pass_rate', 'rho', 'rule', 'shape', 'runs')]) + str(r['tasks']).zfill(4)
     checks, fixed, sizes, joints = (sorted(x, key=order) for x in (checks, fixed, sizes, joints))
     worst = {}
@@ -337,9 +392,9 @@ def build(reps, boot, seed, workers, quick=False):
     top = max((r for r in fixed if r['shape'] != 'same'), key=lambda r: r['code'])
     worst['code, claim about these tasks only'] = dict(rate=top['code'], at={k: top[k] for k in ('tasks', 'runs', 'pass_rate', 'rho', 'shape', 'margin')})
     exact = dict(
-        note='tasks always pass and the arm always fails a share `margin` of all possible tasks',
-        guarded_worst={str(mg): max((dict(rate=round(exact_false_claims(mg, t, 1, 'guarded'), 4), tasks=t)
-                                     for t in range(least_tasks(mg), 101 if quick else 401)), key=lambda r: r['rate']) for mg in MARGINS},
+        note='code_rule: tasks always pass and the arm always fails a share `margin` of all possible tasks. worst_with_gains: the highest rate over '
+             f'every task count up to {EXACT_TO}, one run per task, when besides that a share g of tasks is lost and as many gained, g in {GAINS}',
+        worst_with_gains=worst_exact,
         code_rule=[dict(margin=mg, tasks=t, runs=r, rate=round(exact_false_claims(mg, t, r, 'code'), 4))
                    for mg, t, r in ((0.05, 10, 8), (0.05, 18, 5), (0.05, 40, 2), (0.10, 10, 4), (0.10, 18, 2), (0.10, 36, 2), (0.15, 10, 3))])
     return dict(benchmark='noninferiority_power', model_calls=0, seed=seed, reps=reps, boot=boot, alpha_one_sided=ALPHA, power_target=POWER,

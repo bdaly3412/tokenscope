@@ -279,6 +279,13 @@ def test_a_control_that_rose_as_well_leaves_the_cause_open(world, control, want)
     assert m['result'] == want and (want != 'cannot_tell' or 'control profile coder may have risen' in m['reason']), m
 
 
+def test_a_control_with_too_little_data_does_not_hide_a_rise(world):
+    fid, _ = verified(world, control=True)
+    world.work(BROKEN, days=3)
+    _, m = monitoring(world, fid)
+    assert m['result'] == 'no_longer_holds' and 'control not checked: too little data' in m['notes'], m
+
+
 def test_another_recorded_change_on_the_profile_leaves_the_cause_open(world):
     fid, _ = verified(world)
     world.experiment('start', 'other', '--lever', 'x', '--from', 'now', '--finding', fid)

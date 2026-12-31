@@ -99,7 +99,7 @@ def test_measured_and_estimated_stay_apart_and_the_rest_is_unexplained(claude):
     assert d['measured'] == dict(basis='measured', requests=3, input_tokens=67_000, input_unknown=0, cache_read_tokens=43_000,
                                  cache_read_of_input_tokens=67_000, cache_read_unknown=0, cache_write_tokens=24_000, cache_write_unknown=0)
     assert d['components']['basis'] == 'estimated'
-    assert parts(d['components']) == {'Bash': dict(component='Bash', items=1, est_tokens=2_000, est_resent_tokens=2_000, requests=2)}
+    assert parts(d['components']) == {'Bash': dict(component='Bash', items=1, est_tokens=2_000, est_resent_tokens=2_000, requests=2, image_results=0)}
     # 67,000 measured minus 2,000 estimated in two requests: what is left is named, not spread over the known parts
     assert (d['unexplained']['tokens'], d['unexplained']['of_measured_input_tokens']) == (63_000, 67_000)
     assert d['unexplained']['basis'] == 'measured minus estimated'

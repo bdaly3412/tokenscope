@@ -795,7 +795,8 @@ def render(d):
     s, ex = d['summary'], d['excluded']
     lines.append(f"scored {s['metrics_scored']} day values; not scored: "
                  + (', '.join(f'{v} {k}' for k, v in sorted(s['metrics_not_scored'].items())) or 'none')
-                 + f"; sessions considered {s['sessions_considered']} (unscored {s['sessions_unscored']})")
+                 + f"; {s['sessions_considered'] - s['sessions_unscored']} of {s['sessions_considered']} sessions have a score"
+                 + (' (one equal to a flat baseline is judged without one)' if s['sessions_unscored'] else ''))
     if d.get('calls_without_a_session'):
         lines.append(f"{d['calls_without_a_session']:,} calls without a session id: a session is flagged only if it stays unusual wherever they belong")
     if 'projects' in d:

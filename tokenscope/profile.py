@@ -317,7 +317,7 @@ def _finding_lines(waste):
             lines.append(f"{title}: {'unknown' if blind and waste['idle_gap_rebuilds'] is None else 'none found'}"
                          + (f" ({blind:,} calls did not report cache writes)" if blind else ''))
             continue
-        lines.append(f"{title}: {f['count']:,} ({what} {f['tokens']:,}); worst {f['worst']}")
+        lines.append(f"{title}: {f['count']:,} ({what} {attrib.least(f, 'tokens')}); worst {f['worst']}")
         lines.append(f"  fix: {f['fix']}")
     heur = next((f for f in findings if f['kind'].startswith('unreferenced')), None)
     if heur:

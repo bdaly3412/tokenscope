@@ -221,6 +221,9 @@ const compact = (n) => {  // 98,600,000 -> "98.6M" (own formatter: Intl compact 
   const a = Math.abs(n), u = a >= 1e9 ? [1e9, "B"] : a >= 1e6 ? [1e6, "M"] : a >= 1e3 ? [1e3, "K"] : null;
   return u ? (Math.round((n / u[0]) * 10) / 10) + u[1] : nf.format(n);
 };
+// An image in a tool result has no recorded size: with one, 0 is unknown and any other size is the least it can be.
+const least = (n, images) => (!images ? compact(n) : n ? "at least " + compact(n) : "unknown");
+const imageNote = (n) => (n ? full(n) + (n === 1 ? " result" : " results") + " held an image, size not recorded" : "");
 const isNum = (v) => typeof v === "number" && isFinite(v);
 const cls = (...a) => a.filter(Boolean).join(" ");
 const cap1 = (s) => String(s).replace(/^./, (c) => c.toUpperCase());
@@ -337,7 +340,8 @@ const EVID = {
   cache_write_tokens: (v) => [compact(v), "tokens rewritten to cache"],
   worst_gap: (v) => [v, "longest idle gap"],
   files: (v) => [full(v), "files read repeatedly"],
-  repeat_read_tokens: (v) => [compact(v), "tokens in repeat reads"],
+  repeat_read_tokens: (v, ev) => [least(v, ev.image_results), "tokens in repeat reads"],
+  image_results: (v) => [full(v), "held an image, size not recorded"],
   worst: (v) => [v, "most repeated"],
   results: (v) => [full(v), "oversized results"],
   result_tokens: (v) => [compact(v), "tokens (estimate)"],
@@ -351,7 +355,7 @@ const EVID = {
 const SKIP_EVID = new Set(["label", "threshold", "upper_bound"]);
 function evidenceItems(ev) {
   return Object.keys(ev || {}).filter((k) => !SKIP_EVID.has(k) && ev[k] != null && typeof ev[k] !== "object" && typeof ev[k] !== "boolean")
-    .map((k) => (EVID[k] ? EVID[k](ev[k]) : [ev[k], k.replace(/_/g, " ")])).map(([v, l]) => [typeof v === "string" ? safe(v) : v, safe(l)]);
+    .map((k) => (EVID[k] ? EVID[k](ev[k], ev) : [ev[k], k.replace(/_/g, " ")])).map(([v, l]) => [typeof v === "string" ? safe(v) : v, safe(l)]);
 }
 // Measured = solid fill + tick; Estimate = dashed outline + tilde. They differ by shape and word, not by colour alone.
 function Confidence({ kind }) {
@@ -546,9 +550,9 @@ function ToolTable({ rows, nameKey, label }) {
       h("tbody", null, top.map((r, i) => h("tr", { key: i },
         h("th", { scope: "row" }, h("span", { className: "ts-name", title: safe(r[nameKey]) }, safe(r[nameKey]))),
         h("td", { className: "ts-num" }, full(r.calls)),
-        h("td", { className: "ts-num" }, compact(r.result_tokens)),
+        h("td", { className: "ts-num" }, least(r.result_tokens, r.image_results)),
         h("td", { className: "ts-num" }, h("span", { className: "ts-bar ts-bar-inline", "aria-hidden": "true" }, h("span", { style: { width: Math.max(2, (100 * (r.reread_tokens || 0)) / max) + "%" } })),
-          r.upper_bound ? h(UpTo, null, compact(r.reread_tokens)) : compact(r.reread_tokens)))))));
+          r.upper_bound && !r.image_results ? h(UpTo, null, compact(r.reread_tokens)) : least(r.reread_tokens, r.image_results && !(r.upper_bound && r.reread_tokens)), r.image_results ? h("span", { className: "ts-fine" }, " " + imageNote(r.image_results)) : null))))));
 }
 function Tools({ res }) {
   return h(Async, { res, label: "tools" }, (d) => {
@@ -578,8 +582,8 @@ function Waste({ res, skip }) {
       unread(d) ? h("p", { className: "ts-fine" }, unread(d)) : null,
       fs.length ? h("ul", { className: "ts-waste" }, fs.map((f, i) => h("li", { key: i },
         h("div", { className: "ts-waste-top" }, h("h3", { className: "ts-waste-what" }, cap1(safe(f.what))),
-          h("span", { className: "ts-waste-tok" }, "\u2248\u2009" + compact(f.tokens) + " tokens"), f.heuristic ? h("span", { className: "ts-tag" }, "heuristic") : null),
-        h("p", { className: "ts-fine" }, full(f.count) + (f.count === 1 ? " case" : " cases") + (f.worst ? ", worst: " + safe(f.worst) : "")),
+          h("span", { className: "ts-waste-tok" }, (f.image_results ? "" : "\u2248\u2009") + least(f.tokens, f.image_results) + " tokens"), f.heuristic ? h("span", { className: "ts-tag" }, "heuristic") : null),
+        h("p", { className: "ts-fine" }, full(f.count) + (f.count === 1 ? " case" : " cases") + (f.image_results ? ", " + imageNote(f.image_results) : "") + (f.worst ? ", worst: " + safe(f.worst) : "")),
         h("p", { className: "ts-do ts-do-s" }, "Fix: ", cap1(safe(f.fix)) + (/[.!]$/.test(safe(f.fix)) ? "" : ".")))))
         : null,
       fs.length ? h("details", { className: "ts-how" }, h("summary", null, "How these are estimated"), h("p", null, safe(d.estimate_note)), h("p", null, safe(d.heuristic_note))) : null);

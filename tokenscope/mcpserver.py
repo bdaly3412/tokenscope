@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 from . import breakdown, dashboard_data as dd, health, refresh, sources
+from .attrib import waste_size
 from .measure import answered, figure, incomplete, public, span_text
 from .optimise import clean
 
@@ -179,7 +180,8 @@ def _waste(home, only, days, now):
     found = []
     for f in d['findings']:  # 'worst' only for kinds known to carry a tool name or an idle-gap bucket, never a file or command
         found.append({k: f[k] for k in ('kind', 'what', 'count', 'tokens', 'heuristic', 'fix')} |
-                     ({'worst': f['worst']} if WORST_KINDS.fullmatch(f['kind']) else {}))
+                     ({'worst': f['worst']} if WORST_KINDS.fullmatch(f['kind']) else {}) |
+                     ({'image_results': f['image_results']} if f.get('image_results') else {}))
     return d, found
 
 
@@ -197,7 +199,7 @@ def context_waste(home, a, now):
     none = {'no_calls': 'no calls recorded, so nothing was checked', 'checked': 'no waste findings'}.get(
         d['tool_output']['status'], 'no idle-gap rebuilds found; tool results were not all checked')
     unread = sources.not_checked_text(out['tool_output'])
-    text = (f"Last {a['days']} days ({a['agent']}): " + ('; '.join(f"{f['what']}: {f['count']} (~{_num(f['tokens'])} tokens)" for f in found)
+    text = (f"Last {a['days']} days ({a['agent']}): " + ('; '.join(f"{f['what']}: {f['count']} ({'' if f.get('image_results') else '~'}{waste_size(f)})" for f in found)
                                                            or none)
             + (f'. {unread.rstrip(".")}' if unread else '')
             + (f". {d['unknown_cache_write_calls']} calls did not report cache writes, so rebuilds may be missing" if d['unknown_cache_write_calls'] else '')

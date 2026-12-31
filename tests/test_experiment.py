@@ -334,19 +334,141 @@ def test_without_calls_on_one_side_no_project_shift_is_claimed(tmp_path):
     assert r['verdict'] == 'too little data' and r['project_mix_flag'] is None and not any('project mix shifted' in x for x in r['confounders'])
 
 
+def measured(per, rebuild=(0, 0, 0, 0), **k):
+    """window_metrics of one answered call per session. `rebuild`: compressions that were followed by a rebuild, that kept the cache,
+    that did not report it, and all."""
+    return dict(dict(_per_session=per, active_days=5, _rebuild=rebuild, model_mix={'m': 100.0}, _sessions=len(per), _units=[(w, w, w, w, n, n) for w, n in per],
+                     answered_calls=len(per), unbounded_failed_calls=0, outcome_unknown_calls=0, calls_without_session=0, transcript_calls=0,
+                     calls_not_in_ledger=0, unknown_usage_calls=0, failed_unknown_calls=0, _spent=sum(w for w, _ in per), _rows=len(per),
+                     _profiles={'p'}, _loggers=set()), **k)
+
+
 def test_compare_threshold_boundary_and_rebuild_guard():
-    def m(per, rebuild=None):  # rebuild: the share of 10 compressions
-        seen = (0, 0, 0, 0) if rebuild is None else (round(10 * rebuild), round(10 - 10 * rebuild), 0, 10)
-        return dict(_per_session=per, active_days=5, _rebuild=seen, model_mix={'m': 100.0}, _sessions=len(per), _units=[(w, w, w, w, n, n) for w, n in per],
-                    answered_calls=len(per), unbounded_failed_calls=0, outcome_unknown_calls=0, calls_without_session=0, transcript_calls=0,
-                    calls_not_in_ledger=0, _rows=len(per), _profiles={'p'})
+    m, ten = measured, lambda share: (round(10 * share), round(10 - 10 * share), 0, 10)
     base = [(1000.0, 1)] * 30
     assert ex.compare(m(base), m([(900.0, 1)] * 30))['verdict'] == 'improved'  # exactly -10%
     v = ex.compare(m(base), m([(910.0, 1)] * 30))
     assert v['verdict'] == 'no detectable change' and 'threshold' in v['note']  # -9%
-    assert ex.compare(m(base, 0.1), m([(500.0, 1)] * 30, 0.5))['note'] == 'compression-after-rebuild share rose'
+    assert ex.compare(m(base, ten(0.1)), m([(500.0, 1)] * 30, ten(0.5)))['note'] == 'compression-after-rebuild share rose'
     assert ex.compare(m(base), m([(1200.0, 1)] * 30))['verdict'] == 'worse'
     assert ex.compare(m(base[:9]), m(base))['verdict'] == 'too little data'
+
+
+@pytest.mark.parametrize('n, days, enough', [(30, 1, True), (29, 2, False), (10, 3, True), (10, 2, False), (9, 3, False)])
+def test_a_verdict_needs_30_sessions_or_10_on_3_days_on_each_side(n, days, enough):
+    few, many = measured([(1000.0, 1)] * n, active_days=days), measured([(1000.0, 1)] * 40)
+    for before, after in ((few, many), (many, few)):
+        assert (ex.compare(before, after)['verdict'] != 'too little data') is enough
+
+
+STEADY = [(1000.0, 1)] * 10
+
+
+@pytest.mark.parametrize('flaw, why', [
+    (dict(per=STEADY[:9]), 'insufficient'), (dict(rebuild=(1, 3, 0, 4)), None),
+    (dict(unknown_usage_calls=1), 'unknown usage'), (dict(calls_not_in_ledger=1), 'Hermes counted'),
+    (dict(rebuild=(0, 3, 1, 4)), 'unknown rebuild'), (dict(rebuild=(0, 0, 0, 2)), 'unknown rebuild'), (dict(transcript_calls=10), 'transcripts'),
+    (dict(no_longer_stored_before=T), 'no longer stored')])
+def test_a_steady_control_with_a_gap_on_either_side_is_named_as_no_check(flaw, why):
+    """The change saved half and the control did not move, but part of the control's record is missing (None: nothing is)."""
+    change = measured(STEADY), measured([(500.0, 1)] * 10)
+    whole, holed = measured(STEADY), measured(**{'per': STEADY, **flaw})
+    for control in ((whole, holed), (holed, whole)):
+        v = ex.compare(*change, control)
+        assert v['verdict'] == ('improved (control not checked)' if why else 'improved') and (why or '') in v['note']
+
+
+@pytest.mark.parametrize('later, why', [
+    ({}, None), (dict(per=[(1090.0, 1)] * 10), None), (dict(per=[(1101.0, 1)] * 10), 'may have risen too'), (dict(per=STEADY[:9]), 'too little data'),
+    (dict(calls_without_session=1), 'may have risen too'), (dict(calls_not_in_ledger=1), 'may have risen too'),
+    (dict(transcript_calls=10), 'may have risen too'), (dict(no_longer_stored_before=T), 'may have risen too')])
+def test_a_control_clears_a_rise_only_when_it_surely_rose_by_less_than_a_tenth(later, why):
+    assert ex._control_rose(measured(STEADY), measured(**{'per': STEADY, **later})) == why
+
+
+def test_a_saving_is_gone_only_when_the_answers_and_all_use_both_cost_over_nine_tenths():
+    def side(answers, everything, n=10):  # units per session: of its answered call, and with failed and auxiliary calls
+        return measured([(answers, 1)] * n, _units=[(answers, answers, everything, everything, 1, 1)] * n)
+    before = side(1000.0, 2000.0)
+    assert [ex.lapsed(before, side(*x)) for x in ((901, 1801), (900, 1801), (901, 1800), (500, 5000), (5000, 500))] == [True] + [False] * 4
+
+
+@pytest.mark.parametrize('task, sure', [
+    (dict(link='window', start=100, end=199), True), (dict(link='window', start=99, end=150), False), (dict(link='window', start=150, end=200), False),
+    (dict(began=100), True), (dict(began=99), False), (dict(began=None), True), (dict(lost_session=True), False)])
+def test_a_task_is_surely_of_a_period_only_when_all_of_it_ran_there(task, sure):
+    side = ex._Side(100, 200, ())
+    side.add({**dict(link='session', start=99, end=200, began=150, lost_session=False, covered=True), **task})
+    assert (len(side.tasks), len(side.sure), len(side.undated)) == (1, sure, 'began' in task and task['began'] is None)
+
+
+def test_a_task_from_the_start_of_the_record_may_have_begun_before_the_change():
+    task = dict(link='session', start=1, end=2, began=150, lost_session=False, covered=ex.outcomes.MAYBE)
+    before, after = ex._Side(100, 200, ()), ex._Side(100, 200, (), after_change=True)
+    before.add(task)
+    after.add(task)
+    assert (before.sure, after.sure) == ([task], [])
+
+
+def test_nothing_used_before_the_change_is_nothing_to_compare_with():
+    v = ex.compare(measured([(0.0, 1)] * 10), measured(STEADY))
+    assert (v['verdict'], v['rel'], v['note']) == ('too little data', None, 'nothing was used per answered call before the change')
+
+
+@pytest.mark.parametrize('later, doubt', [
+    (dict(a=85, b=15), None), (dict(a=84.9, b=15.1), 'other work'), ({'a': 85, '': 15}, None), ({'a': 84.9, '': 15.1}, 'is not recorded'),
+    ({'a': 80, 'old': 20}, 'older version'), ({'a': 60, 'b': 30, '': 10}, 'other work'), ({'a': 75, 'b': 10, '': 15}, 'other work')])
+def test_other_projects_are_other_work_above_15_points(later, doubt):
+    """'' is a call without a recorded project, 'old' one stored under another key: neither can match a project of now."""
+    class Folders:
+        current = staticmethod(lambda k: k in ('a', 'b'))
+    said = ex.work_doubt([dict(a=100)], later, Folders)
+    assert said is None if doubt is None else doubt in said
+
+
+def test_a_call_that_may_have_run_in_a_period_counts_for_that_period_only():
+    """A period is a <= t < b, and `lost` says between when and when each session may have made its missing calls."""
+    within = lambda began, end, profile='p': bool(ex._lost_in({('p', 's'): (2, began, end, profile)}, ['p'], 100, 200))
+    assert [within(*x) for x in ((0, 99), (0, 100), (199, 500), (200, 500))] == [False, True, True, False]
+    assert within(100, 200, None) and not within(100, 200, 'other')  # None: a delegated child, any profile may have logged it
+
+
+@pytest.mark.parametrize('start, end, side', [(0, 99, None), (0, 100, 'either'), (100, 199, 'before'), (100, 200, 'either'), (99, 150, 'either'),
+                                              (200, 299, 'after'), (200, 300, 'either'), (299, 400, 'either'), (300, 400, None)])
+def test_a_task_without_calls_belongs_where_its_own_times_put_it(start, end, side):
+    assert ex._when(dict(start=start, end=end), (100, 200, 300)) == side
+
+
+@pytest.mark.parametrize('done, side', [(99, None), (100, 'before'), (199, 'before'), (200, 'either'), (None, 'either')])
+def test_when_a_result_was_recorded_only_says_that_the_work_was_done_by_then(done, side):
+    assert ex._when(dict(start=None, end=None, recorded_at=done), (100, 200, 300)) == side
+
+
+def test_a_task_is_in_the_period_that_all_its_calls_are_in():
+    """A period begins with its first moment, and the change belongs to the later one."""
+    calls = dict(early=(99,), first=(100, 199), both=(199, 200), change=(200, 299), end=(300,))
+    rows = [dict(row('p', sid, at, 1000, 0, 0), event_id=f'{sid}{at}') for sid, times in calls.items() for at in times]
+    tasks = [dict(id=sid, passed=sid == 'change', session_id=sid, start=None, end=None) for sid in calls]
+    q = ex.quality(tasks, rows, in_projects(rows), {}, ['p'], (100, 200, 300))
+    assert [(q[k]['outcomes'], q[k]['passed']) for k in ('before', 'after')] == [(1, 0), (1, 1)]
+    assert q['skipped'] == {'outside both windows': 2, 'spans a window edge': 1}
+
+
+def test_no_verdict_while_the_newest_usage_was_not_read(tmp_path):
+    for cost in COST.values():
+        assert rep(build(*cost), tmp_path)['verdict'] != ex.NOT_READ
+        r = rep(build(*cost), tmp_path, missing='the newest usage of X is missing')
+        assert r['verdict'] == ex.NOT_READ and r['next'][0] == 'the newest usage of X is missing'
+    assert rep([], tmp_path, missing='the newest usage of X is missing')['verdict'] == 'too little data'
+
+
+def test_what_is_kept_to_watch_an_improvement_is_the_period_the_report_measured(tmp_path):
+    """Calls from before the measured period would move the level that later calls are held against."""
+    rows = build(*COST['improved']) + sessions('p', 30, EXP['started_at'] - 5 * DAY, (9000, 0, 9000), 'old')
+    r = rep(rows, tmp_path)
+    kept = ex.kept(EXP, rows, in_projects(rows), {}, tmp_path, r)
+    assert (kept['before']['calls'], kept['before']['wu_per_call']) == (r['before']['calls'], r['before']['wu_per_call']) == (60, 1250)
+    assert kept['control']['before']['calls'] == 60 and kept['after_model_mix'] == r['after']['model_mix']
 
 
 def test_corrupt_store_never_overwritten_and_backup(tmp_path):

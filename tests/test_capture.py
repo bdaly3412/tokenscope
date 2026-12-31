@@ -23,6 +23,7 @@ NAME = 'agent:opencode'
 TOKENS = ('tokens_input', 'tokens_output', 'tokens_reasoning', 'tokens_cache_read', 'tokens_cache_write')
 NOW = time.time()
 START = NOW - 2 * DAY
+INF = float('inf')
 
 
 def database(path, sessions):
@@ -86,6 +87,55 @@ def test_all_counters_filled_is_not_all_calls_recorded(tmp_path, capsys):
     first = capsys.readouterr().out.split('\n', 1)[0]
     assert first.startswith('DATA PARTIAL: ')
     assert 'agent:opencode: its own totals count more than its recorded calls in 1 of 1 sessions, by 40 input' in first
+
+
+def test_a_shortfall_is_known_per_counter():
+    order = list(capture.COUNTERS)
+    total = dict(input_tokens=10, output_tokens=5, cached_input_tokens=4, cache_write_tokens=3)
+    calls = [dict.fromkeys(order, 1), {**dict.fromkeys(order, 1), 'cache_write_tokens': None}]
+    lost = lambda **kw: capture.shortfall({**total, **kw}, calls)
+    want = {k: total[k] - 2 for k in order}
+    assert lost() == {**want, 'cache_write_tokens': None}  # one call did not say what it wrote
+    assert lost(cached_input_tokens=None)['cached_input_tokens'] is None and lost(input_tokens=None) is None
+    assert lost(output_tokens=1) is None and lost(output_tokens=2)['output_tokens'] == 0  # it holds less than the calls: it vouches for nothing
+
+
+def test_nothing_missing_creates_no_ledger_and_one_gap_does(tmp_path):
+    none, some = dict.fromkeys(capture.COUNTERS, 0), {**dict.fromkeys(capture.COUNTERS, 0), 'output_tokens': 1}
+    path = tmp_path / 'x' / 'ledger.sqlite3'
+    entry = lambda missing: dict(missing=missing, first=1, last=2)
+    capture.save(path, {'a': entry(none), 'b': entry(None)})
+    assert not path.exists()
+    capture.save(path, {'a': entry(none), 'b': entry(some)})
+    assert path.exists()
+
+
+def test_a_gap_is_as_large_as_its_largest_part_and_may_be_of_any_time_when_that_is_not_known(tmp_path):
+    ingest(tmp_path, tmp_path, [('s', START, 100, 0)])
+    size = dict(input_tokens=10, output_tokens=0, cached_input_tokens=100, cache_write_tokens=40)  # the differences need not fit together
+    capture.save(sdk.ledger_path(tmp_path, 'opencode'), {'a': dict(missing=size, first=START + 5, last=START + 10), 'b': dict(missing=size, first=None, last=None)}, now=NOW)
+    found = {k[1]: v for k, v in capture.load(tmp_path).items()}
+    a, b = found[capture.digest('a')], found[capture.digest('b')]
+    assert a == (pytest.approx(60), START + 5, START + 10) and b == (pytest.approx(60), -INF, INF)  # 100 x 0.1 + 40 x 1.25
+    assert [len(capture.within({(NAME, 'a'): a}, [NAME], START + x, START + y)) for x, y in ((10, 20), (11, 20), (0, 5), (0, 6))] == [1, 0, 0, 1]
+    assert capture.load(tmp_path, mult={'m': 3, 'n': .5})[NAME, capture.digest('a')][0] == pytest.approx(180)
+
+
+@pytest.mark.parametrize('entry, since, kept, want', [  # entry: (output tokens missing, first, last) of a session without calls; kept: calls from before are gone
+    ((5, -9, -1), 0, None, ('not_checked', 1, 0, 0)), ((5, -9, 0), 0, None, ('known_gap', 2, 1, 0)),  # its last call may be a missing one
+    ((5, None, None), 0, None, ('known_gap', 2, 1, 0)), ((5, -9, -1), None, None, ('known_gap', 2, 1, 0)), ((0, -9, 5), 0, None, ('not_checked', 1, 0, 0)),
+    ((0, -9, 5), None, -5, ('not_checked', 2, 0, 1)), ((0, -5, 5), None, -5, ('not_checked', 1, 0, 0)), ((0, None, 5), None, -5, ('not_checked', 1, 0, 0)),
+    ((0, -9, 5), -7, -5, ('not_checked', 2, 0, 1)), ((0, -9, 5), -5, -5, ('not_checked', 1, 0, 0)), ((0, -9, -8), -7, -5, ('not_checked', 1, 0, 0))])
+def test_a_session_counts_for_a_window_that_it_may_have_run_in(tmp_path, monkeypatch, entry, since, kept, want):
+    """Beside it one session with a call at START + 1 that was not compared, so nothing here is ever complete."""
+    ingest(tmp_path, tmp_path, [('s', START + 1, 100, None)])
+    at = lambda t: None if t is None else START + t
+    missing = {**dict.fromkeys(capture.COUNTERS, 0), 'output_tokens': entry[0]}
+    capture.save(sdk.ledger_path(tmp_path, 'opencode'), {'gone': dict(missing=missing, first=at(entry[1]), last=at(entry[2]))}, now=NOW)
+    monkeypatch.setattr(capture, '_stored_from', lambda db: (at(kept), 'expired' if kept else None))
+    got = state(tmp_path, since=at(since))
+    assert (got['state'], got['sessions'], got['sessions_with_gap'], got['sessions_partly_stored']) == want and got['sessions_not_checked'] == 1
+    assert got['missing_tokens']['output_tokens'] == entry[0] * want[2] and got['stored_from'] == (at(kept) if want[3] else None)
 
 
 def test_every_surface_with_a_data_line_says_what_was_not_recorded(tmp_path, capsys, monkeypatch):
@@ -396,6 +446,17 @@ def test_history_counts_the_gap(tmp_path, hidden, verdict):
     lo, hi = r['periods']['after']['weighted_bounds']
     assert lo == 35_000 and 0 <= hi - lo - 35 * hidden <= 1
     assert r['periods']['after']['comparison']['capture_gap_at_most'] == 35 * hidden
+
+
+def test_a_gap_of_unknown_size_leaves_the_days_of_its_session_without_an_upper_end(tmp_path):
+    today, home = int(NOW // DAY), tmp_path / 'h'
+    ingest(home, tmp_path, [(f's{d}', (today - d) * DAY + 3600, 1000, 0) for d in range(1, 17)])
+    with closing(sqlite3.connect(sdk.ledger_path(home, 'opencode'))) as db, db:
+        assert db.execute('UPDATE session_capture SET input_tokens = NULL WHERE session = ?', (capture.digest('s3'),)).rowcount == 1
+    r = history.build(home, days=7, now=today * DAY + DAY // 2, store=tmp_path / 'none.json')
+    assert [14 - i for i, x in enumerate(r['daily']) if x['weighted_bounds'] != [1000, 1000]] == [3]
+    assert r['daily'][11]['weighted_bounds'] == [1000, None] and r['periods']['after']['weighted_bounds'] == [7000, None]
+    assert r['periods']['before']['weighted_bounds'] == [7000, 7000]
 
 
 def test_a_gap_can_only_take_a_claim_away():

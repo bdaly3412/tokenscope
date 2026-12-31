@@ -12,6 +12,7 @@ import threading
 import time
 from collections import defaultdict
 from contextlib import closing
+from types import SimpleNamespace
 from pathlib import Path
 
 import pytest
@@ -304,8 +305,8 @@ def test_rows_that_came_and_went_between_two_rolls_are_a_gap(tmp_path):
     put(tmp_path, ('b', T + 60, SMALL, 's'), ('c', T + 70, SMALL, 's'))
     prune(tmp_path, f'started_at > {T}')
     roll(tmp_path, T + 20 * DAY)
-    (key, n), = gaps(tmp_path).items()
-    assert key[0] == 'pruned' and key[1] <= D <= key[2] and n == 2
+    # calls are recorded as they are made: these came after the last roll, less a day, and expired at least 7 days before this one
+    assert gaps(tmp_path) == {('pruned', D - 1, D + 13): 2}
 
 
 def test_dropped_calls_and_a_replaced_ledger_mark_their_days(tmp_path):
@@ -606,6 +607,19 @@ def test_a_period_that_is_not_wholly_recorded_gets_no_change_figure(tmp_path, br
     assert d['answer'] == 'cannot_tell' and d['verdict'] is None
     assert d['cost']['rel'] is None and d['cost']['interval_rel'] is None and d['cost']['verdict'] == 'withheld'
     assert 'CANNOT TELL' in history.render(d) and '90% interval' not in history.render(d)
+    if breach in ('pruned', 'dropped'):  # the period that the calls may be missing from, and no other
+        side = {'pruned': 'after', 'dropped': 'before'}[breach]
+        assert {k: p['may_be_missing_calls'] for k, p in d['periods'].items()} == {
+            k: dict(dict(pruned=0, replaced=0, dropped=0), **({breach: 1} if k == side else {})) for k in ('before', 'after')}
+
+
+def test_more_calls_than_one_comparison_reads_get_no_answer(tmp_path, monkeypatch):
+    world(tmp_path, n=12, passed=(1, 1))
+    monkeypatch.setattr(history, 'MAX_CALLS', 48)  # all of them: two for each of 12 sessions in each period
+    assert ask(tmp_path)['cost'] is not None
+    monkeypatch.setattr(history, 'MAX_CALLS', 47)
+    d = ask(tmp_path)
+    assert (d['answer'], d['cost'], d['periods']['after']['calls']) == ('cannot_tell', None, 24) and 'more than 47 calls' in d['reasons'][0]
 
 
 @pytest.mark.parametrize('n', [1, 2, 3])
@@ -854,6 +868,32 @@ def test_the_store_claims_nothing_the_rows_do_not_in_a_messy_home(tmp_path, seed
     assert says(d['cost']['verdict'], d['quality']) == says(ex.compare(before, after)['verdict'], q)
 
 
+def test_today_and_the_day_before_the_first_are_in_no_period(tmp_path):
+    """Two periods of 7 days: D - 14 to D - 8, and D - 7 to D - 1. What was used or accepted outside them is no part of the answer."""
+    calls = {'default': (-14, -8, -7, -1), 'left': (-15, -8), 'came': (-7, 0), 'today': (-15, 0)}
+    for name, days in calls.items():
+        put(tmp_path, *[(f'{name}{d}', (D + d) * DAY + (DAY - 1 if d in (-15, -8, -1) else 0), SMALL, f'{name}{d}') for d in days], profile=name)
+        for d in days:
+            sql(ledger(tmp_path, name), 'UPDATE requests SET model = ? WHERE session_id = ?', f'm{d}', f'{name}{d}')
+    with open(outcomes.store_path(tmp_path), 'w', encoding='utf-8') as f:
+        for i, t in enumerate(((D - 14) * DAY - 1, (D - 14) * DAY, (D - 7) * DAY - 1, (D - 7) * DAY, D * DAY - 1, D * DAY)):
+            f.write(json.dumps(dict(id=f't{i}', passed=i % 2 == 0, session_id='x', recorded_at=t, kind='test')) + '\n')
+    d = ask(tmp_path, days=7)
+    before, after = d['periods']['before'], d['periods']['after']
+    assert (before['calls'], after['calls']) == (3, 3) and [(i - 14, x['calls']) for i, x in enumerate(d['daily']) if x['calls']] == [(-14, 1), (-8, 2), (-7, 2), (-1, 1)]
+    assert [d['daily'][i]['partly_recorded'] for i in (0, 7)] == [{'came': ['not recorded']}, {}]  # a record from midnight on has the whole day
+    assert (before['profiles'], after['profiles'], d['profiles']) == (['default', 'left'], ['default', 'came'], ['came', 'default', 'left'])
+    assert before['outcomes'] == after['outcomes'] == {'test': dict(accepted=1, rejected=1)}
+    seen = {(c['profile'], c['what'], c['name'], c['day'], c['before'], c['after'], c['period']) for c in d['changes']}
+    day = lambda n: history.day_text(D + n)  # noqa: E731
+    assert seen == {('default', 'model', 'm-14', day(-14), 'in use', None, 'earlier'), ('default', 'model', 'm-8', day(-8), 'in use', None, 'between'),
+                    ('default', 'model', 'm-7', day(-7), None, 'in use', 'between'), ('default', 'model', 'm-1', day(-1), None, 'in use', 'later'),
+                    ('left', 'profile', 'left', day(-8), 'in use', None, 'between'), ('came', 'profile', 'came', day(-7), None, 'in use', 'between')}
+    for name, where in (('left', 'the later period'), ('came', 'the earlier period'), ('today', 'either period')):
+        one = ask(tmp_path, days=7, only=[name])
+        assert one['answer'] == 'cannot_tell' and one['reasons'][0] == f'no calls are recorded in {where}' and one['cost'] is None
+
+
 def test_settings_and_models_that_changed_are_listed(tmp_path):
     world(tmp_path, model=('old', 'new'))
     config = tmp_path / 'config.yaml'
@@ -976,3 +1016,30 @@ def test_stopping_an_experiment_keeps_its_result_beside_it_once(tmp_path, capsys
     exps.write_text('{', encoding='utf-8')
     d = history.build(home, store=exps)
     assert d['experiments'] == [] and any('experiments cannot be read' in n for n in d['notes'])
+
+
+def test_a_period_brings_the_other_calls_of_its_sessions_and_delegation_trees():
+    """Without them a session of the period would seem to have lost calls. A session that is left out is not known either."""
+    def group(profile, session, day, kind='main', **k):
+        return dict(dict.fromkeys(core.TOKEN_FIELDS, 1), profile=profile, session=session, day=day, kind=kind, calls=1, known=0, model='m',
+                    outcome='success', transcript=0, **k)
+    ours = [group('p', 'child', 12), group('p', 'late', 20), group('p', 'far', 3), group('p', None, 3), group('p', None, 4, 'auxiliary'),
+            group('p', 'child', history.UNDATED), group('p', 'child', 9, maybe='dear')]
+    theirs = [group('q', 'top', 5, maybe='dear'), group('q', 'own', 15, maybe='dear')]
+    records = [SimpleNamespace(name=n, usage=u, start=None, sessions={'child': dict(seen=12 * DAY + 7)}) for n, u in (('p', ours), ('q', theirs))]
+    meta = {'child': dict(parent='top'), ('p', 'far'): {}, 'late': {}, 'top': {}, 'own': {}}
+    rows, known, doubtful = history._rows(records, meta, None, 10, 20, {'p'}, {'dear': 2})
+    assert [(r['session_id'], r['started_at'] / DAY) for r in rows] == [
+        (None, 3.5), ('top', 5.5), ('child', 9.5), ('child', pytest.approx(12 + 7 / DAY)), ('own', 15.5)]
+    assert known.keys() == {'child', 'top', 'own'}
+    assert [g['session'] for g in doubtful] == ['child', 'top']  # not the work of q that no session of p has a part in
+
+
+def test_a_model_that_came_later_is_told_from_one_that_came_with_the_period(tmp_path):
+    days = dict(stayed=(-14, -8, -7, -1), before=(-14, -10), until=(-13, -8), with_it=(-7, -2), later=(-4, -1))
+    for model, when in days.items():
+        put(tmp_path, *[(f'{model}{d}', (D + d) * DAY + 5, SMALL, f'{model}{d}') for d in when])
+        sql(ledger(tmp_path), "UPDATE requests SET model = ? WHERE session_id LIKE ? || '-%'", model, model)
+    found = {c['name']: (c['day'], c['period']) for c in ask(tmp_path, days=7)['changes'] if c['what'] == 'model'}
+    assert found == dict(before=(history.day_text(D - 10), 'earlier'), until=(history.day_text(D - 8), 'between'),
+                         with_it=(history.day_text(D - 7), 'between'), later=(history.day_text(D - 4), 'later'))

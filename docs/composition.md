@@ -82,7 +82,7 @@ Text is measured in memory and dropped. The stored system prompt of Hermes is no
 - Codex on Python below 3.14 cannot read compressed rollouts; their sessions are not matched.
 - Client-supplied tools of older Codex versions (`dynamic_tools`) are not read: nothing says whether they were sent or deferred.
 - OpenCode records the values of its instruction blocks, not the text it makes of them, and only the ones in force since the last compaction.
-- Images count as 0 characters.
+- The size of an image is not recorded. A part whose results held images shows how many (`image_results`): its sizes are the least they can be, and `unknown` when nothing else in it has a size. The tokens of the images are in "not explained".
 - A tool result from before a session's first recorded request (rows expire with retention) is not a known part, so it is in "not explained".
 - Run `tokenscope ingest claude-code` (or `codex`, `opencode`) first: only recorded requests are shown.
 

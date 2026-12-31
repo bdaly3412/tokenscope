@@ -49,7 +49,9 @@ is equal to. If calls could be judged but weighted units on no day at all, the l
 JSON `judged`: `{days, sessions, project_days}`, each `{of, judged, unusual, not_judged: {reason: count}, partly: {metric: how many
 of the judged ones lack it}, said}`. `unusual`, `summary.days_flagged` and `summary.sessions_flagged` are `null`, not 0, when
 nothing could be judged. `judged.days.last_day_not_judged` says why yesterday was not judged, and is `null` when it was.
-The dashboard shows the same lines. `optimise` and the MCP server, whose rule R08 looks for unusual use, name what was
+`summary.sessions_unscored` counts sessions without a score. It is not the number that could not be judged: sessions that are all
+alike equal their flat baseline, so they are judged and none has a score.
+The dashboard shows the same lines, and its `assessment` follows `judged`. `optimise` and the MCP server, whose rule R08 looks for unusual use, name what was
 not checked (`coverage.not_judged`).
 
 ## Days whose calls have expired

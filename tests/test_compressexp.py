@@ -1,5 +1,6 @@
 import hashlib
 import json
+import math
 import sys
 
 import pytest
@@ -472,9 +473,23 @@ def test_repeating_few_tasks_does_not_show_quality_held(tmp_path):
     assert c['verdict'] == 'inconclusive' and not c['recommended'] and r['recommendations'] == {'code': None}
 
 
-def test_quality_bound_counts_one_added_lost_task():
-    # by hand: 36 tasks with no difference and one at -1; mean -1/37, standard error 1/37, t(0.975, 36) = 2.02809
-    assert cx.quality_bound([0.0] * 36) == pytest.approx(-(1 + 2.02809) / 37, abs=1e-5)
+def test_quality_bound_is_the_lower_of_the_added_task_and_the_exact_binomial_bound():
+    # 36 tasks and no difference: a harm that breaks a share p of tasks stays out of all 36 with a chance of 2.5% at p = 9.7%
+    assert cx.quality_bound([0.0] * 36) == pytest.approx(-(1 - 0.025 ** (1 / 36)), abs=1e-6)
+    # by hand: 5 gained, 5 lost, 26 equal and the added task at -1; mean -1/37, sum of squares 11 - 1/37, t(0.975, 36) = 2.02809
+    d = [1.0] * 5 + [-1.0] * 5 + [0.0] * 26
+    assert cx.quality_bound(d) == pytest.approx(-1 / 37 - 2.02809 * ((11 - 1 / 37) / 36 / 37) ** 0.5, abs=1e-5)
+    # one task gained does not hide one lost
+    assert cx.quality_bound([-1.0, 1.0] + [0.0] * 98) <= cx.quality_bound([-1.0] + [0.0] * 99) == pytest.approx(-0.0545, abs=1e-4)
+
+
+def test_an_arm_that_loses_exactly_the_margin_passes_in_at_most_one_experiment_in_forty():
+    """Exact, no simulation: the arm fails one task in twenty and gains none. At 100 tasks the bound let 3.7% of them pass, at 95 4.6%."""
+    def passes(n, lost):
+        return cx.quality_bound([-1.0] * lost + [0.0] * (n - lost)) >= -0.05
+    for n in (72, 95, 100, 130, 230):
+        rate = sum(math.comb(n, k) * 0.05 ** k * 0.95 ** (n - k) for k in range(12) if passes(n, k))
+        assert 0 < rate <= 0.025, n
 
 
 def test_compare_returns_early_without_pairs():
