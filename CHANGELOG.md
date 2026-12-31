@@ -119,6 +119,7 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 - `today` and `optimise` name no largest model or project when several are exactly level.
 - `Infinity` in `limits.json` counts as not given. A multiplier of `Infinity` crashed the usage reports.
 - A change that rounds to nothing reads `+0.0%`, not `-0.0%`.
+- `check` compares the exact share of the context window with `max_context_pct`. It compared a rounded one, so 80.4% passed a limit of 80.
 - The dashboard no longer shows figures from before an update after it. An answer that was still being computed when new usage was read in was kept for 30 seconds and shown, even when you had pressed Refresh.
 - The dashboard's usage sections no longer wait for the transcripts of another range. An answer that was being computed when you chose a longer range held the others up until all files of that range were read, although its own were read already.
 - The dashboard keeps the folder of each session from its first request on. It looked it up in the transcripts again for every section until a section that reads tool output had run.
