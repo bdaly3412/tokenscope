@@ -5,10 +5,10 @@ import time
 from collections import defaultdict
 
 from . import codex, modelcaps
-from .attrib import _weighted_total, least, pct_text, projects_report, tools_report, used_text, waste_report, waste_size, weighted_bounds, windows_report
+from .attrib import _weighted_total, least, pct_text, period_text, projects_report, tools_report, used_text, waste_report, waste_size, weighted_bounds, windows_report
 from .diagnose import DEFAULT_WEIGHTS, LABEL, usage_known
 from .diagnose import weighted as _weighted
-from .measure import add, answered, figure, model_of, pct_range, pct_range_text, percent, public, share_text
+from .measure import add, answered, model_of, pct_range, pct_range_text, percent, public, share_text
 from .sources import (NO_SIZE, change_coverage, latest_contexts, load_attempts, load_config, load_outputs, load_sessions,
                       not_checked_text, output_coverage, profile_starts, sid8, unreadable, unrecorded)
 
@@ -137,11 +137,11 @@ def render(d, name):
         else 'no previous period')
     if d.get('silent_profiles'):
         chg += f"; no calls from {', '.join(d['silent_profiles'])} this period (stopped, or not recording)"
-    wt = figure(d['weighted'], d.get('unknown_usage_calls'))
+    wt = period_text(d['weighted'], d.get('unknown_usage_calls'), d['weighted_bounds'])
     cov = d.get('tool_output') or dict(status='checked', not_checked=[])
     none = dict(not_checked='not checked', partial='none found in what was read').get(cov['status'], 'none found')
     lines = [f"tokenscope {name}: {span}, {d['calls']:,} calls, {wt} weighted units"
-             + (f" ({d['unknown_usage_calls']:,} calls with unknown usage left out"
+             + (f" ({d['unknown_usage_calls']:,} calls with unknown usage"
                 + (f", {d['failed_calls']:,} failed" if d.get('failed_calls') else '') + ')' if d.get('unknown_usage_calls') else '')
              + " "
              f"({d['label']}), {chg}",

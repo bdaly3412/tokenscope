@@ -45,3 +45,44 @@ def test_the_only_model_still_reads_100_percent():
     assert summary._shares({'m': 0.1 + 0.2}, 3) == [('m', 100)] and summary._shares({}, 3) == []
     d = breakdown.models_report([], {})
     assert d['models'] == [] and 'models' in breakdown.render_models(d)
+
+
+# --- calls that reported a part of their usage ---------------------------------------------------------------------
+
+def partly(tmp_path):
+    """One whole call, one without its cache split and one without its output, in two projects."""
+    import sqlite3
+    db, now = tmp_path / 'tokenscope' / 'ledger.sqlite3', time.time()
+    call(db, 1, 'a', now - 100, now - 99, 1000, out=100, model='m')
+    call(db, 2, 'a', now - 90, now - 89, 1000, out=100, model='m')
+    call(db, 3, 'b', now - 80, now - 79, 50_000, out=100, model='m')
+    with sqlite3.connect(db) as c:
+        c.execute('UPDATE requests SET cache_write_tokens = NULL WHERE started_at = ?', (now - 90,))
+        c.execute('UPDATE requests SET output_tokens = NULL WHERE started_at = ?', (now - 80,))
+        assert c.execute('SELECT count(*) FROM requests WHERE cache_write_tokens IS NULL OR output_tokens IS NULL').fetchone() == (2,)
+    with sqlite3.connect(tmp_path / 'state.db') as c:
+        c.execute('CREATE TABLE sessions (id, model, cwd, git_repo_root, parent_session_id)')
+        c.executemany('INSERT INTO sessions VALUES (?,?,?,?,?)', [(s, 'm', f'/w/{s}', f'/w/{s}', None) for s in 'ab'])
+    return tmp_path
+
+
+def test_every_report_gives_the_same_least_for_the_same_calls(tmp_path, capsys):
+    home = partly(tmp_path)
+    for name in ('models', 'today', 'week'):
+        assert 'at least 53,000 weighted units' in said(capsys, name, '--home', home), name
+    windows = said(capsys, 'windows', '--home', home, '--limit-5h', 100_000)
+    assert '5h used at least 53,000 (2 calls with unknown usage) limit 100000 pct at least 53.0%' in windows
+    projects = said(capsys, 'projects', '--home', home)
+    a, b = (next(x for x in projects.splitlines() if x.startswith(p + ' ')) for p in 'ab')
+    assert 'between 3,000 and 3,250' in a and 'at least 50,000' in b
+
+
+def test_calls_without_a_cache_split_are_not_unknown_where_a_limit_is_known(tmp_path, capsys):
+    import sqlite3
+    db, now = tmp_path / 'tokenscope' / 'ledger.sqlite3', time.time()
+    call(db, 1, 'a', now - 100, now - 99, 1000, out=100, model='m')
+    with sqlite3.connect(db) as c:
+        c.execute('UPDATE requests SET cache_write_tokens = NULL')
+    assert 'between 1,500 and 1,750 weighted units' in said(capsys, 'today', '--home', tmp_path)
+    text = said(capsys, 'windows', '--home', tmp_path, '--limit-5h', 1000)
+    assert 'used between 1,500 and 1,750 (1 calls with unknown usage) limit 1000 pct at least 150.0%' in text

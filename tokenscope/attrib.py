@@ -1,5 +1,6 @@
 """Read-side attribution: tools, projects/delegation trees, waste, subscription windows. Estimates, not billing."""
 
+import math
 from collections import defaultdict
 from pathlib import Path
 
@@ -7,7 +8,7 @@ from . import projects
 from .diagnose import DEFAULT_WEIGHTS, LABEL, _bucket, _multiplier, usage_known
 from .diagnose import weighted as _weighted
 from .measure import (add, bounds, cache_write, claim_bounds, model_of, public, session_key, session_meta, shared_ids,
-                      silent_writers, tally)
+                      silent_writers, tally, weighted_text)
 from .sources import READ_TOOLS, sid8, split_answered
 
 TOOL_NOTE = ('result tokens = chars/4 (estimate); re-read = result tokens x later assistant turns, counted only up to '
@@ -274,15 +275,26 @@ def waste_report(rows, results, threshold_tokens=20_000, rebuild_min=30_000, sil
             'heuristic_note': HEURISTIC_NOTE}
 
 
+def period_text(n, missing, pair):
+    """The use of a period or window: weighted_text, but 'unknown' when no call can be weighed and nothing limits them. The
+    little that such calls did report says next to nothing about a whole period."""
+    return 'unknown' if n is None and pair[1] is None else weighted_text(n, missing, pair)
+
+
 def used_text(w):
-    """A window's `used` for text output: 'unknown', 'at least N' (some calls left out) or 'N'."""
-    return 'unknown' if w['used'] is None else ('at least ' if w.get('lower_bound') else '') + f"{w['used']:,}"
+    """A window's `used` for text output: 'N', or what the calls that did not report everything leave possible."""
+    return period_text(w['used'], w['unknown_usage_calls'], w['used_bounds'])
 
 
-def pct_text(w, key):
-    """A percentage of a window: 'unknown' as is, 'at least N%' when the used total is a lower bound."""
-    v = w[key]
-    return 'unknown' if v == 'unknown' else ('at least ' if w.get('lower_bound') else '') + f'{v}%'
+def pct_text(w, key, reserve=0.25):
+    """A percentage of a window: 'unknown' as is, 'at least N%', rounded down, when some calls did not report everything.
+    `reserve` is the report's `interactive_reserve`, for the background budget."""
+    if not (w['unknown_usage_calls'] or w.get('lower_bound')) or w['limit'] == 'unknown' or key == 'pct_of_peak':
+        return 'unknown' if w[key] == 'unknown' or w[key] is None else f'{w[key]}%'
+    if w['used'] is None and w['used_bounds'][1] is None:  # as period_text
+        return 'unknown'
+    least = math.floor(1000 * w['used_bounds'][0] / (w['limit'] * (1 - reserve if key == 'background_budget_pct' else 1))) / 10
+    return f'at least {least}%' if least else 'unknown'
 
 
 def windows_report(rows, now, limits=None, reserve=0.25, weights=None, multipliers=None, meta=None, route_limits=None):

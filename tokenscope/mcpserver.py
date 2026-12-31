@@ -15,7 +15,7 @@ from pathlib import Path
 
 from . import breakdown, dashboard_data as dd, health, refresh, sources
 from .attrib import waste_size
-from .measure import answered, figure, incomplete, public, share_text, span_text
+from .measure import answered, figure, incomplete, public, share_text, weighted_text
 from .optimise import clean
 
 SUPPORTED = ('2025-06-18', '2024-11-05')  # 2025-03-26 allowed JSON-RPC batches, which this server does not answer
@@ -120,9 +120,8 @@ def _num(v):
 
 def _units(d):
     """Weighted units as text: 'at least' when calls without usage, or a whole unreadable ledger, are missing from them."""
-    if d['weighted'] is None and d.get('weighted_bounds'):  # none could be weighed, but what they did report has a least
-        return span_text(d['weighted_bounds'])
-    return figure(d['weighted'], d.get('unknown_usage_calls') or d.get('weighted_unknown_rows') or d.get('unreadable_ledgers'))
+    return weighted_text(d['weighted'], d.get('unknown_usage_calls') or d.get('weighted_unknown_rows') or d.get('unreadable_ledgers'),
+                         d.get('weighted_bounds'))
 
 
 def _pct(v):

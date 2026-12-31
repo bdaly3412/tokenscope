@@ -229,6 +229,12 @@ def share_text(v, places=0):
     return (f'<{step:g}%' if v > 0 and not float(text) else f'>{100 - step:g}%' if v < 1 and float(text) >= 100 else f'{text}%')
 
 
+def weighted_text(n, missing, pair):
+    """A weighted total for text output, where `missing` calls did not report all of their usage. What those calls did
+    report counts too: `pair` is the public() interval of all calls, without an upper end when a ledger is missing."""
+    return span_text(pair) if pair and (missing or pair[1] is None) else figure(n, missing)
+
+
 def compliance(pair, limit):
     """'ok' only if the whole interval is within the limit, 'breach' only if the whole interval is above it."""
     lo, hi = pair
