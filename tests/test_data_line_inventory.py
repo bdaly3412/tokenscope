@@ -64,7 +64,8 @@ ALIASES = {'optimize'}
 
 SDK_CARRIES = {'home_health', 'measurement_health'}  # data about the data
 SDK_OTHER = {'record', 'record_many', 'track', 'define_task', 'bind_task'}  # write, never read a figure
-SDK_HELPERS = {'validate', 'ledger_path', 'request_hash'}
+# the rest is what the importers are built from: it reads an agent's own files and ledger bookkeeping, never a figure
+SDK_HELPERS = {'validate', 'ledger_path', 'request_hash', 'ingest_files', 'record_files', 'file_state', 'file_meta', 'full_text'}
 # every route is a part of one of three pages, each of which shows /trust above all of them
 PAGE_ROUTES = {'overview', 'models', 'sessions', 'trend', 'anomalies', 'tools', 'waste', 'optimise', 'recommendations',
                'context', 'windows'}
@@ -138,7 +139,7 @@ def test_report_carries_the_data_line(name, world, capsys, monkeypatch, tmp_path
     elif name in ('export', 'task export'):
         assert GAP in err and 'DATA' not in out
     else:
-        assert f'DATA PARTIAL: {GAP}' in out, out + err
+        assert 'DATA PARTIAL: ' in out and GAP in out, out + err  # a young record is a second reason
 
 
 @pytest.mark.parametrize('name', sorted(n for n in REPORTS if n not in AS_JSON))
@@ -182,7 +183,8 @@ def test_a_ledger_in_an_unusual_place_is_said_to_be_unchecked(world, capsys, tmp
 @pytest.mark.parametrize('name', sorted(mcpserver.RUN))
 def test_every_mcp_tool_carries_it(name, world):
     out = mcpserver.call_tool(world['home'], name, {})
-    assert out['content'][0]['text'].startswith(f'DATA PARTIAL: {GAP}')
+    text = out['content'][0]['text']
+    assert text.startswith('DATA PARTIAL: ') and GAP in text
     assert out['structuredContent']['data_trust']['unknown_usage_calls'] == 1
 
 
@@ -231,7 +233,8 @@ def test_weekly_digest_carries_it(world, tmp_path, capsys):
     digest = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(digest)
     assert digest.main(['--home', str(world['home']), '--out', str(tmp_path / 'digests')]) == 0
-    assert f'DATA PARTIAL: {GAP}' in next((tmp_path / 'digests').glob('*.md')).read_text(encoding='utf-8')
+    text = next((tmp_path / 'digests').glob('*.md')).read_text(encoding='utf-8')
+    assert 'DATA PARTIAL: ' in text and GAP in text
 
 
 def test_the_hermes_tab_opens_nothing_outside_its_profiles(tmp_path, monkeypatch):
@@ -263,3 +266,30 @@ def test_an_unreadable_ledger_reaches_the_standalone_dashboard(tmp_path):
         assert status == 200 and got['status'] == 'ok' and got['data_trust']['state'] == 'unreadable'
     finally:
         service.close()
+
+
+def test_a_window_longer_than_what_is_stored_is_said_on_these_surfaces_too(tmp_path, capsys):
+    now = time.time()
+    profile = tmp_path / 'profiles' / 'private-name'
+    call = dict(agent='bot', event_id='a', session_id='s', model='m', outcome='success', started_at=now - 3600,
+                ended_at=now - 3599, input_tokens=1, output_tokens=1, cached_input_tokens=0, cache_write_tokens=0)
+    sdk.record_many([call], tmp_path)
+    (profile / 'tokenscope').mkdir(parents=True)
+    (profile / 'tokenscope' / 'ledger.sqlite3').write_bytes(sdk.ledger_path(tmp_path, 'bot').read_bytes())
+    sdk.ledger_path(tmp_path, 'bot').unlink()
+
+    out = mcpserver.call_tool(tmp_path, 'usage_summary', {})
+    found = out['structuredContent']['data_trust']
+    assert list(found['stored_from']) == ['hermes'] and '(hermes)' in out['content'][0]['text']
+    assert 'private-name' not in json.dumps(found) + out['content'][0]['text']
+    main(['share', '--home', str(tmp_path), '--claude-dir', str(tmp_path / 'none')])
+    shared = capsys.readouterr().out
+    assert json.loads(shared)['data_trust']['stored_from'] == 1 and 'private-name' not in shared
+    service = webdash.Service(tmp_path)
+    try:
+        got = service.handle('trust', {})[1]
+        assert got['data_trust']['stored_from'] and any('shorter period' in x for x in got['todo'])
+    finally:
+        service.close()
+    main(['history', '--home', str(tmp_path), '--json'])
+    assert json.loads(capsys.readouterr().out)['data_trust']['stored_from'] == {}

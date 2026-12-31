@@ -907,6 +907,7 @@ def run(args):
     from . import health
 
     data, text = health.stamp(data, None if args.json else render(data, args.daily), home, args.profile,
-                              time.time() - 2 * args.days * 86400)  # both periods it compares
+                              time.time() - 2 * args.days * 86400,  # both periods it compares
+                              window=time.time())  # its daily totals outlive the rows, so no `stored_from`
     print(json.dumps(data, indent=2) if args.json else text)
     return 0

@@ -23,7 +23,8 @@ Reports need a cheap answer (one query per ledger); the full view may load more.
 - Report side: `tokenscope/health.py:trust`, `tokenscope/health.py:line`, `tokenscope/health.py:stamp`. Each report calls it where it prints, for example `tokenscope/cli.py:_v2`. `--db` commands use `tokenscope/health.py:for_ledger`. Which surface carries it: [the table](../../../measurement.md#data-health), pinned by `tests/test_data_line_inventory.py:REPORTS`.
 - Dashboards: `tokenscope/dashboard_data.py:data_trust` and `data_health` (`tokenscope/health.py:sections`, `todo`, `HEADLINES`).
 - View: `tokenscope/health.py:view`, per ledger from `tokenscope/core.py:measurement_health`; capabilities from `tokenscope/optimise.py:capabilities`.
-- Ingestion time: `ledger_meta.last_ingest_at`, written by `tokenscope/observer.py:Observer._write` and `tokenscope/sdk.py:record_many`. Absent means unknown.
+- Ingestion time: `ledger_meta.last_ingest_at`, written by `tokenscope/observer.py:Observer._write` and `tokenscope/sdk.py:record_many`, `tokenscope/sdk.py:record_files`. Absent means unknown.
+- A window longer than the record: `tokenscope/health.py:_stored_from`, in `data_trust.stored_from` and the dashboard overview.
 - Schema: `schemas/health.json:efficiency_conclusion`.
 
 ## Connected to

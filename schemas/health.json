@@ -50,6 +50,7 @@
         "unknown_usage_calls",
         "dropped_events",
         "unreadable_ledgers",
+        "stored_from",
         "reasons"
       ],
       "additionalProperties": false,
@@ -87,6 +88,13 @@
           "type": "array",
           "items": {
             "type": "string"
+          }
+        },
+        "stored_from": {
+          "type": "object",
+          "description": "Ledgers that hold only a part of the window: name, and the time (epoch seconds) from which their calls are stored. Empty here: this view has no window.",
+          "additionalProperties": {
+            "type": "number"
           }
         },
         "reasons": {

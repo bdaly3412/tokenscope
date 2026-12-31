@@ -187,7 +187,7 @@ def test_stale_context_is_unknown(tmp_path, capsys):
     home = tmp_path / 'hermes'
     call(home / 'tokenscope' / 'ledger.sqlite3', 1, 's', NOW - 2 * 86400, 5000)
     r = by_rule(check(capsys, home, '--max-context-pct', '50')[1])['context_pct', None]
-    assert r['status'] == 'unknown' and 'older than 24h' in r['reason']
+    assert r['status'] == 'unknown' and 'older than 6h' in r['reason']
     r = by_rule(check(capsys, home, '--max-context-pct', '50', '--context-max-age-hours', '100')[1])['context_pct', None]
     assert r['status'] == 'ok'
 

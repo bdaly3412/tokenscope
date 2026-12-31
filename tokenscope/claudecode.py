@@ -1,6 +1,6 @@
 """Read-only Claude Code transcript source (docs/claude-code.md).
 
-Usage rows: one ``tokenscope.usage.v1`` event per API response, written through ``sdk.record_many`` as agent
+Usage rows: one ``tokenscope.usage.v1`` event per API response, written through ``sdk.record_files`` as agent
 ``claude-code`` (idempotent on ``event_id``). Tool results: ``load_tool_results`` has the shape of
 ``sources.load_tool_results`` and is computed at report time, never stored. Invariants: transcripts are only read;
 no prompt, reply, tool content, path, command line or file name is written anywhere (a Read path and Bash family
@@ -255,22 +255,17 @@ def ingest(claude_dir, home=None, since_days=None, dry_run=False, now=None):
             events.append(e)
         except ValueError:
             skipped['rejected_invalid'] += 1
-    calls, written, rejected, upgraded, issues = len(events), 0, 0, 0, []
-    if events and not dry_run:
-        written, bad = sdk.record_many(events, home)
-        rejected = len(bad)
-        skipped['rejected_invalid'] += rejected
-        if calls - written - rejected > 0:  # some were already stored: complete any that were stored mid-stream
-            rejected_at = {i for i, _ in bad}
-            try:
-                upgraded = _upgrade([e for i, e in enumerate(events) if i not in rejected_at], home)
-            except (OSError, sqlite3.Error) as exc:  # the new rows are committed; report, don't fail
-                upgraded = None
-                issues.append(f'upgrade skipped: {type(exc).__name__}')
+    out, upgraded, issues = {}, 0, []
+    stored = sdk.ingest_files(AGENT, events, home, out, skipped, full=since is None, dry_run=dry_run, now=now)
+    if stored:  # some were already stored: complete any that were stored mid-stream
+        try:
+            upgraded = _upgrade(stored, home)
+        except (OSError, sqlite3.Error) as exc:  # the new rows are committed; report, don't fail
+            upgraded = None
+            issues.append(f'upgrade skipped: {type(exc).__name__}')
     merged = skipped.pop('merged_repeat_lines', 0)  # repeated lines of one response: informational, not skipped calls
     skipped = {k: v for k, v in sorted(skipped.items()) if v}
-    return {'files': len(files), 'calls': calls, 'merged_lines': merged, 'written': written,
-            'duplicates': 0 if dry_run else calls - written - rejected, 'upgraded': upgraded, 'skipped': skipped,
+    return {'files': len(files), 'merged_lines': merged, **out, 'upgraded': upgraded, 'skipped': skipped,
             'dry_run': dry_run, **({'issues': issues} if issues else {})}
 
 
@@ -411,6 +406,49 @@ def _complete(path, events):
 
 # --- session metadata (report time, in memory only) -----------------------------------------------------------
 
+_MAIN = {}  # (directory, session id) -> (transcript path, (size, mtime), ids): a poll re-reads only a file that changed
+
+
+_GONE = {}  # (directory, session id) -> when its transcript was last not found
+GONE_S = 60  # a poll does not list the whole folder again for this long; a transcript that appears is seen after it
+
+
+def main_calls(claude_dir, sid):
+    """Event ids and request hashes of the responses in the session's own transcript, not in its subagents' files, or
+    None when that transcript is not there."""
+    key = (str(claude_dir), sid)
+    path, stamp, ids = _MAIN.get(key, (None, None, None))
+    if path is None:
+        if time.monotonic() - _GONE.get(key, -GONE_S) < GONE_S:
+            return None
+        path = next((p for p in transcripts(claude_dir) if p.stem == sid and p.parent.name != 'subagents'), None)
+        if path is None:
+            if len(_GONE) >= 1024:
+                _GONE.clear()
+            _GONE[key] = time.monotonic()
+            return None
+    try:
+        st = path.stat()
+    except OSError:
+        _MAIN.pop(key, None)
+        return None
+    if stamp != (st.st_size, st.st_mtime_ns):
+        stats, ids = Counter(), set()
+        for obj in _lines(path, stats, ('"assistant"',)):
+            msg = obj.get('message')
+            if obj.get('type') == 'assistant' and type(msg) is dict and obj.get('isSidechain') is not True:  # older builds
+                rid, mid = _s(obj.get('requestId')), _s(msg.get('id'))
+                ids.add(_event_id(rid, mid))
+                if rid:
+                    ids.add(sdk.request_hash(rid))
+        if stats['unreadable_file']:
+            return None
+        if len(_MAIN) >= 64:
+            _MAIN.clear()
+        _MAIN[key] = (path, (st.st_size, st.st_mtime_ns), ids)
+    return ids
+
+
 def session_meta(claude_dir, wanted):
     """{session id: dict(cwd, parent, parent_known)} from the main transcript of each wanted session. A subagent's calls
     carry its parent's session id, so there is no child session to name."""
@@ -441,7 +479,7 @@ def run(args):
     else:
         skips = ', '.join(f'{k} {v}' for k, v in out['skipped'].items()) or 'none'
         print(f"files {out['files']}, calls {out['calls']}, written {out['written']}, "
-              f"duplicates {out['duplicates']}, skipped: {skips}" + (' (dry run: nothing written)' if args.dry_run else ''))
+              f"duplicates {out['duplicates']}, skipped: {skips}" + (' (dry run: nothing written)' if args.dry_run else '') + sdk.full_text(out))
     return 0
 
 
@@ -463,15 +501,23 @@ def _dump(v):
         return ''
 
 
-def load_tool_results(claude_dir, since=None, big_tokens=20_000, stats=None):
+def load_tool_results(claude_dir, since=None, big_tokens=20_000, stats=None, read=None):
     """One dict per tool_result block, as ``sources.load_tool_results``: session, tool, chars, ts, later_calls
     (deduped assistant API calls after it in the same context, up to a compaction boundary), bounded (such a
     boundary exists), path (Read file_path, forward slashes), family (shell tools), unreferenced (results >=
     big_tokens: no later assistant text/tool input shares a distinctive identifier). A subagent is its own
-    context (session = '<sessionId>:<agentId>'). ``stats`` (a Counter) gets 'images', 'corrupt_line', 'oversize_line', 'link'."""
+    context (session = '<sessionId>:<agentId>'). ``stats`` (a Counter) gets 'images', 'corrupt_line', 'oversize_line', 'link'.
+    ``read``, a set, receives the session ids whose lines were read. A file last written over a day before ``since``
+    cannot hold a result of the window and is not opened."""
     stats = Counter() if stats is None else stats
     out = []
     for path in transcripts(claude_dir, stats):
+        if since is not None:
+            try:
+                if path.stat().st_mtime < since - 86400:
+                    continue
+            except OSError:
+                pass  # opening it says what is wrong
         ctx, uses, calls = {}, {}, set()  # ctx key -> [epoch, calls in epoch {epoch: n}]; tool_use id -> (name, path, family)
         agent = path.stem if path.parent.name == 'subagents' else ''
         pending, rows = {}, []  # ctx -> [(row, remaining ids, seen)]; (row, ctx, epoch, n_at_result)
@@ -479,6 +525,8 @@ def load_tool_results(claude_dir, since=None, big_tokens=20_000, stats=None):
             kind, msg = obj.get('type'), obj.get('message')
             key = (_s(obj.get('sessionId')) or 'unknown', agent)  # not obj['agentId']: some user lines of a subagent file lack it
             st = ctx.setdefault(key, [0, Counter()])
+            if read is not None:
+                read.add(key[0])
             if kind == 'system' and obj.get('subtype') == COMPACT or obj.get('isCompactSummary') is True:
                 st[0] += 1
             elif kind == 'assistant' and type(msg) is dict:

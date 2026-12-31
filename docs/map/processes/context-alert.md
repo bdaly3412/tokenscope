@@ -32,7 +32,7 @@ Without saved levels every turn would repeat the warning; without fail-soft a le
 
 ## If you change this
 
-- **Hits:** `tokenscope/summary.py:limits` shares cap, soon and now with the meters, so dashboards, MCP and `context` move with them; [context-alert doc](../../context-alert.md) restates the triggers.
+- **Hits:** `tokenscope/summary.py:limits` shares cap, soon and now with the meters, so dashboards, MCP and `context` move with them (other agents keep the same shares of their model's size: `tokenscope/summary.py:context_chats`); [context-alert doc](../../context-alert.md) restates the triggers.
 - **Does not hit:** `tokenscope/summary.py:STALE_S` (when a meter calls a chat idle) is unrelated to `idle_s`. `tokenscope/observer.py:Observer` records calls and is not changed by alert rules. With `TOKENSCOPE_HOME` set, `tokenscope/cli.py:_alert` writes under it while the hook still reads Hermes' home.
 
 ## See

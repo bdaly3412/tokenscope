@@ -371,6 +371,7 @@ function Recommendations({ res, hideContext }) {
   return h(Async, { res, label: "recommendations" }, (d) => {
     const all = d.recommendations || [];
     const rs = all.filter((r) => !(hideContext && r.kind === "context"));  // the context card above already says it
+    if (!rs.length && unread(d)) return h(Note, { kind: "empty" }, unread(d));
     if (!rs.length) return h(Note, { kind: "ok" }, all.length ? "Nothing else stands out in the last " + d.days + " days." : "Nothing stands out in the last " + d.days + " days. No change is suggested.");
     const [first, ...rest] = rs;
     return h(Fragment, null,
@@ -394,12 +395,18 @@ function Recommendations({ res, hideContext }) {
 
 const OPT_STATUS = { verified: "Verified", investigate: "Investigate", experiment: "Experiment first", observation: "Observation", collect_evidence: "Collect evidence" };
 const OPT_LEVEL = { experimentally_verified: "Experimentally verified", observed: "Observed", inferred: "Inferred, cause not verified", simulated: "Simulated, not measured", insufficient_evidence: "Insufficient evidence" };
+// What to say where tool results were not all read: "" when they were. Without it an empty list reads as good news.
+function unread(d) {
+  const cov = d.tool_output || {}, who = cov.not_checked || [];
+  return who.length ? "Tool output " + (cov.status === "partial" ? "partly checked" : "not checked") + " (" + who.map(safe).join(", ") + "): repeated reads and large results may be missing." : "";
+}
 function Optimise({ res }) {
   return h(Async, { res, label: "evidence-based recommendations" }, (d) => {
     const fs = d.findings || [], cov = d.coverage || {};
     const head = h("p", { className: "ts-fine" }, cov.covered_days + " of " + cov.requested_days + " days observed" + (cov.retention_limited ? " (retention-limited)" : "") + ". Use the local CLI for shared outcomes and experiments.");
-    if (!fs.length) return h(Fragment, null, h(Note, { kind: "ok" }, d.conclusion === "no_data" ? "No calls recorded in the last " + d.days + " days." : "No sufficiently supported optimisation recommendation is available."), head);
-    return h(Fragment, null, head,
+    const gap = unread(d);
+    if (!fs.length) return h(Fragment, null, h(Note, { kind: gap ? "empty" : "ok" }, d.conclusion === "no_data" ? "No calls recorded in the last " + d.days + " days." : gap || "No sufficiently supported optimisation recommendation is available."), head);
+    return h(Fragment, null, head, gap ? h("p", { className: "ts-fine" }, gap) : null,
       h("ol", { className: "ts-rest ts-opt" }, fs.map((f) => h("li", { key: f.id },
         h("span", { className: "ts-rank ts-rank-s", "aria-hidden": "true" }, f.priority),
         h("div", null,
@@ -542,7 +549,7 @@ function ToolTable({ rows, nameKey, label }) {
 }
 function Tools({ res }) {
   return h(Async, { res, label: "tools" }, (d) => {
-    if (!d.tool_results) return h(Note, { kind: "empty" }, "No tool results recorded in the last " + d.days + " days.");
+    if (!d.tool_results) return h(Note, { kind: "empty" }, unread(d) || "No tool results recorded in the last " + d.days + " days.");
     return h(Fragment, null,
       h("div", { className: "ts-toolhead" },
         h("p", { className: "ts-cce" }, "CCE (code search) calls: ", h("strong", null, full(d.cce_calls)), h("span", { className: "ts-fine" }, " terminal " + full(d.cce_calls_terminal) + " \u00b7 MCP " + full(d.cce_calls_mcp))),
@@ -560,10 +567,12 @@ function Waste({ res, skip }) {
   return h(Async, { res, label: "waste findings" }, (d) => {
     const all = d.findings || [];
     const fs = all.filter((f) => !skip.has(f.kind));
+    if (!all.length && unread(d)) return h(Note, { kind: "empty" }, unread(d) + " No other waste pattern was found.");
     if (!all.length) return d.idle_gap_rebuilds === null && d.unknown_cache_write_calls
       ? h(Note, { kind: "empty" }, "Idle cache rebuilds are unknown: " + d.unknown_cache_write_calls + " calls did not report cache writes. No other waste pattern was found.")
       : h(Note, { kind: "ok" }, "No waste patterns found in the last " + d.days + " days.");
     return h(Fragment, null,
+      unread(d) ? h("p", { className: "ts-fine" }, unread(d)) : null,
       fs.length ? h("ul", { className: "ts-waste" }, fs.map((f, i) => h("li", { key: i },
         h("div", { className: "ts-waste-top" }, h("h3", { className: "ts-waste-what" }, cap1(safe(f.what))),
           h("span", { className: "ts-waste-tok" }, "\u2248\u2009" + compact(f.tokens) + " tokens"), f.heuristic ? h("span", { className: "ts-tag" }, "heuristic") : null),
@@ -574,7 +583,7 @@ function Waste({ res, skip }) {
   });
 }
 // true when the waste card has nothing of its own to show: it collapses to one line instead of a half-empty column
-const wasteListed = (res, skip) => !!(res.data && res.data.status !== "error" && res.data.status !== "unavailable" && (res.data.findings || []).length &&
+const wasteListed = (res, skip) => !!(res.data && res.data.status !== "error" && res.data.status !== "unavailable" && (res.data.findings || []).length && !unread(res.data) &&
   (res.data.findings || []).every((f) => skip.has(f.kind)));
 
 // ---- Subscription windows --------------------------------------------------------------------------------

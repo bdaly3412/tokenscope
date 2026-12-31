@@ -212,22 +212,93 @@ def left_out_text(failed, other):
             + (f', {other:,} other attempts without an answer' if other else ''))
 
 
-def latest_main_by_profile(home, only=None):
-    """[row]: the most recent successful main-call row of each profile (SQL ORDER BY/LIMIT), tagged with 'profile'.
-    input_tokens is None when that call reported none: the size is then unknown, never an older call's reading."""
+NO_SIZE = 'the latest main call reported no prompt size'
+SDK_CONTEXT = 'SDK and OTLP events do not say which context of a session a call belongs to'
+
+
+def latest_contexts(home, only=None, agents=True):
+    """[(row, why)]: of each ledger, the latest successful call of a main chat, tagged with 'profile'. `why` is None, or the
+    reason no call can be named as a main chat's (row is then only the latest call, for its time). A subagent's call is
+    passed over. input_tokens is None when the call reported none: the size is then unknown, never an older call's."""
     out = []
-    for name, d in profile_dirs(home, only, agents=False):
+    for name, d in profile_dirs(home, only, agents):
         try:
             with reader(d / 'tokenscope' / 'ledger.sqlite3') as db:
                 if db is None:
                     continue
-                r = db.execute("SELECT * FROM requests WHERE outcome = 'success' AND kind = 'main' AND session_id IS NOT NULL "
-                               f'AND {DATED} ORDER BY started_at DESC LIMIT 1').fetchone()
+                main_chat, newest = _main_chat(name, d), None
+                named = '' if name.startswith('agent:') else 'AND session_id IS NOT NULL '  # an agent without one is named as unread
+                for r in db.execute(f"SELECT * FROM requests WHERE outcome = 'success' AND kind = 'main' {named}"
+                                    f"AND {DATED} ORDER BY started_at DESC"):
+                    row = dict(r, profile=name)
+                    newest = newest or row
+                    is_main, why = main_chat(row)
+                    if is_main:
+                        out.append((row, None))
+                        break
+                    if is_main is None:
+                        out.append((newest, why))
+                        break
         except (OSError, sqlite3.Error):
             continue
-        if r:
-            out.append(dict(r, profile=name))
     return out
+
+
+def _main_chat(name, directory):
+    """row -> (True: a main chat's call, False: a subagent's, None: cannot be told; why not)."""
+    agent = name.removeprefix('agent:')
+    if name == agent:  # Hermes: a delegated child has its own session, marked in state.db. Unmarked, it is a chat.
+        children = functools.cache(lambda sid: _hermes_child(directory / 'state.db', sid))
+        return lambda row: (not children(row['session_id']), None)
+    if agent not in AGENT_READERS:
+        return lambda row: (None, SDK_CONTEXT)
+    mod = _adapter(agent)
+
+    @functools.cache
+    def known(sid):
+        try:
+            return mod.main_calls(mod.default_dir(), sid)
+        except (OSError, sqlite3.Error, ValueError):
+            return None
+
+    def check(row):
+        if row['session_id'] is None:
+            return None, SDK_CONTEXT
+        calls = known(row['session_id'])
+        if calls is None:
+            return None, "session record not found: a subagent's call cannot be told from the chat's"
+        if agent != 'claude-code':  # a subagent is a session of its own
+            return calls, None
+        # Its subagents share the session id: only a call in the session's own transcript is the chat's.
+        rid = row['request_id'] or ''
+        if row['event_id'] in calls or rid in calls or mod.sdk.request_hash(rid) in calls:
+            return True, None
+        return (False, None) if row['event_id'].startswith('cc-') else (None, SDK_CONTEXT)
+
+    return check
+
+
+def _hermes_child(state_db, sid):
+    """Whether Hermes recorded this session as a delegated child. A compression continuation of a chat is not one."""
+    try:
+        with closing(_ro(state_db)) as db:
+            there = {r[1] for r in db.execute('PRAGMA table_info(sessions)')}
+            cols = [c if c in there else 'NULL' for c in ('source', 'model_config')]
+            found = db.execute(f"SELECT {', '.join(cols)} FROM sessions WHERE id = ?", (sid,)).fetchone()
+    except (OSError, sqlite3.Error):
+        return False
+    if not found:
+        return False
+    try:
+        config = json.loads(found[1] or '{}')
+    except (ValueError, TypeError, RecursionError):
+        config = None
+    return found[0] == 'subagent' or type(config) is dict and bool(config.get('_delegate_from'))
+
+
+def latest_main_by_profile(home, only=None):
+    """[row]: each Hermes profile's latest main chat call (``latest_contexts``)."""
+    return [row for row, why in latest_contexts(home, only, agents=False) if why is None]
 
 
 def latest_main(home, only=None):
@@ -374,6 +445,82 @@ def load_agent_tool_results(home, only=None, since=None, big_tokens=20_000, dirs
         if covered is not None:
             covered[agent] = dict(read=read, unreadable=stats['unreadable_result'])
     return out
+
+
+def recorded(home):
+    """The profiles and agents of this home that have a ledger and are not excluded from reports."""
+    return {name for name, d in profile_dirs(Path(home)) if (d / 'tokenscope' / 'ledger.sqlite3').is_file()}
+
+
+def reads_claude(home, only=None, source='all', claude_dir=None):
+    """Whether a report may read Claude Code's transcripts. --home does not move them, so 'all' reads them only for a home
+    that records Claude Code (or for a folder that was named): a demo or other separate home would otherwise report this
+    person's own work, and tool results without their calls have the wrong input to be a share of."""
+    if only and 'agent:claude-code' not in only:
+        return source == 'claude-code'
+    return source == 'claude-code' or source == 'all' and bool(claude_dir or 'agent:claude-code' in recorded(home))
+
+
+def load_outputs(home, only=None, since=None, big_tokens=20_000, source='all', claude_dir=None, dirs=None):
+    """Every tool result a report about this home may use, and what was read to get them: ``(results, read)``.
+    Hermes results come first (``read['hermes_results']`` of them), from state.db; then Claude Code transcripts; then
+    Codex and OpenCode files. ``read`` also holds ``hermes`` (profiles whose state.db was read), ``claude`` (session ids
+    seen in transcripts) and ``agents`` (``load_agent_tool_results``' coverage). Shared like ``load_tool_results``."""
+    def load(floor):
+        read = dict(hermes=set(), claude=set(), agents={}, hermes_results=0)
+        out = []
+        if source in ('hermes', 'all'):
+            out = list(load_tool_results(home, only, floor, big_tokens, read=read['hermes']))
+            read['hermes_results'] = len(out)
+        if reads_claude(home, only, source, claude_dir):
+            from . import claudecode
+            out += claudecode.load_tool_results(claudecode.default_dir(claude_dir), floor, big_tokens, read=read['claude'])
+        if source == 'all':
+            out += load_agent_tool_results(home, only, floor, big_tokens, dirs=dirs, covered=read['agents'])
+        return out, read
+
+    if SCAN_TTL <= 0 or since is None:
+        return load(since)
+    floor = since - since % 60  # as _memo: concurrent callers share one scan and each takes its own window of it
+    _scans.ttl = SCAN_TTL
+    rows, read = _scans.get_or_compute(('outputs', str(Path(home)), tuple(only) if only is not None else None, floor,
+                                        big_tokens, source, str(claude_dir or None), str(dirs or None)), lambda: load(floor))
+    keep = [(i < read['hermes_results'], dict(r)) for i, r in enumerate(rows) if (r.get('ts') or 0) >= since]
+    return [r for _, r in keep], dict(read, hermes_results=sum(h for h, _ in keep))
+
+
+def output_coverage(rows, read):
+    """Whether the tool output behind these ledger calls was read: ``status`` 'checked', 'partial', 'not_checked' or
+    'no_calls', and ``not_checked``, the profiles and agents with a session whose output was not. Where it was not,
+    "no finding about tool results" means nothing."""
+    sessions = {}
+    for r in rows:
+        sessions.setdefault(r['profile'], set()).add(r['session_id'])
+    missing, some = [], False
+    for profile, wanted in sorted(sessions.items()):
+        kind = profile.removeprefix('agent:')
+        unreadable = 0
+        if kind == profile:  # Hermes: one state.db holds every session of the profile
+            seen = wanted if profile in read['hermes'] else set()
+        elif kind == 'claude-code':
+            seen = read['claude']
+        else:  # an agent with no reader (SDK, OTLP) has no entry
+            got = read['agents'].get(kind) or {}
+            seen, unreadable = got.get('read') or set(), got.get('unreadable') or 0
+        if wanted - seen or unreadable:
+            missing.append(profile)
+        some = some or bool(wanted & seen)
+    return dict(status='no_calls' if not sessions else 'checked' if not missing else 'partial' if some else 'not_checked',
+                not_checked=missing)
+
+
+def not_checked_text(cov):
+    """One sentence for a report whose tool findings may be missing, or ''."""
+    if not cov['not_checked']:
+        return ''
+    how = 'partly checked' if cov['status'] == 'partial' else 'not checked'
+    return (f"Tool output {how} ({', '.join(p.removeprefix('agent:') for p in cov['not_checked'])}): repeated reads and large "
+            'results may be missing.')
 
 
 def tool_name(v):
@@ -828,7 +975,7 @@ SCAN_TTL = 0
 SCAN_MAX_ENTRIES = 8
 SCAN_MAX_CELLS = 2_000_000
 _scans = TTLCache(ttl=0, max_entries=SCAN_MAX_ENTRIES, max_weight=SCAN_MAX_CELLS,
-                  weigh=lambda rows: sum(len(r) for r in rows), name='scans')
+                  weigh=lambda v: sum(len(r) for r in (v[0] if type(v) is tuple else v)), name='scans')  # tuple: load_outputs
 
 
 def scan_cache_clear():

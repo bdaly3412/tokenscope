@@ -20,6 +20,12 @@ NOW = 1796119200 + 3600  # an hour after the fixtures' 2026-12-01T10:00:00Z
 TOKENS = ('input_tokens', 'cached_input_tokens', 'cache_write_tokens', 'output_tokens', 'reasoning_tokens')
 
 
+@pytest.fixture(autouse=True)
+def _fixtures_have_fixed_dates(monkeypatch):
+    """Their calls grow older than an ingest keeps."""
+    monkeypatch.setattr(sdk, 'FILE_DAYS', 3650)
+
+
 def make_opencode(root, version='2.3'):
     root.mkdir(parents=True)
     with closing(sqlite3.connect(root / 'opencode.db')) as db:

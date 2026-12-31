@@ -1,7 +1,7 @@
 """Read-only OpenCode session source (docs/opencode.md).
 
 Usage rows: one ``tokenscope.usage.v1`` event per assistant message and per completed compaction, written through
-``sdk.record_many`` as agent ``opencode`` (idempotent on ``event_id``). OpenCode v2 keeps sessions in a SQLite database (``opencode.db`` under its
+``sdk.record_files`` as agent ``opencode`` (idempotent on ``event_id``). OpenCode v2 keeps sessions in a SQLite database (``opencode.db`` under its
 XDG data directory); v1 stored JSON files, which this adapter does not read. Invariants: the database is opened
 read-only and only ever queried; no prompt, reply, tool content, error message, path or title is read or written
 (the SQL extracts only timestamps, token counts, identifiers and status fields); unreadable databases and rows that
@@ -178,6 +178,12 @@ def _json(text):
         return None
 
 
+def main_calls(data_dir, sid):
+    """Whether this session is a chat and not a subagent's (the session table's parent_id); None when it does not say."""
+    meta = session_meta(data_dir, {sid}).get(sid)
+    return None if meta is None or not meta['parent_known'] else meta['parent'] is None
+
+
 def session_meta(data_dir, wanted):
     """{session id: dict(cwd, parent, parent_known)} from the session table (directory, parent_id)."""
     out = {}
@@ -306,7 +312,7 @@ def load_tool_results(data_dir, wanted, since=None, big_tokens=20_000, stats=Non
 
 def ingest(data_dir, home=None, since_days=None, dry_run=False, now=None):
     """Scan, map and (unless dry_run) record. Returns counts only. One response counts once even across per-channel
-    database copies; ``sdk.record_many`` deduplicates on re-runs."""
+    database copies; ``sdk.record_files`` deduplicates on re-runs."""
     now = now or time.time()
     since = now - since_days * 86400 if since_days else None
     skipped, found = Counter(), {}
@@ -331,20 +337,16 @@ def ingest(data_dir, home=None, since_days=None, dry_run=False, now=None):
             events.append(e)
         except ValueError:
             skipped['rejected_invalid'] += 1
-    calls, written, rejected, upgraded, issues = len(events), 0, 0, 0, []
-    if events and not dry_run:
-        written, bad = sdk.record_many(events, home)
-        rejected = len(bad)
-        skipped['rejected_invalid'] += rejected
-        if calls - written - rejected > 0:  # already stored: fill what this read knows and the row does not
-            try:
-                upgraded = complete(events, home)
-            except (OSError, sqlite3.Error) as exc:  # the new rows are committed; report, don't fail
-                upgraded = None
-                issues.append(f'upgrade skipped: {type(exc).__name__}')
+    out, upgraded, issues = {}, 0, []
+    stored = sdk.ingest_files(AGENT, events, home, out, skipped, full=since is None, dry_run=dry_run, now=now)
+    if stored:  # some were already stored: fill what this read knows and the row does not
+        try:
+            upgraded = complete(stored, home)
+        except (OSError, sqlite3.Error) as exc:  # the new rows are committed; report, don't fail
+            upgraded = None
+            issues.append(f'upgrade skipped: {type(exc).__name__}')
     skipped = {k: v for k, v in sorted(skipped.items()) if v}
-    return {'files': len(files), 'calls': calls, 'written': written,
-            'duplicates': 0 if dry_run else calls - written - rejected, 'upgraded': upgraded, 'skipped': skipped,
+    return {'files': len(files), **out, 'upgraded': upgraded, 'skipped': skipped,
             'dry_run': dry_run, **({'issues': issues} if issues else {})}
 
 
@@ -364,5 +366,5 @@ def run(args):
     else:
         skips = ', '.join(f'{k} {v}' for k, v in out['skipped'].items()) or 'none'
         print(f"files {out['files']}, calls {out['calls']}, written {out['written']}, "
-              f"duplicates {out['duplicates']}, skipped: {skips}" + (' (dry run: nothing written)' if args.dry_run else ''))
+              f"duplicates {out['duplicates']}, skipped: {skips}" + (' (dry run: nothing written)' if args.dry_run else '') + sdk.full_text(out))
     return 0

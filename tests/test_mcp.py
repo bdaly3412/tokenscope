@@ -69,7 +69,7 @@ def test_tools_list_schemas_and_annotations(home):
         assert (s['properties']['days']['minimum'], s['properties']['days']['maximum']) == (1, cap)
     props = {t['name']: t['inputSchema']['properties'] for t in tools}
     assert props['expensive_sessions']['limit']['maximum'] == 50
-    assert props['usage_summary']['agent']['enum'] == ['all', 'hermes', 'claude-code', 'codex']
+    assert props['usage_summary']['agent']['enum'] == ['all', 'hermes', 'claude-code', 'codex', 'opencode']
     assert 'agent' not in props['compare_agents']
 
 
@@ -95,7 +95,9 @@ def test_agent_scoping_and_unknowns(home):
     assert cmp['codex']['unknown_rows']['cached_input_tokens'] == 4
     s = call(home, 'expensive_sessions', days=3, limit=2)['structuredContent']['sessions']
     assert len(s) == 2 and s[0]['weighted'] >= s[1]['weighted'] and set(s[0]) >= {'session', 'agent', 'model', 'calls'}
-    assert call(home, 'context_waste', days=3, agent='codex')['structuredContent']['context'] is None
+    ctx = call(home, 'context_waste', days=3, agent='codex')['structuredContent']['context']
+    assert ctx['status'] == 'unknown' and ctx['context_tokens'] is None and ctx['chats'] == []  # no rollouts to read
+    assert [u['agent'] for u in ctx['unread']] == ['codex']
 
 
 def test_empty_home_is_unknown_not_error(tmp_path):

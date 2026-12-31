@@ -56,7 +56,7 @@ def _trust(home, days):
 
     found = health.trust(home, since=time.time() - days * 86400)
     return dict({k: found[k] for k in ('state', 'calls', 'undated_calls', 'unknown_usage_calls', 'dropped_events')},
-                unreadable_ledgers=len(found['unreadable_ledgers']))
+                unreadable_ledgers=len(found['unreadable_ledgers']), stored_from=len(found['stored_from']))
 
 
 def build(home, days=7, claude_dir=None):

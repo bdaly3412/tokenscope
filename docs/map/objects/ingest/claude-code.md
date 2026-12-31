@@ -38,7 +38,7 @@ One response spans several transcript lines, may appear in several files and may
 
 ## If you change this
 
-- **Hits:** the helpers `_int`, `_lines`, `_s`, `_epoch` and `transcripts` are imported by [codex](codex.md) (`_int` also by [opencode](opencode.md)). Changing the `event_id` recipe re-inserts stored history. New `requests` token columns need `tokenscope/claudecode.py:_UPGRADE`. `tokenscope/init.py:collect` calls `ingest` positionally. The tool-result shape (used by `tokenscope/cli.py:_tool_results`, profile and optimise) is shared with `tokenscope/sources.py:_load_tool_results`.
+- **Hits:** the helpers `_int`, `_lines`, `_s`, `_epoch` and `transcripts` are imported by [codex](codex.md) (`_int` also by [opencode](opencode.md)). Changing the `event_id` recipe re-inserts stored history. New `requests` token columns need `tokenscope/claudecode.py:_UPGRADE`. `tokenscope/init.py:collect` calls `ingest` positionally. The tool-result shape (used through `tokenscope/sources.py:load_outputs`) is shared with `tokenscope/sources.py:_load_tool_results`.
 - **Does not hit:** `tokenscope/sources.py:_load_tool_results` is Hermes `state.db` only; transcript parsing is not there. `plugins/claude-code/` only runs the hook.
 
 ## Surfaces
