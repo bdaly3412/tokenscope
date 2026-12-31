@@ -322,14 +322,16 @@ def _release(lock, *owners, wait=HANDOVER_WAIT_SECONDS):
     is tried again until `wait` seconds are over."""
     until, mine = time.monotonic() + wait, {str(os.getpid()), str(os.getppid()), *owners}
     while True:
-        with contextlib.suppress(OSError), _guarded(lock, wait) as held:
-            if held:
-                try:
+        try:
+            with _guarded(lock, wait) as held:
+                if held:
                     if lock.read_text(encoding='ascii').strip() in mine or not _lock_is_live(lock, time.time()):
                         lock.unlink()
                     return
-                except FileNotFoundError:
-                    return
+        except FileNotFoundError:  # the lock, or its whole folder: nothing to release
+            return
+        except OSError:
+            pass
         if time.monotonic() >= until:
             return
         time.sleep(0.02)

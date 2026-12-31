@@ -394,6 +394,12 @@ def test_a_lock_that_windows_does_not_let_go_at_once_is_still_removed(tmp_path, 
     assert time.monotonic() - began < 1 and lock.exists()
 
 
+@pytest.mark.parametrize('folder', ['.', 'gone'])
+def test_no_lock_to_release_is_not_waited_for(tmp_path, monkeypatch, folder):
+    monkeypatch.setattr(hookrun.time, 'sleep', lambda s: pytest.fail('tried again'))
+    hookrun._release(tmp_path / folder / 'codex.lock', wait=10)
+
+
 def test_a_lock_is_not_released_while_somebody_looks_at_it(tmp_path):
     lock = tmp_path / 'x.lock'
     assert hookrun._acquire(lock, time.time())
