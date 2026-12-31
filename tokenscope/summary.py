@@ -116,6 +116,9 @@ def first_action(d):
         return NOT_ALL_CHECKED
     if d['by_model'] and d['by_model'][0][1] >= 50 and d.get('share_basis') != 'known usage':  # usage share alone is no evidence for a model change (optimise R05)
         model, pct = d['by_model'][0]
+        if len(d['by_model']) > 1 and d['by_model'][1][1] == pct:
+            return (f"{model} and {d['by_model'][1][0]} are level at {share_text(pct / 100)} of weighted use each; usage share alone does not "
+                    'justify a model change (record outcomes, then run `tokenscope optimise`)')
         return (f'{model} is {share_text(pct / 100)} of weighted use; usage share alone does not justify a model change '
                 '(record outcomes, then run `tokenscope optimise`)')
     if d.get('waste_unknown_calls'):

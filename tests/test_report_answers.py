@@ -170,3 +170,20 @@ def test_anomalies_does_not_call_a_baseline_of_1000_tokens_about_zero(median, wo
     from tokenscope import anomalies
     m = anomalies._metric(90_000, (90_000, 90_000), [(median, median)] * 29, 3.5, 7, floor=anomalies.FLOORS['peak_prompt_tokens'], log=True)
     assert m['state'] == 'new_activity' and words in anomalies._line('session a', 'peak_prompt_tokens', m)
+
+
+def test_no_winner_is_named_between_two_level_models_or_projects(tmp_path, capsys):
+    import sqlite3
+    db, now = tmp_path / 'tokenscope' / 'ledger.sqlite3', time.time()
+    for i in range(20):
+        call(db, i, 'ab'[i % 2], now - 1000 + i, now - 999 + i, 20_000, model='xy'[i % 2])
+    with sqlite3.connect(tmp_path / 'state.db') as c:
+        c.execute('CREATE TABLE sessions (id, model, cwd, git_repo_root, parent_session_id)')
+        c.executemany('INSERT INTO sessions VALUES (?,?,?,?,?)', [(s, m, f'/w/{s}', f'/w/{s}', None) for s, m in ('ax', 'by')])
+    first = lambda *shares: summary.first_action(dict(waste=[], by_model=list(shares)))
+    assert first(('x', 50), ('y', 50)).startswith('x and y are level at 50% of weighted use each')
+    assert first(('x', 52), ('y', 48)).startswith('x is 52% of weighted use')
+    optimise = said(capsys, 'optimise', '--home', tmp_path)
+    assert 'largest project a' not in optimise and 'largest project: none, several are level at 50.0%' in optimise
+    call(db, 99, 'a', now - 10, now - 9, 20_000, model='x')
+    assert 'largest project a: 52.4%' in said(capsys, 'optimise', '--home', tmp_path)
