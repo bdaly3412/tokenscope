@@ -294,7 +294,7 @@ def view(home=None, only=None, *, days=7, source='hermes', claude_dir=None, now=
     home, now = sources.hermes_home(home), now or time.time()
     ledgers = _ledgers(home, only, now)
     found = trust(home, only)
-    overlap = _overlap(home, ledgers, shared and only is None)  # across ledgers only when all of them are shown
+    overlap = _overlap(home, ledgers, shared)
     store = _outcome_store(home, now) if shared else None
     return dict(schema=SCHEMA, generated_at=now, ledgers=ledgers, agent_liveness='unknown',
                 recorded_calls_last_24h=[e['name'] for e in ledgers if e['calls_last_24h']], data_trust=found,

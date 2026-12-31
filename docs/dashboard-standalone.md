@@ -40,7 +40,7 @@ See [design standards](../DESIGN.md) and [validation](dashboard-redesign.md).
 
 Every disclosure is a native `<details>` element, so it opens with Enter or Space and is announced as expanded or collapsed.
 
-Above all figures, **Can you trust these figures?** says the data state for the chosen agent and period, with its reasons, what to do, and everything `tokenscope health` shows ([rules](measurement.md#data-health)). With one agent chosen, possible double counting is compared within each ledger only.
+Above all figures, **Can you trust these figures?** says the data state for the chosen agent and period, with its reasons, what to do, and everything `tokenscope health` shows ([rules](measurement.md#data-health)).
 
 ## API
 
