@@ -13,7 +13,6 @@ import os
 import re
 import sqlite3
 import sys
-import tempfile
 import time
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
@@ -31,7 +30,6 @@ except ImportError:
 AGENT = 'codex'
 KEEP = ('"session_meta"', '"turn_context"', '"token_usage_record"', '"token_count"', '"task_complete"',
         '"task_started"')
-CHECKPOINT = 'codex-checkpoint.json'
 MAX_EPOCH = 32503680000  # 3000-01-01; Windows gmtime fails a little past it, so later values are treated as absent
 MAX_LIMIT_FILES = 50
 PLAN = re.compile(r'[A-Za-z0-9_.-]{1,32}')
@@ -276,46 +274,29 @@ def _event(ts, event_id, use, model, session, turn, provider, skipped):
             'model': model, 'session_id': session, 'turn_id': turn, 'started_at': ts, **use}
 
 
-# --- checkpoint (file path hash -> size, mtime) ----------------------------------------------------------------
+# --- ingest ------------------------------------------------------------------------------------------------------
+
+_key = sdk.file_key
+
 
 def _checkpoint_path(home):
-    return sdk.ledger_path(sources.hermes_home(home), AGENT).parent / CHECKPOINT
+    return sdk.checkpoint_path(home, AGENT)
 
 
-def _key(path, root):
-    """Hash of the path relative to the Codex dir (posix form), so no absolute path or user name is derivable."""
-    try:
-        rel = Path(path).relative_to(root).as_posix()
-    except ValueError:
-        try:
-            rel = Path(path).resolve().relative_to(Path(root).resolve()).as_posix()
-        except (OSError, ValueError):
-            rel = Path(path).name  # never the absolute path: the name holds only the thread id and a timestamp
-    return hashlib.sha256(rel.encode('utf-8', 'replace')).hexdigest()
+def endings(path):
+    """Every dash-separated ending of a rollout's name: Codex ends it with the thread id."""
+    parts = path.name.split('.', 1)[0].split('-')
+    return ['-'.join(parts[i:]) for i in range(len(parts))]
 
 
-def _load_checkpoint(home):
-    try:
-        data = json.loads(_checkpoint_path(home).read_text(encoding='utf-8'))
-    except (OSError, ValueError):
-        return {}
-    return data if type(data) is dict else {}
+def readable(path):
+    """Whether this Python can read the file: a .zst one needs 3.14."""
+    return zstd is not None or not str(path).endswith('.zst')
 
 
-def _save_checkpoint(home, data):
-    path = _checkpoint_path(home)
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + '.', suffix='.tmp')
-    try:
-        with os.fdopen(fd, 'w', encoding='utf-8') as fh:
-            json.dump(data, fh, sort_keys=True)
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+def mark(path):
+    """What the checkpoint says of a file that was read. One read before its total was compared does not match."""
+    return {**sdk.file_mark(path), 'capture': CAPTURE}
 
 
 def _merged(a, b):
@@ -338,15 +319,12 @@ def ingest(codex_dir, home=None, since_days=None, dry_run=False, full=False, now
         files = session_files(codex_dir, skipped)
     except OSError as exc:
         raise ReadError(type(exc).__name__) from None
-    # the checkpoint holds only while the ledger does: not for one that was deleted, or that now keeps calls for longer
-    old = _load_checkpoint(home) if not full and sdk.file_state(home, AGENT, now)[1] else {}
-    old = {k: v for k, v in old.items() if type(v) is dict}  # an old/foreign checkpoint is just a full re-read
+    old = {} if full else sdk.load_checkpoint(home, AGENT, now)
     new, paired, scans, named, captured = {}, set(), {}, defaultdict(list), {}
-    key = sdk.setup_key(home, AGENT, dry_run)
-    for path in files:  # Codex ends a rollout's name with its thread id: index every dash-separated ending
-        parts = path.name.split('.', 1)[0].split('-')
-        for i in range(len(parts)):
-            named['-'.join(parts[i:])].append(path)
+    key, read = sdk.setup_key(home, AGENT, dry_run), set()
+    for path in files:
+        for ending in endings(path):
+            named[ending].append(path)
 
     def related(session, current):
         """The signatures and paired ids of the other files named for ``session``."""
@@ -359,16 +337,15 @@ def ingest(codex_dir, home=None, since_days=None, dry_run=False, full=False, now
 
     for path in files:
         try:
-            st = path.stat()
+            seen = mark(path)
         except OSError:
             skipped['unreadable_file'] += 1
             continue
-        mark = {'size': st.st_size, 'mtime_ns': st.st_mtime_ns, 'capture': CAPTURE}
-        if old.get(_key(path, codex_dir)) == mark:
+        if old.get(_key(path, codex_dir)) == seen:
             stats['unchanged_files'] += 1
-            new[_key(path, codex_dir)] = mark
+            new[_key(path, codex_dir)] = seen
             continue
-        if str(path).endswith('.zst') and zstd is None:
+        if not readable(path):
             skipped['zst_unsupported'] += 1
             continue
         bad = skipped['unreadable_file']
@@ -386,7 +363,8 @@ def ingest(codex_dir, home=None, since_days=None, dry_run=False, full=False, now
             elif _accepted(e):
                 found[e['event_id']] = combine(had, e)
         if skipped['unreadable_file'] == bad:  # an unreadable file is retried next run
-            new[_key(path, codex_dir)] = mark
+            new[_key(path, codex_dir)] = seen
+            read.add(path)
     events = [e for eid, e in found.items() if eid not in paired]  # another copy has this response's record
     if since is not None:
         kept = [e for e in events if e['started_at'] >= since]
@@ -400,7 +378,7 @@ def ingest(codex_dir, home=None, since_days=None, dry_run=False, full=False, now
         except ValueError:
             skipped['rejected_invalid'] += 1
     out, upgraded, issues = {}, 0, []
-    stored = sdk.ingest_files(AGENT, valid, home, out, skipped, full=since is None, dry_run=dry_run, now=now)
+    stored = sdk.ingest_files(AGENT, valid, home, out, skipped, folder=codex_dir, since=since, dry_run=dry_run, now=now)
     if stored:  # some were already stored: fill what this read knows and the row does not
         try:
             upgraded = complete(stored, home)
@@ -409,11 +387,14 @@ def ingest(codex_dir, home=None, since_days=None, dry_run=False, full=False, now
             issues.append(f'upgrade skipped: {type(exc).__name__}')
     if captured and not dry_run:
         try:
-            capture.save(sdk.ledger_path(sources.hermes_home(home), AGENT), captured, replace=not old, now=now)
+            whole = {s for s in captured if not old or named.get(s) and read.issuperset(named[s])}  # every file of the session was read
+            for replace in (True, False):
+                if some := {s: c for s, c in captured.items() if (s in whole) == replace}:
+                    capture.save(sdk.ledger_path(sources.hermes_home(home), AGENT), some, replace=replace, now=now)
         except (OSError, sqlite3.Error) as exc:
             issues.append(f'capture check not kept: {type(exc).__name__}')
     if not dry_run and since is None and not issues:
-        _save_checkpoint(home, new)
+        sdk.save_checkpoint(home, AGENT, new)
     skipped = {k: v for k, v in sorted(skipped.items()) if v}
     return {'files': len(files), **out, 'upgraded': upgraded, 'skipped': skipped,
             **dict(sorted(stats.items())), 'capture': capture.summary(captured), 'dry_run': dry_run, **({'issues': issues} if issues else {})}

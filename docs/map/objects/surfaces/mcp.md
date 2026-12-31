@@ -4,7 +4,7 @@ universe: live
 status: verified
 verified: 2026-12-26 514bcda
 title: mcp
-description: Read-only MCP server over stdio exposing six reports as tools.
+description: MCP server over stdio exposing six reports as tools.
 files: [tokenscope/mcpserver.py]
 tests: [tests/test_mcp.py]
 ---
@@ -22,6 +22,7 @@ The output goes into a model's context, so results are aggregates, scrubbed and 
 - Six tools in `tokenscope/mcpserver.py:TOOLS`, dispatched by `tokenscope/mcpserver.py:RUN`; arguments are checked by `tokenscope/mcpserver.py:_args`.
 - Protocol versions: `tokenscope/mcpserver.py:SUPPORTED`. Methods: `tokenscope/mcpserver.py:handle`.
 - Every payload passes `tokenscope/mcpserver.py:_scrub`; limits are `tokenscope/mcpserver.py:MAX_TEXT` and `tokenscope/mcpserver.py:MAX_LINE`.
+- Before a call, `tokenscope/refresh.py:update` reads new agent files, so tools are annotated read-only only with `--no-ingest` or the variable at 0.
 - Results are memoised per tool, arguments, ledger file stamps and minute: `tokenscope/mcpserver.py:call_tool`, `tokenscope/mcpserver.py:_stamp`.
 - `tokenscope/mcpserver.py:run` points `sys.stdout` at stderr before serving.
 - `opencode` is not a choice in `tokenscope/mcpserver.py:AGENTS` or a row in `tokenscope/mcpserver.py:COMPARED`; `all` still reads its ledger, so per-agent rows can sum below the total.
@@ -43,4 +44,4 @@ The output goes into a model's context, so results are aggregates, scrubbed and 
 | Surface | Role |
 |---|---|
 | MCP clients | read |
-| Ledgers, state files | read only |
+| Ledgers | read; written by the [automatic update](../ingest/hooks-and-init.md) |

@@ -1,6 +1,7 @@
-"""`tokenscope mcp`: a read-only MCP server (JSON-RPC 2.0 over stdio, newline-delimited, spec 2025-06-18) that exposes
-TokenScope's existing reports as tools. Stdlib only. It reads the local ledgers and nothing else: no network, no
-model calls, no writes. Results carry aggregates and identifiers already in the ledgers (model names, 8-hex session
+"""`tokenscope mcp`: an MCP server (JSON-RPC 2.0 over stdio, newline-delimited, spec 2025-06-18) that exposes
+TokenScope's existing reports as tools. Stdlib only: no network, no model calls. Before a tool
+answers, the ledgers of agents this home already records are brought up to date (refresh.py): that writes TokenScope's own
+files, never the agent's, and `--no-ingest` leaves it out. Results carry aggregates and identifiers already in the ledgers (model names, 8-hex session
 ids, tool names); never prompts, replies, file paths, command lines or money. stdout carries only JSON-RPC; logs go to
 stderr. Weighted units are a proxy, not billing.
 """
@@ -12,7 +13,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import breakdown, dashboard_data as dd, health, sources
+from . import breakdown, dashboard_data as dd, health, refresh, sources
 from .measure import answered, figure, incomplete, public, span_text
 from .optimise import clean
 
@@ -345,7 +346,7 @@ def _trusted(home, args, now, text, data, told):
     return f'{warn} {text}' if warn else text, dict(data, data_trust=found)
 
 
-def call_tool(home, name, arguments, now=None):
+def call_tool(home, name, arguments, now=None, ingest=None):
     """A tools/call result dict. Fixed error texts only; details go to stderr."""
     def fail(text):
         return {'content': [{'type': 'text', 'text': text}], 'isError': True}
@@ -354,6 +355,7 @@ def call_tool(home, name, arguments, now=None):
     if err:
         return fail(f'Invalid arguments: {err}.')
     now = now or time.time()
+    told = refresh.update(home, _only(home, args.get('agent', 'all')), on=ingest)
     key = (name, tuple(sorted(args.items())), _stamp(home), int(now // 60))
     if key not in _memo:
         saved, sources.SCAN_TTL = sources.SCAN_TTL, 30  # the loads inside one call share a ledger scan
@@ -378,6 +380,9 @@ def call_tool(home, name, arguments, now=None):
     text, data, blob = _memo[key]
     if len(blob) > MAX_TEXT:
         return fail(ERR_BIG)
+    if told:  # not part of the memo: it changes when the ledgers do not
+        data = dict(data, updates=[dict(agent=e['agent'], state=e['state'], updated_at=e['updated_at']) for e in told])
+        text = f'{text} {refresh.line(told)}.'
     return {'content': [{'type': 'text', 'text': clean(_text(text), 4000)}], 'structuredContent': data, 'isError': False}
 
 
@@ -385,7 +390,7 @@ def _err(rid, code, message):
     return {'jsonrpc': '2.0', 'id': rid, 'error': {'code': code, 'message': message}}
 
 
-def handle(msg, home, now=None):
+def handle(msg, home, now=None, ingest=None):
     """The JSON-RPC response for one decoded message, or None for a notification."""
     if not isinstance(msg, dict) or msg.get('jsonrpc') != '2.0' or not isinstance(msg.get('method'), str):
         return _err(msg.get('id') if isinstance(msg, dict) and type(msg.get('id')) in (int, str) else None, -32600, 'Invalid Request')
@@ -403,12 +408,13 @@ def handle(msg, home, now=None):
     elif method == 'ping':
         result = {}
     elif method == 'tools/list':
-        result = {'tools': TOOLS}
+        reads = not (refresh.enabled() if ingest is None else ingest)  # bringing the ledgers up to date is a write
+        result = {'tools': [dict(t, annotations={**t['annotations'], 'readOnlyHint': reads}) for t in TOOLS]}
     elif method == 'tools/call':
         name = params.get('name')
         if not isinstance(name, str) or name not in BY_NAME:
             return _err(rid, -32602, 'Unknown tool')
-        result = call_tool(home, name, params.get('arguments'), now)
+        result = call_tool(home, name, params.get('arguments'), now, ingest)
     else:
         return _err(rid, -32601, 'Method not found')
     return {'jsonrpc': '2.0', 'id': rid, 'result': result}
@@ -419,7 +425,7 @@ def _send(out, obj):
     out.flush()
 
 
-def serve(stdin, stdout, home, now=None):
+def serve(stdin, stdout, home, now=None, ingest=None):
     """Read newline-delimited JSON-RPC from binary `stdin` until EOF; write responses to binary `stdout`."""
     while True:
         line = stdin.readline(MAX_LINE + 1)
@@ -438,7 +444,7 @@ def serve(stdin, stdout, home, now=None):
             _send(stdout, _err(None, -32700, 'Parse error'))
             continue
         try:
-            reply = handle(msg, home, now)
+            reply = handle(msg, home, now, ingest)
         except Exception as e:  # noqa: BLE001 - never let one request end the session
             print(f'tokenscope mcp: internal error: {type(e).__name__}', file=sys.stderr)
             reply = _err(msg.get('id') if isinstance(msg, dict) and type(msg.get('id')) in (int, str) else None, -32603, 'Internal error')
@@ -451,7 +457,7 @@ def run(args):
     out = sys.stdout.buffer
     sys.stdout = sys.stderr  # a stray print() in any imported module goes to stderr, never into the protocol stream
     try:
-        return serve(sys.stdin.buffer, out, home)
+        return serve(sys.stdin.buffer, out, home, **({'ingest': False} if getattr(args, 'no_ingest', False) else {}))
     except KeyboardInterrupt:
         return 0
     except OSError as e:  # a closed pipe is BrokenPipeError, or EINVAL on Windows: a clean exit, but say what it was

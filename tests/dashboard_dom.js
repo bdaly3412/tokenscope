@@ -80,7 +80,7 @@ Object.assign(globalThis, {
   IntersectionObserver: class { constructor(f) { this.f = f; } observe() { seen.push(this); } disconnect() { this.f = () => {}; } },
   fetch: async (url, options) => {
     const [route, query] = url.slice(5).split('?'), asked = new URLSearchParams(query);
-    log.asked.push({ route, days: asked.get('days'), source: asked.get('source'), token: options.headers['X-TokenScope-Token'] });
+    log.asked.push({ route, days: asked.get('days'), source: asked.get('source'), token: options.headers['X-TokenScope-Token'], method: options.method || 'GET', force: asked.get('force') });
     return { status: 200, json: async () => structuredClone(input.payloads[route]) };
   },
   setInterval: () => 0,
@@ -91,7 +91,7 @@ console.error = (e) => log.errors.push(String(e && e.stack || e));
 process.on('unhandledRejection', (e) => log.errors.push('unhandled ' + (e.stack || e)));
 
 const settle = async () => { for (let i = 0; i < 12; i++) await new Promise((r) => setTimeout(r, 2)); };
-const note = (name) => { log.texts[name] = Object.fromEntries(document.querySelectorAll('main > section, .lead > section, .opening > section, #onboarding, #sec-usage').map((s) => [s.id, s.textContent])); log.texts[name].busy = document.querySelectorAll('[aria-busy=true]').map((n) => n.id).join(' '); };
+const note = (name) => { log.texts[name] = Object.fromEntries(document.querySelectorAll('#updates, #age, main > section, .lead > section, .opening > section, #onboarding, #sec-usage').map((s) => [s.id, s.textContent])); log.texts[name].busy = document.querySelectorAll('[aria-busy=true]').map((n) => n.id).join(' '); };
 const STEPS = {
   scroll: () => { for (const o of seen) o.f([{ isIntersecting: true }]); },
   open: () => { for (const d of document.querySelectorAll('details')) d.open = true; },

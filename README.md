@@ -246,6 +246,8 @@ flowchart TD
     S --> V
 ```
 
+On `main`†, reports, the dashboard and MCP tools first read what is new in the files of the agents you have already ingested ([how, and how to switch it off](docs/commands.md#automatic-update)). In the latest release, run `tokenscope init` or `ingest` again to add new usage.
+
 The runtime uses only the Python standard library. TokenScope does not proxy your model traffic.
 
 ## Privacy and security

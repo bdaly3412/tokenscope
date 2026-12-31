@@ -26,7 +26,7 @@ One response spans several transcript lines, may appear in several files and may
 - The newest response of a file modified within `tokenscope/claudecode.py:IN_PROGRESS` (120 s) is deferred (`tokenscope/claudecode.py:ingest`).
 - `ON CONFLICT DO NOTHING` cannot complete a row stored mid-stream, so `tokenscope/claudecode.py:_UPGRADE` fills unknowns and raises `output_tokens` directly in SQL (`tokenscope/claudecode.py:_upgrade`).
 - How Claude Code was set up at each response: `tokenscope/claudecode.py:_Setup`, from an allowlist; names and texts stay in memory.
-- No checkpoint: every run reads every transcript.
+- `tokenscope ingest` reads every transcript. The automatic update (`changed=True`) skips files that match `claude-code-checkpoint.json`; a file with a deferred response is never in it.
 - `tokenscope/claudecode.py:complete` and `tokenscope/claudecode.py:combine` complete stored Codex and OpenCode rows; `tokenscope/claudecode.py:session_meta` gives a session's project.
 - `tokenscope/claudecode.py:load_tool_results` runs at report time, stores nothing; a subagent is its own session `<sessionId>:<agentId>`. `tokenscope/claudecode.py:load_contexts` (for [composition](../reports/composition.md)) maps responses to contexts and lists what was loaded, with the system prompt and tools of each recorded request.
 

@@ -1,6 +1,6 @@
 # Performance
 
-TokenScope is a profiler, so it should be cheap to run. Every report is read-only and opens ledgers and `state.db` with SQLite read-only; nothing is kept in a daemon. The only code on the agent's hot path is the observer hook, which writes one row per API call (about 4 ms per call on a laptop, measured with `tokenscope.core.record`; the call it measures takes seconds).
+TokenScope is a profiler, so it should be cheap to run. Every report opens ledgers and `state.db` with SQLite read-only. Before that it reads new agent files, which adds 0.1 to 0.3 s and 2 s at most ([measurements](commands.md#automatic-update)). Nothing is kept in a daemon. The only code on the agent's hot path is the observer hook, which writes one row per API call (about 4 ms per call on a laptop, measured with `tokenscope.core.record`; the call it measures takes seconds).
 
 ## v0.8.2
 

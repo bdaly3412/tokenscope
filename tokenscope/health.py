@@ -204,9 +204,11 @@ def _entry(name, directory, now):
 
 
 def _ledgers(home, only, now):
-    out = []
+    from . import refresh  # local: it loads the readers of the agents' files. on=False: it only looks, and says what reports say
+
+    out, read = [], {e['agent']: e['updated_at'] for e in refresh.update(home, only, on=False)}
     for name, directory in sources.profile_dirs(home, only):
-        entry = _entry(name, directory, now)
+        entry = dict(_entry(name, directory, now), brought_up_to_date_at=read.get(name))
         # the home itself needs no ledger when only other profiles or agents record
         if not (name == 'default' and entry['ledger'] == 'not_initialized' and not (directory / 'state.db').exists()):
             out.append(entry)
@@ -358,7 +360,8 @@ def _ledger_text(e):
     undated = f", {e['undated_calls']:,} without a usable start time" if e['undated_calls'] else ''
     return (f"{e['name']}: {e['observed_rows']:,} calls, {_count(e['calls_last_24h'])} in the last 24h{undated}",
             [f"recorded calls: first {_when(e['first_call_at'])}, last {_when(e['last_call_at'])}",
-             f"last successful ingestion: {_when(e['last_successful_ingestion_at'])}",
+             f"last successful ingestion: {_when(e['last_successful_ingestion_at'])}"
+             + (f"; last brought up to date: {_when(e['brought_up_to_date_at'])}" if e['brought_up_to_date_at'] else ''),
              f"missing counters: {missing or 'none'}; contradictory cache rows: {e['contradictory_cache_rows']:,}",
              f"every call recorded: {_captured(e['capture'])}",
              f"dropped: {_count(e['dropped_events'], 'no count recorded')}; duplicates refused: "

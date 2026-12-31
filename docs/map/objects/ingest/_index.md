@@ -3,6 +3,6 @@
 
 - [claude-code](claude-code.md) - Ingest Claude Code transcripts and derive their tool results
 - [codex](codex.md) - Ingest OpenAI Codex session files, with a checkpoint
-- [hooks-and-init](hooks-and-init.md) - Non-blocking agent hook ingest and first-run `init`
+- [hooks-and-init](hooks-and-init.md) - Non-blocking agent hook ingest, the automatic update before a report, and first-run `init`
 - [opencode](opencode.md) - Ingest the OpenCode SQLite session database
 - [sdk-and-otel](sdk-and-otel.md) - The usage.v1 write path for agents, and OTLP/JSON input

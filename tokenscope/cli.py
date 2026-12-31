@@ -1243,12 +1243,12 @@ def build_parser():
     hk.add_argument('--event', help='hook event name, only for the one-line error log')
     hk.add_argument('--_run-ingest', dest='run_ingest', action='store_true', help=argparse.SUPPRESS)  # the detached child
     hk.add_argument('--since', type=_positive, help=argparse.SUPPRESS)
-    wd = commands.add_parser('dashboard', help='local web dashboard over every ledger (loopback only, read-only; Ctrl-C stops)')
+    wd = commands.add_parser('dashboard', help='local web dashboard over every ledger (loopback only; Ctrl-C stops)')
     wd.add_argument('--port', type=_port, default=0, metavar='PORT', help='default 0: a free port')
     wd.add_argument('--no-open', action='store_true', help='print the URL and do not open a browser')
     wd.add_argument('--days', type=_days_arg, default=7, help='day range the page opens with, 1-90 (default 7)')
     wd.add_argument('--home', type=Path, help=home_help)
-    mc = commands.add_parser('mcp', help='read-only MCP server over stdio exposing these reports as tools (no network, no writes)')
+    mc = commands.add_parser('mcp', help='MCP server over stdio exposing these reports as tools (no network; writes only its own ledgers)')
     mc.add_argument('--home', type=Path, help=home_help)
     sl = commands.add_parser('statusline', help="one-line status for Claude Code's statusLine setting (reads its JSON on stdin)")
     from .statusline import add_arguments
@@ -1267,6 +1267,9 @@ def build_parser():
         pc.add_argument(f'--{flag}', type=int, default=default, help='pinned Hermes value (default %(default)s)')
     pc.add_argument('--daily-limit', type=int, default=720, help='operator daily stop on attempt_upper_bound (default %(default)s)')
     pc.add_argument('--window-limit', type=int, default=180, help='operator 5-minute stop on k x message rows (default %(default)s)')
+    from .refresh import add_flags
+
+    add_flags(commands)
     return parser
 
 
@@ -1368,6 +1371,14 @@ def _main(argv, ingest_timeout):
     if (args.db is not None and args.command not in DB_COMMANDS | {'hook'}
             and not (args.command == 'context' and args.action == 'inspect') and not _scope_to_db(args)):
         return 2
+    from . import refresh
+
+    if refresh.applies(args):
+        return refresh.around(args, lambda: _dispatch(args, parser, ingest_timeout))
+    return _dispatch(args, parser, ingest_timeout)
+
+
+def _dispatch(args, parser, ingest_timeout):
     if args.command == 'mcp':
         from . import mcpserver
 
