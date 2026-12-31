@@ -27,3 +27,10 @@ def test_whatif_tells_the_profiles_apart(home):
 
 def test_whatif_keeps_the_full_name_where_the_short_one_is_taken():
     assert whatif.labels(['agent:codex', 'codex', 'agent:opencode']) == ['agent:codex', 'codex', 'opencode']
+
+
+def test_waste_says_which_rebuilds_could_not_be_judged(home):
+    d = home.json('waste', '--home', home.home, '--source', 'claude-code', '--claude-dir', home.dirs['claude-code'], '--json')
+    assert d['idle_gap_rebuilds_unknown'] == 3 and d['idle_gap_rebuilds'] == 0
+    text = home.cli('waste', '--home', home.home, '--source', 'claude-code', '--claude-dir', home.dirs['claude-code'])
+    assert '3 more calls may be rebuilds after an idle gap' in text  # silence read as: there were none

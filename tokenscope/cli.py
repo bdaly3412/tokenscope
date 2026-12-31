@@ -496,6 +496,8 @@ def _v2(args):
                           for w in data['findings']]
                          + ([f"{data['unknown_cache_write_calls']:,} calls did not report cache writes, so rebuilds may be missing here"]
                             if data['unknown_cache_write_calls'] else [])
+                         + ([f"{n:,} more calls may be rebuilds after an idle gap: how long the session sat idle, or what was written, is not "
+                             'recorded'] if (n := data['idle_gap_rebuilds_unknown']) else [])
                          + [x for x in [sources.not_checked_text(cov)] if x]
                          + [sources.left_out_text(data['failed_calls_left_out'], data['other_attempts_left_out']),
                             data['heuristic_note']])
