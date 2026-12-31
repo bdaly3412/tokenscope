@@ -1,0 +1,58 @@
+=== prompt ===
+Fix `spiral(matrix)` in solution.py. It returns the elements of a rectangular list of lists in clockwise spiral order,
+starting top left. An empty matrix, or one of empty rows, gives []. Rows of different lengths raise ValueError. The input
+must not be changed.
+=== start ===
+def spiral(matrix):
+    out = []
+    while matrix:
+        out += matrix.pop(0)
+        for row in matrix:
+            out.append(row.pop())
+        if matrix:
+            out += matrix.pop()[::-1]
+        for row in matrix[::-1]:
+            out.append(row.pop(0))
+    return out
+=== right ===
+def spiral(matrix):
+    if len({len(r) for r in matrix}) > 1:
+        raise ValueError('ragged')
+    rows = [list(r) for r in matrix]
+    out = []
+    while rows and rows[0]:
+        out += rows.pop(0)
+        rows = [list(r) for r in zip(*rows)][::-1]
+    return out
+=== right2 ===
+def spiral(matrix):
+    if any(len(r) != len(matrix[0]) for r in matrix):
+        raise ValueError('ragged')
+    if not matrix or not matrix[0]:
+        return []
+    top, bottom, left, right = 0, len(matrix) - 1, 0, len(matrix[0]) - 1
+    out = []
+    while top <= bottom and left <= right:
+        out += [matrix[top][c] for c in range(left, right + 1)]
+        out += [matrix[r][right] for r in range(top + 1, bottom + 1)]
+        if top < bottom and left < right:
+            out += [matrix[bottom][c] for c in range(right - 1, left - 1, -1)]
+            out += [matrix[r][left] for r in range(bottom - 1, top, -1)]
+        top, bottom, left, right = top + 1, bottom - 1, left + 1, right - 1
+    return out
+=== wrong ===
+def spiral(matrix):
+    rows = [list(r) for r in matrix]
+    out = []
+    while rows and rows[0]:
+        out += rows.pop(0)
+        rows = [list(r) for r in zip(*rows)][::-1]
+    return out
+=== check ===
+m = [[1, 2, 3], [4, 5, 6], [7, 8, 9]]
+assert solution.spiral(m) == [1, 2, 3, 6, 9, 8, 7, 4, 5] and m == [[1, 2, 3], [4, 5, 6], [7, 8, 9]]
+assert solution.spiral([[1, 2, 3]]) == [1, 2, 3] and solution.spiral([[1], [2], [3]]) == [1, 2, 3]
+assert solution.spiral([[1, 2, 3], [4, 5, 6]]) == [1, 2, 3, 6, 5, 4]
+assert solution.spiral([[1, 2], [3, 4], [5, 6]]) == [1, 2, 4, 6, 5, 3]
+assert solution.spiral([]) == [] and solution.spiral([[], []]) == []
+raises(ValueError, solution.spiral, [[1, 2], [3]])

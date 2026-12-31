@@ -1,0 +1,55 @@
+{
+ "experiment": "focused-146",
+ "suite": "suite.json",
+ "baseline": "broad",
+ "arms": [
+  {
+   "label": "broad"
+  },
+  {
+   "label": "focused"
+  }
+ ],
+ "blocks": 2,
+ "task_types": {
+  "allocate": "python-fix",
+  "bounds": "python-fix",
+  "brackets": "python-fix",
+  "bucket": "python-fix",
+  "column": "python-fix",
+  "cronfield": "python-fix",
+  "csvline": "python-fix",
+  "cursor": "python-fix",
+  "deepmerge": "python-fix",
+  "dictdiff": "python-fix",
+  "duration": "python-fix",
+  "intervals": "python-fix",
+  "ipv4": "python-fix",
+  "isbn": "python-fix",
+  "natsort": "python-fix",
+  "normpath": "python-fix",
+  "percentile": "python-fix",
+  "permissions": "python-fix",
+  "querystring": "python-fix",
+  "rle": "python-fix",
+  "roman": "python-fix",
+  "schedule": "python-fix",
+  "semver": "python-fix",
+  "settings": "python-fix",
+  "shortest": "python-fix",
+  "spiral": "python-fix",
+  "stock": "python-fix",
+  "storage": "python-fix",
+  "taskqueue": "python-fix",
+  "template": "python-fix",
+  "toposort": "python-fix",
+  "transfers": "python-fix",
+  "ttlcache": "python-fix",
+  "windowmax": "python-fix",
+  "workdays": "python-fix",
+  "wrap": "python-fix"
+ },
+ "margin": 0.1,
+ "cooldown_s": 600,
+ "target_saving": 0.2
+}

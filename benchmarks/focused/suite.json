@@ -1,0 +1,512 @@
+{
+ "suite": "focused-146",
+ "config": {
+  "label": "focused-146"
+ },
+ "tasks": [
+  {
+   "id": "allocate",
+   "cmd": [
+    "python3",
+    "run_task.py",
+    "allocate"
+   ],
+   "check": [
+    "python3",
+    "grade.py",
+    "allocate"
+   ],
+   "timeout_s": 900
+  },
+  {
+   "id": "bounds",
+   "cmd": [
+    "python3",
+    "run_task.py",
+    "bounds"
+   ],
+   "check": [
+    "python3",
+    "grade.py",
+    "bounds"
+   ],
+   "timeout_s": 900
+  },
+  {
+   "id": "brackets",
+   "cmd": [
+    "python3",
+    "run_task.py",
+    "brackets"
+   ],
+   "check": [
+    "python3",
+    "grade.py",
+    "brackets"
+   ],
+   "timeout_s": 900
+  },
+  {
+   "id": "bucket",
+   "cmd": [
+    "python3",
+    "run_task.py",
+    "bucket"
+   ],
+   "check": [
+    "python3",
+    "grade.py",
+    "bucket"
+   ],
+   "timeout_s": 900
+  },
+  {
+   "id": "column",
+   "cmd": [
+    "python3",
+    "run_task.py",
+    "column"
+   ],
+   "check": [
+    "python3",
+    "grade.py",
+    "column"
+   ],
+   "timeout_s": 900
+  },
+  {
+   "id": "cronfield",
+   "cmd": [
+    "python3",
+    "run_task.py",
+    "cronfield"
+   ],
+   "check": [
+    "python3",
+    "grade.py",
+    "cronfield"
+   ],
+   "timeout_s": 900
+  },
+  {
+   "id": "csvline",
+   "cmd": [
+    "python3",
+    "run_task.py",
+    "csvline"
+   ],
+   "check": [
+    "python3",
+    "grade.py",
+    "csvline"
+   ],
+   "timeout_s": 900
+  },
+  {
+   "id": "cursor",
+   "cmd": [
+    "python3",
+    "run_task.py",
+    "cursor"
+   ],
+   "check": [
+    "python3",
+    "grade.py",
+    "cursor"
+   ],
+   "timeout_s": 900
+  },
+  {
+   "id": "deepmerge",
+   "cmd": [
+    "python3",
+    "run_task.py",
+    "deepmerge"
+   ],
+   "check": [
+    "python3",
+    "grade.py",
+    "deepmerge"
+   ],
+   "timeout_s": 900
+  },
+  {
+   "id": "dictdiff",
+   "cmd": [
+    "python3",
+    "run_task.py",
+    "dictdiff"
+   ],
+   "check": [
+    "python3",
+    "grade.py",
+    "dictdiff"
+   ],
+   "timeout_s": 900
+  },
+  {
+   "id": "duration",
+   "cmd": [
+    "python3",
+    "run_task.py",
+    "duration"
+   ],
+   "check": [
+    "python3",
+    "grade.py",
+    "duration"
+   ],
+   "timeout_s": 900
+  },
+  {
+   "id": "intervals",
+   "cmd": [
+    "python3",
+    "run_task.py",
+    "intervals"
+   ],
+   "check": [
+    "python3",
+    "grade.py",
+    "intervals"
+   ],
+   "timeout_s": 900
+  },
+  {
+   "id": "ipv4",
+   "cmd": [
+    "python3",
+    "run_task.py",
+    "ipv4"
+   ],
+   "check": [
+    "python3",
+    "grade.py",
+    "ipv4"
+   ],
+   "timeout_s": 900
+  },
+  {
+   "id": "isbn",
+   "cmd": [
+    "python3",
+    "run_task.py",
+    "isbn"
+   ],
+   "check": [
+    "python3",
+    "grade.py",
+    "isbn"
+   ],
+   "timeout_s": 900
+  },
+  {
+   "id": "natsort",
+   "cmd": [
+    "python3",
+    "run_task.py",
+    "natsort"
+   ],
+   "check": [
+    "python3",
+    "grade.py",
+    "natsort"
+   ],
+   "timeout_s": 900
+  },
+  {
+   "id": "normpath",
+   "cmd": [
+    "python3",
+    "run_task.py",
+    "normpath"
+   ],
+   "check": [
+    "python3",
+    "grade.py",
+    "normpath"
+   ],
+   "timeout_s": 900
+  },
+  {
+   "id": "percentile",
+   "cmd": [
+    "python3",
+    "run_task.py",
+    "percentile"
+   ],
+   "check": [
+    "python3",
+    "grade.py",
+    "percentile"
+   ],
+   "timeout_s": 900
+  },
+  {
+   "id": "permissions",
+   "cmd": [
+    "python3",
+    "run_task.py",
+    "permissions"
+   ],
+   "check": [
+    "python3",
+    "grade.py",
+    "permissions"
+   ],
+   "timeout_s": 900
+  },
+  {
+   "id": "querystring",
+   "cmd": [
+    "python3",
+    "run_task.py",
+    "querystring"
+   ],
+   "check": [
+    "python3",
+    "grade.py",
+    "querystring"
+   ],
+   "timeout_s": 900
+  },
+  {
+   "id": "rle",
+   "cmd": [
+    "python3",
+    "run_task.py",
+    "rle"
+   ],
+   "check": [
+    "python3",
+    "grade.py",
+    "rle"
+   ],
+   "timeout_s": 900
+  },
+  {
+   "id": "roman",
+   "cmd": [
+    "python3",
+    "run_task.py",
+    "roman"
+   ],
+   "check": [
+    "python3",
+    "grade.py",
+    "roman"
+   ],
+   "timeout_s": 900
+  },
+  {
+   "id": "schedule",
+   "cmd": [
+    "python3",
+    "run_task.py",
+    "schedule"
+   ],
+   "check": [
+    "python3",
+    "grade.py",
+    "schedule"
+   ],
+   "timeout_s": 900
+  },
+  {
+   "id": "semver",
+   "cmd": [
+    "python3",
+    "run_task.py",
+    "semver"
+   ],
+   "check": [
+    "python3",
+    "grade.py",
+    "semver"
+   ],
+   "timeout_s": 900
+  },
+  {
+   "id": "settings",
+   "cmd": [
+    "python3",
+    "run_task.py",
+    "settings"
+   ],
+   "check": [
+    "python3",
+    "grade.py",
+    "settings"
+   ],
+   "timeout_s": 900
+  },
+  {
+   "id": "shortest",
+   "cmd": [
+    "python3",
+    "run_task.py",
+    "shortest"
+   ],
+   "check": [
+    "python3",
+    "grade.py",
+    "shortest"
+   ],
+   "timeout_s": 900
+  },
+  {
+   "id": "spiral",
+   "cmd": [
+    "python3",
+    "run_task.py",
+    "spiral"
+   ],
+   "check": [
+    "python3",
+    "grade.py",
+    "spiral"
+   ],
+   "timeout_s": 900
+  },
+  {
+   "id": "stock",
+   "cmd": [
+    "python3",
+    "run_task.py",
+    "stock"
+   ],
+   "check": [
+    "python3",
+    "grade.py",
+    "stock"
+   ],
+   "timeout_s": 900
+  },
+  {
+   "id": "storage",
+   "cmd": [
+    "python3",
+    "run_task.py",
+    "storage"
+   ],
+   "check": [
+    "python3",
+    "grade.py",
+    "storage"
+   ],
+   "timeout_s": 900
+  },
+  {
+   "id": "taskqueue",
+   "cmd": [
+    "python3",
+    "run_task.py",
+    "taskqueue"
+   ],
+   "check": [
+    "python3",
+    "grade.py",
+    "taskqueue"
+   ],
+   "timeout_s": 900
+  },
+  {
+   "id": "template",
+   "cmd": [
+    "python3",
+    "run_task.py",
+    "template"
+   ],
+   "check": [
+    "python3",
+    "grade.py",
+    "template"
+   ],
+   "timeout_s": 900
+  },
+  {
+   "id": "toposort",
+   "cmd": [
+    "python3",
+    "run_task.py",
+    "toposort"
+   ],
+   "check": [
+    "python3",
+    "grade.py",
+    "toposort"
+   ],
+   "timeout_s": 900
+  },
+  {
+   "id": "transfers",
+   "cmd": [
+    "python3",
+    "run_task.py",
+    "transfers"
+   ],
+   "check": [
+    "python3",
+    "grade.py",
+    "transfers"
+   ],
+   "timeout_s": 900
+  },
+  {
+   "id": "ttlcache",
+   "cmd": [
+    "python3",
+    "run_task.py",
+    "ttlcache"
+   ],
+   "check": [
+    "python3",
+    "grade.py",
+    "ttlcache"
+   ],
+   "timeout_s": 900
+  },
+  {
+   "id": "windowmax",
+   "cmd": [
+    "python3",
+    "run_task.py",
+    "windowmax"
+   ],
+   "check": [
+    "python3",
+    "grade.py",
+    "windowmax"
+   ],
+   "timeout_s": 900
+  },
+  {
+   "id": "workdays",
+   "cmd": [
+    "python3",
+    "run_task.py",
+    "workdays"
+   ],
+   "check": [
+    "python3",
+    "grade.py",
+    "workdays"
+   ],
+   "timeout_s": 900
+  },
+  {
+   "id": "wrap",
+   "cmd": [
+    "python3",
+    "run_task.py",
+    "wrap"
+   ],
+   "check": [
+    "python3",
+    "grade.py",
+    "wrap"
+   ],
+   "timeout_s": 900
+  }
+ ]
+}

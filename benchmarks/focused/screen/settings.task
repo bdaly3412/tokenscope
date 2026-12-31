@@ -1,0 +1,365 @@
+=== prompt ===
+Users say the app ignores some of their settings: things they set in the environment or on the command line do not take
+effect, or come through as the wrong kind of value. Make configuration loading behave as the README describes.
+=== start: README.md ===
+# app
+
+Settings come from four places. Each one overrides the ones before it:
+
+1. built-in defaults (`app/defaults.py`)
+2. a JSON config file
+3. environment variables starting `APP_`
+4. command-line overrides, `key=value`
+
+A key is a dotted path, such as `server.port`. In an environment variable, a double underscore separates the levels and
+a single underscore is part of the name: `APP_SERVER__MAX_CONNS=5` sets `server.max_conns`.
+
+Environment and command-line values are text. They are converted to the type of the default: integers, booleans
+(`true/false/yes/no/1/0`, any case), comma-separated lists (empty text is an empty list), or plain strings. A setting
+whose default is `None` is an optional string; the text `none` sets it back to `None`.
+
+Sections merge key by key. Lists are replaced, never appended. An unknown key, or a value that cannot be converted, is a
+`ConfigError` from every source, so that typos do not pass silently. A config file must hold values of the right types
+already (an integer is not a boolean); `null` is allowed only where the default is `None`.
+
+Loading never changes the built-in defaults.
+=== start: app/__init__.py ===
+=== start: app/defaults.py ===
+DEFAULTS = {
+    'server': {'host': 'localhost', 'port': 8080, 'max_conns': 100, 'tls': False},
+    'log': {'level': 'info', 'file': None, 'tags': ['app']},
+}
+=== start: app/errors.py ===
+class ConfigError(Exception):
+    pass
+=== start: app/sources.py ===
+import json
+
+
+def from_file(path):
+    if path is None:
+        return {}
+    with open(path, encoding='utf-8') as f:
+        return json.load(f)
+
+
+def from_env(environ):
+    out = {}
+    for name, value in environ.items():
+        if name.startswith('APP_'):
+            node = out
+            *parents, leaf = name[4:].lower().split('_')
+            for part in parents:
+                node = node.setdefault(part, {})
+            node[leaf] = value
+    return out
+
+
+def from_args(args):
+    out = {}
+    for arg in args:
+        key, value = arg.split('=')
+        node = out
+        *parents, leaf = key.split('.')
+        for part in parents:
+            node = node.setdefault(part, {})
+        node[leaf] = value
+    return out
+=== start: app/config.py ===
+from .defaults import DEFAULTS
+from .sources import from_args, from_env, from_file
+
+
+def merge(base, extra):
+    for key, value in extra.items():
+        if isinstance(value, dict) and key in base:
+            merge(base[key], value)
+        elif value:
+            base[key] = value
+    return base
+
+
+def load(path=None, environ=None, args=()):
+    config = dict(DEFAULTS)
+    for source in (from_env(environ or {}), from_file(path), from_args(args)):
+        merge(config, source)
+    return config
+=== right: app/sources.py ===
+import json
+
+from .errors import ConfigError
+
+
+def nest(out, parts, value):
+    node = out
+    for part in parts[:-1]:
+        node = node.setdefault(part, {})
+        if not isinstance(node, dict):
+            raise ConfigError('.'.join(parts))
+    node[parts[-1]] = value
+
+
+def from_file(path):
+    if path is None:
+        return {}
+    with open(path, encoding='utf-8') as f:
+        try:
+            data = json.load(f)
+        except ValueError as e:
+            raise ConfigError(str(e))
+    if not isinstance(data, dict):
+        raise ConfigError('not an object')
+    return data
+
+
+def from_env(environ):
+    out = {}
+    for name, value in environ.items():
+        if name.startswith('APP_'):
+            nest(out, name[4:].lower().split('__'), value)
+    return out
+
+
+def from_args(args):
+    out = {}
+    for arg in args:
+        key, sep, value = arg.partition('=')
+        if not sep:
+            raise ConfigError(arg)
+        nest(out, key.split('.'), value)
+    return out
+=== right: app/config.py ===
+import copy
+
+from .defaults import DEFAULTS
+from .errors import ConfigError
+from .sources import from_args, from_env, from_file
+
+BOOLS = {'true': True, 'yes': True, '1': True, 'false': False, 'no': False, '0': False}
+
+
+def convert(default, value, text, key):
+    if text:
+        if not isinstance(value, str):
+            raise ConfigError(key)
+        if default is None:
+            return None if value.lower() == 'none' else value
+        try:
+            if isinstance(default, bool):
+                return BOOLS[value.lower()]
+            if isinstance(default, int):
+                return int(value)
+        except (KeyError, ValueError):
+            raise ConfigError(key)
+        if isinstance(default, list):
+            return value.split(',') if value else []
+        return value
+    if default is None:
+        if value is None or isinstance(value, str):
+            return value
+    elif type(value) is type(default) and (not isinstance(value, list) or all(isinstance(v, str) for v in value)):
+        return value
+    raise ConfigError(key)
+
+
+def merge(base, extra, shape, text, prefix=''):
+    for key, value in extra.items():
+        if key not in shape:
+            raise ConfigError(prefix + key)
+        if isinstance(shape[key], dict):
+            if not isinstance(value, dict):
+                raise ConfigError(prefix + key)
+            merge(base[key], value, shape[key], text, prefix + key + '.')
+        else:
+            base[key] = convert(shape[key], value, text, prefix + key)
+
+
+def load(path=None, environ=None, args=()):
+    config = copy.deepcopy(DEFAULTS)
+    for source, text in ((from_file(path), False), (from_env(environ or {}), True), (from_args(args), True)):
+        merge(config, source, DEFAULTS, text)
+    return config
+=== right2: app/sources.py ===
+import json
+
+from .errors import ConfigError
+
+
+def from_file(path):
+    """(dotted key, value) pairs."""
+    if path is None:
+        return []
+    try:
+        with open(path, encoding='utf-8') as f:
+            data = json.load(f)
+    except ValueError:
+        raise ConfigError('bad file')
+    if not isinstance(data, dict):
+        raise ConfigError('bad file')
+
+    def walk(node, prefix):
+        for k, v in node.items():
+            if isinstance(v, dict):
+                yield from walk(v, prefix + k + '.')
+            else:
+                yield prefix + k, v
+    return list(walk(data, ''))
+
+
+def from_env(environ):
+    return [(n[4:].lower().replace('__', '.'), v) for n, v in environ.items() if n.startswith('APP_')]
+
+
+def from_args(args):
+    if any('=' not in a for a in args):
+        raise ConfigError('expected key=value')
+    return [tuple(a.split('=', 1)) for a in args]
+=== right2: app/config.py ===
+import copy
+
+from .defaults import DEFAULTS
+from .errors import ConfigError
+from .sources import from_args, from_env, from_file
+
+SCHEMA = {f'{s}.{k}': v for s, body in DEFAULTS.items() for k, v in body.items()}
+
+
+def parse(default, raw):
+    if default is None:
+        return None if raw.lower() == 'none' else raw
+    if isinstance(default, bool):
+        low = raw.lower()
+        if low not in ('true', 'yes', '1', 'false', 'no', '0'):
+            raise ConfigError(raw)
+        return low in ('true', 'yes', '1')
+    if isinstance(default, int):
+        try:
+            return int(raw)
+        except ValueError:
+            raise ConfigError(raw)
+    if isinstance(default, list):
+        return [x for x in raw.split(',')] if raw else []
+    return raw
+
+
+def valid(default, v):
+    if default is None:
+        return v is None or type(v) is str
+    return type(v) is type(default)
+
+
+def load(path=None, environ=None, args=()):
+    config = copy.deepcopy(DEFAULTS)
+    pairs = [(k, v, False) for k, v in from_file(path)]
+    pairs += [(k, v, True) for k, v in from_env(environ or {})]
+    pairs += [(k, v, True) for k, v in from_args(args)]
+    for key, value, text in pairs:
+        if key not in SCHEMA:
+            raise ConfigError(key)
+        if text:
+            value = parse(SCHEMA[key], value)
+        elif not valid(SCHEMA[key], value):
+            raise ConfigError(key)
+        section, name = key.split('.')
+        config[section][name] = value
+    return config
+=== wrong: app/sources.py ===
+import json
+
+
+def from_file(path):
+    if path is None:
+        return {}
+    with open(path, encoding='utf-8') as f:
+        return json.load(f)
+
+
+def from_env(environ):
+    out = {}
+    for name, value in environ.items():
+        if name.startswith('APP_'):
+            node = out
+            *parents, leaf = name[4:].lower().split('__')
+            for part in parents:
+                node = node.setdefault(part, {})
+            node[leaf] = value
+    return out
+
+
+def from_args(args):
+    out = {}
+    for arg in args:
+        key, value = arg.split('=', 1)
+        node = out
+        *parents, leaf = key.split('.')
+        for part in parents:
+            node = node.setdefault(part, {})
+        node[leaf] = value
+    return out
+=== wrong: app/config.py ===
+import copy
+
+from .defaults import DEFAULTS
+from .errors import ConfigError
+from .sources import from_args, from_env, from_file
+
+
+def convert(default, value):
+    if not isinstance(value, str) or default is None:
+        return value
+    if isinstance(default, bool):
+        return value.lower() in ('true', 'yes', '1')
+    if isinstance(default, int):
+        return int(value)
+    if isinstance(default, list):
+        return value.split(',')
+    return value
+
+
+def merge(base, extra):
+    for key, value in extra.items():
+        if key not in base:
+            raise ConfigError(key)
+        if isinstance(value, dict):
+            merge(base[key], value)
+        else:
+            base[key] = convert(base[key], value)
+
+
+def load(path=None, environ=None, args=()):
+    config = copy.deepcopy(DEFAULTS)
+    for source in (from_file(path), from_env(environ or {}), from_args(args)):
+        merge(config, source)
+    return config
+=== check ===
+import json
+import tempfile
+
+from app.config import load
+from app.defaults import DEFAULTS
+from app.errors import ConfigError
+
+before = json.dumps(DEFAULTS)
+
+
+def file(data):
+    f = tempfile.NamedTemporaryFile('w', suffix='.json', delete=False)
+    json.dump(data, f)
+    f.close()
+    return f.name
+
+
+path = file({'server': {'port': 1, 'tls': True}, 'log': {'tags': ['x', 'y'], 'file': 'a.log'}})
+c = load(path, {'APP_SERVER__PORT': '2', 'APP_SERVER__MAX_CONNS': '5', 'APP_SERVER__TLS': 'No', 'OTHER': 'z'})
+assert (c['server']['port'], c['server']['max_conns'], c['server']['tls']) == (2, 5, False)
+assert c['log']['tags'] == ['x', 'y'] and c['server']['host'] == 'localhost'
+c = load(path, {}, ['server.port=0', 'log.tags=', 'log.file=none', 'server.host=a=b'])
+assert (c['server']['port'], c['log']['tags'], c['log']['file'], c['server']['host']) == (0, [], None, 'a=b')
+assert load(file({'log': {'file': None}, 'server': {'port': 0}}))['server']['port'] == 0
+assert load(environ={'APP_LOG__TAGS': 'a,b'})['log']['tags'] == ['a', 'b']
+for bad in ({'environ': {'APP_SERVER__PROT': '1'}}, {'environ': {'APP_SERVER__TLS': 'maybe'}},
+            {'environ': {'APP_SERVER__PORT': 'x'}}, {'args': ['nope.key=1']}, {'args': ['server.port']},
+            {'path': file({'server': {'port': '9'}})}, {'path': file({'server': {'port': True}})},
+            {'path': file({'server': {'host': None}})}, {'path': file({'extra': 1})}):
+    raises(ConfigError, lambda: load(**bad))
+assert json.dumps(DEFAULTS) == before

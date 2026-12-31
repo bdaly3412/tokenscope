@@ -1,0 +1,77 @@
+=== prompt ===
+Fix `span(values, target)` in solution.py. `values` is a sorted sequence that may hold duplicates. Return (first, last),
+the indexes of the first and last element equal to target, or None if there is none. It must take O(log n) comparisons:
+do not scan, and do not use the bisect module.
+=== start ===
+def span(values, target):
+    low, high = 0, len(values)
+    while low < high:
+        mid = (low + high) // 2
+        if values[mid] == target:
+            first = last = mid
+            while values[first - 1] == target:
+                first -= 1
+            while values[last + 1] == target:
+                last += 1
+            return first, last
+        if values[mid] < target:
+            low = mid
+        else:
+            high = mid
+    return None
+=== right ===
+def span(values, target):
+    def edge(after):
+        low, high = 0, len(values)
+        while low < high:
+            mid = (low + high) // 2
+            if values[mid] < target or (after and values[mid] == target):
+                low = mid + 1
+            else:
+                high = mid
+        return low
+
+    first = edge(False)
+    if first == len(values) or values[first] != target:
+        return None
+    return first, edge(True) - 1
+=== right2 ===
+def span(values, target):
+    def search(goes_right, low, high):
+        if low >= high:
+            return low
+        mid = (low + high) // 2
+        if goes_right(values[mid]):
+            return search(goes_right, mid + 1, high)
+        return search(goes_right, low, mid)
+
+    a = search(lambda v: v < target, 0, len(values))
+    b = search(lambda v: not target < v, a, len(values))
+    return (a, b - 1) if b > a else None
+=== wrong ===
+def span(values, target):
+    hits = [i for i, v in enumerate(values) if v == target]
+    return (hits[0], hits[-1]) if hits else None
+=== check ===
+assert solution.span([1, 2, 2, 2, 3], 2) == (1, 3) and solution.span([2, 2], 2) == (0, 1)
+assert solution.span([], 1) is None and solution.span([1, 3], 2) is None and solution.span([1], 5) is None
+for n in range(1, 8):
+    for t in range(n):
+        assert solution.span(list(range(n)), t) == (t, t)
+
+
+class Counted:
+    calls = 0
+
+    def __len__(self):
+        return 1 << 20
+
+    def __getitem__(self, i):
+        if not -(1 << 20) <= i < 1 << 20:
+            raise IndexError(i)
+        Counted.calls += 1
+        assert Counted.calls < 200
+        return 7
+
+
+assert solution.span(Counted(), 7) == (0, (1 << 20) - 1)

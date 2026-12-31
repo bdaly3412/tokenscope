@@ -1,0 +1,213 @@
+=== prompt ===
+Around the clock changes, and at the ends of months, our reminders fire at the wrong time or not at all. Fix the
+scheduler. SCHEDULING.md says what it should do.
+=== start: SCHEDULING.md ===
+# Reminders
+
+A reminder has a local wall-clock time, an IANA time zone, a start date and a repeat: `daily`, `weekly` or `monthly`.
+
+- `next_fire(reminder, after)` returns the first firing strictly after `after`. Both are aware datetimes; the result is in
+  UTC.
+- Nothing fires before the start date (a date in the reminder's own zone).
+- The wall-clock time stays the same all year, whatever the offset.
+- A time that does not exist on a day (clocks went forward) fires as soon as the clocks have jumped, that is, at the
+  moment of the change.
+- A time that happens twice (clocks went back) fires once, the first time.
+- `weekly` fires on the start date's weekday.
+- `monthly` fires on the start date's day of month; in a month without that day, on its last day. The next month goes
+  back to the original day.
+=== start: remind/__init__.py ===
+=== start: remind/model.py ===
+from dataclasses import dataclass
+from datetime import date, time
+
+
+@dataclass(frozen=True)
+class Reminder:
+    at: time
+    zone: str
+    start: date
+    repeat: str
+=== start: remind/calendar.py ===
+from datetime import timedelta
+
+
+def days(reminder):
+    """The local dates on which the reminder fires."""
+    day = reminder.start
+    while True:
+        yield day
+        if reminder.repeat == 'daily':
+            day += timedelta(days=1)
+        elif reminder.repeat == 'weekly':
+            day += timedelta(days=7)
+        else:
+            day = day.replace(month=day.month % 12 + 1)
+=== start: remind/engine.py ===
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
+
+from .calendar import days
+
+
+def next_fire(reminder, after):
+    offset = after.astimezone(ZoneInfo(reminder.zone)).utcoffset()
+    for day in days(reminder):
+        moment = datetime.combine(day, reminder.at, timezone.utc) - offset
+        if moment >= after:
+            return moment
+=== right: remind/calendar.py ===
+import calendar
+from datetime import date, timedelta
+
+
+def days(reminder):
+    """The local dates on which the reminder fires."""
+    start, n = reminder.start, 0
+    while True:
+        if reminder.repeat == 'monthly':
+            year, month = divmod(start.year * 12 + start.month - 1 + n, 12)
+            yield date(year, month + 1, min(start.day, calendar.monthrange(year, month + 1)[1]))
+        else:
+            yield start + timedelta(days=n * (7 if reminder.repeat == 'weekly' else 1))
+        n += 1
+=== right: remind/engine.py ===
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+from .calendar import days
+
+
+def instant(day, at, zone):
+    local = datetime.combine(day, at, zone)
+    first = local.astimezone(timezone.utc)
+    if first.astimezone(zone).replace(tzinfo=None) == local.replace(tzinfo=None):
+        return first
+    # a gap: find the first moment whose offset is the new one
+    low, high = local.replace(fold=1).astimezone(timezone.utc), first
+    old = low.astimezone(zone).utcoffset()
+    while high - low > timedelta(seconds=1):
+        middle = low + (high - low) / 2
+        middle = middle.replace(microsecond=0)
+        if middle.astimezone(zone).utcoffset() == old:
+            low = middle
+        else:
+            high = middle
+    return high
+
+
+def next_fire(reminder, after):
+    zone = ZoneInfo(reminder.zone)
+    for day in days(reminder):
+        moment = instant(day, reminder.at, zone)
+        if moment > after:
+            return moment
+=== right2: remind/calendar.py ===
+from datetime import date, timedelta
+
+
+def month_day(year, month, wanted):
+    following = date(year + month // 12, month % 12 + 1, 1)
+    return date(year, month, min(wanted, (following - timedelta(days=1)).day))
+
+
+def days(reminder):
+    """The local dates on which the reminder fires."""
+    day = reminder.start
+    year, month = day.year, day.month
+    while True:
+        yield day
+        if reminder.repeat == 'monthly':
+            year, month = (year + 1, 1) if month == 12 else (year, month + 1)
+            day = month_day(year, month, reminder.start.day)
+        else:
+            day += timedelta(days={'daily': 1, 'weekly': 7}[reminder.repeat])
+=== right2: remind/engine.py ===
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+from .calendar import days
+
+
+def instant(day, at, zone):
+    wall = datetime.combine(day, at)
+    offsets = {(wall + timedelta(days=d)).replace(tzinfo=zone).utcoffset() for d in (-1, 0, 1)}
+    hits = []
+    for offset in offsets:
+        utc = (wall - offset).replace(tzinfo=timezone.utc)
+        if utc.astimezone(zone).replace(tzinfo=None) == wall:
+            hits.append(utc)
+    if hits:
+        return min(hits)
+    step = (wall - max(offsets)).replace(tzinfo=timezone.utc, second=0, microsecond=0)
+    before = step.astimezone(zone).utcoffset()
+    while step.astimezone(zone).utcoffset() == before:
+        step += timedelta(minutes=1)
+    return step
+
+
+def next_fire(reminder, after):
+    zone = ZoneInfo(reminder.zone)
+    return next(m for m in (instant(d, reminder.at, zone) for d in days(reminder)) if m > after)
+=== wrong: remind/calendar.py ===
+import calendar
+from datetime import date, timedelta
+
+
+def days(reminder):
+    """The local dates on which the reminder fires."""
+    start, n = reminder.start, 0
+    while True:
+        if reminder.repeat == 'monthly':
+            year, month = divmod(start.year * 12 + start.month - 1 + n, 12)
+            yield date(year, month + 1, min(start.day, calendar.monthrange(year, month + 1)[1]))
+        else:
+            yield start + timedelta(days=n * (7 if reminder.repeat == 'weekly' else 1))
+        n += 1
+=== wrong: remind/engine.py ===
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
+
+from .calendar import days
+
+
+def next_fire(reminder, after):
+    zone = ZoneInfo(reminder.zone)
+    for day in days(reminder):
+        moment = datetime.combine(day, reminder.at, zone).astimezone(timezone.utc)
+        if moment > after:
+            return moment
+=== check ===
+from datetime import date, datetime, time, timedelta, timezone
+
+from remind.engine import next_fire
+from remind.model import Reminder
+
+
+def utc(*a):
+    return datetime(*a, tzinfo=timezone.utc)
+
+
+def series(r, after, n):
+    out = []
+    for _ in range(n):
+        after = next_fire(r, after)
+        assert after.utcoffset() == timedelta(0)
+        out.append(after)
+    return out
+
+
+nine = Reminder(time(9, 0), 'Europe/London', date(2026, 3, 27), 'daily')
+assert series(nine, utc(2026, 1, 1), 3) == [utc(2026, 3, 27, 9), utc(2026, 3, 28, 9), utc(2026, 3, 29, 8)]
+gap = Reminder(time(1, 30), 'Europe/London', date(2026, 3, 28), 'daily')
+assert series(gap, utc(2026, 3, 1), 3) == [utc(2026, 3, 28, 1, 30), utc(2026, 3, 29, 1), utc(2026, 3, 30, 0, 30)]
+twice = Reminder(time(1, 30), 'Europe/London', date(2026, 10, 25), 'daily')
+assert series(twice, utc(2026, 10, 1), 2) == [utc(2026, 10, 25, 0, 30), utc(2026, 10, 26, 1, 30)]
+assert next_fire(twice, utc(2026, 10, 25, 0, 30)) == utc(2026, 10, 26, 1, 30)
+york = Reminder(time(2, 15), 'America/New_York', date(2026, 3, 8), 'weekly')
+assert series(york, utc(2026, 1, 1), 2) == [utc(2026, 3, 8, 7), utc(2026, 3, 15, 6, 15)]
+end = Reminder(time(12, 0), 'UTC', date(2027, 12, 31), 'monthly')
+assert [m.date() for m in series(end, utc(2027, 1, 1), 5)] == [
+    date(2027, 12, 31), date(2028, 1, 31), date(2028, 2, 29), date(2028, 3, 31), date(2028, 4, 30)]
+tokyo = Reminder(time(0, 30), 'Asia/Tokyo', date(2026, 6, 10), 'daily')
+assert next_fire(tokyo, utc(2026, 1, 1)) == utc(2026, 6, 9, 15, 30)

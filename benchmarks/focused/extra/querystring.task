@@ -1,0 +1,73 @@
+=== prompt ===
+Fix `parse(query)` in solution.py, without using urllib. It turns a URL query string into a dict from name to the list of
+its values in order. A leading `?` is ignored. Pairs are split on `&`; empty pairs are skipped. A pair splits at its first
+`=`; without one the value is ''. In names and values `+` means a space and `%XX` is a byte, and the bytes are UTF-8
+(replace invalid sequences with U+FFFD). A `%` not followed by two hex digits stays as it is.
+=== start ===
+def parse(query):
+    out = {}
+    for pair in query.split('&'):
+        name, value = pair.split('=')
+        out[name] = value.replace('+', ' ')
+    return out
+=== right ===
+import re
+
+
+def decode(text):
+    raw = text.replace('+', ' ').encode('utf-8')
+    return re.sub(rb'%([0-9A-Fa-f]{2})', lambda m: bytes([int(m[1], 16)]), raw).decode('utf-8', 'replace')
+
+
+def parse(query):
+    out = {}
+    for pair in query.removeprefix('?').split('&'):
+        if pair:
+            name, _, value = pair.partition('=')
+            out.setdefault(decode(name), []).append(decode(value))
+    return out
+=== right2 ===
+HEX = set('0123456789abcdefABCDEF')
+
+
+def decode(text):
+    out, i, text = bytearray(), 0, text.replace('+', ' ')
+    while i < len(text):
+        if text[i] == '%' and len(text[i + 1:i + 3]) == 2 and set(text[i + 1:i + 3]) <= HEX:
+            out.append(int(text[i + 1:i + 3], 16))
+            i += 3
+        else:
+            out += text[i].encode('utf-8')
+            i += 1
+    return out.decode('utf-8', errors='replace')
+
+
+def parse(query):
+    if query.startswith('?'):
+        query = query[1:]
+    out = {}
+    for pair in filter(None, query.split('&')):
+        parts = pair.split('=', 1)
+        out.setdefault(decode(parts[0]), []).append(decode(parts[1]) if len(parts) > 1 else '')
+    return out
+=== wrong ===
+import re
+
+
+def decode(text):
+    return re.sub(r'%([0-9A-Fa-f]{2})', lambda m: chr(int(m[1], 16)), text.replace('+', ' '))
+
+
+def parse(query):
+    out = {}
+    for pair in query.removeprefix('?').split('&'):
+        if pair:
+            name, _, value = pair.partition('=')
+            out.setdefault(decode(name), []).append(decode(value))
+    return out
+=== check ===
+assert solution.parse('?a=1&a=2&&b') == {'a': ['1', '2'], 'b': ['']}
+assert solution.parse('q=x+y%2B&k%3D=v=w') == {'q': ['x y+'], 'k=': ['v=w']}
+assert solution.parse('n=%C3%a9&m=é') == {'n': ['é'], 'm': ['é']}
+assert solution.parse('p=100%&r=%zz%4') == {'p': ['100%'], 'r': ['%zz%4']}
+assert solution.parse('x=%FF') == {'x': ['\ufffd']} and solution.parse('') == {}

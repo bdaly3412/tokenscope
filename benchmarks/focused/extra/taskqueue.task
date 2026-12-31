@@ -1,0 +1,107 @@
+=== prompt ===
+Fix `Queue` in solution.py, a priority queue. `add(item, priority)` adds an item, or changes the priority of one already
+queued. `remove(item)` drops it and raises KeyError if it is not queued. `pop()` removes and returns the item with the
+lowest priority; among equal priorities, the one whose priority was set longest ago. pop raises KeyError when empty.
+`len(q)` is the number of queued items. Items are hashable but may not be comparable with each other.
+=== start ===
+import heapq
+
+
+class Queue:
+    def __init__(self):
+        self.heap = []
+
+    def add(self, item, priority):
+        heapq.heappush(self.heap, (priority, item))
+
+    def remove(self, item):
+        self.heap = [e for e in self.heap if e[1] != item]
+
+    def pop(self):
+        return heapq.heappop(self.heap)[1]
+
+    def __len__(self):
+        return len(self.heap)
+=== right ===
+import heapq
+import itertools
+
+
+class Queue:
+    def __init__(self):
+        self.heap, self.live, self.tick = [], {}, itertools.count()
+
+    def add(self, item, priority):
+        entry = (priority, next(self.tick))
+        self.live[item] = entry
+        heapq.heappush(self.heap, (*entry, item))
+
+    def remove(self, item):
+        del self.live[item]
+
+    def pop(self):
+        while self.heap:
+            priority, tick, item = heapq.heappop(self.heap)
+            if self.live.get(item) == (priority, tick):
+                del self.live[item]
+                return item
+        raise KeyError('empty')
+
+    def __len__(self):
+        return len(self.live)
+=== right2 ===
+class Queue:
+    def __init__(self):
+        self.items = {}
+
+    def add(self, item, priority):
+        self.items.pop(item, None)
+        self.items[item] = priority
+
+    def remove(self, item):
+        del self.items[item]
+
+    def pop(self):
+        if not self.items:
+            raise KeyError('empty')
+        item = min(self.items, key=self.items.get)
+        del self.items[item]
+        return item
+
+    def __len__(self):
+        return len(self.items)
+=== wrong ===
+class Queue:
+    def __init__(self):
+        self.items = {}
+
+    def add(self, item, priority):
+        self.items[item] = priority
+
+    def remove(self, item):
+        del self.items[item]
+
+    def pop(self):
+        if not self.items:
+            raise KeyError('empty')
+        item = min(self.items, key=self.items.get)
+        del self.items[item]
+        return item
+
+    def __len__(self):
+        return len(self.items)
+=== check ===
+q = solution.Queue()
+for item, priority in (('a', 2), (1, 2), ((3,), 1), ('d', 5)):
+    q.add(item, priority)
+q.add('a', 2)
+q.add('d', 0)
+assert len(q) == 4
+assert [q.pop() for _ in range(4)] == ['d', (3,), 1, 'a'] and len(q) == 0
+raises(KeyError, q.pop)
+raises(KeyError, q.remove, 'a')
+q.add('x', 1)
+q.remove('x')
+q.add('y', 3)
+q.add('x', 4)
+assert len(q) == 2 and q.pop() == 'y' and q.pop() == 'x'

@@ -1,0 +1,68 @@
+=== prompt ===
+Fix `maxima(samples, window)` in solution.py. `samples` is an iterable of (time, value) pairs with non-decreasing times.
+Return a list with, for each sample in order, the largest value among the samples seen so far (itself included) whose
+time is greater than its time minus `window`. window must be positive, else ValueError. It must stay fast for 200,000
+samples.
+=== start ===
+def maxima(samples, window):
+    out, best = [], None
+    recent = []
+    for t, v in samples:
+        recent.append((t, v))
+        if recent[0][0] < t - window:
+            recent.pop(0)
+        best = v if best is None else max(best, v)
+        out.append(best)
+    return out
+=== right ===
+from collections import deque
+
+
+def maxima(samples, window):
+    if window <= 0:
+        raise ValueError(window)
+    q, out = deque(), []
+    for t, v in samples:
+        while q and q[-1][1] <= v:
+            q.pop()
+        q.append((t, v))
+        while q[0][0] <= t - window:
+            q.popleft()
+        out.append(q[0][1])
+    return out
+=== right2 ===
+import heapq
+
+
+def maxima(samples, window):
+    if not window > 0:
+        raise ValueError('window')
+    heap, out = [], []
+    for t, v in samples:
+        heapq.heappush(heap, (-v, -t))
+        while -heap[0][1] <= t - window:
+            heapq.heappop(heap)
+        out.append(-heap[0][0])
+    return out
+=== wrong ===
+from collections import deque
+
+
+def maxima(samples, window):
+    if window <= 0:
+        raise ValueError(window)
+    recent, out = deque(), []
+    for t, v in samples:
+        recent.append((t, v))
+        while recent[0][0] < t - window:
+            recent.popleft()
+        out.append(max(x for _, x in recent))
+    return out
+=== check ===
+data = [(0, 5), (1, 3), (2, 4), (3, 1), (3, 0), (10, 2)]
+assert solution.maxima(data, 2) == [5, 5, 4, 4, 4, 2]
+assert solution.maxima(iter(data), 100) == [5] * 6 and solution.maxima([], 1) == []
+assert solution.maxima([(1, -2), (1, -5)], 1) == [-2, -2]
+for bad in (0, -1):
+    raises(ValueError, solution.maxima, data, bad)
+assert solution.maxima(((i, -i) for i in range(200000)), 100000)[-1] == -100000
