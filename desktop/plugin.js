@@ -527,10 +527,11 @@ function Usage({ res, period }) {
       h("p", { className: "ts-fine" }, "Showing the " + win + (isNum(p.prev_weighted) ? ", compared with " + before : "") + "."),
       h("dl", { className: "ts-stats" },
         h("div", null, h("dd", null, full(p.calls)), h("dt", null, "model calls")),
-        h("div", null, h("dd", null, p.weighted == null ? "unknown" : compact(p.weighted)), h("dt", null, "weighted units ", h("span", { className: "ts-tag" }, "proxy, not billing"))),
+        h("div", null, h("dd", null, p.weighted == null ? "unknown" : (p.unknown_usage_calls || p.unreadable_ledgers ? "at least " : "") + compact(p.weighted)), h("dt", null, "weighted units ", h("span", { className: "ts-tag" }, "proxy, not billing"))),
         h("div", null, h("dd", { className: "ts-change" }, change),
           h("dt", null, isNum(p.change_pct) ? "change: " + compact(p.weighted) + " vs " + compact(p.prev_weighted) + " in " + before : isNum(p.prev_weighted) ? p.prev_covered === false ? "no change figure: " + (p.uncovered_profiles && p.uncovered_profiles.length ? p.uncovered_profiles.join(", ") + " not recorded for all of the earlier period" : "the earlier period is only partly recorded") : "no change figure: usage unknown" : "no earlier data to compare"))),
       p.silent_profiles && p.silent_profiles.length ? h("p", { className: "ts-fine" }, "No calls from " + p.silent_profiles.join(", ") + " in this period (stopped, or not recording).") : null,
+      p.share_basis === "known usage" ? h("p", { className: "ts-fine" }, "Shares are of known usage: " + (p.unreadable_ledgers ? "the ledger of " + p.unreadable_ledgers.map(safe).join(", ") + " could not be read." : full(p.unknown_usage_calls) + " calls did not report theirs.")) : null,
       h("div", { className: "ts-bars-grid" },
         h(Bars, { title: "By model", rows: p.by_model || [], fmt: pctText }),
         h(Bars, { title: "By profile", rows: p.by_profile || [], fmt: pctText }),
@@ -620,7 +621,7 @@ function Windows({ res }) {
       unknown ? h("p", { className: "ts-fine" }, h("strong", null, "Limit unknown"), " for " + unknown + (unknown === 1 ? " window" : " windows") + ", so no percentage is shown. To set limits, add them to ",
         h("code", null, "tokenscope/limits.json"), " in your Hermes folder:") : null,
       unknown ? h("pre", { className: "ts-code", tabIndex: 0, "aria-label": "limits.json example" }, h("code", null, "{\"routes\": {\n  \"<route>\": {\"5h\": <units>, \"week\": <units>}\n}}")) : null,
-      h("p", { className: "ts-fine" }, "Weighted units, proxy, not billing" + (d.label ? " (" + safe(d.label) + ")" : "") + ". Used = what this machine recorded in the window."));
+      h("p", { className: "ts-fine" }, "Weighted units, " + safe(d.label || "proxy, not billing") + ". Used = what this machine recorded in the window."));
   });
 }
 
