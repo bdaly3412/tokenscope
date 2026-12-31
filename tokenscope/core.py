@@ -683,8 +683,39 @@ def set_meta(db, items):
 PRUNE_BATCH = 32
 
 
+DELETED = 'deleted_until'  # the ledger_meta entry, JSON [latest start time of a deleted call, how many were deleted by then]
+
+
+def deleted_until(db):
+    """(the time up to which calls were deleted from this ledger, whether every deletion was noted); None when none was. Calls do not
+    expire in the order they began: how long one is kept was decided when it was recorded. So older ones may still be stored,
+    but only from this time on is the record whole. Releases before the note count what they delete and no more. What they
+    took is then judged by the call that expires next: one kept as long as that was deleted only if it began before it, and
+    longer ago than it is kept."""
+    if not _has_table(db, 'observer_health'):
+        return None
+    row = db.execute("SELECT count FROM observer_health WHERE name = 'pruned'").fetchone()
+    if not row or not row[0]:
+        return None
+    until, counted = 0.0, None
+    noted = db.execute('SELECT value FROM ledger_meta WHERE name = ?', (DELETED,)).fetchone() if _has_table(db, 'ledger_meta') else None
+    try:
+        until, counted = json.loads(noted[0]) if noted else (until, counted)
+        until = float(until)
+    except (TypeError, ValueError):
+        until, counted = 0.0, None
+    if counted == row[0]:
+        return until, True
+    soon = db.execute(f'''SELECT min(r.started_at, ? - (a.retain_until - r.started_at)) FROM request_receipts a JOIN requests r USING (event_id)
+        WHERE {dated()} ORDER BY a.retain_until LIMIT 1''', (time.time(),)).fetchone() if _has_table(db, 'request_receipts') else None
+    return max(until, soon[0] if soon else 0.0), False
+
+
 def prune(db, ids):
-    """Delete the rows of these ``(event_id,)`` with all that belongs to them, and count them."""
+    """Delete the rows of these ``(event_id,)`` with all that belongs to them, count them and note how late they began."""
+    before = deleted_until(db)
+    starts = (db.execute(f'SELECT started_at FROM requests WHERE event_id = ? AND {dated()}', i).fetchone() for i in ids)
+    until = max((s[0] for s in starts if s), default=0.0)
     if _has_table(db, 'setups'):
         db.executemany('UPDATE setups SET calls = calls - 1 WHERE id = (SELECT setup_id FROM requests WHERE event_id = ?)', ids)
         db.execute('DELETE FROM setups WHERE calls < 1')
@@ -693,6 +724,8 @@ def prune(db, ids):
     if _has_table(db, 'request_timing'):
         db.executemany('DELETE FROM request_timing WHERE event_id = ?', ids)
     add_health(db, {'pruned': len(ids)})
+    count = db.execute("SELECT count FROM observer_health WHERE name = 'pruned'").fetchone()[0]
+    set_meta(db, {DELETED: json.dumps([max(until, before[0] if before else 0.0), count])})
 
 
 def maintain(db, path, max_bytes):

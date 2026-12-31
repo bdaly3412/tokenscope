@@ -33,6 +33,8 @@ CASES = [
     ('frequent_rewrites_high_pressure', dict(inp=lambda i: 105 * K + i), caps(m=128_000), ['pressure_uncached']),
     # unknown capacity: labelled fallback on the configured threshold, only if uncached
     ('unknown_uncached_over_threshold', dict(inp=lambda i: 130 * K), caps(), ['configured_threshold_only']),
+    # prompts of twice the recorded size were answered: a larger variant, so its capacity is not known and nothing is "200% full"
+    ('prompts_above_the_recorded_size', dict(inp=lambda i: 400 * K), caps(m=200_000), ['configured_threshold_only']),
     # same 130K uncached session, differing capacities
     ('cap_128K', dict(inp=lambda i: 130 * K), caps(m=128_000), ['pressure_uncached']),
     ('cap_200K', dict(inp=lambda i: 130 * K), caps(m=200_000), ['pressure_uncached']),  # 0.65
@@ -67,6 +69,12 @@ def test_capacity_source_label_and_pressure():
     assert top['capacity_sources'] == ['explicit'] and top['peak_pressure'] == 0.65 and top['uncached_share'] == 1.0
     (f,) = op.r03_context_growth(snap(rows=sess(), caps=caps()))
     assert f['observation']['top_sessions'][0]['peak_pressure'] is None and f['observation']['capacity_sources']['unknown'] == 1
+
+
+def test_no_pressure_against_a_size_that_the_session_exceeded():
+    calls = sess(inp=lambda i: 60 * K + 30 * K * i)
+    m, trig, _ = op._r03_session(calls, caps(m=200_000), 120_000)
+    assert m['peak_pressure'] is None and m['pressure_calls'] == 0 and m['capacity_sources'] == ['unknown'] and trig == ['growth_rewrites']
 
 
 def test_finding_validates_against_schema():

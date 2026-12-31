@@ -83,9 +83,9 @@ def observe(home, only, now, days, multipliers=None, notes=None, least=None):
             else:
                 if results is None:
                     results, read = sources.load_outputs(home, only, since=now - days * 86400)
-                # an idle rebuild not reported and output not read could both be waste: neither is a 0
-                floor, unseen = gate.waste_tokens([r for r, _ in part], [x for x in results if end - span < (x['ts'] or 0) <= end], silent)
-                v = None if unseen or sources.output_coverage([r for r, _ in part], read)['not_checked'] else floor
+                # an idle rebuild not reported, an image read again and output not read could both be waste: neither is a 0
+                floor, *unseen = gate.waste_tokens([r for r, _ in part], [x for x in results if end - span < (x['ts'] or 0) <= end], silent)
+                v = None if any(unseen) or sources.output_coverage([r for r, _ in part], read)['not_checked'] else floor
             if v is None:
                 floors.append(floor)
             else:

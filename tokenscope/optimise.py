@@ -1072,6 +1072,10 @@ def _uncached(calls):
 def _r03_session(calls, caps, soon, silent=frozenset()):
     """Per-call metrics for one session; capacity and pressure are resolved per call (model switches, capacity changes)."""
     res = [modelcaps.resolve(caps, r['model']) for r in calls]
+    # an answered prompt above the recorded size shows that the session ran on a larger variant of the model (a transcript does not
+    # name `[1m]`): its capacity is unknown. A few % are left for sizes that are rounded (128K is 128,000 or 131,072).
+    wrong = {r['model'] for r, (c, _) in zip(calls, res) if c and r['input_tokens'] > 1.05 * c}
+    res = [(None, modelcaps.UNKNOWN) if r['model'] in wrong else x for r, x in zip(calls, res)]
     pressure = [r['input_tokens'] / c if c else None for r, (c, _) in zip(calls, res)]
     drops, flags = 0, []
     for a, b in zip(calls, calls[1:]):

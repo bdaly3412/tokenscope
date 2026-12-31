@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 
 from . import compressexp, evalharness as ev, experiment as ex, outcomes, projects, sources
+from .core import base_model
 
 LOG = ('tokenscope', 'findings.jsonl')
 VERSION = 1
@@ -329,6 +330,12 @@ def _again(kind, a, b):
     return b.get('started', '') > a.get('started', '') and same(a) == same(b)
 
 
+def _models(m, home):
+    """The models a run, or every run of a paired experiment, says its calls used. Empty when an older manifest does not say."""
+    runs = [m] if 'attempts' in m else [r for r in (_manifest(home, s['run_id'])[0] for s in m['schedule']) if r]
+    return {base_model(x) for r in runs for a in r['attempts'] for x in a['cost'].get('models') or () if x != 'unknown'}
+
+
 def _suite_lapsed(base, head):
     """experiment.lapsed for attempts: `head` surely costs more than 90% of `base` per accepted attempt."""
     b, h = ([(*ev.cost_bounds(a['cost']), a['passed']) for a in m['attempts']] for m in (base, head))
@@ -356,6 +363,12 @@ def _suites(links, home):
             if j <= i or (x['finding'], x['kind'], ran) != (y['finding'], y['kind'], ran_) or not later or not _again(x['kind'], first, later):
                 continue
             b['recheck_of'] = x['name']
+            old, new = _models(first, home), _models(later, home)
+            if old and new and not old & new:  # what differs may be the model, whichever way it went
+                a['monitoring'] = dict(result='cannot_tell', reason=f"the same suite and change, run again ({y['name']}), but on other models: "
+                                                                     f"{', '.join(sorted(old))}, then {', '.join(sorted(new))}")
+                a['state'] = 'verified'
+                continue
             worn = b['state'] == 'rejected' or x['kind'] == 'eval' and _suite_lapsed(base, later)
             a['monitoring'] = dict(result='no_longer_holds' if worn else 'holds' if b['state'] == 'verified' else 'cannot_tell',
                                    reason=f"the same suite and change, run again ({y['name']}): "

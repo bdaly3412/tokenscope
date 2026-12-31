@@ -6,7 +6,7 @@ verified: 2026-12-26 514bcda
 title: ledger
 description: The SQLite ledger: schema, writes, retention, task attribution
 files: [tokenscope/core.py]
-tests: [tests/test_core.py, tests/test_ledger_properties.py, tests/test_upgrade.py, tests/test_retention.py, tests/test_review_core.py, tests/test_pilot_storage.py, tests/test_model_id.py]
+tests: [tests/test_core.py, tests/test_ledger_properties.py, tests/test_upgrade.py, tests/test_retention.py, tests/test_ledger_hole.py, tests/test_review_core.py, tests/test_pilot_storage.py, tests/test_model_id.py]
 ---
 
 # ledger
@@ -27,7 +27,7 @@ Hermes hooks, CLI ingests and older releases share the file, so writes are short
 - `tokenscope/core.py:insert_setup` stores each distinct setup once, in `setups`, and counts its calls. Delete calls through `tokenscope/core.py:prune`.
 - Writes use `tokenscope/core.py:writer_transaction` and wait only `tokenscope/core.py:WRITER_TIMEOUT` when busy.
 - Call `tokenscope/core.py:admit` inside the transaction, after the writes; it raises `tokenscope/core.py:LedgerFull` and rolls back. Migrations in `tokenscope/core.py:connect_writer` skip it.
-- Retention counts from receipt time, not call time (`tokenscope/core.py:insert`); `tokenscope/core.py:maintain` prunes a batch per call. Calls from agents' files have their own time: `tokenscope/sdk.py:record_files`.
+- Retention counts from receipt time, not call time (`tokenscope/core.py:insert`); `tokenscope/core.py:maintain` prunes a batch per call. Calls from agents' files: `tokenscope/sdk.py:record_files`.
 - Size limit and retention: variable, else the ledger's (`tokenscope/core.py:ledger_setting`). A noted study (`tokenscope/core.py:study_mode`) keeps all; only `tokenscope/sdk.py:settle_study` ends it.
 - Tasks are computed at read time (`tokenscope/core.py:ATTRIBUTED`); `tokenscope/core.py:bind_task` therefore applies to past rows too.
 

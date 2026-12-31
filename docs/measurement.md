@@ -104,7 +104,7 @@ Decide who belongs to a figure from identity, time, kind and outcome only, **nev
 - **Counts that depend on a counter** (prompts over a cap, cache rebuilds). Each item says yes, no or nothing. The count is the number of yes, with the number that said nothing beside it (`..._unknown`); it is `null` when none of them said (`measure.tally`).
 - **A 0 that says nothing.** Codex sends 0 cache writes with every answer. So when a provider and model read from cache but never report a write in the calls at hand, their writes count as not reported, and every rebuild count and limit on them is unknown, not 0 (`measure.silent_writers`). One write above 0 makes their other zeros real. Token totals and weighted units still use the 0 as sent.
 - **Answered** means `measure.answered`. A stream handed off before it finished is an attempt, not an answer.
-- **Coverage is per profile.** A profile's record starts at its own first row; before that its use is unknown, not 0. A change figure needs every profile with calls in the later period to be covered from the start of the earlier one; otherwise it is `null` and the profile is named. A profile that has calls in the earlier period and none in the later one is named beside the figure: it may have stopped working or stopped recording.
+- **Coverage is per profile.** A profile's record starts at its own first row; before that its use is unknown, not 0. Calls do not always expire in the order they began: after a lowered `TOKENSCOPE_RETENTION_SECONDS`, or with two processes that set their own, newer calls can go while older ones stay. The record is then whole only from the last deleted call on. The older calls stay in every report, as a lower bound. A change figure needs every profile with calls in the later period to be covered from the start of the earlier one; otherwise it is `null` and the profile is named. A profile that has calls in the earlier period and none in the later one is named beside the figure: it may have stopped working or stopped recording.
 
 ## Tasks
 
@@ -257,7 +257,9 @@ The interval formula follows from linearity, as described above; there is no mac
 | Weekly digest (`scripts/tokenscope_digest.py`) | the text line under the title |
 | SDK | `home_health` and `measurement_health` are the data view; the other calls only write |
 
-When the only thing to say is that the window reaches back before the first stored call, as on a new history, the line says so plainly: `Data is stored from ...`, not `DATA PARTIAL`. The state in JSON stays `partial`, and a figure that needs the whole window is still withheld. A full ledger, missing counts, a known gap or an unreadable ledger keep the strong word.
+When the only thing to say is that the window reaches back before the first stored call, as on a new history, the line says so plainly: `Data is stored from ...`, not `DATA PARTIAL`. The state in JSON stays `partial`, and a figure that needs the whole window is still withheld. Calls deleted from inside the window, a full ledger, missing counts, a known gap or an unreadable ledger keep the strong word.
+
+The ledger notes how late the last call it deleted began (`deleted_until` in `ledger_meta`). A release without that note only counts what it deletes. What it took is then judged by the call that expires next. If a second process with a shorter retention deleted calls and every call left has the longer one, nothing in the ledger shows it.
 
 `--db` commands check the one ledger they read. A file that is not at `<dir>/tokenscope/ledger.sqlite3` cannot be checked: `data_trust` is `null` and the line says `DATA UNKNOWN`.
 

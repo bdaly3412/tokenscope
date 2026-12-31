@@ -289,11 +289,11 @@ def _days(bs, days, start_day, seasonal, threshold, min_baseline, metrics, spars
     out_days, uncovered, unknown_days, partial, priors = [], [], [], [], {}
     for i in range(len(bs) - days, len(bs)):
         b = bs[i]
+        if b['day'] == start_day:  # the ledger started part-way through it: a low total, or none, would be an artefact
+            partial.append(b['day'])
+            continue
         if not b['covered']:
             uncovered.append(b['day'])
-            continue
-        if b['day'] == start_day:  # the ledger started part-way through it: a low total would be an artefact
-            partial.append(b['day'])
             continue
         cand = ([bs[i - 7 * k] for k in range(1, SEASONAL_WEEKS + 1) if i - 7 * k >= 0] if seasonal
                 else bs[max(i - BASELINE_DAYS, 0):i])

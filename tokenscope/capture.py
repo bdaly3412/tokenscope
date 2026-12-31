@@ -240,7 +240,8 @@ def expired_before(home, profiles, since, now):
     for name, folder in sources.profile_dirs(Path(home), sorted(profiles)):
         try:
             with core.reader(folder / 'tokenscope' / 'ledger.sqlite3') as db:
-                if db is not None and _pruned(db):
+                gone = db is not None and core.deleted_until(db)
+                if gone and not (gone[1] and gone[0] > since + 1):  # else one of the calls after it is known to be deleted
                     out.add(name)
         except (OSError, sqlite3.Error):
             continue

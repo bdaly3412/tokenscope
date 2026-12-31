@@ -47,10 +47,25 @@ def _session(calls, events, cap=None, idle=False, summary=4000, rewrite_base=Fal
             r = 0 if rebuilt or rewrite_base else min(base, pn - u)  # compression keeps the system-prompt prefix cached; idle expired it
             out.append((dict(c, input_tokens=pn, cached_input_tokens=r, cache_write_tokens=pn - u - r), summary))
         else:
-            u = min(U, pn)
+            # a removed result comes out of what the call wrote; a provider that does not report writes sent it as uncached input
+            u = min(max(U - max(fresh[k] - W, 0), 0), pn)
             w = min(max(W - fresh[k], 0), pn - u)
             out.append((dict(c, input_tokens=pn, cached_input_tokens=pn - u - w, cache_write_tokens=w), 0))
     return out
+
+
+def _one_m(calls, meta):
+    """The calls of one session that ran on a 1M-context variant (`[1m]`). The ledger may name it call by call. state.db names one
+    model for the whole session: it stands for every call, or in a session of several models for the calls of that model."""
+    big = lambda name: '[1m]' in (name or '').lower()
+    said = model_of(dict(calls[0], model=None), meta) or ''
+    named = {c['model'] for c in calls if c['model']}
+    if not big(said):
+        return [c for c in calls if big(c['model'])]
+    if len(named) < 2:
+        return calls
+    same = lambda name: name.lower().rsplit('/', 1)[-1].replace('.', '-')
+    return [c for c in calls if not c['model'] or big(c['model']) or same(c['model']) == same(said).replace('[1m]', '')]
 
 
 def _results_of(results, key):
@@ -130,21 +145,29 @@ def whatif(rows, results, meta, days, weights=None, multipliers=None, summary=40
         out.append(dict(policy=name, by_profile={p: round(d.get(p, 0)) if p in base and p not in dark else None
                                                  for p in sorted(profiles)},
                         total=round(sum(d.values())) if base and not dark else None))
-    one_m = defaultdict(float)
+    one_m, unnamed = defaultdict(float), set()
     for calls in mains.values():
-        model = model_of(dict(calls[0], model=None), meta) or calls[0]['model'] or ''  # state.db says which variant (`[1m]`)
-        if '[1m]' in model.lower() and max(_n(c, 'input_tokens') for c in calls) < ONE_M_CAP:
-            for c in calls:
-                one_m[c['profile']] += _weighted_total(c, weights, multipliers, meta)
+        big = _one_m(calls, meta)
+        if max(_n(c, 'input_tokens') for c in calls) < ONE_M_CAP:
+            if big:
+                one_m[calls[0]['profile']] += sum(_weighted_total(c, weights, multipliers, meta) for c in big)
+            elif any(str(c.get('event_id') or '').startswith('cc-') for c in calls):
+                unnamed.add(calls[0]['profile'])  # a Claude Code transcript never names the variant
     bases, cut = defaultdict(list), defaultdict(lambda: defaultdict(float))
     for calls in mains.values():
         p = calls[0]['profile']
-        bases[p].append(min(_n(c, 'cached_input_tokens') + _n(c, 'cache_write_tokens') for c in calls[:5]))
+        # nothing cached in one of them: the size of the base does not show there (Codex reports no writes), it is not 0
+        bases[p].append(min(_n(c, 'cached_input_tokens') + _n(c, 'cache_write_tokens') for c in calls[:5]) or None)
+        most = min(_n(c, 'input_tokens') for c in calls)  # every prompt holds the base, so it is no larger than the smallest one
         for c in calls:
             m = _multiplier(model_of(c, meta), multipliers)
-            for x in BASE_CUTS:  # the reduced tokens are priced as cache read; nothing else is charged (upper bound)
-                cut[p][x] -= min(x, _n(c, 'cached_input_tokens')) * weights['cache_read'] * m
-    base_prompt = {p: dict(sessions=len(v), median_base=round(median(v)), delta={str(x): round(cut[p][x]) for x in BASE_CUTS})
+            R, W = _n(c, 'cached_input_tokens'), _n(c, 'cache_write_tokens')
+            for x in BASE_CUTS:  # the base is the start of the prompt: read from cache first, else written, else sent uncached
+                r = min(x, most, R)
+                w = min(min(x, most) - r, W)
+                u = min(x, most) - r - w
+                cut[p][x] -= (r * weights['cache_read'] + w * weights['cache_write'] + u * weights['uncached']) * m
+    base_prompt = {p: dict(sessions=len(v), median_base=round(median(b)) if (b := [y for y in v if y]) else None, delta={str(x): round(cut[p][x]) for x in BASE_CUTS})
                    for p, v in sorted(bases.items())}
     return dict(label=LABEL, days=days, tool_output=cov, base_prompt=base_prompt, summary_tokens=summary, refetch_share=refetch,
                 assumptions=(f'compress/idle reset context to session base + {summary:,}-token summary (summary written once; base '
@@ -155,7 +178,8 @@ def whatif(rows, results, meta, days, weights=None, multipliers=None, summary=40
                               total=round(sum(base.values())) if base else None),
                 left_out=left_out,
                 policies=out,
-                one_m_below_160k=dict(by_profile={p: round(v) for p, v in sorted(one_m.items())}, total=round(sum(one_m.values()))))
+                one_m_below_160k=dict(by_profile={p: None if p in unnamed else round(one_m[p]) for p in sorted({*one_m, *unnamed})},
+                                      total=None if unnamed else round(sum(one_m.values()))))
 
 
 def render(d):
@@ -182,15 +206,17 @@ def render(d):
         lines.append(f"{p['policy']:<34}{gap if p['total'] is None else format(p['total'], '+,'):>14}"
                      f"{'' if p['total'] is None else pct(p['total'], tot):>8}  " + ' '.join(f'{n[:6]} {v}' for n, v in zip(profs, by)))
     m = d['one_m_below_160k']
-    share = f'{100 * m["total"] / tot:.1f}%' if tot else 'unknown' if tot is None else 'n/a'
-    lines.append(f"1M-variant sessions that never exceeded 160K: {m['total']:,} weighted units ({share} of total; "
-                 'standard-model candidates, no price claim) ' + ', '.join(f"{p} {v:,}" for p, v in m['by_profile'].items()))
-    lines.append('(g) smaller base prompt, UPPER BOUND: every main call reads X fewer cache-read tokens (priced as cache read, nothing else charged)')
+    share = 'unknown' if tot is None or m['total'] is None else f'{100 * m["total"] / tot:.1f}%' if tot else 'n/a'
+    lines.append(f"1M-variant sessions with no call of 160K or more in this period: {num(m['total'])} weighted units ({share} of total; "
+                 'standard-model candidates, no price claim) ' + ', '.join(f"{p} {num(v)}" for p, v in m['by_profile'].items())
+                 + ('; unknown where Claude Code transcripts do not name the variant' if m['total'] is None else ''))
+    lines.append('(g) smaller base prompt, UPPER BOUND: every main call carries X fewer tokens, each priced as that call paid for the start '
+                 'of its prompt')
     lines.append(f"{'profile':<24}{'sessions':>9}{'median base':>12}" + ''.join(f'{x // 1000}K %'.rjust(10) for x in BASE_CUTS))
     for p, b in sorted(d['base_prompt'].items(), key=lambda kv: -d['baseline']['by_profile'].get(kv[0], 0))[:8]:
         pb = d['baseline']['by_profile'].get(p) or 1
-        lines.append(f"{p[:23]:<24}{b['sessions']:>9}{b['median_base']:>12,}" + ''.join(f"{100 * b['delta'][str(x)] / pb:>+10.1f}" for x in BASE_CUTS))
-    lines.append('(h) 1M-variant sessions that never exceeded 160K, per profile (weighted units, % of profile; no price claim)')
-    for p, v in sorted(m['by_profile'].items(), key=lambda kv: -kv[1])[:8]:
-        lines.append(f"{p[:23]:<24}{v:>12,}{100 * v / (d['baseline']['by_profile'].get(p) or 1):>8.1f}%")
+        lines.append(f"{p[:23]:<24}{b['sessions']:>9}{num(b['median_base']):>12}" + ''.join(f"{100 * b['delta'][str(x)] / pb:>+10.1f}" for x in BASE_CUTS))
+    lines.append('(h) 1M-variant sessions with no call of 160K or more in this period, per profile (weighted units, % of profile; no price claim)')
+    for p, v in sorted(m['by_profile'].items(), key=lambda kv: -(kv[1] or 0))[:8]:
+        lines.append(f"{p[:23]:<24}{num(v):>12}" + ('' if v is None else f"{100 * v / (d['baseline']['by_profile'].get(p) or 1):>8.1f}%"))
     return '\n'.join(lines)

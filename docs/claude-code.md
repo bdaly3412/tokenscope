@@ -72,7 +72,7 @@ is the parent session's: their cost belongs to that session. For tool results a 
 ## Tool results (`tools`, `waste`)
 
 One entry per `tool_result`: tool name (`Read`, `Bash`, `PowerShell`, `Grep`, `Glob`, `WebFetch`, `mcp__server__tool`
-grouped as `mcp:server`), size (characters of text; images count 0), `later_calls` = later deduped API calls in the
+grouped as `mcp:server`), size (characters of text; an image has no recorded size, so its result is counted in `image_results` and the figures are the least they can be), `later_calls` = later deduped API calls in the
 same context until a compaction (`system` line `subtype: compact_boundary`, or a user line with `isCompactSummary`).
 Results with no later compaction are an upper bound, as for Hermes. `Read` counts as a file read (repeated reads of one
 path in one context are flagged; a re-read of a different `offset`/`limit` slice of the same file is also counted, so

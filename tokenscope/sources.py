@@ -13,7 +13,7 @@ from collections import Counter
 from contextlib import closing
 from pathlib import Path
 
-from .core import dated, reader, undated
+from .core import dated, deleted_until, reader, undated
 from .measure import answered
 from .ttlcache import TTLCache
 
@@ -182,8 +182,9 @@ def require_readable(home, only=None):
 
 
 def profile_starts(home, only=None):
-    """{profile: epoch of its first ledger row (any outcome)}. A profile's record starts there: before it its use is
-    unknown, not 0 (docs/measurement.md, "Coverage is per profile"). No readable row, no entry."""
+    """{profile: the epoch from which its record is whole}: before it its use is unknown, not 0 (docs/measurement.md, "Coverage is
+    per profile"). That is its first ledger row (any outcome), or where the last deleted call began if that is later: rows from
+    before that are still loaded. No readable row, no entry."""
     starts = {}
     for name, d in profile_dirs(home, only):
         try:
@@ -192,7 +193,7 @@ def profile_starts(home, only=None):
                     continue
                 v = db.execute(f'SELECT MIN(started_at) FROM requests WHERE {dated()}').fetchone()[0]
                 if v is not None:
-                    starts[name] = v
+                    starts[name] = max(v, (deleted_until(db) or (v,))[0])
         except (OSError, sqlite3.Error):
             continue
     return starts

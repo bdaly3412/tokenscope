@@ -353,8 +353,8 @@ def render(d):
     if not c['available']:
         cons.append('  ' + NO_RESULTS)
     else:
-        cons += [f"  {t['tool']:<24} calls {t['calls']:>5,}  result~{t['result_tokens']:>11,}  reread~{t['reread_tokens']:>13,}  "
-                 f"largest~{t['max_result_tokens']:,}" for t in c['tools']]
+        cons += [f"  {t['tool']:<24} calls {t['calls']:>5,}  result~{z['result_tokens']:>11}  reread~{z['reread_tokens']:>13}  "
+                 f"largest~{z['max_result_tokens']}{attrib.images_text(t)}" for t in c['tools'] for z in [attrib.tool_sizes(t)]]
         cons.append(f"  upper bound for {c['tool_results'] - c['bounded_results']:,} of {c['tool_results']:,} results "
                     '(no compression boundary found after them)')
     flagged, blind = _n(d['flagged_sessions']), d['flagged_sessions_unknown']

@@ -406,8 +406,8 @@ def test_a_result_is_recorded_once_and_does_not_fade_with_the_ledger(world):
 
 # --- suites -------------------------------------------------------------------------------------------------------------
 
-def suite_run(world, run_id, cost, passed=60, n=60, label='base'):
-    spent = lambda i: dict(status='known', weighted=cost + i % 5, weighted_bounds=[cost + i % 5] * 2, ttfc_s=[], failed_calls=0, calls=1, transcript_calls=0)
+def suite_run(world, run_id, cost, passed=60, n=60, label='base', models=None):
+    spent = lambda i: dict(status='known', **({'models': models} if models else {}), weighted=cost + i % 5, weighted_bounds=[cost + i % 5] * 2, ttfc_s=[], failed_calls=0, calls=1, transcript_calls=0)
     m = dict(version=1, run_id=run_id, suite='s', suite_sha256='a' * 64, label=label, env={}, started='x', started_at=world.now,
              attempts=[dict(task=f't{i % 6}', attempt=i, passed=i < passed, started_at=world.now + i, ended_at=world.now + i + 1, cost=spent(i))
                        for i in range(n)])
@@ -447,6 +447,21 @@ def test_an_eval_is_recorded_before_it_runs_and_run_again_to_monitor(world):
         life = world.life(fid)
         assert life['experiments'][0]['monitoring']['result'] == want and life['experiments'][-1]['recheck_of'] == 'r-new'
     assert life['state'] == 'no_longer_holds'
+
+
+def test_a_suite_run_again_on_another_model_says_nothing_about_the_change(world):
+    world.work(BROKEN)
+    fid = world.found()['id']
+    for run_id, cost, label, model in (('b', 1000, 'base', 'm-1'), ('h1', 500, 'new', 'm-1[1m]'), ('h2', 2000, 'new', 'm-2'), ('h3', 500, 'new', 'm-2'),
+                                       ('h4', 2000, 'new', 'm-1')):
+        suite_run(world, run_id, cost, label=label, models=[model])
+    for run_id, want in (('h1', None), ('h2', 'cannot_tell'), ('h3', 'cannot_tell'), ('h4', 'no_longer_holds')):
+        world.experiment('link', fid, '--eval', 'b', run_id)
+        first = world.life(fid)['experiments'][0]
+        if want:
+            assert first['monitoring']['result'] == want, run_id
+            assert ('on other models: m-1, then m-2' in first['monitoring']['reason']) is (want == 'cannot_tell')
+            assert first['state'] == ('verified' if want == 'cannot_tell' else want)
 
 
 @pytest.mark.parametrize('cost, passed, n, state', [
