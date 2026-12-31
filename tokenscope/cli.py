@@ -24,7 +24,8 @@ def _default_db():
         from hermes_constants import get_hermes_home
     except ImportError:
         if not os.environ.get('HERMES_HOME'):
-            raise ValueError('set HERMES_HOME or pass --db when running outside Hermes') from None
+            raise ValueError('this command reads one ledger file: put --db <path to ledger.sqlite3> before the command, '
+                             'or set HERMES_HOME. `tokenscope health` covers every ledger') from None
         home = Path(os.environ['HERMES_HOME'])
     else:
         home = get_hermes_home()
@@ -325,8 +326,7 @@ def _v2(args):
 
     home, only, now = sources.hermes_home(args.home), args.profile, time.time()
     if not any((d / 'tokenscope' / 'ledger.sqlite3').is_file() for _, d in sources.profile_dirs(home, only)):
-        print(f'tokenscope: no ledger under {home} yet. Install and enable the plugin, restart Hermes, make one call; '
-              'or pass --home <hermes home>.', file=sys.stderr)
+        print(f'tokenscope: {sources.no_ledger(home, only)}', file=sys.stderr)
     cfg = sources.load_config(home)
     cfg_mult = cfg.get('multipliers') if isinstance(cfg.get('multipliers'), dict) else {}
     cfg['routes'] = cfg.get('routes') if isinstance(cfg.get('routes'), dict) else {}

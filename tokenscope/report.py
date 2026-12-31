@@ -371,8 +371,7 @@ def run(args):
     text = build(home, args.profile, args.days, None, getattr(args, 'multipliers', None), args.include_session_ids,
                  args.include_projects)
     if text is None:
-        print(f'tokenscope: no ledger under {home} yet. Install and enable the plugin, restart Hermes, make one call; '
-              'or pass --home <hermes home>.', file=sys.stderr)
+        print(f'tokenscope: {sources.no_ledger(home, args.profile)}', file=sys.stderr)
         return 3
     if args.stdout:
         out = getattr(sys.stdout, 'buffer', None)
