@@ -24,8 +24,12 @@ def pytest_addoption(parser):
     parser.addoption('--shard', metavar='KofN', help='run every Nth test, starting at the Kth; the others are reported as skipped')
 
 
+@pytest.hookimpl(trylast=True)  # after pytest has made its terminal reporter
 def pytest_configure(config):
     config.addinivalue_line('markers', 'docs: reads documentation files, so CI runs it for a docs-only change too')
+    terminal = config.pluginmanager.get_plugin('terminalreporter')  # xdist workers have none
+    if terminal and os.environ.get('GITHUB_ACTIONS') == 'true':
+        config.pluginmanager.register(_Annotations(terminal))
 
 
 def pytest_collection_modifyitems(config, items):
@@ -55,10 +59,17 @@ def _annotation(report):
     return f"::error file={escaped(path, ':,')},title={escaped(report.nodeid, ':,')}::{escaped(said[:1000])}"
 
 
-def pytest_terminal_summary(terminalreporter):
-    if os.environ.get('GITHUB_ACTIONS') == 'true':
-        for report in (terminalreporter.getreports('failed') + terminalreporter.getreports('error'))[:10]:  # GitHub shows ten a step
-            terminalreporter.write_line(_annotation(report))
+class _Annotations:
+    """Names each failure when it happens, not in the summary: a job stopped at its time limit never gets that far."""
+    def __init__(self, terminal):
+        self.terminal, self.left = terminal, 10  # GitHub shows ten a step
+
+    def pytest_runtest_logreport(self, report):
+        if report.failed and self.left:
+            self.left -= 1
+            self.terminal.write_line('\n' + _annotation(report))  # GitHub reads it only at the start of a line, not after the dots
+
+    pytest_collectreport = pytest_runtest_logreport
 
 
 _opened_docs = set()

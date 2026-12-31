@@ -1,4 +1,7 @@
 """tests/conftest.py names failed tests in GitHub annotations: they can be read without signing in, unlike the log."""
+import os
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,12 +17,17 @@ def report(nodeid, message):
     return SimpleNamespace(nodeid=nodeid, longrepr=SimpleNamespace(reprcrash=SimpleNamespace(message=message)))
 
 
-@pytest.mark.parametrize('on, said', [('true', 10), (None, 0)])
-def test_only_ci_gets_annotations_and_no_more_than_it_shows(conftest, monkeypatch, on, said):
-    monkeypatch.setenv('GITHUB_ACTIONS', on) if on else monkeypatch.delenv('GITHUB_ACTIONS', raising=False)
-    failed, lines = [report(f'tests/test_x.py::test_{i}', 'no') for i in range(12)], []
-    conftest.pytest_terminal_summary(SimpleNamespace(getreports=lambda kind: failed if kind == 'failed' else [], write_line=lines.append))
-    assert len(lines) == said
+@pytest.mark.parametrize('workers', ['0', '2'])
+@pytest.mark.parametrize('ci, named', [('true', 10), ('', 0)])
+def test_only_ci_names_failures_as_they_happen_and_no_more_than_github_shows(tmp_path, ci, named, workers):
+    (tmp_path / 'test_x.py').write_text('import pytest\n@pytest.mark.parametrize("i", range(12))\ndef test_a(i): assert i < 0\n', encoding='utf-8')
+    run = subprocess.run([sys.executable, '-m', 'pytest', '-q', '-n', workers, '-p', 'conftest', '-p', 'no:cacheprovider', 'test_x.py'],
+                         cwd=tmp_path, env={**os.environ, 'GITHUB_ACTIONS': ci, 'PYTHONPATH': str(Path(__file__).parent)},
+                         capture_output=True, text=True, encoding='utf-8', timeout=120)
+    assert '12 failed' in run.stdout, run.stdout + run.stderr
+    before, summary = run.stdout.split('= FAILURES =')  # a job stopped at its time limit never gets to the summary
+    assert [line.startswith('::error file=test_x.py,') for line in before.splitlines() if '::error' in line] == [True] * named
+    assert '::error' not in summary
 
 
 def test_an_annotation_is_one_line_that_no_message_can_break_out_of(conftest):
