@@ -204,6 +204,7 @@ def test_experiment_end_to_end(stand_in, warm, capsys):
     [c] = out['report']['comparisons']
     assert (c['paired_tasks'], c['paired_attempts'], c['verdict']) == (36, 72, 'non-inferior within margin')
     assert c['recommended'] and c['cost_ratio']['verdict'] == 'saves' and not out['report']['no_result']
+    assert {arm: x['types']['python-fix']['pass_rate'] for arm, x in out['report']['arms'].items()} == dict(broad=1, focused=1)  # the grader ran, and accepted
     assert out['first_prompt'] == dict(pairs=72, unknown=0, smaller=72, mean_gap=20000, ok=True)
     assert [c['state'] for c in out['report']['conditions']] == ['met'] * 5
     capsys.readouterr()
