@@ -1,0 +1,74 @@
+=== prompt ===
+Fix `page(rows, limit, cursor=None)` in solution.py. `rows` are dicts with an int `ts` and a unique int `id`, in any
+order. Return `(items, next_cursor)`: items newest first (higher ts, then higher id), at most `limit` of them.
+`next_cursor` is a string, or None when nothing older remains. Passing it back returns the rows that come after the last
+one returned, even if rows were added or removed in between: no row is repeated, and none that was there from the start is
+missed. limit below 1 or a cursor this function did not make raises ValueError.
+=== start ===
+def page(rows, limit, cursor=None):
+    ordered = sorted(rows, key=lambda r: r['ts'], reverse=True)
+    start = int(cursor or 0)
+    items = ordered[start:start + limit]
+    return items, str(start + limit) if items else None
+=== right ===
+import re
+
+
+def page(rows, limit, cursor=None):
+    if limit < 1:
+        raise ValueError(limit)
+    after = None
+    if cursor is not None:
+        m = re.fullmatch(r'k:(-?[0-9]+):(-?[0-9]+)', cursor)
+        if not m:
+            raise ValueError(cursor)
+        after = (int(m.group(1)), int(m.group(2)))
+    rest = sorted((r for r in rows if after is None or (r['ts'], r['id']) < after),
+                  key=lambda r: (r['ts'], r['id']), reverse=True)
+    items = rest[:limit]
+    more = len(rest) > limit
+    return items, f"k:{items[-1]['ts']}:{items[-1]['id']}" if more else None
+=== right2 ===
+import base64
+import heapq
+import json
+
+
+def key(r):
+    return [r['ts'], r['id']]
+
+
+def page(rows, limit, cursor=None):
+    if limit < 1:
+        raise ValueError(limit)
+    after = None
+    if cursor is not None:
+        tag, after = json.loads(base64.b64decode(cursor.encode(), validate=True))
+        if tag != 'p' or len(after) != 2:
+            raise ValueError(cursor)
+    top = heapq.nlargest(limit + 1, (r for r in rows if after is None or key(r) < after), key=key)
+    items = top[:limit]
+    token = base64.b64encode(json.dumps(['p', key(items[-1])]).encode()).decode() if len(top) > limit else None
+    return items, token
+=== wrong ===
+def page(rows, limit, cursor=None):
+    if limit < 1:
+        raise ValueError(limit)
+    after = int(cursor) if cursor is not None else None
+    rest = sorted((r for r in rows if after is None or r['ts'] < after), key=lambda r: (r['ts'], r['id']), reverse=True)
+    items = rest[:limit]
+    return items, str(items[-1]['ts']) if len(rest) > limit else None
+=== check ===
+rows = [dict(ts=t, id=i) for i, t in enumerate([5, 7, 7, 7, 3, 9])]
+a, c = solution.page(rows, 2)
+assert [r['id'] for r in a] == [5, 3] and isinstance(c, str)
+rows.append(dict(ts=10, id=50))
+rows = [r for r in rows if r['id'] != 3]
+b, c = solution.page(rows, 2, c)
+assert [r['id'] for r in b] == [2, 1]
+d, c = solution.page(rows, 2, c)
+assert [r['id'] for r in d] == [0, 4] and c is None
+assert solution.page([], 3) == ([], None)
+for bad in ('', 'junk', '7'):
+    raises(ValueError, solution.page, rows, 2, bad)
+raises(ValueError, solution.page, rows, 0)

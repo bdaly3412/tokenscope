@@ -1,0 +1,43 @@
+---
+type: object
+universe: live
+status: verified
+verified: 2026-12-30 54e88ae
+title: health
+description: tokenscope health and the data_trust warning that reports carry.
+files: [tokenscope/health.py]
+tests: [tests/test_health.py, tests/test_sdk.py]
+---
+
+# health
+
+Says what the data behind a report lacks, with reasons and no score.
+
+## Why this shape
+
+Reports need a cheap answer (one query per ledger); the full view may load more. Neither invents what was not recorded, and neither decides a claim.
+
+## Shape
+
+- Report side: `tokenscope/health.py:trust`, `tokenscope/health.py:line`, `tokenscope/health.py:stamp`. Each report calls it where it prints: `tokenscope/cli.py:_v2`, `tokenscope/profile.py:run`, `tokenscope/optimise.py:run`, `tokenscope/gate.py:run`, `tokenscope/outcomes.py:run`.
+- View: `tokenscope/health.py:view`, per ledger from `tokenscope/core.py:measurement_health`; capabilities from `tokenscope/optimise.py:capabilities`.
+- Ingestion time: `ledger_meta.last_ingest_at`, written by `tokenscope/observer.py:Observer._write` and `tokenscope/sdk.py:record_many`. Absent means unknown.
+- Schema: `schemas/health.json:efficiency_conclusion`.
+
+## Connected to
+
+- **owns:** `data_trust`, `tokenscope.health.v1`.
+- **owned-by:** none.
+- **joins:** [measurement](measurement.md), [loaders](../ledger/loaders.md), [recommendations](recommendations.md).
+- **looks-like-but-is-not:** `doctor` checks one ledger's integrity.
+
+## If you change this
+
+- **Hits:** the `data_trust` object is repeated in each report schema under `schemas/`. A new blocker must match what the reports refuse.
+- **Does not hit:** `statusline`, hooks, the dashboards and MCP do not call it.
+
+## Surfaces
+
+| Surface | Role |
+|---|---|
+| [cli](../surfaces/cli.md) | `health`, the warning line |

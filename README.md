@@ -178,7 +178,9 @@ Missing yours? [Request an integration](https://github.com/bdaly3412/tokenscope/
 |---|---|
 | `optimise` | What should I change first? |
 | `profile` | Where did the context go, and which sessions were inefficient? |
+| `composition` | What is the context made of, and which parts repeat, break the cache or show no use? |
 | `today`, `week`, `trend`, `anomalies` | What changed, and what is unusual? |
+| `history` | Is my agent more efficient than last month? |
 | `sessions`, `models`, `projects` | Which work used the most? |
 | `tools`, `waste` | Which results are large, re-sent or read repeatedly? |
 | `context` | How full is the latest Hermes chat? |
@@ -186,6 +188,7 @@ Missing yours? [Request an integration](https://github.com/bdaly3412/tokenscope/
 | `check` | Is usage within budget? (exit codes for CI and cron) |
 | `dashboard`, `report`, `export` | A local web page, offline HTML, or CSV, JSONL and OTLP/JSON |
 | `hermes tokenscope status`, `doctor` | Is the ledger healthy, and were any rows dropped? (without Hermes, `doctor` finds the default home; `status` needs `--db <ledger file>`) |
+| `hermes tokenscope health` | Can this data be trusted? Facts and reasons for every ledger |
 
 `profile`, `tools`, `waste` and, until the next release, `optimise` read tool output from Hermes unless you add `--source claude-code` or `--source all`. Most reports take `--json`. See the [full command reference](docs/commands.md).
 

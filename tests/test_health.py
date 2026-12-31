@@ -1,0 +1,195 @@
+"""`tokenscope health` and the data warning reports carry: facts with reasons, unknown stays unknown."""
+
+import json
+import sqlite3
+import time
+from contextlib import closing
+
+import pytest
+from test_json_schemas import SCHEMAS, check, write_demo
+
+from tokenscope import core, health, observer, sdk
+from tokenscope.cli import main
+
+FULL = dict(input_tokens=100, output_tokens=10, cached_input_tokens=50, cache_write_tokens=0)
+
+
+def ev(event_id, agent='bot', **extra):
+    return dict(agent=agent, event_id=event_id, outcome='success', started_at=time.time() - 60, **extra)
+
+
+def cli(capsys, home, *args):
+    assert main([*args, '--home', str(home)]) == 0
+    return capsys.readouterr().out
+
+
+def view(capsys, home):
+    data = json.loads(cli(capsys, home, 'health', '--json'))
+    assert not check(SCHEMAS / 'health.json', data), check(SCHEMAS / 'health.json', data)
+    return data
+
+
+def test_missing_home_is_no_data_and_blocked_and_nothing_is_created(tmp_path, capsys):
+    home = tmp_path / 'absent'
+    data = view(capsys, home)
+    assert data['ledgers'] == [] and data['data_trust']['state'] == 'no_data'
+    assert data['data_trust']['dropped_events'] is None
+    assert data['efficiency_conclusion']['state'] == 'blocked'
+    assert not home.exists()
+    assert 'No ledger' in cli(capsys, home, 'health')
+
+
+def test_empty_ledger_has_no_times_and_no_ingestion(tmp_path, capsys):
+    core.connect_writer(tmp_path / 'tokenscope' / 'ledger.sqlite3').close()
+    [entry] = view(capsys, tmp_path)['ledgers']
+    assert entry['ledger'] == 'readable' and entry['observed_rows'] == 0 and entry['calls_last_24h'] == 0
+    assert entry['last_call_at'] is None and entry['last_successful_ingestion_at'] is None
+
+
+def test_an_accepted_write_is_the_ingestion_time_not_the_call_time(tmp_path, capsys):
+    old = time.time() - 30 * 86400
+    before = time.time()
+    assert sdk.record_many([dict(ev('a', **FULL), started_at=old)], tmp_path)[0] == 1
+    [entry] = view(capsys, tmp_path)['ledgers']
+    first = entry['last_successful_ingestion_at']
+    assert before <= first <= time.time() and entry['last_call_at'] == pytest.approx(old)
+    assert entry['calls_last_24h'] == 0
+    time.sleep(0.02)
+    assert sdk.record_many([dict(ev('a', **FULL), started_at=old)], tmp_path)[0] == 0  # already recorded: still accepted
+    assert view(capsys, tmp_path)['ledgers'][0]['last_successful_ingestion_at'] > first
+    # a ledger an earlier release wrote has no record: unknown, not the last call's time
+    with closing(sqlite3.connect(sdk.ledger_path(tmp_path, 'bot'))) as db, db:
+        db.execute("DELETE FROM ledger_meta WHERE name = 'last_ingest_at'")
+    assert view(capsys, tmp_path)['ledgers'][0]['last_successful_ingestion_at'] is None
+
+
+def test_the_observer_records_its_writes(tmp_path):
+    db = tmp_path / 'tokenscope' / 'ledger.sqlite3'
+    obs = observer.Observer(db)
+    obs.callback('post_api_request')(api_request_id='r1', started_at=time.time(), usage={})
+    assert obs.close()
+    assert core.measurement_health(db)['last_successful_ingestion_at'] is not None
+
+
+def test_mixed_home_names_every_gap(tmp_path, capsys):
+    sdk.record_many([ev('a', **FULL), ev('b', input_tokens=5), ev('c', agent='other', **FULL)], tmp_path)
+    with closing(sqlite3.connect(sdk.ledger_path(tmp_path, 'bot'))) as db, db:
+        db.execute("INSERT INTO observer_health VALUES ('dropped', 2)")
+    bad = sdk.ledger_path(tmp_path, 'broken')
+    bad.parent.mkdir(parents=True)
+    bad.write_bytes(b'not a database')
+    newer = sdk.ledger_path(tmp_path, 'newer')
+    core.connect_writer(newer).close()
+    with closing(sqlite3.connect(newer)) as db, db:
+        db.execute(f'PRAGMA user_version = {core.LEDGER_SCHEMA_VERSION + 1}')
+    data = view(capsys, tmp_path)
+    states = {e['name']: e['ledger'] for e in data['ledgers']}
+    assert states == {'agent:bot': 'readable', 'agent:broken': 'unavailable', 'agent:newer': 'unsupported_schema',
+                      'agent:other': 'readable'}
+    trust = data['data_trust']
+    assert trust['state'] == 'unreadable' and trust['unreadable_ledgers'] == ['agent:broken']
+    assert trust['unknown_usage_calls'] == 1 and trust['calls'] == 3 and trust['dropped_events'] == 2
+    broken = next(e for e in data['ledgers'] if e['name'] == 'agent:broken')
+    assert broken['observed_rows'] is None and broken['calls_last_24h'] is None
+    assert data['recorded_calls_last_24h'] == ['agent:bot', 'agent:other'] and data['agent_liveness'] == 'unknown'
+    end = data['efficiency_conclusion']
+    assert end['state'] == 'blocked' and 'agent:broken' in end['blockers'][0]
+    text = cli(capsys, tmp_path, 'health')
+    assert 'agent:broken: unavailable' in text and 'blocker:' in text and 'healthy' not in text.lower()
+
+
+def test_no_gaps_is_still_not_a_conclusion(tmp_path, capsys):
+    sdk.record_many([ev('a', **FULL)], tmp_path)
+    data = view(capsys, tmp_path)
+    assert data['data_trust']['state'] == 'no_known_gaps' and data['data_trust']['reasons'] == []
+    assert data['efficiency_conclusion']['state'] == 'not_established' and data['outcomes'] == 'none'
+    assert [c['token_usage'] for c in data['capabilities'].values()] == ['available']
+
+
+def test_damaged_outcome_store_blocks_as_outcomes_does(tmp_path, capsys):
+    sdk.record_many([ev('a', **FULL)], tmp_path)
+    (tmp_path / 'tokenscope' / 'outcomes.jsonl').write_text('{torn\n', encoding='utf-8')
+    data = view(capsys, tmp_path)
+    assert data['outcomes'] == 'damaged' and data['efficiency_conclusion']['state'] == 'blocked'
+
+
+def test_demo_home_matches_the_schema(tmp_path, capsys):
+    write_demo(tmp_path / 'home')
+    data = view(capsys, tmp_path / 'home')
+    assert data['capabilities']['hermes']['calls'] > 0
+    assert sdk.home_health(tmp_path / 'home')['ledgers'] == data['ledgers']
+
+
+REPORTS = [['today'], ['week'], ['models'], ['sessions'], ['trend'], ['projects'], ['waste'], ['windows'], ['tools'],
+           ['whatif'], ['compress-audit'], ['latency'], ['anomalies'], ['profile'], ['composition'], ['optimise'],
+           ['check', '--max-day', '999999999']]
+
+
+@pytest.mark.parametrize('command', REPORTS, ids=lambda c: c[0])
+def test_reports_warn_only_when_data_is_partial(tmp_path, capsys, command):
+    good, partial = tmp_path / 'good', tmp_path / 'partial'
+    sdk.record_many([ev('a', **FULL)], good)
+    sdk.record_many([ev('a', **FULL), ev('b', input_tokens=5)], partial)
+    assert 'DATA ' not in cli(capsys, good, *command)
+    assert 'DATA PARTIAL: 1 of 2 calls have missing or contradictory usage' in cli(capsys, partial, *command)
+    data = json.loads(cli(capsys, partial, *command, '--json'))
+    assert data['data_trust']['state'] == 'partial'
+    schema = SCHEMAS / ('recommendations.json' if command[0] == 'optimise' else f'{command[0]}.json')
+    if schema.exists():
+        assert not check(schema, data), check(schema, data)
+
+
+def test_outcomes_report_carries_the_warning(tmp_path, capsys):
+    sdk.record_many([ev('a', session_id='s1', **FULL), ev('b', session_id='s1', input_tokens=5)], tmp_path)
+    results = tmp_path / 'results.jsonl'
+    results.write_text(json.dumps(dict(id='t1', session_id='s1', passed=True)) + '\n', encoding='utf-8')
+    assert 'DATA PARTIAL' in cli(capsys, tmp_path, 'outcomes', '--results', str(results))
+    data = json.loads(cli(capsys, tmp_path, 'outcomes', '--results', str(results), '--json'))
+    assert data['data_trust']['unknown_usage_calls'] == 1
+
+
+def test_an_unreadable_ledger_is_named_once_per_report(tmp_path, capsys):
+    sdk.record_many([ev('a', **FULL)], tmp_path)
+    bad = sdk.ledger_path(tmp_path, 'broken')
+    bad.parent.mkdir(parents=True)
+    bad.write_bytes(b'not a database')
+    out = cli(capsys, tmp_path, 'today')
+    assert out.startswith('INCOMPLETE') and 'DATA ' not in out
+    data = json.loads(cli(capsys, tmp_path, 'today', '--json'))
+    assert data['data_trust']['state'] == 'unreadable'
+
+
+def test_trust_counts_only_the_window(tmp_path):
+    sdk.record_many([dict(ev('old', input_tokens=5), started_at=time.time() - 10 * 86400), ev('new', **FULL)], tmp_path)
+    assert health.trust(tmp_path)['unknown_usage_calls'] == 1
+    assert health.trust(tmp_path, since=time.time() - 86400) == dict(
+        state='no_known_gaps', calls=1, unknown_usage_calls=0, dropped_events=None, unreadable_ledgers=[], reasons=[])
+
+
+def test_a_drop_warns_only_windows_it_may_fall_in(tmp_path):
+    sdk.record_many([ev('a', **FULL)], tmp_path)
+    now = time.time()
+
+    def reasons(since):
+        return health.trust(tmp_path, since=since)['reasons']
+
+    with closing(sqlite3.connect(sdk.ledger_path(tmp_path, 'bot'))) as db:
+        with db:
+            db.execute("INSERT INTO observer_health VALUES ('dropped', 2)")
+        assert 'dropped' in reasons(now - 3600)[0]  # an older ledger: when is unknown, so it may be now
+        with db:
+            core.set_meta(db, {'last_dropped_at': repr(now - 7200)})
+    assert reasons(now - 3600) == []
+    assert 'dropped' in reasons(now - 86400)[0] and 'dropped' in reasons(None)[0]
+    assert health.trust(tmp_path, since=now - 3600)['dropped_events'] == 2  # the count itself stays visible
+
+
+def test_the_observer_dates_its_drops(tmp_path):
+    path = tmp_path / 'tokenscope' / 'ledger.sqlite3'
+    obs = observer.Observer(path)
+    obs._counts['dropped'] += 1
+    before = time.time()
+    obs.callback('post_api_request')(api_request_id='r1', started_at=before, usage={})
+    assert obs.close()
+    with closing(sqlite3.connect(path)) as db:
+        assert float(dict(db.execute('SELECT * FROM ledger_meta'))['last_dropped_at']) >= before

@@ -218,7 +218,9 @@ def test_observer_stores_the_failure_text_with_the_next_write(tmp_path):
     obs.callback('post_api_request')(api_request_id='a', started_at=NOW)
     assert obs.close(timeout=10)
     with closing(sqlite3.connect(path)) as db:
-        assert dict(db.execute('SELECT * FROM ledger_meta')) == {'last_maintenance_error': 'OperationalError: boom'}
+        meta = dict(db.execute('SELECT * FROM ledger_meta'))
+    assert float(meta.pop('last_ingest_at')) >= NOW  # the accepted write is recorded too (#143)
+    assert meta == {'last_maintenance_error': 'OperationalError: boom'}
 
 
 @pytest.mark.parametrize('error,warned,expected', [

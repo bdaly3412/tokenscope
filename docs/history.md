@@ -1,0 +1,51 @@
+# History: is my agent more efficient than last month?
+
+```bash
+tokenscope history                 # the last 28 whole days against the 28 before
+tokenscope history --days 7 --daily
+tokenscope history --json          # schemas/history.json
+tokenscope history update          # bring the daily aggregates up to date now
+```
+
+The ledger keeps each call for 7 days. Before calls expire, TokenScope adds them to a small file of daily sums, and `history` compares two periods from it. The answer is **yes**, **no** or **cannot tell**, with the reasons. It is an association, not proof, and weighted units are not money.
+
+## When it says yes or no
+
+The verdict is the one [`experiment report`](experiments.md) would give for the same calls: same thresholds, same intervals, and `yes` needs outcomes that show quality held and less used per accepted task. So [record outcomes](outcomes.md), or the answer stays "cannot tell".
+
+It is also "cannot tell" when:
+
+- a day in either period was not wholly recorded, for any profile with calls in them. No change figure is given then;
+- the models or the projects shifted by more than 15 points, or the project of many calls is not known: that is different work;
+- a history file cannot be used.
+
+Settings, models and profiles that changed on the way are listed under "What changed". That does not say they caused anything.
+
+## What is kept
+
+One file beside each ledger, `ledger-history.sqlite3`. For each UTC day:
+
+- sums of each token counter per session, model, kind of call, outcome and *set of counters reported*. A counter that was not reported stays null, with its calls counted, so the bounds of a day are those of its calls ([rules](measurement.md));
+- what followed each compression;
+- days that lost calls: pruned before they were added, dropped by the observer, or gone with a replaced ledger. **Such a mark is never removed**;
+- a Hermes setting, on the day it was seen to differ. Settings of other agents are not read, only their models.
+
+Results of tasks stay in `outcomes.jsonl`, which is never pruned, and are read from there. `experiment stop` keeps the result beside the experiment in `experiments.json`.
+
+A day is written again from its rows while they all exist, so late calls and completed counters arrive. Once a row is pruned, calls can only be added to that day.
+
+**Limits.** 400 days and 32 MB per ledger. Above either, the oldest whole days are deleted and then read "not recorded", not 0. A day with over 5,000 groups keeps its sums but no sessions, and cannot be compared. A comparison reads at most 300,000 calls.
+
+**Privacy.** No prompts, paths, task text or ids are stored. Session ids and project names are stored as short SHA-256 hashes without a key: someone who can guess a project name can check the guess. Model names and the allowlisted Hermes settings are stored as they are. 
+
+**To keep none,** set `TOKENSCOPE_HISTORY=0` where your agents and ingests run, then delete the file. Without the setting it is made again from the calls still in the ledger. `history update` by hand still writes.
+
+## When it is updated
+
+- The Hermes plugin does it at most hourly, on its background writer, before it deletes expired calls.
+- `ingest` and `init` do it first, before they delete any, if the last update is over an hour old. So do the Claude Code and Codex plugins, which run an ingest, and `otlp-receiver` does it hourly.
+- Agents that only use the [SDK or `tokenscope record`](sdk.md) are **not** covered: run `tokenscope history update` at least weekly, for example from cron. Calls that expired before an update are marked as missing.
+
+`history` itself only reads; it adds the newest calls in memory. `history update` exits 2 if a file could not be updated. A file that is damaged, or was written by a newer version, is reported and left as it is: move it away to start again.
+
+A plugin that was switched off records nothing and leaves no mark. If Hermes counted the calls of those sessions, they count as missing.

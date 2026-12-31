@@ -11,7 +11,7 @@ tests: [tests/test_opencode.py, tests/test_model_id.py, tests/test_agent_profili
 
 # opencode
 
-`opencode.py` reads OpenCode v2's `opencode*.db` and records one event per assistant message (agent `opencode`).
+`opencode.py` reads OpenCode v2's `opencode*.db` and records one event per assistant message and per completed compaction (`auxiliary`), as agent `opencode`.
 
 ## Why this shape
 
@@ -25,7 +25,7 @@ Message JSON holds prompts and tool output, so SQL extracts only the mapped fiel
 - `tokenscope/opencode.py:_event`: id `oc-` + hash of session and message; input = input + cache read + cache write; output = output + reasoning; any missing part leaves the total unknown.
 - Successful rows without a completion time are skipped as `in_progress`; errored rows are recorded as failures.
 - No checkpoint: every run reads every row; stored rows are only completed (`tokenscope/claudecode.py:complete`).
-- Report time, nothing stored: `tokenscope/opencode.py:load_tool_results` and `tokenscope/opencode.py:session_meta` read tool parts, `directory` and `parent_id`.
+- Report time, nothing stored: `tokenscope/opencode.py:load_tool_results` and `tokenscope/opencode.py:session_meta` read tool and text parts, `directory` and `parent_id`. `tokenscope/opencode.py:_uncovered` counts sessions with usage and no assistant message.
 
 ## Connected to
 

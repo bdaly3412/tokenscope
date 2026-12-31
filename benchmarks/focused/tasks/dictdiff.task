@@ -1,0 +1,87 @@
+=== prompt ===
+Fix `diff(old, new)` in solution.py for JSON-like values. Return a list of (op, path, value) tuples, sorted by path, where
+path is a tuple of dict keys and list indexes. op is "add" (value is the new one), "remove" (value is the old one) or
+"change" (value is the new one). Recurse into two dicts and into two lists, comparing lists by position. Values of
+different JSON types are a change even when Python calls them equal: bool is its own type, while int and float are both
+numbers, so 1 and 1.0 are equal. Two NaN values are equal. Sort paths part by part; keys are strings.
+=== start ===
+def diff(old, new, path=()):
+    if isinstance(old, dict) and isinstance(new, dict):
+        out = []
+        for k in old.keys() | new.keys():
+            out += diff(old.get(k), new.get(k), path + (k,))
+        return out
+    return [('change', path, new)] if old != new else []
+=== right ===
+def kind(v):
+    if isinstance(v, bool):
+        return 'bool'
+    return 'number' if isinstance(v, (int, float)) else type(v).__name__
+
+
+def diff(old, new, path=()):
+    if kind(old) != kind(new):
+        return [('change', path, new)]
+    if isinstance(old, (dict, list)):
+        a = old if isinstance(old, dict) else dict(enumerate(old))
+        b = new if isinstance(new, dict) else dict(enumerate(new))
+        out = []
+        for k in sorted(a.keys() | b.keys()):
+            if k not in b:
+                out.append(('remove', path + (k,), a[k]))
+            elif k not in a:
+                out.append(('add', path + (k,), b[k]))
+            else:
+                out += diff(a[k], b[k], path + (k,))
+        return out
+    same = old == new or (old != old and new != new)
+    return [] if same else [('change', path, new)]
+=== right2 ===
+import math
+
+
+def walk(a, b, path, out):
+    if isinstance(a, dict) and isinstance(b, dict):
+        for k in a:
+            if k in b:
+                walk(a[k], b[k], (*path, k), out)
+            else:
+                out.append(('remove', (*path, k), a[k]))
+        out += [('add', (*path, k), b[k]) for k in b if k not in a]
+    elif isinstance(a, list) and isinstance(b, list):
+        for i, (x, y) in enumerate(zip(a, b)):
+            walk(x, y, (*path, i), out)
+        out += [('remove', (*path, i), a[i]) for i in range(len(b), len(a))]
+        out += [('add', (*path, i), b[i]) for i in range(len(a), len(b))]
+    else:
+        numbers = all(type(v) in (int, float) for v in (a, b))
+        if not (numbers or type(a) is type(b)) or (a != b and not (numbers and math.isnan(a) and math.isnan(b))):
+            out.append(('change', path, b))
+
+
+def diff(old, new):
+    out = []
+    walk(old, new, (), out)
+    return sorted(out, key=lambda x: x[1])
+=== wrong ===
+def diff(old, new, path=()):
+    if isinstance(old, dict) and isinstance(new, dict):
+        out = []
+        for k in sorted(old.keys() | new.keys()):
+            if k not in new:
+                out.append(('remove', path + (k,), old[k]))
+            elif k not in old:
+                out.append(('add', path + (k,), new[k]))
+            else:
+                out += diff(old[k], new[k], path + (k,))
+        return out
+    return [('change', path, new)] if old != new or type(old) is not type(new) else []
+=== check ===
+assert solution.diff({'b': 1, 'a': [1, 2]}, {'b': True, 'a': [1], 'c': None}) == [
+    ('remove', ('a', 1), 2), ('change', ('b',), True), ('add', ('c',), None)]
+assert solution.diff(1, 1.0) == [] and solution.diff({'x': float('nan')}, {'x': float('nan')}) == []
+assert solution.diff([0], [False]) == [('change', (0,), False)]
+assert solution.diff(list(range(11)), [9] * 12)[-1] == ('add', (11,), 9)
+assert [p for _, p, _ in solution.diff([0] * 11, [1] * 11)] == [(i,) for i in range(11)]
+assert solution.diff({'a': None}, {}) == [('remove', ('a',), None)]
+assert solution.diff({}, []) == [('change', (), [])]

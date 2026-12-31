@@ -26,7 +26,7 @@ A hook runs on the agent's thread, so it must never wait for SQLite or raise. It
 - `tokenscope/observer.py:Observer._write` puts row, pending health counters and last error texts in one transaction. Duplicates are only counted.
 - `tokenscope/observer.py:Observer._persist` retries a busy ledger; `LedgerTooNew` stops recording for the process.
 - Fingerprints use at most half the queue, get one attempt and `fingerprint_*` counters (`tokenscope/observer.py:Observer.fingerprint_callback`). `observer.py` imports nothing from `cachebust`.
-- Housekeeping every second while busy, else every minute (`tokenscope/observer.py:MAINTAIN_IDLE_S`).
+- Housekeeping every second while busy, else every minute (`tokenscope/observer.py:MAINTAIN_IDLE_S`). At most hourly, and before rows expire, it updates the [history](../reports/history.md): `tokenscope/observer.py:Observer._roll_history`.
 - `tokenscope/observer.py:Observer.close` is bounded; queued rows can be lost on timeout or process death.
 - A bad queue, size, retention or retry setting disables recording with a warning (`tokenscope/observer.py:Observer.__init__`).
 - `TOKENSCOPE_CONTEXT_FIXTURE_PORT` adds two test-fixture hooks in `__init__.py:register`.

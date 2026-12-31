@@ -1,0 +1,276 @@
+"""Can this data be trusted? Facts and reasons over every ledger of a home, never a score.
+
+``trust`` is the cheap check reports carry (one aggregate query per ledger); ``view`` is ``tokenscope health``.
+Both only read. What TokenScope did not record is unknown here too: a recorded call is not proof that its agent is
+running now, and a ledger shows only what reached it. Rules: docs/measurement.md, "Data health".
+"""
+
+import json
+import sqlite3
+import time
+from pathlib import Path
+
+from . import core, sources
+
+SCHEMA = 'tokenscope.health.v1'
+DAY = 86400
+# transcript sources never show a failed call (docs/measurement.md, "Claims", rule 5)
+NO_FAILURES = ('agent:claude-code', 'agent:codex')
+
+
+def _ledger(directory):
+    return directory / 'tokenscope' / 'ledger.sqlite3'
+
+
+def trust(home, only=None, since=None):
+    """What the data behind one report lacks: calls of the window (all without ``since``) with unusable usage, events the
+    observer dropped (lifetime; None when no ledger recorded a count) and ledgers that cannot be read or are too new.
+    Drops are a reason only when some may fall in the window: the last one is later than ``since``, or undated."""
+    calls, unknown, dropped, late, lost, newer = 0, 0, None, False, [], []
+    where = " WHERE typeof(started_at) IN ('integer', 'real')" + (' AND started_at >= ?' if since is not None else '')
+    for name, directory in sources.profile_dirs(Path(home), only):
+        try:
+            with core.reader(_ledger(directory)) as db:
+                if db is None:
+                    continue
+                if db.execute('PRAGMA user_version').fetchone()[0] > core.LEDGER_SCHEMA_VERSION:
+                    newer.append(name)
+                # the SQL form of `not measure.usage_known`
+                n, bad = db.execute(f"""SELECT count(*), count(CASE WHEN input_tokens IS NULL OR output_tokens IS NULL
+                    OR cached_input_tokens IS NULL OR cache_write_tokens IS NULL
+                    OR cached_input_tokens + cache_write_tokens > input_tokens THEN 1 END) FROM requests{where}""",
+                                    (since,) if since is not None else ()).fetchone()
+                calls, unknown = calls + n, unknown + bad
+                if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'observer_health'").fetchone():
+                    row = db.execute("SELECT count FROM observer_health WHERE name = 'dropped'").fetchone()
+                    if row:
+                        dropped = (dropped or 0) + row[0]
+                        last = _last_drop(db)
+                        late = late or bool(row[0]) and (since is None or last is None or last >= since)
+        except (OSError, sqlite3.Error):
+            lost.append(name)
+    reasons = []
+    if lost:
+        reasons.append(f"the ledger of {', '.join(lost)} could not be read")
+    if newer:
+        reasons.append(f"the ledger of {', '.join(newer)} was written by a newer tokenscope")
+    if unknown:
+        reasons.append(f'{unknown:,} of {calls:,} calls have missing or contradictory usage')
+    if late:
+        reasons.append(f'{dropped:,} events were dropped before they were recorded, some possibly in this window')
+    state = 'unreadable' if lost else 'partial' if reasons else 'no_known_gaps' if calls else 'no_data'
+    return dict(state=state, calls=calls, unknown_usage_calls=unknown, dropped_events=dropped,
+                unreadable_ledgers=lost, reasons=reasons)
+
+
+def _last_drop(db):
+    """When the observer last saved a dropped event; None when that was not recorded (older ledgers)."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'ledger_meta'").fetchone():
+        return None
+    row = db.execute("SELECT value FROM ledger_meta WHERE name = 'last_dropped_at'").fetchone()
+    try:
+        return float(row[0]) if row else None
+    except (TypeError, ValueError):
+        return None
+
+
+def line(found, told=False):
+    """The one line a text report prints above itself, None when there is nothing to say. ``told``: the report already
+    names the unreadable ledgers, so the line does not repeat them."""
+    reasons = found['reasons'][1 if told and found['unreadable_ledgers'] else 0:]  # unreadable is the first reason
+    if not reasons:
+        return None
+    state = 'PARTIAL' if told else found['state'].upper()
+    return f"DATA {state}: {'; '.join(reasons)}. See `tokenscope health`."
+
+
+def stamp(data, text, home, only=None, since=None, told=False):
+    """(data with `data_trust`, text with the warning line when there is one): what a report adds to itself."""
+    found = trust(home, only, since)
+    warn = line(found, told)
+    return dict(data, data_trust=found), f'{warn}\n{text}' if warn and text is not None else text
+
+
+def _entry(name, directory, now):
+    """One ledger: core's retained-row evidence plus its record span."""
+    path = _ledger(directory)
+    out = core.measurement_health(path)
+    for key in ('scope', 'active_agents', 'efficiency_conclusion'):
+        del out[key]
+    counters = out.pop('observer_counters')
+    out = dict(name=name, **out, first_call_at=None, last_call_at=None, calls_last_24h=None, unknown_usage_calls=None,
+               dropped_events=counters['dropped'], duplicate_events=counters['duplicates'], pruned_rows=None)
+    if out['ledger'] != 'readable':
+        return out
+    try:
+        with core.reader(path) as db:
+            first, last, recent, bad = db.execute("""SELECT min(started_at), max(started_at),
+                count(CASE WHEN started_at >= ? THEN 1 END),
+                count(CASE WHEN input_tokens IS NULL OR output_tokens IS NULL OR cached_input_tokens IS NULL
+                    OR cache_write_tokens IS NULL OR cached_input_tokens + cache_write_tokens > input_tokens THEN 1 END)
+                FROM requests WHERE typeof(started_at) IN ('integer', 'real')""", (now - DAY,)).fetchone()
+            out.update(first_call_at=first, last_call_at=last, calls_last_24h=recent, unknown_usage_calls=bad)
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'observer_health'").fetchone():
+                row = db.execute("SELECT count FROM observer_health WHERE name = 'pruned'").fetchone()
+                out['pruned_rows'] = row[0] if row else None
+    except (OSError, sqlite3.Error):
+        out['ledger'] = 'unavailable'
+    return out
+
+
+def _ledgers(home, only, now):
+    out = []
+    for name, directory in sources.profile_dirs(home, only):
+        entry = _entry(name, directory, now)
+        # the home itself needs no ledger when only other profiles or agents record
+        if not (name == 'default' and entry['ledger'] == 'not_initialized' and not (directory / 'state.db').exists()):
+            out.append(entry)
+    return out
+
+
+def _overlap(home, ledgers):
+    """Calls that may be counted twice, as `doctor` finds them: None when that could not be checked."""
+    from .source_overlap import cross_ledger_overlap, possible_overlap
+
+    dirs, states, found = dict(sources.profile_dirs(home)), [], 0
+    present = [_ledger(dirs[e['name']]) for e in ledgers if e['ledger'] == 'readable' and e['name'] in dirs]
+    if not present:
+        return dict(state='not_checked', rows=None)
+    checks = [(possible_overlap, p) for p in present] + [(None, present[0])]
+    for check, path in checks:
+        try:
+            if check:
+                with core.reader(path) as db:
+                    result = check(db)
+            else:
+                result = cross_ledger_overlap(path)
+        except (OSError, sqlite3.Error):
+            result = dict(state='unavailable')
+        states.append(result['state'])
+        found += sum(result.get('pairs', {}).values())
+    state = ('possible_overlap' if 'possible_overlap' in states else
+             'incomplete' if set(states) - {'none_detected'} else 'none_detected')
+    return dict(state=state, rows=found)
+
+
+def _capabilities(home, only, days, now, source, claude_dir):
+    """What `optimise` can read in the window, asked of `optimise` itself; None when it could not be established."""
+    from . import optimise
+
+    try:
+        return optimise.capabilities(optimise.Snapshot(home, only, days, now, source, claude_dir))
+    except Exception:  # noqa: BLE001 - a broken ledger or history must not hide the rest of the view
+        return None
+
+
+def _outcome_store(home, now):
+    """'recorded' | 'none' | the reason the store supports no claim, by the rules `outcomes` applies."""
+    from . import outcomes
+
+    try:
+        _, stats = outcomes.load_store(home, now=now)
+    except outcomes.NoOutcomes as e:
+        return e.damaged or 'none'
+    except (outcomes.InputError, OSError, ValueError, RecursionError) as e:
+        return f'the outcome store cannot be read ({type(e).__name__})'
+    return stats.get('damaged') or 'recorded'
+
+
+def _conclusion(ledgers, found, store, overlap):
+    """Whether an efficiency conclusion can be drawn. This view can only say no ('blocked', by rules the reports apply
+    themselves) or 'not_established': a claim is decided per comparison (claims.py)."""
+    blockers, limits = [], []
+    lost = [e['name'] for e in ledgers if e['ledger'] == 'unavailable']
+    if lost:
+        blockers.append(f"the ledger of {', '.join(lost)} could not be read: `outcomes`, `experiment report`, "
+                        '`counterfactual` and `route` refuse to conclude')
+    if not found['calls'] and not lost:
+        blockers.append('no call is recorded, so there is nothing to compare')
+    if store not in ('recorded', 'none'):
+        blockers.append(f'{store}: a damaged outcome store supports no claim')
+    if found['unknown_usage_calls']:
+        limits.append(f"calls with missing or contradictory usage: {found['unknown_usage_calls']:,}. Totals with them are "
+                      'lower bounds, and a comparison counts them against its claim')
+    if found['dropped_events']:
+        limits.append(f"dropped events, in no report: {found['dropped_events']:,}")
+    if overlap['state'] == 'possible_overlap':
+        limits.append('some calls may be recorded twice')
+    names = {e['name'] for e in ledgers if e['first_call_at'] is not None}
+    if names & set(NO_FAILURES) and names - set(NO_FAILURES):
+        limits.append(f"{', '.join(sorted(names & set(NO_FAILURES)))} never shows failed calls: a comparison with a "
+                      'source that does is inconclusive')
+    if store == 'none':
+        limits.append('no task outcomes are recorded: quality is not checked, so a cheaper call is not a cheaper task')
+    return dict(state='blocked' if blockers else 'not_established', blockers=blockers, limits=limits)
+
+
+def view(home=None, only=None, *, days=7, source='hermes', claude_dir=None, now=None):
+    """The health of every ledger under ``home``. Only counts, times and ledger names leave here."""
+    home, now = sources.hermes_home(home), now or time.time()
+    ledgers = _ledgers(home, only, now)
+    found = trust(home, only)
+    overlap = _overlap(home, ledgers)
+    store = _outcome_store(home, now)
+    return dict(schema=SCHEMA, generated_at=now, ledgers=ledgers, agent_liveness='unknown',
+                recorded_calls_last_24h=[e['name'] for e in ledgers if e['calls_last_24h']], data_trust=found,
+                possible_duplicates=overlap, capability_window_days=days,
+                capabilities=_capabilities(home, only, days, now, source, claude_dir),
+                outcomes=store if store in ('recorded', 'none') else 'damaged',
+                efficiency_conclusion=_conclusion(ledgers, found, store, overlap))
+
+
+def _when(ts):
+    if ts is None:
+        return 'unknown'
+    try:
+        return time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(ts))
+    except (OSError, OverflowError, ValueError, TypeError):
+        return 'unknown'
+
+
+def _count(n, none='unknown'):
+    return none if n is None else f'{n:,}'
+
+
+def render(d):
+    lines = ['TOKENSCOPE / HEALTH: what was recorded, not proof that anything is running now', '']
+    if not d['ledgers']:
+        lines.append('No ledger: nothing is recorded in this home.')
+    for e in d['ledgers']:
+        if e['ledger'] != 'readable':
+            lines.append(f"{e['name']}: {e['ledger'].replace('_', ' ')}")
+            continue
+        missing = ', '.join(f"{k.removesuffix('_tokens')} {v['missing']:,}" for k, v in e['counter_coverage'].items()
+                            if v['missing'])
+        lines += [f"{e['name']}: {e['observed_rows']:,} calls, {_count(e['calls_last_24h'])} in the last 24h",
+                  f"  recorded calls: first {_when(e['first_call_at'])}, last {_when(e['last_call_at'])}",
+                  f"  last successful ingestion: {_when(e['last_successful_ingestion_at'])}",
+                  f"  missing counters: {missing or 'none'}; contradictory cache rows: {e['contradictory_cache_rows']:,}",
+                  f"  dropped: {_count(e['dropped_events'], 'no count recorded')}; duplicates refused: "
+                  f"{_count(e['duplicate_events'], 'no count recorded')}; pruned by retention: "
+                  f"{_count(e['pruned_rows'], 'no count recorded')}"]
+    recent = ', '.join(d['recorded_calls_last_24h']) or 'none'
+    dup = d['possible_duplicates']
+    lines += ['', f'Calls recorded in the last 24h: {recent}. Whether an agent is recording now is not known.',
+              f"Possible double counting: {dup['state'].replace('_', ' ')}"
+              + (f" ({dup['rows']:,} rows)" if dup['rows'] else ''), '',
+              f"Capabilities, last {d['capability_window_days']:g} days:"]
+    if d['capabilities'] is None:
+        lines.append('  unknown: they could not be read')
+    elif not d['capabilities']:
+        lines.append('  none: no answered call in this window')
+    for kind, caps in (d['capabilities'] or {}).items():
+        lines.append(f'  {kind}: ' + ', '.join(f'{k} {v}' for k, v in caps.items() if k not in ('calls', 'reasons')))
+    found, end = d['data_trust'], d['efficiency_conclusion']
+    lines += ['', f"Data: {found['state'].replace('_', ' ')}", *(f'  {r}' for r in found['reasons']), '',
+              'Efficiency conclusion: ' + ('blocked' if end['blockers'] else
+                                           'not established here; `experiment report` or `eval compare` decides each comparison'),
+              *(f'  blocker: {b}' for b in end['blockers']), *(f'  limit: {x}' for x in end['limits'])]
+    return '\n'.join(lines)
+
+
+def run(args):
+    """CLI handler for ``tokenscope health``."""
+    data = view(args.home, args.profile, days=args.days, source=args.source, claude_dir=args.claude_dir)
+    print(json.dumps(data, indent=2) if args.json else core.plain(render(data)))
+    return 0

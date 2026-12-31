@@ -1,0 +1,71 @@
+=== prompt ===
+Fix `merge(base, override)` in solution.py, which layers two config dicts and returns a new one. Where both values are
+dicts, merge them the same way. Otherwise the override value wins; lists are replaced, never joined. A value of None in
+`override` removes the key, at any depth, including inside a dict that exists only in `override`. None already in `base`
+is kept. Neither input may be changed, and the result must share no mutable object with either.
+=== start ===
+def merge(base, override):
+    out = base.copy()
+    for k, v in override.items():
+        if v is None:
+            out.pop(k)
+        elif isinstance(v, dict):
+            out[k] = merge(out.get(k, {}), v)
+        else:
+            out[k] = v
+    return out
+=== right ===
+import copy
+
+
+def merge(base, override):
+    out = copy.deepcopy(base)
+    for k, v in override.items():
+        if v is None:
+            out.pop(k, None)
+        elif isinstance(v, dict):
+            old = out.get(k)
+            out[k] = merge(old if isinstance(old, dict) else {}, v)
+        else:
+            out[k] = copy.deepcopy(v)
+    return out
+=== right2 ===
+from copy import deepcopy
+
+
+def merge(base, override):
+    out = {}
+    for k in {**base, **override}:
+        if k not in override:
+            out[k] = deepcopy(base[k])
+            continue
+        new, old = override[k], base.get(k)
+        if isinstance(new, dict):
+            out[k] = merge(old if isinstance(old, dict) else {}, new)
+        elif new is not None:
+            out[k] = deepcopy(new)
+    return out
+=== wrong ===
+import copy
+
+
+def merge(base, override):
+    out = copy.deepcopy(base)
+    for k, v in override.items():
+        if v is None:
+            out.pop(k, None)
+        elif isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = merge(out[k], v)
+        else:
+            out[k] = copy.deepcopy(v)
+    return out
+=== check ===
+base = {'a': {'b': 1, 'c': [1]}, 'n': None, 's': 1}
+over = {'a': {'b': None, 'd': [2]}, 's': {'x': None, 'y': 2}, 'z': None, 'new': {'q': None}}
+r = solution.merge(base, over)
+assert r == {'a': {'c': [1], 'd': [2]}, 'n': None, 's': {'y': 2}, 'new': {}}
+r['a']['c'].append(9)
+r['a']['d'].append(9)
+assert base == {'a': {'b': 1, 'c': [1]}, 'n': None, 's': 1}
+assert over['a']['d'] == [2] and over['s'] == {'x': None, 'y': 2}
+assert solution.merge({'a': {'b': 1}}, {'a': 2}) == {'a': 2}

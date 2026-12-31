@@ -1,0 +1,53 @@
+=== prompt ===
+Fix `allocate(cents, weights)` in solution.py. Split a whole number of cents in proportion to non-negative integer
+weights. The shares are integers that sum exactly to `cents`. Each share is its exact proportion rounded down, and the
+leftover cents go one each to the shares with the largest remainders, ties to the earlier position. `cents` may be
+negative: allocate the absolute amount and negate every share. No weights, a negative weight or a zero total raises
+ValueError. Amounts can be very large, so results must be exact.
+=== start ===
+def allocate(cents, weights):
+    total = sum(weights)
+    return [round(cents * w / total) for w in weights]
+=== right ===
+def allocate(cents, weights):
+    if not weights or any(w < 0 for w in weights) or not sum(weights):
+        raise ValueError(weights)
+    sign, amount, total = -1 if cents < 0 else 1, abs(cents), sum(weights)
+    shares = [amount * w // total for w in weights]
+    rank = sorted(range(len(weights)), key=lambda i: (-(amount * weights[i] % total), i))
+    for i in rank[:amount - sum(shares)]:
+        shares[i] += 1
+    return [sign * s for s in shares]
+=== right2 ===
+from fractions import Fraction
+
+
+def allocate(cents, weights):
+    if cents < 0:
+        return [-s for s in allocate(-cents, weights)]
+    if not weights or min(weights) < 0 or sum(weights) == 0:
+        raise ValueError('weights')
+    exact = [Fraction(cents * w, sum(weights)) for w in weights]
+    out = [int(x) for x in exact]
+    while sum(out) < cents:
+        i = max(range(len(out)), key=lambda i: (exact[i] - out[i], -i))
+        out[i] += 1
+    return out
+=== wrong ===
+def allocate(cents, weights):
+    if not weights or any(w < 0 for w in weights) or not sum(weights):
+        raise ValueError(weights)
+    total = sum(weights)
+    shares = [cents * w // total for w in weights]
+    for i in range(cents - sum(shares)):
+        shares[i] += 1
+    return shares
+=== check ===
+assert solution.allocate(100, [1, 1, 1]) == [34, 33, 33]
+assert solution.allocate(5, [1, 3]) == [1, 4]
+assert solution.allocate(10, [1, 2, 4]) == [1, 3, 6]
+assert solution.allocate(-100, [1, 1, 1]) == [-34, -33, -33]
+assert solution.allocate(1, [0, 0, 5]) == [0, 0, 1]
+assert solution.allocate(10**20 + 1, [1, 1]) == [5 * 10**19 + 1, 5 * 10**19]
+for bad in ([], [0, 0], [-1, 2]):
+    raises(ValueError, solution.allocate, 10, bad)

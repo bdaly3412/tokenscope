@@ -244,11 +244,16 @@ def run(args):
     if not rules:
         print('tokenscope check: config error: the budgets configure no rule to evaluate', file=sys.stderr)
         return CONFIG
+    from . import health
+
     code = exit_code(rules, args.strict)
+    found = health.trust(home, args.profile, now - 7 * 86400)  # the longest window a rule covers
     counts = {s: sum(r['status'] == s for r in rules) for s in ('ok', 'breach', 'unknown')}
     if args.json:
-        print(json.dumps(dict(label=LABEL, strict=bool(args.strict), exit_code=code, counts=counts, rules=rules), indent=2))
+        print(json.dumps(dict(label=LABEL, strict=bool(args.strict), exit_code=code, counts=counts, rules=rules, data_trust=found), indent=2))
     else:
+        if warn := health.line(found):
+            print(warn)
         print(f'tokenscope check: weighted units are a proxy, not billing ({LABEL})')
         for r in rules:
             name = r['rule'] + (f' [{r["route"]}]' if r['route'] else '')

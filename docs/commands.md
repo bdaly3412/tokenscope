@@ -13,11 +13,13 @@ Each profile's record starts at its own first row ([who is counted](measurement.
 | `hermes tokenscope today` / `week` | One-screen summary: model, profile and project mix, waste, and the **first thing to change** |
 | `hermes tokenscope context` | How full is the latest chat, and is it time to hand off? |
 | `hermes tokenscope tools` | Which tools and MCP servers return the biggest results, and how much they are re-read |
+| `hermes tokenscope composition` | What is the context made of, and which parts repeat, break the cache, grow or show no use? Measured and estimated figures are kept apart ([docs/composition.md](composition.md)) |
 | `hermes tokenscope projects` | Usage per project folder and per delegated child agent |
 | `hermes tokenscope waste` | Repeated file reads, oversized results, caches rebuilt after idle gaps |
 | `hermes tokenscope models` | Per-model calls, tokens, cache-read share, weighted share and latency |
 | `hermes tokenscope sessions` | Top sessions by weighted units (`--top`, `--tree` for delegation trees) |
 | `hermes tokenscope trend` | Daily calls and weighted units with a sparkline (`--days`, `--local`) |
+| `hermes tokenscope history` | Is my agent more efficient than in the weeks before (`--days`, `--daily`)? From daily aggregates that outlive the ledger; `history update` writes them ([docs/history.md](history.md)) |
 | `hermes tokenscope anomalies` | Days and sessions unusual compared with your recent baseline (median/MAD score; `--seasonal` weekday baseline, `--by-project` with per-project thresholds, `--outcomes` pass rate on flagged days, `--fail-on-anomaly` for cron; [docs/anomalies.md](anomalies.md)) |
 | `hermes tokenscope latency` | Time to first chunk, output tokens/s and duration per model, with weighted units per call; retried and untimed calls counted apart ([docs/latency.md](latency.md)) |
 | `hermes tokenscope windows` | Use in rolling 5-hour and weekly windows, against limits if you set them |
@@ -39,4 +41,5 @@ Each profile's record starts at its own first row ([who is counted](measurement.
 | `hermes tokenscope route recommend --quality-target P` | Search for a routing policy (pre-call rules, greedy) that lowers simulated cost while each target model's recorded quality clears P; labelled in-sample unless `--holdout-days`; `--write FILE` saves a policy `route simulate` accepts; never routes anything ([docs/routing.md](routing.md#route-recommend)) |
 | `hermes tokenscope cache-sim [--thresholds LIST] [--ttl-hours H] [--json]` | Measure how much recorded traffic is redundant and what a semantic cache would have saved net of estimated wrong hits; follow-ups, tool-dependent and mutable turns excluded by default and counted; text never printed; builds no cache ([docs/cache-sim.md](cache-sim.md)) |
 | `hermes tokenscope status` / `doctor` | Is the ledger healthy? Any rows dropped? |
+| `hermes tokenscope health [--json]` | Can this data be trusted? Every ledger of the home: last recorded call and ingestion, missing counters, unreadable ledgers, drops, capabilities, what blocks a conclusion ([rules](measurement.md#data-health)) |
 | `hermes tokenscope help` | Everything else (experiments, what-if simulation, pilot check) |

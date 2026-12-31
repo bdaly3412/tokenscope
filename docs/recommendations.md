@@ -207,7 +207,7 @@ The observer keeps 7 days by default (`TOKENSCOPE_RETENTION_SECONDS`). `--days 3
 
 | Capability | Hermes | Claude Code (ingested) | Codex (ingested) | OpenCode (ingested) | SDK / OTLP |
 | --- | --- | --- | --- | --- | --- |
-| Token usage | per call | per response | per response | per assistant message | per event, if sent |
+| Token usage | per call | per response | per response | per assistant message and compaction (a lower bound) | per event, if sent |
 | Cache accounting | route-dependent (`partial` when some routes omit it) | where the transcript records it | where the session records it | where the session records it | if sent |
 | Tool attribution (R01, R02, R15) | state.db tool results | transcripts (`--source claude-code`, or `all`, the default, once the home has ingested Claude Code or with `--claude-dir`) | rollout files (`--source all`); no R02 | database (`--source all`) | unavailable |
 | Project attribution (R14) | state.db git root or cwd | transcript `cwd` | `session_meta.cwd` | session `directory` | unavailable |
@@ -216,7 +216,7 @@ The observer keeps 7 days by default (`TOKENSCOPE_RETENTION_SECONDS`). `--days 3
 | Verified outcomes | only when recorded (`tokenscope outcome`, `eval`) | same | same | same | same |
 | Provider billing | not established | not established | not established | not established | not established |
 
-The Codex tool items and parent fields and all OpenCode tool, parent and compaction fields are not checked against real sessions ([codex](codex.md), [opencode](opencode.md)). Sessions of an ingested agent are read from its own files, only for sessions this home's ledger holds, and nothing read there is stored. A session whose files are gone or elsewhere stays unavailable.
+What was confirmed on real Codex and OpenCode data, on which versions, and what was not (Codex compaction and shell command families among it) is in [codex](codex.md#what-reports-read-at-report-time) and [opencode](opencode.md#what-reports-read-at-report-time). OpenCode usage is a lower bound: its own session totals can be larger than what it stores per message. Sessions of an ingested agent are read from its own files, only for sessions this home's ledger holds, and nothing read there is stored. A session whose files are gone or elsewhere stays unavailable.
 
 Each ingested agent is its own key (`claude-code`, `codex`, `opencode`); any other agent writing through the SDK or OTLP is `sdk`. Tool-result shares (R01, R02, R15) are divided by `coverage.tool_result_input_tokens`, the input of the sources whose tool results were read, so a source without them cannot dilute the others.
 

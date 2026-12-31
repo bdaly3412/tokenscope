@@ -10,6 +10,8 @@ simulation re-runs from the repo alone. Model calls used to produce it: **0**.
 2. **The arm actually ran its treatment** (exposure).
 3. **The interval is honest at the sample sizes people can afford** (paired analysis and power).
 
+A recommendation also says that quality held. Part 4 covers what that takes.
+
 Before 2026-12-21 the harness had a weakness on each one. The 2026-12 CCE on/off pilot (4 real TokenScope engineering
 tasks, 3 arms, pinned `claude-sonnet-5-5`, hidden-test acceptance; run files kept outside this repo) shows that
 each weakness would have produced a wrong conclusion on real data.
@@ -102,8 +104,8 @@ in 42% of experiments at 12 tasks, 42% at 20 and 38% at 30 (the report's `combin
 the heavy tail makes the sample mean under-read. So the experiment's verdict is about the typical task. If the arm can
 produce rare very long runs, look at the largest single-run costs by hand before acting on a `recommended`.
 
-**Power.** At σ = 0.32 and 80% power (two-sided 5%), a 30% saving needs 9 tasks, 20% needs 18, 15% needs 33 and 10%
-needs 75. For symmetric noise the simulation agrees: at 20 tasks the t test detects a true 20% saving 84-86% of the time. **Lopsided
+**Power, for cost alone.** At σ = 0.32 and 80% power (two-sided 5%), the t interval needs 9 tasks for a 30% saving, 18 for 20%, 33 for 15% and 75
+for 10%. A recommendation also needs quality, which takes far more tasks: see [part 4](#4-quality-no-worse-and-both-at-once). For symmetric noise the simulation agrees: at 20 tasks the t test detects a true 20% saving 84-86% of the time. **Lopsided
 noise lowers this.** When the arm adds variance (`arm_loops`, `arm_task`), 20 tasks detect a true 20% typical-cost saving only 54-55% of the time (t interval alone) and 30 tasks 65-73%, against
 95% for symmetric noise at 30. The combined rule is lower still: 41-42% in `arm_loops` (where the total rises, so these are false recommendations)
 and 41% to 53% in `arm_task`, at 20 and 30 tasks. Treat 18 tasks as a floor, not a guarantee, and plan for more when the arm
@@ -114,10 +116,67 @@ substitute. σ itself comes from 4 tasks: its 95% range is about 0.18-1.2. Repla
 run. `compress-experiment plan` prints all this before any quota is spent, and warns when the suite is underpowered
 for `target_saving`.
 
+**18 is too few if σ comes from the tasks.** When the arm helps some tasks and hurts others, a 20% saving on the typical
+task is a smaller saving in total (15% at σ = 0.34, 5% at σ = 0.58), and a recommendation needs both. With all of σ = 0.34 between tasks, the combined
+rule finds a 20% typical saving in 72-76% of simulated experiments at 30 tasks and 82-85% at 40. It finds a 10% one in only half of them at 200 tasks. If
+σ is all run noise, two runs per task find the 20% saving at 40 tasks nearly always. The batching pilot could split the two: run noise 0.10 (95% range 0.08-0.14), between tasks 0.25.
+So most of its spread was between tasks, but in 5 of 6 tasks the approval guard blocked only one arm, which may explain much of it. Its σ per task was 0.25 at
+three runs (0.16-0.61).
+
 **Price robustness.** Weighted units depend on assumed prices. When the token split is known, the report re-runs the
 paired analysis at 12 price corners: cache read 0.025-0.1x, cache write 1.25-2x, output 4-5x of input. A verdict that
 changes across corners reads `depends on price`. A recommendation needs `saves` at every corner. Token vectors whose
 `input_tokens` is smaller than their own cache tokens (a source that reports input without cache) read `unreliable`.
+
+### 4. Quality: "no worse", and both at once
+
+`benchmarks/noninferiority_power.py` (seeded, 0 model calls) asks how many tasks show that an arm loses at most a margin of pass rate. The
+cost noise in it is **measured** by the two pilots. Pass rates, and how often two runs of one task disagree, are **assumed** and varied: the pilots saw 0 of 18 and
+1 of 4 pairs disagree, which fits almost any rate. Everything else is simulated.
+
+**First, does the rule hold?** The arm is made worse by exactly the margin, so every "non-inferior" is false. It should happen in at most 2.5% of experiments.
+
+| Rule | Claim about these tasks only | Claim about tasks like these |
+|---|---|---|
+| `interval95`, the verdict until this work | holds: at most 3.5% in any cell (2,000 replicates) | **does not hold**: up to 8.4%, and far more with few tasks |
+| Student-t over tasks | not tested | does not hold: up to 8.7% |
+| `guarded`: the same with one imaginary lost task added | not tested | holds: at most 2.6% in 324 cells (4,000 replicates) |
+
+The old verdict counted *attempts*. If an arm breaks one task in twenty, a suite of 10 tasks misses it 60% of the time, and running those 10 tasks 8 times
+gives 80 clean pairs and a false "non-inferior within margin" at 5 points, 60% of the time (exact, no simulation). At 10 points, 10 tasks x 4 runs
+give 35%, 18 x 2 give 15% and 36 x 2 give 11%. No rule can keep this at 2.5% with fewer than 72 different tasks at 5 points, 36 at 10 or 23 at 15.
+Repeats are what breaks it: with one run per task and at least that many tasks the old rule stayed at 3.2% or less, but then the arm order cannot be balanced.
+`guarded` is not perfect either: at some task counts its exact worst case is 4.6%, so sizes are planned only where it is at most 2.5%.
+
+**Tasks needed for quality**, `guarded`, 80% power, an arm that is truly no worse, 1 / 2 / 4 runs per arm and task:
+
+| Pass rate, runs that disagree | 5 points | 10 points | 15 points |
+|---|---|---|---|
+| 95%, 2% | 120 / 90 / 76 | 56 / 40 / 36 | 36 / 30 / 24 |
+| 90%, 9% | 340 / 180 / 144 | 102 / 60 / 56 | 50 / 36 / 30 |
+| 80%, 16% | over 394 / 340 / 180 | 156 / 86 / 60 | 76 / 46 / 36 |
+| 80%, 26% | over 394 / over 394 / 266 | 234 / 130 / 86 | 114 / 66 / 40 |
+
+What drives it: halving the margin takes two to four times the tasks, and disagreement comes next. A second run saves tasks but adds runs. An arm that is
+truly 2 points worse needs about 1.4 to 1.6 times the tasks at 10 points. The harness needs two runs per arm to balance the order.
+
+**Both conditions**, 20% typical saving, two runs per arm and task, 10 points:
+
+| Tasks (runs) | Disagree 5% | 13% | 26% |
+|---|---|---|---|
+| 40 (160) | 50% | 30% | 18% |
+| 60 (240) | 86% | 63% | 38% |
+| 86 (344) | 98% | **86%** | 60% |
+| 120 (480) | 99.5% | 96% | 80% |
+
+This takes all of the CCE pilot's σ as between tasks; as run noise it changes the 13% column by at most 6 points. **Quality decides the size**, not cost: at 86 tasks a 20% saving is found 98-99% of the time.
+The exception is σ at its cautious end (0.58, the 80% upper limit from 4 tasks): then the total saving is only 5% and no size up to 120 tasks finds both more
+than 22% of the time. The simulation leaves out the price corners, which can only lower these figures. At 5 points, 120 tasks reach both at most 72% of the time, even with 5% disagreement.
+
+**The old rule could not support "no worse on tasks like these" at a size people can afford**, because repeating the same
+tasks does not lower its error, and at 160 tasks it was still up to 5.5%. For "no worse on these tasks" it could: 60 tasks x 2 runs reached both conditions 81% of the time in the middle case.
+`compress-experiment report` now applies `guarded`, so its `non-inferior` verdict is the claim about tasks like these. The
+protocols built on this are in [experiment-protocols.md](experiment-protocols.md).
 
 ## What the pilot says about CCE (reanalysis, `benchmarks/cce_pilot_reanalysis.py`)
 
@@ -134,21 +193,23 @@ says the same.
 ## Limits that remain
 
 - **Exposure is a marker, not proof of mechanism.** A CCE call shows the tool ran, not that its output shaped the work.
-  It is counted per arm, not per arm and task type, and recomputed from the live state.db at report time. If Hermes
-  prunes old messages, a later report can differ.
+  It is captured during each attempt and checked per arm and task type.
 - **Cache state carries across arms.** Order-balanced blocks and `cooldown_s` reduce this but do not remove it.
 - **σ = 0.32 comes from 4 tasks on one machine and model.** Replace `sigma_prior` with your own A/A or pilot σ.
 - **Weighted units are a proxy.** They are not provider billing or subscription quota. Price corners bound the proxy;
   they do not turn it into a bill.
+- **The quality verdict speaks for tasks like the ones run** (part 4) only as far as they are a fair sample of such tasks. Tasks
+  that share one idea count as one.
 - **Pass/fail is binary.** Partial credit (for example, 1 of 10 fail-to-pass tests) is not used yet.
 
 ## Reproduce
 
 ```bash
 uv run python benchmarks/paired_intervals.py --reps 4000 --out benchmarks/reports/paired-intervals.json   # ~25 min
+python benchmarks/noninferiority_power.py --out benchmarks/reports/noninferiority-power.json   # ~30 CPU-minutes, 2 min on 18 cores
 uv run python benchmarks/attribution_check.py <hermes home> <cce_ab/data/runs> --out benchmarks/reports/attribution-check.json
 uv run python benchmarks/cce_pilot_reanalysis.py <cce_ab/data/runs> --out benchmarks/reports/cce-pilot-reanalysis.json
 ```
 
-The last two need the pilot's run files and, for attribution, the ledgers and state.db of the home it ran on. The
+The two pilot scripts need the pilot's run files and, for attribution, the ledgers and state.db of the home it ran on. The
 committed reports hold the outputs. They contain token counts, run ids and timestamps, with no prompts, paths or content.

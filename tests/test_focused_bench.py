@@ -1,0 +1,79 @@
+"""benchmarks/focused: the graders behave before any run, and the whole calibration works with a stand-in for `claude` that
+writes a transcript and calls no model."""
+import json
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+BENCH = ROOT / 'benchmarks' / 'focused'
+sys.path.insert(0, str(BENCH))
+import calibrate  # noqa: E402
+import tasks  # noqa: E402
+
+STAND_IN = '''#!{python}
+import datetime, json, os, sys
+from pathlib import Path
+sys.path.insert(0, {bench!r})
+import tasks
+
+if sys.argv[1:] == ['--version']:
+    print('0.0.0 (stand-in)')
+    sys.exit(0)
+sys.stdin.read()
+session = sys.argv[sys.argv.index('--session-id') + 1]
+name = Path.cwd().name.rsplit('-', 1)[0]
+answer = 'right'
+marker = Path({marker!r})
+if name == 'roman':  # right the first time, wrong the second
+    answer = 'wrong' if marker.exists() else 'right'
+    marker.write_text('seen')
+Path('solution.py').write_text(tasks.load(name)[answer], encoding='utf-8')
+prefix = 40000 if os.environ['TOKENSCOPE_ARM'] == 'broad' else 20000
+line = dict(type='assistant', sessionId=session, requestId='req-' + session,
+            timestamp=datetime.datetime.now(datetime.timezone.utc).isoformat().replace('+00:00', 'Z'),
+            message=dict(id='msg-' + session, model='claude-sonnet-5-6', role='assistant',
+                         usage=dict(input_tokens=10, cache_read_input_tokens=prefix, cache_creation_input_tokens=90,
+                                    output_tokens=50)))
+folder = Path(os.environ['CLAUDE_CONFIG_DIR']) / 'projects' / 'work'
+folder.mkdir(parents=True, exist_ok=True)
+(folder / (session + '.jsonl')).write_text(json.dumps(line) + '\\n', encoding='utf-8')
+'''
+
+
+@pytest.mark.parametrize('name', tasks.ids())
+def test_grader_rejects_and_accepts_what_it_must(name):
+    assert tasks.validate(name) == []
+
+
+def test_there_are_twenty_calibration_tasks_with_different_prompts():
+    assert len(tasks.ids()) == len({tasks.load(n)['prompt'] for n in tasks.ids()}) == 20
+
+
+def test_without_confirm_spend_nothing_runs(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv('FOCUSED_STATE', str(tmp_path / 'state'))
+    monkeypatch.setattr(calibrate.tasks, 'validate', lambda name: [])
+    assert calibrate.main([]) == 0 and 'nothing was run' in capsys.readouterr().out
+    assert not (tmp_path / 'state').exists()
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='the stand-in agent is a script with a shebang line')
+def test_calibration_end_to_end(tmp_path, monkeypatch, capsys):
+    bin_dir = tmp_path / 'bin'
+    bin_dir.mkdir()
+    stand_in = bin_dir / 'claude'
+    stand_in.write_text(STAND_IN.format(python=sys.executable, bench=str(BENCH), marker=str(tmp_path / 'marker')), encoding='utf-8')
+    stand_in.chmod(0o755)
+    monkeypatch.setenv('PATH', f'{bin_dir}{os.pathsep}{os.environ["PATH"]}')
+    monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path / 'claude'))
+    monkeypatch.setenv('FOCUSED_STATE', str(tmp_path / 'state'))
+    monkeypatch.setattr(calibrate.tasks, 'validate', lambda name: [])  # covered above
+    assert calibrate.main(['--confirm-spend']) == 0, capsys.readouterr().out
+    out = json.loads((tmp_path / 'state' / 'calibration-summary.json').read_text())
+    assert (out['attempts'], out['passed'], out['cost_unknown'], out['disagreement']) == (40, 39, 0, 0.05)
+    assert out['tasks_for_full_run'] == 56 and out['too_easy'] and out['models'] == ['claude-sonnet-5-6']
+    assert out['mean_first_prompt'] == 40100 and out['mean_calls'] == 1  # one session an attempt, no other attempt's calls
+    assert 'the focused arm loads 20,000 fewer tokens' in capsys.readouterr().out
+    assert not list(BENCH.glob('.suite-*'))

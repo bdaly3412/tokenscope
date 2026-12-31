@@ -193,7 +193,7 @@ DB_COMMANDS = frozenset({'stats', 'status', 'doctor', 'diagnose', 'cachebust', '
 # Home-based reports that only read: --db may scope these to one ledger (see _scope_to_db). Commands that write
 # under the home (budgets --write) or elsewhere (ingest, alert) refuse --db rather than redirect their writes.
 DB_SCOPED = frozenset(V2 | {'profile', 'optimise', 'optimize', 'export', 'report', 'check', 'outcomes', 'counterfactual',
-                           'cache-sim'})
+                           'cache-sim', 'composition', 'health'})
 
 
 def _scope_to_db(args):
@@ -328,7 +328,9 @@ def _v2(args):
         for q in (x['quality'] for x in data['days'] if (lost or tasks and sources.unreadable(home)) and 'quality' in x):
             q.pop('difference', None), q.pop('difference_ci95', None)  # lost calls move or remove tasks: no comparison
             q['verdict'] = 'record incomplete'
-        text = anomalies.render(data)
+        from . import health
+
+        data, text = health.stamp(data, anomalies.render(data), home, only, oldest, told=bool(lost))
         if lost:
             data, text = incomplete(data, lost), f"INCOMPLETE: the ledger of {', '.join(lost)} could not be read and was not assessed\n{text}"
         print(json.dumps(data, indent=2) if args.json else text)
@@ -375,6 +377,17 @@ def _v2(args):
                           'account not in ledgers, route = provider is the finest grain; limits from flags or limits.json, else unknown'] +
                          [f"{route}: {n} used {attrib.used_text(w)}{_left_out(w['unknown_usage_calls'])} limit {w['limit']} pct {attrib.pct_text(w, 'pct_of_limit')} peak {_num(w['peak_in_data'])}"
                           for route, ws in data['routes'].items() for n, w in ws.items()])
+    if args.command != 'context':  # one call, not a total: it says itself when that call's size is unknown
+        from . import health
+
+        window = since
+        if args.command in ('today', 'week'):
+            days = 1 if args.command == 'today' else 7
+            window = summary.calendar_bounds(days, now)[0] if args.calendar else now - days * 86400
+        elif args.command == 'windows':
+            window = now - 7 * 86400
+        read = ['agent:claude-code'] if getattr(args, 'source', None) == 'claude-code' else only  # what the report read
+        data, text = health.stamp(data, text, home, read, window, told=bool(lost))
     if lost:
         data = incomplete(data, lost)
         text = f"INCOMPLETE: the ledger of {', '.join(lost)} could not be read; every total below is a lower bound\n{text}"
@@ -472,6 +485,12 @@ def _experiment(args, parser):
             _concluded(o)
             if not o and damaged:
                 print(f'note: {damaged}. If this experiment was recorded against a finding, its result was not', file=sys.stderr)
+            if 'result' not in e:  # kept with the experiment: the ledger will lose the calls behind it (`tokenscope history`)
+                data = None if o else findings.Data(home, e['stopped_at'])
+                if data and data.blind:
+                    print(f'note: {data.blind}; the result was not kept. Run the same command again once it can be read', file=sys.stderr)
+                else:
+                    ex.keep_result(args.store, e['name'], home, o or ex.summary(data.report(e)))
         elif args.action == 'list':
             exps = ex.load(args.store)
             print(json.dumps(exps, indent=2) if args.json else ex.render_list(exps))
@@ -585,6 +604,13 @@ def _days_arg(text):
     value = _positive_int(text)
     if value > 90:
         raise argparse.ArgumentTypeError('must be an integer 1-90')
+    return value
+
+
+def _history_days(text):
+    value = _positive_int(text)
+    if not 7 <= value <= 180:
+        raise argparse.ArgumentTypeError('must be an integer 7-180')
     return value
 
 
@@ -821,6 +847,14 @@ def build_parser():
                          'claude-code also limits usage to agent:claude-code')
     pf.add_argument('--claude-dir', type=Path, help='Claude Code transcripts (default: $CLAUDE_CONFIG_DIR/projects, else ~/.claude/projects)')
     pf.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
+    cp = commands.add_parser('composition', help='what the context is made of: parts that repeat, break the cache, grow or show no use (read-only)')
+    cp.add_argument('--days', type=_positive, default=7, help='sessions active in the last N days (default 7)')
+    cp.add_argument('--session', help='only this session (id or 8-character hash prefix)')
+    cp.add_argument('--top', type=_positive_int, default=5, help='rows per section (default 5)')
+    cp.add_argument('--json', action='store_true', help='tokenscope.composition.v1 JSON (schemas/composition.json)')
+    cp.add_argument('--profile', action='append', help='only these profiles, e.g. agent:claude-code (default: all)')
+    cp.add_argument('--claude-dir', type=Path, help='Claude Code transcripts (default: $CLAUDE_CONFIG_DIR/projects, else ~/.claude/projects)')
+    cp.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
     op = commands.add_parser('optimise', aliases=['optimize'],
                              help='evidence-based recommendations: what to change, why, and how to verify it (read-only)')
     op.add_argument('--days', type=_positive, default=7, help='last N days (default 7)')
@@ -838,6 +872,22 @@ def build_parser():
                          'transcripts only when this home has ingested Claude Code, or with --claude-dir)')
     op.add_argument('--claude-dir', type=Path, help='Claude Code transcripts (default: $CLAUDE_CONFIG_DIR/projects, else ~/.claude/projects)')
     op.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
+    hs = commands.add_parser('history', help='is the agent more efficient than before? daily aggregates that outlive the ledger (read-only; `update` writes them)')
+    hs.add_argument('action', nargs='?', choices=('update',), help='bring the daily aggregates up to date now (they also are when the plugin or an ingest runs)')
+    hs.add_argument('--days', type=_history_days, default=28, help='compare the last N whole days with the N before (default 28, 7-180)')
+    hs.add_argument('--daily', action='store_true', help='also list each day')
+    hs.add_argument('--json', action='store_true')
+    hs.add_argument('--profile', action='append', help='only these profiles (default: all)')
+    hs.add_argument('--store', type=Path, help='experiments.json with the results to list (default ~/Documents/TokenScope-Reports/experiments.json)')
+    hs.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
+    hl = commands.add_parser('health', help='can this data be trusted? every ledger of the home, with reasons (read-only)')
+    hl.add_argument('--days', type=_positive, default=7, help='window of the capability list (default 7)')
+    hl.add_argument('--profile', action='append', help='only these profiles (default: all)')
+    hl.add_argument('--source', choices=('hermes', 'claude-code', 'all'), default='hermes',
+                    help='tool histories the capability list may read, as for optimise (default: hermes)')
+    hl.add_argument('--claude-dir', type=Path, help='Claude Code transcripts, as for optimise')
+    hl.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
+    hl.add_argument('--json', action='store_true', help='tokenscope.health.v1 JSON (schemas/health.json)')
     dm = commands.add_parser('demo', help='write a deterministic, clearly synthetic Hermes home (for screenshots, docs, tests)')
     dm.add_argument('--out', type=Path, required=True, help='directory to write (must be empty, or a previous demo with --force)')
     dm.add_argument('--seed', type=int, default=7)
@@ -1187,6 +1237,20 @@ def _parse(parser, argv):
         return None
 
 
+def _roll_history(args):
+    """An ingest prunes expired rows, so the daily history takes them in first. It never stops the ingest."""
+    if getattr(args, 'dry_run', False):
+        return
+    from . import history, sources
+
+    try:
+        lost = history.failed(history.update(sources.hermes_home(args.home), max_age=history.MAX_AGE))
+    except Exception as error:  # noqa: BLE001
+        lost = [('history', type(error).__name__)]
+    for name, what in lost:
+        print(f'tokenscope: the history of {name} was {what}', file=sys.stderr)
+
+
 def _ingest(args):
     if args.source == 'opencode':
         from . import opencode
@@ -1290,9 +1354,22 @@ def _main(argv, ingest_timeout):
         from . import demo, profile
 
         return {'profile': profile, 'demo': demo}[args.command].run(args)
+    if args.command == 'history':
+        from . import history
+
+        return history.run(args)
+    if args.command == 'health':
+        from . import health
+
+        return health.run(args)
+    if args.command == 'composition':
+        from . import composition
+
+        return composition.run(args)
     if args.command == 'init':
         from . import init
 
+        _roll_history(args)
         return init.run(args)
     if args.command == 'share':
         from . import share
@@ -1313,15 +1390,17 @@ def _main(argv, ingest_timeout):
 
         return compressexp.run(args)
     if args.command == 'ingest':
+        _roll_history(args)
         previous, core.WRITER_TIMEOUT = core.WRITER_TIMEOUT, ingest_timeout  # a person is waiting: outwait a background ingest
         try:
             return _ingest(args)
         finally:
             core.WRITER_TIMEOUT = previous
     if args.command == 'otlp-receiver':
-        from . import otel
+        from . import history, otel, sources
 
-        return otel.run_receiver(args)
+        with history.kept(sources.hermes_home(args.home)):
+            return otel.run_receiver(args)
     if args.command == 'task' and args.action not in ('inspect', 'export'):
         from . import tasks
 

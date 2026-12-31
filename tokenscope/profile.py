@@ -509,5 +509,8 @@ def run(args):
     if lost:
         d = dict(d, unreadable_ledgers=lost)
         print(f"tokenscope profile: the ledger of {', '.join(lost)} could not be read; totals are lower bounds", file=sys.stderr)
-    print(json.dumps(d, indent=2) if args.json else (render_session(d) if session else render(d)))
+    from . import health
+
+    d, text = health.stamp(d, render_session(d) if session else render(d), home, only, None if session else since)
+    print(json.dumps(d, indent=2) if args.json else text)
     return 0

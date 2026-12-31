@@ -1,0 +1,64 @@
+=== prompt ===
+Fix `normalize(path)` in solution.py, without using os.path, posixpath or pathlib. Normalise a POSIX path textually:
+collapse repeated slashes, drop `.` parts and resolve `..` against the part before it. An absolute path never climbs above
+`/`. A relative path keeps the leading `..` parts it cannot resolve. Exactly two leading slashes are kept as `//`; one, or
+three or more, become `/`. There is no trailing slash except for the roots, and an empty result is `.`.
+=== start ===
+def normalize(path):
+    parts = []
+    for p in path.split('/'):
+        if p == '..':
+            parts.pop()
+        elif p != '.':
+            parts.append(p)
+    return '/'.join(parts)
+=== right ===
+def normalize(path):
+    root = '//' if path.startswith('//') and not path.startswith('///') else '/' if path.startswith('/') else ''
+    parts = []
+    for p in path.split('/'):
+        if p in ('', '.'):
+            continue
+        if p == '..':
+            if parts and parts[-1] != '..':
+                parts.pop()
+            elif not root:
+                parts.append(p)
+        else:
+            parts.append(p)
+    return root + '/'.join(parts) or '.'
+=== right2 ===
+import re
+
+
+def normalize(path):
+    lead = len(path) - len(path.lstrip('/'))
+    root = '/' * (2 if lead == 2 else min(lead, 1))
+    stack, up = [], 0
+    for p in reversed([x for x in re.split('/+', path) if x not in ('', '.')]):
+        if p == '..':
+            up += 1
+        elif up:
+            up -= 1
+        else:
+            stack.append(p)
+    if not root:
+        stack += ['..'] * up
+    return root + '/'.join(reversed(stack)) or '.'
+=== wrong ===
+def normalize(path):
+    root = '/' if path.startswith('/') else ''
+    parts = []
+    for p in path.split('/'):
+        if p in ('', '.'):
+            continue
+        if p == '..' and parts and parts[-1] != '..':
+            parts.pop()
+        elif p != '..' or not root:
+            parts.append(p)
+    return root + '/'.join(parts) or '.'
+=== check ===
+cases = {'a//b/./c/': 'a/b/c', '/../a': '/a', '../../a/..': '../..', 'a/..': '.', '': '.', './': '.', '/': '/',
+         '//x': '//x', '///x': '/x', '//': '//', 'a/b/../../..': '..', '..a/.b': '..a/.b', '/a/b/../..': '/'}
+for given, want in cases.items():
+    assert solution.normalize(given) == want, given

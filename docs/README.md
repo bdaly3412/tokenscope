@@ -11,7 +11,9 @@
 - [pilot-check.md](pilot-check.md): daily reconciliation check.
 - [recommendations.md](recommendations.md): `optimise`, evidence-based recommendations: what to change, why, and how to verify it ([validation](recommendations-validation.md)).
 - [profile.md](profile.md): `profile`, the efficiency profiler report (where the context went, repeated reads, costly sessions, cost per success).
+- [composition.md](composition.md): `composition`, what a request's context is made of: parts that repeat, break the cache, grow, or were loaded without a recorded use.
 - [demo.md](demo.md): `demo`, a deterministic synthetic Hermes home for screenshots, docs and tests.
+- [history.md](history.md): `history`, daily aggregates that outlive the ledger: is my agent more efficient than last month?
 - [outcomes.md](outcomes.md): `check` budget gate and `outcomes` cost per verified success.
 - [plugins.md](plugins.md): Claude Code and Codex plugins (hooks that refresh the ledger in the background, skills), install, privacy, directory status.
 - [claude-code.md](claude-code.md): `tokenscope ingest claude-code`: Claude Code usage as agent `claude-code`, plus tool/file-read waste from transcripts.
@@ -19,6 +21,8 @@
 - [statusline.md](statusline.md): `tokenscope statusline`: a one-line Claude Code status bar (context, cache, model, tokens in 24 h; unreleased).
 - [sdk.md](sdk.md): `tokenscope.sdk` and `tokenscope record`: record usage from any agent (schema, token semantics, storage).
 - [eval.md](eval.md): regression eval harness: run task suites, compare runs, gate CI.
+- [experiment-design.md](experiment-design.md): what the paired experiments can show: attribution, exposure, sample sizes for cost and quality.
+- [experiment-protocols.md](experiment-protocols.md): protocols for the batching, compression and focused-agent experiments; not run, awaiting approval.
 - [otel.md](otel.md): `tokenscope ingest otlp` and the loopback `otlp-receiver`: OTLP/JSON GenAI spans and Claude Code log events, mappings, privacy, Claude Code setup.
 - [latency.md](latency.md): time to first chunk, output tokens/s and duration per model; what they can and cannot separate.
 - [v2-attribution.md](v2-attribution.md): tasks across agents, tools, projects, waste, windows, today/week, context meter, weekly digest.

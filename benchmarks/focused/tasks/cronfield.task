@@ -1,0 +1,87 @@
+=== prompt ===
+Fix `expand(field, lo, hi)` in solution.py. It expands one cron field into a sorted list of distinct integers in
+[lo, hi]. A field is a comma-separated list of items: `*`, `N`, `A-B`, each optionally followed by `/S`. A step counts
+from the start of its range; `N/S` means from N to hi. Values out of bounds, A greater than B, a step below 1, an empty
+item and any other text raise ValueError.
+=== start ===
+def expand(field, lo, hi):
+    out = []
+    for item in field.split(','):
+        body, _, step = item.partition('/')
+        if body == '*':
+            a, b = lo, hi
+        elif '-' in body:
+            a, b = map(int, body.split('-'))
+        else:
+            a = b = int(body)
+        out += [v for v in range(a, b + 1) if v % int(step or 1) == 0]
+    return out
+=== right ===
+import re
+
+ITEM = re.compile(r'(\*|[0-9]+(?:-[0-9]+)?)(?:/([0-9]+))?')
+
+
+def expand(field, lo, hi):
+    out = set()
+    for item in field.split(','):
+        m = ITEM.fullmatch(item)
+        if not m:
+            raise ValueError(item)
+        body, step = m.groups()
+        if body == '*':
+            a, b = lo, hi
+        elif '-' in body:
+            a, b = map(int, body.split('-'))
+        else:
+            a = int(body)
+            b = hi if step else a
+        s = int(step or 1)
+        if s < 1 or not lo <= a <= b <= hi:
+            raise ValueError(item)
+        out.update(range(a, b + 1, s))
+    return sorted(out)
+=== right2 ===
+def number(text):
+    if not text or any(c not in '0123456789' for c in text):
+        raise ValueError(text)
+    return int(text)
+
+
+def expand(field, lo, hi):
+    out = set()
+    for item in field.split(','):
+        body, slash, step = item.partition('/')
+        s = number(step) if slash else 1
+        if body == '*':
+            a, b = lo, hi
+        else:
+            left, dash, right = body.partition('-')
+            a = number(left)
+            b = number(right) if dash else (hi if slash else a)
+        if s == 0 or a < lo or b > hi or a > b:
+            raise ValueError(item)
+        out |= {a + k for k in range(0, b - a + 1, s)}
+    return sorted(out)
+=== wrong ===
+def expand(field, lo, hi):
+    out = set()
+    for item in field.split(','):
+        body, _, step = item.partition('/')
+        if body == '*':
+            a, b = lo, hi
+        elif '-' in body:
+            a, b = map(int, body.split('-'))
+        else:
+            a = b = int(body)
+        if not lo <= a <= b <= hi:
+            raise ValueError(item)
+        out.update(range(a, b + 1, int(step or 1)))
+    return sorted(out)
+=== check ===
+assert solution.expand('*/15', 0, 59) == [0, 15, 30, 45]
+assert solution.expand('1-10/3,2,2', 0, 59) == [1, 2, 4, 7, 10]
+assert solution.expand('50/5', 0, 59) == [50, 55]
+assert solution.expand('*/2', 1, 12) == [1, 3, 5, 7, 9, 11]
+for bad in ('', '1,', '5-1', '60', '*/0', '1-', '-1', 'a', '1/2/3', ' 1', '+1'):
+    raises(ValueError, solution.expand, bad, 0, 59)

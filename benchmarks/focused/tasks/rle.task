@@ -1,0 +1,132 @@
+=== prompt ===
+Fix `encode(text)` and `decode(data)` in solution.py, a run-length code that must work for any string. Each run is written
+as its length followed by the character; a run of 1 is written as the character alone. An ASCII digit or a backslash in
+the text is written with a backslash before it. decode reverses encode exactly and raises ValueError for anything encode
+cannot produce, such as a length of 0 or 1, a length with a leading zero, a length with no character, an unknown escape,
+or the same character split over two neighbouring runs. Lengths can exceed 9.
+=== start ===
+def encode(text):
+    out, i = '', 0
+    while i < len(text):
+        j = i
+        while j < len(text) and text[j] == text[i]:
+            j += 1
+        out += str(j - i) + text[i]
+        i = j
+    return out
+
+
+def decode(data):
+    out, n = '', ''
+    for ch in data:
+        if ch.isdigit():
+            n += ch
+        else:
+            out += ch * int(n or 1)
+            n = ''
+    return out
+=== right ===
+import itertools
+import re
+
+TOKEN = re.compile(r'([1-9][0-9]*)?(\\[0-9\\]|[^0-9\\])', re.DOTALL)
+
+
+def encode(text):
+    out = []
+    for ch, group in itertools.groupby(text):
+        n = sum(1 for _ in group)
+        esc = '\\' + ch if ch in '0123456789\\' else ch
+        out.append((str(n) if n > 1 else '') + esc)
+    return ''.join(out)
+
+
+def decode(data):
+    out, i, last = [], 0, None
+    while i < len(data):
+        m = TOKEN.match(data, i)
+        if not m or m.group(1) == '1':
+            raise ValueError(data)
+        ch = m.group(2)[-1]
+        if ch == last:
+            raise ValueError('split run')
+        out.append(ch * int(m.group(1) or 1))
+        last, i = ch, m.end()
+    return ''.join(out)
+=== right2 ===
+DIGITS = '0123456789'
+
+
+def encode(text):
+    out, i = [], 0
+    while i < len(text):
+        j = i + 1
+        while j < len(text) and text[j] == text[i]:
+            j += 1
+        if j - i > 1:
+            out.append(str(j - i))
+        if text[i] in DIGITS or text[i] == '\\':
+            out.append('\\')
+        out.append(text[i])
+        i = j
+    return ''.join(out)
+
+
+def parse(data):
+    n, i = '', 0
+    while i < len(data):
+        ch = data[i]
+        if ch in DIGITS:
+            n, i = n + ch, i + 1
+            continue
+        if ch == '\\':
+            i += 1
+            if i >= len(data) or data[i] not in DIGITS + '\\':
+                raise ValueError('escape')
+        yield data[i] * int(n or 1)
+        n, i = '', i + 1
+    if n:
+        raise ValueError('length without character')
+
+
+def decode(data):
+    text = ''.join(parse(data))
+    if encode(text) != data:
+        raise ValueError(data)
+    return text
+=== wrong ===
+import itertools
+
+
+def encode(text):
+    out = []
+    for ch, group in itertools.groupby(text):
+        n = len(list(group))
+        out.append((str(n) if n > 1 else '') + ('\\' + ch if ch in '0123456789\\' else ch))
+    return ''.join(out)
+
+
+def decode(data):
+    out, n, i = [], '', 0
+    while i < len(data):
+        ch = data[i]
+        if ch in '0123456789':
+            n += ch
+        else:
+            if ch == '\\':
+                i += 1
+                ch = data[i] if i < len(data) else ''
+            out.append(ch * int(n or 1))
+            n = ''
+        i += 1
+    if n:
+        raise ValueError(data)
+    return ''.join(out)
+=== check ===
+assert solution.encode('aaab') == '3ab'
+assert solution.encode('111\\\\') == '3\\12\\\\'
+assert solution.encode('') == '' and solution.decode('') == ''
+for text in ('a' * 25, '1223\\\n\n  x', '\u0663\u0663\u00e9', '0'):
+    assert solution.decode(solution.encode(text)) == text
+for bad in ('0a', '1a', '02a', '3', '\\a', '\\', 'aa', '2aa', 'a3a'):
+    raises(ValueError, solution.decode, bad)

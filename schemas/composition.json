@@ -1,0 +1,324 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/bdaly3412/tokenscope/schemas/composition.json",
+  "title": "tokenscope composition --json",
+  "description": "What the context of each source's requests is made of. `basis` says what a block rests on: measured (provider usage in the ledger) or estimated (characters / 4 of recorded text). The two are never added; `measured minus estimated` is the part nothing explains. null = unknown or unavailable, never 0; `support` gives the reason.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "window_days", "session", "sources", "unreadable_ledgers"],
+  "properties": {
+    "data_trust": {"type": "object", "description": "Whether the data behind this report has known gaps (docs/measurement.md, \"Data health\").", "required": ["state", "calls", "unknown_usage_calls", "dropped_events", "unreadable_ledgers", "reasons"], "additionalProperties": false, "properties": {"state": {"enum": ["no_known_gaps", "partial", "unreadable", "no_data"]}, "calls": {"type": "integer", "minimum": 0}, "unknown_usage_calls": {"type": "integer", "minimum": 0}, "dropped_events": {"type": ["integer", "null"], "minimum": 0}, "unreadable_ledgers": {"type": "array", "items": {"type": "string"}}, "reasons": {"type": "array", "items": {"type": "string"}}}},
+    "schema": { "const": "tokenscope.composition.v1" },
+    "window_days": { "type": "number", "minimum": 0, "description": "Sessions with a request in this window are read, each from its first recorded request." },
+    "session": { "type": ["string", "null"], "description": "Set with --session: the 8-character hash." },
+    "sources": { "type": "array", "items": { "$ref": "#/$defs/source" } },
+    "unreadable_ledgers": { "type": "array", "items": { "type": "string" } }
+  },
+  "$defs": {
+    "count": { "type": "integer", "minimum": 0 },
+    "maybe": { "type": ["integer", "null"], "minimum": 0 },
+    "hash": { "type": "string", "pattern": "^[0-9a-f]{8}$" },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "profiles", "sessions", "contexts", "requests_without_context", "support", "measured", "components", "unexplained", "largest_request", "cache_breaks", "growth", "never_used", "large_unreferenced"],
+      "properties": {
+        "source": { "enum": ["hermes", "claude-code", "codex", "opencode", "sdk"] },
+        "profiles": { "type": "array", "items": { "type": "string" } },
+        "sessions": { "$ref": "#/$defs/count" },
+        "contexts": { "$ref": "#/$defs/count", "description": "Separate context windows: a subagent is its own." },
+        "requests_without_context": { "$ref": "#/$defs/count", "description": "Measured, but left out of every sequence and estimate." },
+        "support": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["components", "repeated", "cache_breaks", "growth", "never_used", "large_unreferenced"],
+          "properties": {
+            "components": { "$ref": "#/$defs/support" },
+            "repeated": { "$ref": "#/$defs/support" },
+            "cache_breaks": { "$ref": "#/$defs/support" },
+            "growth": { "$ref": "#/$defs/support" },
+            "never_used": { "$ref": "#/$defs/support" },
+            "large_unreferenced": { "$ref": "#/$defs/support" }
+          }
+        },
+        "measured": { "$ref": "#/$defs/measured" },
+        "components": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["basis", "method", "parts"],
+          "properties": {
+            "basis": { "const": "estimated" },
+            "method": { "type": "string" },
+            "parts": { "type": "array", "items": { "$ref": "#/$defs/part" } }
+          }
+        },
+        "unexplained": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["basis", "tokens", "of_measured_input_tokens", "requests", "requests_estimate_too_large", "note"],
+          "properties": {
+            "basis": { "const": "measured minus estimated" },
+            "tokens": { "$ref": "#/$defs/maybe" },
+            "of_measured_input_tokens": { "$ref": "#/$defs/maybe", "description": "Measured input of the same requests." },
+            "requests": { "$ref": "#/$defs/count" },
+            "requests_estimate_too_large": { "$ref": "#/$defs/count", "description": "Left out: the estimate exceeds the measured prompt." },
+            "note": { "type": "string" }
+          }
+        },
+        "largest_request": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["session", "profile", "subagent", "request", "measured_prompt_tokens", "est_known_tokens", "components", "unexplained_tokens"],
+          "properties": {
+            "session": { "$ref": "#/$defs/hash" },
+            "profile": { "type": "string" },
+            "subagent": { "type": "boolean" },
+            "request": { "type": "integer", "minimum": 1 },
+            "measured_prompt_tokens": { "$ref": "#/$defs/count" },
+            "est_known_tokens": { "$ref": "#/$defs/count" },
+            "components": { "$ref": "#/$defs/sizes" },
+            "unexplained_tokens": { "$ref": "#/$defs/maybe" }
+          }
+        },
+        "cache_breaks": { "$ref": "#/$defs/cache_breaks" },
+        "growth": { "$ref": "#/$defs/growth" },
+        "never_used": { "$ref": "#/$defs/never_used" },
+        "large_unreferenced": { "$ref": "#/$defs/large" }
+      }
+    },
+    "support": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["state", "reason"],
+      "properties": {
+        "state": { "enum": ["available", "partial", "unavailable"] },
+        "reason": { "type": ["string", "null"], "description": "Set unless the state is available." }
+      }
+    },
+    "sizes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["component", "est_tokens"],
+        "properties": { "component": { "type": "string" }, "est_tokens": { "$ref": "#/$defs/count" } }
+      }
+    },
+    "measured": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["basis", "requests", "input_tokens", "input_unknown", "cache_read_tokens", "cache_read_of_input_tokens", "cache_read_unknown", "cache_write_tokens", "cache_write_unknown"],
+      "properties": {
+        "basis": { "const": "measured" },
+        "requests": { "$ref": "#/$defs/count" },
+        "input_tokens": { "$ref": "#/$defs/maybe" },
+        "input_unknown": { "$ref": "#/$defs/count", "description": "Requests that did not report it. Above 0, the sum is a lower bound." },
+        "cache_read_tokens": { "$ref": "#/$defs/maybe" },
+        "cache_read_of_input_tokens": { "$ref": "#/$defs/maybe", "description": "Input of the requests that reported cache reads." },
+        "cache_read_unknown": { "$ref": "#/$defs/count" },
+        "cache_write_tokens": { "$ref": "#/$defs/maybe" },
+        "cache_write_unknown": { "$ref": "#/$defs/count" }
+      }
+    },
+    "part": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["component", "items", "est_tokens", "est_resent_tokens", "requests"],
+      "properties": {
+        "component": { "type": "string" },
+        "items": { "$ref": "#/$defs/count" },
+        "est_tokens": { "$ref": "#/$defs/count", "description": "Each item once." },
+        "est_resent_tokens": { "$ref": "#/$defs/count", "description": "Each item in every request after its first." },
+        "requests": { "$ref": "#/$defs/count", "description": "Requests that carried at least one item." }
+      }
+    },
+    "cause": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["breaks", "lost_tokens", "evidence"],
+      "properties": {
+        "breaks": { "$ref": "#/$defs/count" },
+        "lost_tokens": { "$ref": "#/$defs/count" },
+        "evidence": { "type": "string" }
+      }
+    },
+    "cache_breaks": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["basis", "pairs", "breaks", "pairs_unknown", "prompt_got_shorter", "min_lost_tokens", "ttl_s", "by_cause", "top"],
+      "properties": {
+        "basis": { "const": "measured" },
+        "pairs": { "$ref": "#/$defs/count" },
+        "breaks": { "$ref": "#/$defs/maybe" },
+        "pairs_unknown": { "$ref": "#/$defs/count" },
+        "prompt_got_shorter": { "$ref": "#/$defs/count", "description": "Not counted as breaks: content left the prompt and nothing recorded says why." },
+        "min_lost_tokens": { "$ref": "#/$defs/count" },
+        "ttl_s": { "type": "number" },
+        "by_cause": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["compaction", "model_change", "idle_ttl", "system_prompt", "tool_set", "history_rewrite", "unknown"],
+          "properties": {
+            "compaction": { "$ref": "#/$defs/cause" },
+            "model_change": { "$ref": "#/$defs/cause" },
+            "idle_ttl": { "$ref": "#/$defs/cause" },
+            "system_prompt": { "$ref": "#/$defs/cause" },
+            "tool_set": { "$ref": "#/$defs/cause" },
+            "history_rewrite": { "$ref": "#/$defs/cause" },
+            "unknown": { "$ref": "#/$defs/cause" }
+          }
+        },
+        "top": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["session", "profile", "subagent", "request", "cause", "also_changed", "gap_s", "lost_tokens", "cache_write_tokens", "tool_diff"],
+            "properties": {
+              "session": { "$ref": "#/$defs/hash" },
+              "profile": { "type": "string" },
+              "subagent": { "type": "boolean" },
+              "request": { "type": "integer", "minimum": 2 },
+              "cause": { "enum": ["compaction", "model_change", "idle_ttl", "system_prompt", "tool_set", "history_rewrite", "unknown"] },
+              "also_changed": { "type": "array", "items": { "type": "string" } },
+              "gap_s": { "type": ["number", "null"] },
+              "lost_tokens": { "$ref": "#/$defs/count" },
+              "cache_write_tokens": { "$ref": "#/$defs/count" },
+              "tool_diff": { "type": ["object", "null"], "description": "Tool names added and removed, as `cachebust` recorded them." }
+            }
+          }
+        }
+      }
+    },
+    "growth": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["basis", "stretches", "growing", "growth_tokens", "components", "unexplained", "top"],
+      "properties": {
+        "basis": { "const": "measured" },
+        "stretches": { "$ref": "#/$defs/count", "description": "Runs of requests in one context without a compaction, model change, large drop or unknown prompt size." },
+        "growing": { "$ref": "#/$defs/count" },
+        "growth_tokens": { "$ref": "#/$defs/maybe" },
+        "components": { "oneOf": [{ "$ref": "#/$defs/sizes" }, { "type": "null" }], "description": "Estimated: what entered during the growing stretches." },
+        "unexplained": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["basis", "tokens", "of_growth_tokens", "stretches_estimate_too_large"],
+          "properties": {
+            "basis": { "const": "measured minus estimated" },
+            "tokens": { "$ref": "#/$defs/maybe" },
+            "of_growth_tokens": { "$ref": "#/$defs/maybe" },
+            "stretches_estimate_too_large": { "$ref": "#/$defs/count" }
+          }
+        },
+        "top": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["session", "profile", "subagent", "first_request", "last_request", "first_prompt_tokens", "last_prompt_tokens", "growth_tokens", "components", "est_entered_tokens", "unexplained_tokens"],
+            "properties": {
+              "session": { "$ref": "#/$defs/hash" },
+              "profile": { "type": "string" },
+              "subagent": { "type": "boolean" },
+              "first_request": { "type": "integer", "minimum": 1 },
+              "last_request": { "type": "integer", "minimum": 2 },
+              "first_prompt_tokens": { "$ref": "#/$defs/count" },
+              "last_prompt_tokens": { "$ref": "#/$defs/count" },
+              "growth_tokens": { "$ref": "#/$defs/count" },
+              "components": { "oneOf": [{ "$ref": "#/$defs/sizes" }, { "type": "null" }] },
+              "est_entered_tokens": { "$ref": "#/$defs/maybe" },
+              "unexplained_tokens": { "$ref": "#/$defs/maybe" }
+            }
+          }
+        }
+      }
+    },
+    "never_used": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["basis", "meaning", "sessions_read", "named", "counted"],
+      "properties": {
+        "basis": { "const": "recorded use" },
+        "meaning": { "type": "string" },
+        "sessions_read": { "$ref": "#/$defs/count" },
+        "named": {
+          "type": ["array", "null"],
+          "description": "Claude Code: names the transcripts list as loaded.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "component", "sessions", "sessions_incomplete", "use_recorded", "loaded", "used", "without_recorded_use", "not_judged", "names"],
+            "properties": {
+              "kind": { "enum": ["tools", "agents", "mcp_servers", "skills", "memory_files"] },
+              "component": { "type": "string" },
+              "sessions": { "$ref": "#/$defs/count", "description": "Sessions that list this kind and were read in full." },
+              "sessions_incomplete": { "$ref": "#/$defs/count" },
+              "use_recorded": { "type": "boolean", "description": "False: the source does not record use, so nothing is said about it." },
+              "loaded": { "$ref": "#/$defs/count" },
+              "used": { "$ref": "#/$defs/maybe" },
+              "without_recorded_use": { "$ref": "#/$defs/maybe" },
+              "not_judged": { "$ref": "#/$defs/maybe" },
+              "names": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["name", "sessions", "est_tokens"],
+                  "properties": { "name": { "type": "string" }, "sessions": { "type": "integer", "minimum": 1 }, "est_tokens": { "$ref": "#/$defs/maybe" } }
+                }
+              }
+            }
+          }
+        },
+        "counted": {
+          "type": ["array", "null"],
+          "description": "Hermes with `cachebust` on: numbers of tool definitions, no names.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["session", "profile", "loaded", "called", "without_recorded_use_at_least"],
+            "properties": {
+              "session": { "$ref": "#/$defs/hash" },
+              "profile": { "type": "string" },
+              "loaded": { "$ref": "#/$defs/count" },
+              "called": { "$ref": "#/$defs/count" },
+              "without_recorded_use_at_least": { "$ref": "#/$defs/count" }
+            }
+          }
+        }
+      }
+    },
+    "large": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["basis", "definition", "min_est_tokens", "large_results", "not_judged", "found", "components", "top"],
+      "properties": {
+        "basis": { "const": "estimated" },
+        "definition": { "type": "string" },
+        "min_est_tokens": { "$ref": "#/$defs/count" },
+        "large_results": { "$ref": "#/$defs/count" },
+        "not_judged": { "$ref": "#/$defs/count" },
+        "found": { "$ref": "#/$defs/count" },
+        "components": { "$ref": "#/$defs/sizes" },
+        "top": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["session", "profile", "subagent", "component", "est_tokens", "requests", "est_resent_tokens"],
+            "properties": {
+              "session": { "$ref": "#/$defs/hash" },
+              "profile": { "type": "string" },
+              "subagent": { "type": "boolean" },
+              "component": { "type": "string" },
+              "est_tokens": { "$ref": "#/$defs/count" },
+              "requests": { "type": "integer", "minimum": 1 },
+              "est_resent_tokens": { "$ref": "#/$defs/count" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

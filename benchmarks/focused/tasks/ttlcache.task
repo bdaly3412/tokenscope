@@ -1,0 +1,127 @@
+=== prompt ===
+Fix `Cache` in solution.py. `Cache(capacity, ttl, clock)` holds at most `capacity` entries (capacity >= 0); `clock()`
+returns seconds. `put(key, value)` stores and restarts the entry's lifetime. `get(key, default=None)` returns the value
+and marks it recently used without extending its lifetime. An entry is expired once ttl seconds have passed since its
+last put. When room is needed, expired entries go first, then the least recently used. `len(cache)` counts live entries.
+=== start ===
+class Cache:
+    def __init__(self, capacity, ttl, clock):
+        self.capacity, self.ttl, self.clock, self.data = capacity, ttl, clock, {}
+
+    def put(self, key, value):
+        if len(self.data) >= self.capacity:
+            self.data.pop(next(iter(self.data)))
+        self.data[key] = (value, self.clock())
+
+    def get(self, key, default=None):
+        if key in self.data and self.clock() - self.data[key][1] <= self.ttl:
+            return self.data[key][0]
+        return default
+
+    def __len__(self):
+        return len(self.data)
+=== right ===
+from collections import OrderedDict
+
+
+class Cache:
+    def __init__(self, capacity, ttl, clock):
+        self.capacity, self.ttl, self.clock, self.data = capacity, ttl, clock, OrderedDict()
+
+    def _purge(self):
+        now = self.clock()
+        for k in [k for k, (_, at) in self.data.items() if now - at >= self.ttl]:
+            del self.data[k]
+
+    def put(self, key, value):
+        self._purge()
+        self.data.pop(key, None)
+        if not self.capacity:
+            return
+        while len(self.data) >= self.capacity:
+            self.data.popitem(last=False)
+        self.data[key] = (value, self.clock())
+
+    def get(self, key, default=None):
+        self._purge()
+        if key not in self.data:
+            return default
+        self.data.move_to_end(key)
+        return self.data[key][0]
+
+    def __len__(self):
+        self._purge()
+        return len(self.data)
+=== right2 ===
+class Cache:
+    def __init__(self, capacity, ttl, clock):
+        self.capacity, self.ttl, self.clock = capacity, ttl, clock
+        self.data, self.tick = {}, 0
+
+    def live(self):
+        now = self.clock()
+        self.data = {k: v for k, v in self.data.items() if now < v[1] + self.ttl}
+        return self.data
+
+    def put(self, key, value):
+        self.tick += 1
+        self.live()[key] = [value, self.clock(), self.tick]
+        while len(self.data) > self.capacity:
+            del self.data[min(self.data, key=lambda k: self.data[k][2])]
+
+    def get(self, key, default=None):
+        entry = self.live().get(key)
+        if entry is None:
+            return default
+        self.tick += 1
+        entry[2] = self.tick
+        return entry[0]
+
+    def __len__(self):
+        return len(self.live())
+=== wrong ===
+from collections import OrderedDict
+
+
+class Cache:
+    def __init__(self, capacity, ttl, clock):
+        self.capacity, self.ttl, self.clock, self.data = capacity, ttl, clock, OrderedDict()
+
+    def put(self, key, value):
+        self.data.pop(key, None)
+        while self.data and len(self.data) >= self.capacity:
+            self.data.popitem(last=False)
+        if self.capacity:
+            self.data[key] = (value, self.clock())
+
+    def get(self, key, default=None):
+        if key not in self.data or self.clock() - self.data[key][1] >= self.ttl:
+            self.data.pop(key, None)
+            return default
+        self.data.move_to_end(key)
+        return self.data[key][0]
+
+    def __len__(self):
+        return len(self.data)
+=== check ===
+now = [0]
+c = solution.Cache(2, 10, lambda: now[0])
+c.put('a', 1)
+c.put('b', 2)
+c.put('a', 3)
+assert len(c) == 2 and c.get('b') == 2
+c.put('c', 4)
+assert c.get('a') is None and c.get('b') == 2
+now[0] = 10
+assert c.get('b', 'x') == 'x' and len(c) == 0
+now[0] = 20
+c.put('old', 1)
+now[0] = 25
+c.put('new', 2)
+assert c.get('old') == 1
+now[0] = 31
+c.put('third', 3)
+assert c.get('new') == 2 and len(c) == 2
+z = solution.Cache(0, 10, lambda: 0)
+z.put('a', 1)
+assert len(z) == 0 and z.get('a') is None

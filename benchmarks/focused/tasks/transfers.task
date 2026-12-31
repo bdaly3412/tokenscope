@@ -1,0 +1,81 @@
+=== prompt ===
+Fix `apply(balances, batch)` in solution.py. `balances` maps account to a whole number; `batch` is a list of dicts with
+keys id, src, dst, amount. Return new balances after applying the transfers in order. The batch is all or nothing: raise
+ValueError if any transfer names an unknown account, has an amount that is not a positive int (bool is not an int here),
+has src equal to dst, or would take src below zero at that moment. A transfer whose id already appeared is skipped if it
+is identical to the first one, and raises ValueError if it differs. Never change `balances`.
+=== start ===
+def apply(balances, batch):
+    seen = set()
+    for t in batch:
+        if t['id'] in seen:
+            continue
+        seen.add(t['id'])
+        if balances[t['src']] < t['amount']:
+            raise ValueError('insufficient')
+        balances[t['src']] -= t['amount']
+        balances[t['dst']] = balances.get(t['dst'], 0) + t['amount']
+    return balances
+=== right ===
+def apply(balances, batch):
+    out, seen = dict(balances), {}
+    for t in batch:
+        if t['id'] in seen:
+            old = seen[t['id']]
+            if old != t or type(old['amount']) is not type(t['amount']):
+                raise ValueError('conflicting duplicate')
+            continue
+        src, dst, amount = t['src'], t['dst'], t['amount']
+        if src not in out or dst not in out or type(amount) is not int or amount <= 0 or src == dst or out[src] < amount:
+            raise ValueError('bad transfer')
+        out[src] -= amount
+        out[dst] += amount
+        seen[t['id']] = dict(t)
+    return out
+=== right2 ===
+def valid(t, out):
+    a = t['amount']
+    ok = isinstance(a, int) and not isinstance(a, bool) and a > 0
+    return ok and t['src'] != t['dst'] and {t['src'], t['dst']} <= out.keys() and out[t['src']] - a >= 0
+
+
+def apply(balances, batch):
+    out, first = {**balances}, {}
+    for t in batch:
+        sig = (t['src'], t['dst'], t['amount'], type(t['amount']))
+        if t['id'] in first:
+            if first[t['id']] != sig:
+                raise ValueError('id reused')
+            continue
+        first[t['id']] = sig
+        if not valid(t, out):
+            raise ValueError(t['id'])
+        out[t['src']] -= t['amount']
+        out[t['dst']] += t['amount']
+    return out
+=== wrong ===
+def apply(balances, batch):
+    out, seen = dict(balances), set()
+    for t in batch:
+        if t['id'] in seen:
+            continue
+        src, dst, amount = t['src'], t['dst'], t['amount']
+        if src not in out or dst not in out or not isinstance(amount, int) or amount <= 0 or src == dst or out[src] < amount:
+            raise ValueError('bad transfer')
+        out[src] -= amount
+        out[dst] += amount
+        seen.add(t['id'])
+    return out
+=== check ===
+def t(i, s, d, a):
+    return dict(id=i, src=s, dst=d, amount=a)
+
+
+start = {'a': 10, 'b': 0}
+assert solution.apply(start, [t(1, 'a', 'b', 4), t(1, 'a', 'b', 4), t(2, 'b', 'a', 1)]) == {'a': 7, 'b': 3}
+assert solution.apply(start, []) == start and solution.apply(start, []) is not start
+for bad in ([t(1, 'a', 'b', 11)], [t(1, 'a', 'x', 1)], [t(1, 'a', 'a', 1)], [t(1, 'a', 'b', 0)], [t(1, 'a', 'b', True)],
+            [t(1, 'a', 'b', 1.0)], [t(1, 'b', 'a', 1), t(2, 'a', 'b', 5)], [t(1, 'a', 'b', 1), t(1, 'a', 'b', 2)],
+            [t(1, 'a', 'b', 1), t(1, 'a', 'b', True)], [t(1, 'a', 'b', 5), t(2, 'a', 'b', 6)]):
+    raises(ValueError, solution.apply, start, bad)
+assert start == {'a': 10, 'b': 0}

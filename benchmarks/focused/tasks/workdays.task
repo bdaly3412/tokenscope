@@ -1,0 +1,67 @@
+=== prompt ===
+Fix `workdays(start, end, holidays=())` in solution.py. Count Monday-to-Friday days that are not holidays in the
+half-open range [start, end) of `datetime.date` values. If end is before start, return minus the count of
+[end, start). Holidays may repeat or fall on weekends, and `holidays` may be any iterable, including a one-shot one.
+Ranges can span centuries and must still be fast.
+=== start ===
+from datetime import timedelta
+
+
+def workdays(start, end, holidays=()):
+    n = 0
+    d = start
+    while d <= end:
+        if d.weekday() < 5 and d not in holidays:
+            n += 1
+        d += timedelta(days=1)
+    return n
+=== right ===
+from datetime import timedelta
+
+
+def workdays(start, end, holidays=()):
+    holidays = set(holidays)
+    if end < start:
+        return -workdays(end, start, holidays)
+    weeks, rest = divmod((end - start).days, 7)
+    n = weeks * 5 + sum((start.weekday() + i) % 7 < 5 for i in range(rest))
+    return n - sum(start <= h < end and h.weekday() < 5 for h in holidays)
+=== right2 ===
+def weekdays_before(d):
+    weeks, rest = divmod(d.toordinal() - 1, 7)  # ordinal 1 is a Monday
+    return weeks * 5 + min(rest, 5)
+
+
+def workdays(start, end, holidays=()):
+    lo, hi = sorted((start, end))
+    off = {h for h in holidays if lo <= h < hi and h.weekday() < 5}
+    n = weekdays_before(hi) - weekdays_before(lo) - len(off)
+    return n if start <= end else -n
+=== wrong ===
+from datetime import timedelta
+
+
+def workdays(start, end, holidays=()):
+    sign = 1
+    if end < start:
+        start, end, sign = end, start, -1
+    n, d = 0, start
+    while d < end:
+        if d.weekday() < 5 and d not in holidays:
+            n += 1
+        d += timedelta(days=1)
+    return sign * n
+=== check ===
+from datetime import date
+mon = date(2026, 6, 1)
+assert solution.workdays(mon, date(2026, 6, 8)) == 5
+assert solution.workdays(mon, mon) == 0
+assert solution.workdays(date(2026, 6, 8), mon) == -5
+hol = [date(2026, 6, 2), date(2026, 6, 2), date(2026, 6, 6), date(2026, 6, 3)]
+assert solution.workdays(mon, date(2026, 6, 8), iter(hol)) == 3
+assert solution.workdays(date(2026, 6, 6), date(2026, 6, 8)) == 0
+import time
+t = time.perf_counter()
+for _ in range(2000):
+    solution.workdays(date(1, 1, 1), date(9999, 12, 31))
+assert time.perf_counter() - t < 3
