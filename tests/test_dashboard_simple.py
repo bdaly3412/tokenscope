@@ -9,7 +9,7 @@ import pytest
 
 from test_anomalies import NOW as A_NOW, home_of
 from test_v2 import NOW, call, make_home
-from tokenscope import dashboard_data as dd
+from tokenscope import dashboard_data as dd, webdash
 
 WEB = Path(__file__).resolve().parents[1] / 'tokenscope' / 'web'
 
@@ -106,6 +106,23 @@ def test_plain_finding_keeps_numbers_and_evidence_level():
     assert inferred['observation'].startswith('up to 17M ') and 'last 1 day ' in inferred['observation']
     assert 'shorter prompt (possibly' in inferred['observation']  # the observed change; the cause stays hedged
     assert not inferred['measured'] and 'not verified' in inferred['evidence']
+
+
+@pytest.mark.parametrize('metric, qualifier', [('estimated_context_exposure_tokens', 'upper_bound'), ('mean_result_est_tokens', 'estimate')])
+def test_an_estimated_size_never_carries_the_measured_mark(metric, qualifier):
+    p = dd.plain(_finding(rule='R01', scope={}, impact=dict(metric=metric, value=44e6, qualifier=qualifier)), 14)
+    assert not p['measured'] and p['evidence'] == 'Seen in your data, its size is estimated'
+    assert dd.plain(_finding(rule='R12', evidence_level='experimentally_verified', impact=dict(metric='x', value=None, qualifier='experimental')), 7)['measured']
+
+
+def test_page_routes_for_trust_and_composition(tmp_path):
+    home = make_home(tmp_path)
+    t = dd.data_trust(home, now=NOW)
+    assert t['days'] == 7 and {'state', 'reasons'} <= set(t['data_trust'])
+    c = dd.composition(home, now=NOW)
+    assert c['days'] == 7 and all(set(s) == {'source', 'profiles', 'sessions', 'components', 'unexplained', 'largest_request', 'support'}
+                                  for s in c['sources'])
+    assert webdash._label('agent:opencode') == 'OpenCode'
 
 
 def test_plain_finding_falls_back_and_never_claims_money():
