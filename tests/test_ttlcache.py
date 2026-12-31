@@ -335,3 +335,21 @@ def test_stale_entries_still_count_against_bounds_and_sweep_after_ttl_plus_stale
 def test_stale_must_be_non_negative():
     with pytest.raises(ValueError):
         TTLCache(ttl=1, max_entries=1, stale=-1)
+
+
+def test_what_was_being_computed_when_the_cache_was_cleared_is_not_kept():
+    c, started, go_on, got = TTLCache(ttl=10, max_entries=4), threading.Event(), threading.Event(), []
+
+    def old():
+        started.set()
+        go_on.wait(30)
+        return 'old'
+
+    thread = threading.Thread(target=lambda: got.append(c.get_or_compute('k', old)))
+    thread.start()
+    started.wait(30)
+    c.clear()
+    assert c.get_or_compute('k', lambda: 'new') == 'new'  # does not join the older one
+    go_on.set()
+    thread.join()
+    assert got == ['old'] and c.get_or_compute('k', lambda: 'again') == 'new' and c.stats()['in_flight'] == 0
