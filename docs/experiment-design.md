@@ -140,38 +140,45 @@ cost noise in it is **measured** by the two pilots. Pass rates, and how often tw
 |---|---|---|
 | `interval95`, the verdict until this work | holds: at most 3.5% in any cell (2,000 replicates) | **does not hold**: up to 8.4%, and far more with few tasks |
 | Student-t over tasks | not tested | does not hold: up to 8.7% |
-| `guarded`: the same with one imaginary lost task added | not tested | holds: at most 2.6% in 324 cells (4,000 replicates) |
+| `added_t`: the same with one imaginary lost task added | not tested | does not hold: up to 4.6% (exact) |
+| `guarded`: `added_t`, and an exact binomial bound on the share of tasks lost | not tested | holds: at most 2.5% (exact, one run per task), 2.4% in 324 cells (4,000 replicates) |
 
 The old verdict counted *attempts*. If an arm breaks one task in twenty, a suite of 10 tasks misses it 60% of the time, and running those 10 tasks 8 times
 gives 80 clean pairs and a false "non-inferior within margin" at 5 points, 60% of the time (exact, no simulation). At 10 points, 10 tasks x 4 runs
 give 35%, 18 x 2 give 15% and 36 x 2 give 11%. No rule can keep this at 2.5% with fewer than 72 different tasks at 5 points, 36 at 10 or 23 at 15.
 Repeats are what breaks it: with one run per task and at least that many tasks the old rule stayed at 3.2% or less, but then the arm order cannot be balanced.
-`guarded` is not perfect either: at some task counts its exact worst case is 4.6%, so sizes are planned only where it is at most 2.5%.
+The imaginary task alone was not enough. When an arm breaks tasks and gains none, an arm that lost exactly the margin passed 4.6% of the time at 95 tasks and 5
+points, and 3.7% at 100 (4.0% at 10 points, 3.8% at 15). So `guarded` also takes the exact binomial bound on the share of tasks lost. Gains cancel losses in it,
+except the largest one: if one lucky task could hide a broken one, the rate would be up to 2.8%. The exact rates cover every size up to 400 tasks, margins of 5 to 30 points and
+up to 5% of tasks gained by chance, with one run per task. With 2 or 4 runs there is only the simulation.
+
+**What it costs.** Mostly tasks where runs rarely disagree. With no task lost, 72 / 36 / 23 tasks still suffice. With one lost, 110 are needed at 5 points instead of 95, and
+54 at 10 instead of 48. In the table below, two runs at 95% took 90 / 40 / 30 tasks before and at 90% 180 / 60 / 36. The last row hardly changes.
 
 **Tasks needed for quality**, `guarded`, 80% power, an arm that is truly no worse, 1 / 2 / 4 runs per arm and task:
 
 | Pass rate, runs that disagree | 5 points | 10 points | 15 points |
 |---|---|---|---|
-| 95%, 2% | 120 / 90 / 76 | 56 / 40 / 36 | 36 / 30 / 24 |
-| 90%, 9% | 340 / 180 / 144 | 102 / 60 / 56 | 50 / 36 / 30 |
-| 80%, 16% | over 394 / 340 / 180 | 156 / 86 / 60 | 76 / 46 / 36 |
-| 80%, 26% | over 394 / over 394 / 266 | 234 / 130 / 86 | 114 / 66 / 40 |
+| 95%, 2% | 144 / 130 / 102 | 56 / 46 / 46 | 36 / 30 / 30 |
+| 90%, 9% | 340 / 210 / 144 | 102 / 72 / 60 | 56 / 46 / 36 |
+| 80%, 16% | over 394 / 340 / 180 | 156 / 102 / 66 | 72 / 56 / 46 |
+| 80%, 26% | over 394 / over 394 / 266 | 234 / 130 / 86 | 114 / 66 / 46 |
 
 What drives it: halving the margin takes two to four times the tasks, and disagreement comes next. A second run saves tasks but adds runs. An arm that is
-truly 2 points worse needs about 1.4 to 1.6 times the tasks at 10 points. The harness needs two runs per arm to balance the order.
+truly 2 points worse needs about 1.5 to 1.7 times the tasks at 10 points. The harness needs two runs per arm to balance the order.
 
 **Both conditions**, 20% typical saving, two runs per arm and task, 10 points:
 
 | Tasks (runs) | Disagree 5% | 13% | 26% |
 |---|---|---|---|
-| 40 (160) | 50% | 30% | 18% |
-| 60 (240) | 86% | 63% | 38% |
-| 86 (344) | 98% | **86%** | 60% |
-| 120 (480) | 99.5% | 96% | 80% |
+| 40 (160) | 34% | 28% | 18% |
+| 60 (240) | 68% | 55% | 38% |
+| 86 (344) | 95% | **84%** | 60% |
+| 120 (480) | 98.5% | 94% | 80% |
 
 This takes all of the CCE pilot's σ as between tasks; as run noise it changes the 13% column by at most 6 points. **Quality decides the size**, not cost: at 86 tasks a 20% saving is found 98-99% of the time.
 The exception is σ at its cautious end (0.58, the 80% upper limit from 4 tasks): then the total saving is only 5% and no size up to 120 tasks finds both more
-than 22% of the time. The simulation leaves out the price corners, which can only lower these figures. At 5 points, 120 tasks reach both at most 72% of the time, even with 5% disagreement.
+than 22% of the time. The simulation leaves out the price corners, which can only lower these figures. At 5 points, 120 tasks reach both at most 62% of the time, even with 5% disagreement.
 
 **The old rule could not support "no worse on tasks like these" at a size people can afford**, because repeating the same
 tasks does not lower its error, and at 160 tasks it was still up to 5.5%. For "no worse on these tasks" it could: 60 tasks x 2 runs reached both conditions 81% of the time in the middle case.
@@ -206,7 +213,7 @@ says the same.
 
 ```bash
 uv run python benchmarks/paired_intervals.py --reps 4000 --out benchmarks/reports/paired-intervals.json   # ~25 min
-python benchmarks/noninferiority_power.py --out benchmarks/reports/noninferiority-power.json   # ~30 CPU-minutes, 2 min on 18 cores
+python benchmarks/noninferiority_power.py --out benchmarks/reports/noninferiority-power.json   # ~20 CPU-minutes, 4 min on 6 cores
 uv run python benchmarks/attribution_check.py <hermes home> <cce_ab/data/runs> --out benchmarks/reports/attribution-check.json
 uv run python benchmarks/cce_pilot_reanalysis.py <cce_ab/data/runs> --out benchmarks/reports/cce-pilot-reanalysis.json
 ```

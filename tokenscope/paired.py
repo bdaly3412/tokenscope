@@ -93,6 +93,18 @@ def t_quantile(p, df):
     return (lo + hi) / 2
 
 
+def share_upper(k, n, p=0.975):
+    """Upper end of the exact (Clopper-Pearson) interval for a share, k seen in n: the share at which seeing k or fewer has a
+    chance of 1 - p. k need not be whole: the binomial sum is an incomplete beta, which has a value in between."""
+    if k >= n:
+        return 1.0
+    lo, hi = 0.0, 1.0
+    for _ in range(60):
+        mid = (lo + hi) / 2
+        lo, hi = (mid, hi) if _ibeta(n - k, k + 1, 1 - mid) > 1 - p else (lo, mid)
+    return (lo + hi) / 2
+
+
 # ---- paired log ratios -------------------------------------------------------------------------------------------------
 
 def log_ratios(pairs):

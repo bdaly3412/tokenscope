@@ -99,8 +99,10 @@ range when a cost is not complete. For each non-baseline arm and task type:
   (the wider of each end) of a seeded bootstrap that resamples *tasks* (all of a task's pairs together) and the Newcombe
   (1998, method 10) interval for a paired difference of proportions computed from the discordant counts. **It is an interval
   for these tasks.** With few tasks and many repeats it is too narrow for tasks like them.
-- **Quality bound** (`quality_bound`), which decides "no worse". A Student-t 95% interval over the per-task differences in pass
-  rate, with one added task in which the arm loses everything; this is its lower end. It speaks for tasks like the ones run.
+- **Quality bound** (`quality_bound`), which decides "no worse". The lower of two 95% bounds: a Student-t interval over the
+  per-task differences in pass rate, with one added task in which the arm loses everything, and the exact binomial bound on the
+  share of tasks lost, where gains cancel losses except the largest gain. An arm that is worse by exactly the margin passes at most
+  2.5% of the time. It speaks for tasks like the ones run.
   It also takes at least `tasks_for_quality` different tasks, ln(0.025) / ln(1 - margin), rounded up. Repeating the same
   tasks does not help: an arm that breaks one task in twenty stayed inside a 5-point `interval95` on 10 tasks x 8 runs 60%
   of the time ([why](experiment-design.md#4-quality-no-worse-and-both-at-once)).
