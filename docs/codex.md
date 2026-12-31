@@ -75,7 +75,7 @@ Subagent threads (`session_meta.source` is an object) are recorded as `main` und
 
 A response already stored is completed, never rewritten: a counter the row did not know is filled and `output_tokens` can only grow; a known value is never lowered or erased, and where two copies disagree the stored one stays (`upgraded` counts changed rows). A file read before is read again only when it changed, or with `--full`.
 
-A file whose size and mtime match the checkpoint (`<home>/tokenscope/agents/codex/tokenscope/codex-checkpoint.json`) is skipped. A grown file is re-read; idempotent ids make that safe. The checkpoint is written after a successful record only, and not on `--dry-run` or `--since`.
+A file whose size and mtime match the checkpoint (`<home>/tokenscope/agents/codex/tokenscope/codex-checkpoint.json`) is skipped. A grown file is re-read; idempotent ids make that safe. The checkpoint is written after a successful record only, and not on `--dry-run` or `--since`. It is not used, and every file is read, when the ledger was deleted, comes from an earlier version, or was filled under another retention time or byte limit. Calls are kept for [90 days, counted from the call](sdk.md#calls-read-from-an-agents-own-files).
 
 ## Plan windows
 

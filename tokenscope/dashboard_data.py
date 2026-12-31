@@ -3,7 +3,7 @@ replies, arguments or raw session IDs). Weighted units are proxy, not billing; n
 
 import time
 
-from . import attrib, breakdown, roundtrip, sources, summary
+from . import attrib, breakdown, health, roundtrip, sources, summary
 from .diagnose import DEFAULT_WEIGHTS, LABEL
 from .measure import UNBOUNDED, incomplete, least_share
 
@@ -49,7 +49,9 @@ def overview(home, only=None, days=7, now=None):
     today = pick(summary.build(home, _only(only), 1, now, light=True, scope_sessions=True))
     week = today if days == 1 else pick(summary.build(home, _only(only), days, now, light=True, scope_sessions=True))
     lost = sources.unreadable(home, _only(only))
-    return dict(label=LABEL, week_days=days, today=incomplete(today, lost), week=incomplete(week, lost))
+    short = health.trust(home, _only(only), now - days * 86400)['stored_from']  # ledgers that hold only a part of these days
+    return dict(label=LABEL, week_days=days, today=incomplete(today, lost), week=incomplete(week, lost),
+                stored_from={name: time.strftime('%Y-%m-%d', time.gmtime(t)) for name, t in short.items()})
 
 
 def _breakdown(home, only, days, now, pad=0):

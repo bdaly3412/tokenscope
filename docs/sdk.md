@@ -34,7 +34,21 @@ Providers that report uncached input separately (for example Anthropic's `input_
 
 `<home>/tokenscope/agents/<agent>/tokenscope/ledger.sqlite3`, with `<home>` as for the other commands (`--home`, `TOKENSCOPE_HOME`, `HERMES_HOME` root, default Hermes home). An agent directory is shaped like a profile directory, and the `requests` table is the same one the observer writes (stream timing goes in `request_timing`). Reports show agents as `agent:<name>` (a colon cannot occur in a Hermes profile name) in summary, report, export, check, outcomes, latency and the other usage commands. Hermes-specific views (the context alert, handoff, cachebust, experiments, state.db joins) leave them out. The context status names an SDK agent without a size: events do not say which context a call belongs to. An empty `<agent dir>/tokenscope/exclude` file leaves an agent out of reports, as for profiles. `--profile agent:NAME` selects one.
 
-Retention matches Hermes ledgers (`TOKENSCOPE_RETENTION_SECONDS`, default 7 days): each write prunes one bounded batch of expired rows from that agent's ledger, so an agent that stops recording keeps its last rows until it writes again. The ledger size cap (`TOKENSCOPE_MAX_BYTES`, default 64 MiB) applies, and a write beyond it fails rather than dropping data. Writes commit agent by agent: when one agent's ledger fails, agents written before it keep their rows; rerunning the same input is safe (idempotent). Agent names are Hermes-style ids (`[a-z0-9][a-z0-9_-]{0,63}`) and Windows device names (`con`, `nul`, `com1`, ...) are refused; a directory under `tokenscope/agents/` with any other name is ignored by reports.
+Events you record are kept as in Hermes ledgers (`TOKENSCOPE_RETENTION_SECONDS`, default 7 days from receipt): each write prunes one bounded batch of expired rows from that agent's ledger, so an agent that stops recording keeps its last rows until it writes again. The ledger size cap (`TOKENSCOPE_MAX_BYTES`, default 64 MiB) applies, and a write beyond it fails rather than dropping data. Writes commit agent by agent: when one agent's ledger fails, agents written before it keep their rows; rerunning the same input is safe (idempotent). Agent names are Hermes-style ids (`[a-z0-9][a-z0-9_-]{0,63}`) and Windows device names (`con`, `nul`, `com1`, ...) are refused; a directory under `tokenscope/agents/` with any other name is ignored by reports.
+
+### Calls read from an agent's own files
+
+`ingest claude-code`, `ingest codex` and `ingest opencode` read files that can be read again. What they store follows from those files and the clock, not from how often they ran:
+
+- A call is kept for 90 days, the longest range the dashboard offers, counted **from the call**, not from the ingest. Whole UTC days are kept, so calls expire once a day. An older call is not stored at any run; `skipped.older_than_kept` counts it.
+- A stored call stays for its 90 days even if the agent deletes its file earlier.
+- `TOKENSCOPE_RETENTION_SECONDS`, when set, replaces the 90 days, exactly. A longer time brings back the calls the files still hold, a shorter one deletes at the next ingest. `TOKENSCOPE_STUDY=1` deletes nothing. Set them for every process that ingests, plugins included.
+- The first full ingest passes calls of up to 400 days through the ledger to the [daily history](history.md). Calls are always added to the history before they are deleted.
+- **At the byte limit the newest calls stay.** The oldest eighth is deleted, nothing older is stored from then on, and every ingest and every report whose window reaches further back says so. A lower limit does the same at the next ingest with new calls. A higher `TOKENSCOPE_MAX_BYTES` brings the calls back. In study mode the ingest fails instead.
+
+A call takes about 0.4 KB, and SQLite's write-ahead log is reserved for, so the default 64 MiB holds about 75,000 to 80,000 calls: 90 days at up to 800 calls a day, or about 38 days at 2,000 (measured on synthetic data). `TOKENSCOPE_MAX_BYTES=201326592` (192 MiB) is enough for 90 days at 2,000 a day.
+
+A call that the OTLP receiver recorded first stays as long as its transcript's call would. Other OTLP and SDK events keep the 7 days.
 
 ## Idempotency
 

@@ -369,7 +369,7 @@ def coverage(s):
     return dict(
         requested_days=s.days, window_start=_iso(s.since), window_end=_iso(s.now), ledger_start=_iso(start),
         covered_days=covered, retention_limited=bool(start is not None and start > s.since + 3600),
-        retention_note='the observer prunes rows older than its retention (default 7 days, TOKENSCOPE_RETENTION_SECONDS); '
+        retention_note='the observer prunes rows older than its retention (default 7 days, 90 for calls ingested from agent files; TOKENSCOPE_RETENTION_SECONDS); '
                        'days before the earliest row are not observed, never zero',
         calls=len(s.rows), main_calls=sum(r['kind'] == 'main' for r in s.rows), unknown_usage_calls=len(s.rows) - known,
         cache_unreported_calls=sum(tokens_known(r) and (r['cached_input_tokens'] is None or r['cache_write_tokens'] is None)
