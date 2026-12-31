@@ -595,10 +595,7 @@ def test_7_a_shared_name_changes_no_number(home, surface, same):
     subagents, priced = 'subagents' in same, 'price' in same
     different = home(f'different {ingested} {subagents} {priced}', mixed(ingested=ingested, subagents=subagents, priced=priced))
     alike = home(same, mixed(SAME[same], ingested, subagents, priced))
-    a, b = (dict(h.once(surface)) if surface == 'cli projects' and subagents else h.once(surface) for h in (different, alike))
-    if surface == 'cli projects' and subagents:  # docs/measurement.md: a session whose id several profiles use is placed in no tree
-        assert len(a.pop('delegation_trees')) == 3 and len(b.pop('delegation_trees')) == 1
-    wrong = difference(plain(a), plain(b))
+    wrong = difference(plain(different.once(surface)), plain(alike.once(surface)))
     assert not wrong, f'{surface} changes when two things have the same {same}: {", ".join(wrong[:4])}'
 
 

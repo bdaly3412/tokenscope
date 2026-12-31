@@ -191,6 +191,32 @@ def test_delegation_trees_keep_shared_ids_apart():
     assert sorted(s['weighted'] for s in d['sessions']) == [7, 100, 9000]
 
 
+def test_a_delegation_tree_of_a_shared_id_is_that_of_its_own_state_db():
+    entry = lambda prof, parent=None: dict(profile=prof, model='m', cwd=None, root=None, parent=parent)
+    listed = lambda **of: {(p, sid): entry(p, up) for p, ids in of.items() for sid, up in ids.items()}
+    bare = lambda meta: {**{sid: entry(None) for _, sid in meta}, **meta}  # as load_sessions: merged, and each owner's own
+    both = bare(listed(a={'kid': 'mid', 'mid': 'boss', 'boss': None}, b={'kid': 'mid', 'mid': 'boss', 'boss': None}))
+    keys = [(p, sid) for p in 'ab' for sid in ('kid', 'mid', 'boss')]
+    assert attrib.tree_ids(keys, both) == {(p, sid): (p, 'boss') for p, sid in keys}
+    assert attrib.tree_ids([k for k in keys if k[1] == 'kid'], both) == {(p, 'kid'): (p, 'boss') for p in 'ab'}  # parents made no calls
+    assert attrib.tree_ids([('a', 'kid'), ('b', 'boss')], both) == {('a', 'kid'): ('a', 'boss'), ('b', 'boss'): ('b', 'boss')}
+    # nothing in b's state.db: its calls are in no tree of a
+    only_a = {sid: entry('a', up) for sid, up in dict(kid='boss', boss=None).items()}
+    assert attrib.tree_ids([('a', 'kid'), ('b', 'kid'), ('a', 'boss')], only_a) == {('a', 'kid'): 'boss', ('b', 'kid'): ('b', 'kid'), ('a', 'boss'): 'boss'}
+    # a delegated child is often recorded in the state.db of its parent only, and calls from another profile: one session
+    assert attrib.tree_ids([('b', 'kid'), ('a', 'boss')], only_a) == {('b', 'kid'): 'boss', ('a', 'boss'): 'boss'}
+    # c made the calls, and a and b each have an entry: whose parent is meant is not known
+    assert attrib.tree_ids([('c', 'kid'), ('a', 'mid')], {**both, 'kid': entry(None, 'mid')})['c', 'kid'] == ('c', 'kid')
+    loop = {sid: entry('a', up) for sid, up in dict(x='y', y='x').items()}
+    assert set(attrib.tree_ids([('a', 'x'), ('a', 'y')], loop)) == {('a', 'x'), ('a', 'y')}  # ends
+    rows = [row('kid', k, NOW - 100 + k, 100, prof=p) for k, p in enumerate('ab')] + [row('boss', 0, NOW, 7)]
+    got = breakdown.sessions_report(rows, both, tree=True)['sessions']
+    assert [(s['session'], s['profile'], s['sessions'], s['children'], s['weighted']) for s in got] == [
+        (sources.sid8('boss'), 'a', 2, 1, 107), (sources.sid8('boss'), 'b', 1, 1, 100)]
+    trees = attrib.projects_report(rows, both)['delegation_trees']
+    assert [(t['tree'], t['sessions'], t['children'], t['weighted']) for t in trees] == [(sources.sid8('boss'), 2, 1, 107)]
+
+
 def interleaved():
     """Two profiles, one session id, calls alternating in time; every second call belongs to the other profile."""
     return ([row('same', k, 100 * (k + 1), 1000 * (k + 1), prof='ab'[k % 2]) for k in range(6)],

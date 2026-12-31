@@ -176,7 +176,7 @@ def sessions_report(rows, meta, multipliers=None, top=10, tree=False, home_dir=N
             rs = [r for s in sids for r in by[s]]
             own = [s for s in sids if root in (s, s[1])]  # the root session itself, when the ledger has rows for it
             lead = own[0] if own else max(sids, key=lambda s: _span(by[s], meta, multipliers)[0])
-            root = lead[1] if own else root
+            root = lead[1] if own else root if isinstance(root, str) else root[1]
             e = _session(lead, rs, meta, multipliers, of[lead], shared, silent)  # root's attributes, summed over the whole tree
             e.update(session=sid8(root), delegated=False, sessions=len(sids), children=len(sids) - bool(own),
                      profile=by[lead][0]['profile'])
