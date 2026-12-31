@@ -98,9 +98,7 @@ The experiment is stopped all the same: run `tokenscope experiment stop NAME` ag
 - **Calls that are no longer stored.** If TokenScope deleted calls of either period, because they expired or the ledger was full, the
   verdict is `inconclusive (calls no longer stored)`: what is left is the end of the period, not a sample of it. `no_longer_stored_before`
   per side says up to when calls may be gone (`null`: none known). A record that began inside the period, or that lost only calls from before it, keeps its
-  verdict. Hermes and SDK calls are kept for seven days, so an experiment there compares at most about three and a half days on each side.
-  For a longer one, set `TOKENSCOPE_RETENTION_SECONDS` to at least twice its length before the calls are made; [`tokenscope history`](history.md) compares longer periods
-  from the daily sums it keeps.
+  verdict. What can still be said then: [When calls expire](#when-calls-expire).
 - **Quality guard.** Outcomes (the outcome store written by `tokenscope outcome record|run`, or `--results` files) are
   joined to the ledger as in `tokenscope outcomes`. An outcome counts only if it covers at least one call of an affected
   profile (known usage or not) and ALL its calls fall inside BEFORE or inside AFTER, so its cost never crosses the start;
@@ -131,6 +129,29 @@ The experiment is stopped all the same: run `tokenscope experiment stop NAME` ag
   the expected value, or has changed since.
 - **Confounders, always listed:** model mix and project mix (each flagged above 15 points, or the reason why the projects are not known),
   different tasks inside the same projects, workload size.
+
+## When calls expire
+
+A report compares as much time before the change as after it, so both periods are stored whole for half as long as calls are kept:
+**three and a half days for Hermes and SDK calls**, which are kept for seven, and 45 days for calls ingested from agent files.
+`experiment start` gives the date (`comparable` in JSON).
+
+**To compare for longer, keep the calls before they expire.** `TOKENSCOPE_STUDY=1 tokenscope init` notes a
+[study](everyday-use.md#study-mode) in every ledger, also for the calls that are already there. A longer `TOKENSCOPE_RETENTION_SECONDS`
+helps only Hermes and SDK calls made after you set it.
+
+After that date the verdict is `inconclusive (calls no longer stored)`, however few or many calls are left, and running longer does not
+help. The report then adds two things:
+
+- **The periods that are still whole** (`stored_comparison`): the longest equal periods next to the change, for example the last two days
+  before it and the first two after it. All the rules above apply to them, the task guard included. The clock alone sets their length: the time
+  up to which calls are gone. Nothing the calls say moves them, and you cannot choose them. They get shorter every day, so at 12 sessions a day there is an answer until
+  day 5. It is an answer about those days only. It does not replace the verdict, is not kept as the result of the experiment, and verifies no
+  finding: the days just before a change may not be like the longer period. If you look on several days, chance alone finds more, as with every
+  report you repeat.
+- **What the daily history can say** (`history`): `tokenscope history --days N`, with N the days since the change, when its sums hold every
+  day of both periods. It compares a week at least. Hermes adds its calls by itself; for [SDK calls](history.md) run `tokenscope history update`
+  before they expire. If it cannot answer either, the report says why.
 
 ## What "meaningful" means (declared before looking)
 

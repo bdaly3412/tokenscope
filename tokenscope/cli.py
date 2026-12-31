@@ -589,7 +589,9 @@ def _experiment(args, parser):
             if found and findings.of_experiment(sources.hermes_home(args.home), args.name):
                 raise ValueError(f'experiment {args.name!r} is already recorded against a finding')
             e = ex.start(args.store, args.name, args.lever, args.from_, args.profile, args.note, sources.hermes_home(args.home))
-            print(json.dumps(e, indent=2) if args.json else f"recorded {e['name']}: {e['lever']} on {','.join(e['profiles'])} (config unchanged by tokenscope)")
+            home = sources.hermes_home(args.home)
+            print(json.dumps(dict(e, comparable=ex.comparable(home, e['profiles'], e['started_at'])), indent=2) if args.json else
+                  '\n'.join([f"recorded {e['name']}: {e['lever']} on {','.join(e['profiles'])} (config unchanged by tokenscope)", *ex.start_lines(e, home)]))
             if found:
                 _linked(findings.link(sources.hermes_home(args.home), found, 'period', e['name'], exp=findings.period(e)), args.json)
         elif args.action == 'link':

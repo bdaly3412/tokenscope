@@ -375,10 +375,8 @@ def _roll_config(db, ledger, today):
             db.execute('INSERT OR REPLACE INTO config VALUES (?, ?, ?)', (today, key, value))
 
 
-def kept_from(src, now):
-    """The time before which calls may have expired by now. How long a row is kept was decided when it was written, perhaps by a
-    process with other settings, so the shortest time that the rows still there show counts too. Calls read from an agent's files
-    are kept for longer, and the ledger notes what else may have been deleted from it (sdk.file_meta)."""
+def _live_keep(src):
+    """Seconds that calls recorded as they are made are kept, by the settings and by the rows still there."""
     try:
         keep = core.retention_window(src)
     except ValueError:
@@ -387,6 +385,26 @@ def kept_from(src, now):
         least = src.execute('''SELECT min(a.retain_until - max(r.started_at, coalesce(r.ended_at, 0))) FROM requests r
             JOIN request_receipts a ON a.event_id = r.event_id WHERE typeof(r.started_at) IN ('integer', 'real')''').fetchone()[0]
         keep = min(keep, max(least, 0)) if least is not None else keep
+    return keep
+
+
+def keeps(home, profiles):
+    """{profile: (seconds its calls are kept, None for a study; the time before which some are already gone)} of those with a ledger."""
+    from . import sdk
+    out = {}
+    for name, folder in sources.profile_dirs(Path(home), list(profiles)):
+        with suppress(OSError, sqlite3.Error), core.reader(folder / 'tokenscope' / 'ledger.sqlite3') as src:
+            if src is not None:
+                files = sdk.file_meta(src)
+                out[name] = None if core.study_mode(src) else files.get('keep') or _live_keep(src), files.get('gone', 0)
+    return out
+
+
+def kept_from(src, now):
+    """The time before which calls may have expired by now. How long a row is kept was decided when it was written, perhaps by a
+    process with other settings, so the shortest time that the rows still there show counts too. Calls read from an agent's files
+    are kept for longer, and the ledger notes what else may have been deleted from it (sdk.file_meta)."""
+    keep = _live_keep(src)
     from . import sdk
     files, live = sdk.file_meta(src), 0
     if 'keep' not in files:
@@ -616,6 +634,16 @@ class Record:
         if self.rolled_at < (day + 1) * DAY:
             out.append('it had not ended when it was last recorded')
         return out + sorted({GAPS[g['why']] for g in self.gaps if g['first'] <= day <= g['last']})
+
+
+def unrecorded(home, profiles, first, last, meta=None, now=None):
+    """Why the daily sums cannot stand for every day first <= day < last of these profiles; None when they can."""
+    now = time.time() if now is None else now
+    records = [Record(name, d, now, meta or {}) for name, d in sources.profile_dirs(Path(home), list(profiles))]
+    if lost := next((r.lost for r in records if r.lost), None):
+        return lost
+    bad, _ = _coverage(records, first, last)
+    return next((f'{name}: {why} ({_span(days)})' for name, whys in bad.items() for why, days in whys.items()), None if records else 'nothing is recorded')
 
 
 def _calls(group, prefix, at):
