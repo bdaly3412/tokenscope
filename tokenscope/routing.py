@@ -363,7 +363,7 @@ def simulate(rows, meta, multipliers, policy, since=None, band=DEFAULT_BAND, swi
 def quality_evidence(tasks, rows, meta, multipliers, targets, quality_target=None, window_profiles=None, damaged=None, gaps=None):
     """What recorded outcomes say about each target model (tasks it carried >= 80% of): observed, never simulated. Tasks whose
     model is not established widen every interval, so they can only take a verdict away, as does a `damaged` store
-    (outcomes.load_store). 'may_contradict': with those tasks' rejections on the model, it could be below the target. `gaps`: capture.load."""
+    (outcomes.load_store). 'may_contradict': with those tasks' rejections on the model and their passes elsewhere, it could be below the target. `gaps`: capture.load."""
     joined, loose = by_model(tasks, rows, meta, multipliers, window_profiles, gaps)
     out = {}
     for m in targets:
@@ -378,7 +378,7 @@ def quality_evidence(tasks, rows, meta, multipliers, targets, quality_target=Non
         out[m] = dict(tasks=n, passed=k, pass_rate=_rate(k, n), wilson95=w, small_sample=n < outcomes.MIN_RELIABLE_N, verdict=verdict)
         firm = [t for t in ts if t['link'] == 'session']
         passes, fails = sum(bool(t['passed']) for t in firm), sum(not t['passed'] for t in loose)
-        if quality_target is not None and fails and outcomes.wilson(passes, len(firm) + fails)[1] < quality_target:
+        if quality_target is not None and loose and len(firm) + fails and outcomes.wilson(passes, len(firm) + fails)[1] < quality_target:
             out[m]['may_contradict'] = True
     gate = ('no outcome data' if not tasks else 'not verified: no quality target set' if quality_target is None else
             'verified' if out and all(v['verdict'] == 'meets target' for v in out.values()) else 'not verified')

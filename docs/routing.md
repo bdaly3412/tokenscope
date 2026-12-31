@@ -111,8 +111,8 @@ the only file written is the one you name with `--write`.
   neither, so later passing tasks cannot make a target admissible. A task that joins to no call is placed by the time its result was recorded (in both without one); it can only
   widen the intervals. The holdout gate is reported, not required to verify (it
   is usually too thin), but if its Wilson upper bound for a target is below P the result is not recommended, with the reason
-  `holdout outcomes contradict the quality target`. It also refuses (`may contradict`) when rejected holdout tasks whose model
-  is not established could put the target's upper bound below it, and from a [damaged outcome store](measurement.md#claims).
+  `holdout outcomes contradict the quality target`. It also refuses (`may contradict`) when holdout tasks whose model
+  is not established (rejected on the target, or accepted on another model) could put the target's upper bound below it, and from a [damaged outcome store](measurement.md#claims).
 - **Calls known to be missing.** The policy is chosen as if nothing were missing, and then judged with the gaps of its window, in the
   training window and in the holdout. A gap that could reverse the saving, or the quality evidence of a target, leaves the best candidate
   `NOT RECOMMENDED`, with the reason, and nothing is written. A task with a gap that could change which model it ran on counts

@@ -300,3 +300,14 @@ def test_a_task_whose_missing_calls_may_lie_past_the_cut_supports_no_model():
     across = {(NAME, 'early'): (10, 100, 600), (NAME, 'late'): (10, 400, 950)}
     assert split(True, {}) == split(True, inside) == split(False, across) == [['early'], ['late']]  # rejected: it counts against one
     assert split(True, across) == [[], []]
+
+
+def test_passing_tasks_of_an_unknown_model_cannot_hide_that_the_holdout_contradicts():
+    """8 rejected and 2 accepted tasks on low; 40 accepted ones elsewhere, once their model is not established any more."""
+    rows = [row(f'l{i}', 100 + i, 'low', 100) for i in range(10)] + [row(f'b{i}', 200 + i, 'big', 100) for i in range(40)]
+    rows.append(row('old', -40 * DAY, 'big', 1))
+    tasks = [outcomes._task(f'l{i}', i < 2, f'l{i}') for i in range(10)] + [outcomes._task(f'b{i}', True, f'b{i}') for i in range(40)]
+    of = lambda gaps: routing.quality_evidence(tasks, rows, {}, dict(big=1.0, low=0.2), ['low'], 0.7, gaps=gaps)['by_model']['low']
+    assert of({})['wilson95'][1] < 0.7
+    v = of({(NAME, f'b{i}'): (10_000, 0, 1000) for i in range(40)})
+    assert v['wilson95'][1] >= 0.7 and v['may_contradict']

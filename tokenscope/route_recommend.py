@@ -236,7 +236,7 @@ def recommend(all_rows, meta, mult, tasks, args, now, damaged=None, kept=None, g
         d['reasons'].append(f"holdout outcomes contradict the quality target: {', '.join(contradicted)} (upper bound < {P:g} on the holdout window)")
     if cut is not None and unsure:
         ok = False
-        d['reasons'].append(f"holdout outcomes may contradict the quality target: {', '.join(unsure)} (rejected tasks whose model is not "
+        d['reasons'].append(f"holdout outcomes may contradict the quality target: {', '.join(unsure)} (tasks whose model is not "
                             f"established could put the upper bound below {P:g})")
     d['recommended'] = ok
     d['robust_high_units'] = robust['simulated_units'][2]
