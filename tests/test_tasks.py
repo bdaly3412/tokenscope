@@ -194,7 +194,7 @@ def test_an_event_names_its_own_task_and_ledger_bindings_count(home):
     ledger = sdk.ledger_path(home, 'bot')
     assert {(x['task_id'], x['attribution']) for x in core.inspect_task(ledger, 'job')} == {('job', 'explicit')}
     with core.reader(ledger) as db:
-        assert db.execute('PRAGMA user_version').fetchone()[0] == 4  # an event with a task needs no schema change
+        assert db.execute('PRAGMA user_version').fetchone()[0] == core.LEDGER_SCHEMA_VERSION  # an event with a task needs no schema of its own
     for bad in ('hermes:x', SECRET, 5):
         with pytest.raises(ValueError) as e:
             sdk.validate(dict(agent='bot', event_id='z', outcome='success', started_at=T, task_id=bad))

@@ -6,7 +6,7 @@ verified: 2026-12-26 514bcda
 title: codex
 description: Ingest OpenAI Codex session files, with a checkpoint
 files: [tokenscope/codex.py]
-tests: [tests/test_codex.py, tests/test_agent_profiling.py]
+tests: [tests/test_codex.py, tests/test_agent_profiling.py, tests/test_history_config.py]
 ---
 
 # codex
@@ -24,6 +24,7 @@ Histories are large and forked or archived copies repeat responses, so unchanged
 - `token_usage_record` is preferred; older `token_count` lines count only before a file's first record, identified by cumulative total (`tokenscope/codex.py:_scan`).
 - A fork's leading `token_count` lines that match its parent's are not counted, nor is a count that a copy of the session paired with a record (`tokenscope/codex.py:_file_events`). Those other files are found by the thread id in their name, so one file is not read in isolation.
 - Codex `input_tokens` is taken as the total, not summed (`tokenscope/codex.py:FIELDS`).
+- The setup of a call comes from the header, `turn_context` and `task_started` lines before it: `tokenscope/codex.py:_setup`.
 - `.zst` needs Python 3.14, else counted `zst_unsupported` (`tokenscope/codex.py:ingest`).
 - Checkpoint `codex-checkpoint.json` sits beside the agent ledger: path hash to size and mtime (`tokenscope/codex.py:_checkpoint_path`, `tokenscope/codex.py:_key`).
 - It is saved only when not a dry run and there is no `--since` (`tokenscope/codex.py:ingest`). The hook passes `--since` after its first success (`tokenscope/hookrun.py:_child_command`), so later hook runs never advance it and re-read every file not already in it.
