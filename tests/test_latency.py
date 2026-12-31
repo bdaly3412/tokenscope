@@ -12,6 +12,7 @@ from tokenscope.core import record
 from tokenscope.observer import Observer
 
 T0 = 1_800_000_000.0
+pytestmark = pytest.mark.usefixtures('after_the_data')
 N = [0]
 
 

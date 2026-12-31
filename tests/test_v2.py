@@ -184,7 +184,7 @@ def test_meter_uses_total_prompt_with_cache_and_latest_profile(tmp_path, capsys)
     m = context_meter(home)
     assert m['profile'] == 'coder' and m['context_tokens'] == 7
     assert context_meter(home, ['default'])['context_tokens'] == 5000
-    call(new, 5, 'b', NOW + 1, NOW + 2, 130_000, read=100_000, write=20_000)
+    call(new, 5, 'b', NOW - 5, NOW - 4, 130_000, read=100_000, write=20_000)
     m = context_meter(home)  # total prompt (uncached + cache read + cache write), not the 10K uncached part
     assert m['context_tokens'] == 130_000 and m['status'] == 'handoff soon'
     assert main(['context', '--home', str(home)]) == 0

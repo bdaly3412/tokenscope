@@ -36,7 +36,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 from . import dashboard_data as dd
 from . import refresh, sources
-from .core import DATED, reader
+from .core import dated, reader
 from .ttlcache import TTLCache
 
 WEB = Path(__file__).resolve().parent / 'web'
@@ -91,7 +91,7 @@ def source_list(home):
                 if db is None:
                     continue
                 n, lo, hi = db.execute("SELECT COUNT(*), MIN(started_at), MAX(started_at) FROM requests "  # every attempt
-                                       f"WHERE {DATED}").fetchone()
+                                       f"WHERE {dated()}").fetchone()
         except (OSError, sqlite3.Error):
             continue
         out.append(dict(id=name, kind='agent' if name.startswith('agent:') else 'hermes-profile', label=_label(name),

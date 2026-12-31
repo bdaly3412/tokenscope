@@ -7,6 +7,7 @@
 5. "Not checked" is never "none".
 6. A count of rows is never more than the rows.
 7. Different things stay different: folders with the same name, sessions with the same id.
+8. A call dated later than the clock is in no period: no surface gives it another place than a call without a date.
 
 Each test asks every surface in `synthetic_homes.SURFACES`: every command of the parser, MCP tool and dashboard route. A new one
 is therefore tested from its first day. If a rule cannot hold for it, it needs a line, with the reason, in the table of that rule.
@@ -622,6 +623,16 @@ def test_7_the_weights_of_a_shared_session_id_are_those_of_its_own_model(home):
     h = home(same, mixed(SAME[same], (), priced=True))
     answers = {s: round(read(h.once(s))) for s, read in FACTS['weighted units'].items() if s not in ('cli windows', 'dashboard windows')}
     assert max(answers.values()) - min(answers.values()) <= 8, answers  # sums of rounded days
+
+
+@pytest.mark.parametrize('surface', [s for s in REPORTS if s not in ('cli status', 'cli doctor')])  # the newest row as it is stored
+def test_8_a_call_from_a_clock_that_was_ahead_is_in_no_period(home, surface):
+    """It was the whole of `today`, in no day of `trend`, and `check` said OK without a word about it."""
+    def with_one(at):
+        return lambda h: h.add('hermes', scenario(1)).add('hermes', [homes.Call(900, 'late', at, fresh=400_000)])
+    undated, ahead = home('one undated', with_one(None)).once(surface), home('one ahead', with_one(NOW + 3 * DAY)).once(surface)
+    wrong = difference(plain(undated), plain(ahead))
+    assert not wrong, f'{surface} places a call that began in three days: {", ".join(wrong[:4])}'
 
 
 def test_the_tables_name_only_surfaces_that_exist():

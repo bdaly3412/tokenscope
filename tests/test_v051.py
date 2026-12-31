@@ -91,7 +91,8 @@ def test_diff_uses_covered_days_and_gives_no_change_with_uncovered_days(tmp_path
     assert summary.diff_metrics(nothing, nothing)['baseline_per_day'] is None
 
 
-def test_whatif_cli_with_unknown_usage(tmp_path, capsys):
+def test_whatif_cli_with_unknown_usage(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr('time.time', lambda: NOON)
     home = tmp_path / 'hermes'
     db = home / 'tokenscope' / 'ledger.sqlite3'
     call(db, 1, NOON - 600)

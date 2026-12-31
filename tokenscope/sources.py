@@ -13,7 +13,7 @@ from collections import Counter
 from contextlib import closing
 from pathlib import Path
 
-from .core import DATED, reader
+from .core import dated, reader
 from .measure import answered
 from .ttlcache import TTLCache
 
@@ -83,8 +83,6 @@ def no_ledger(home, only=None):
 
 
 OK_ROWS = "outcome = 'success' AND "
-# DATED for a full load: the unary + keeps SQLite from walking the index to read nearly every row
-_DATED = DATED.replace('started_at', '+started_at')
 
 
 def _ro(path):
@@ -113,7 +111,8 @@ def _load_requests(home, only=None, since=None, columns=None, attempts=False):
                     have = {h.lower() for h in have}
                     if have and not set(columns) <= have:  # no table at all: the query below fails and the ledger is skipped
                         raise ValueError(f"ledger of profile {name} lacks column(s): {', '.join(sorted(set(columns) - have))}")
-                q = f"SELECT {sel} FROM requests WHERE {'' if attempts else OK_ROWS}{_DATED}" + (
+                # the unary + keeps SQLite from walking the index to read nearly every row
+                q = f"SELECT {sel} FROM requests WHERE {'' if attempts else OK_ROWS}{dated('+started_at')}" + (
                     ' AND started_at >= ?' if since is not None else '')
                 rows += [dict(r, profile=name) for r in db.execute(q, (since,) if since is not None else ())]
         except (OSError, sqlite3.Error):
@@ -133,7 +132,7 @@ def load_latency_rows(home, only=None, since=None, left_out=None):
             with reader(d / 'tokenscope' / 'ledger.sqlite3') as db:
                 if db is None:
                     continue
-                window = DATED.replace('started_at', '+r.started_at') + (' AND r.started_at >= ?' if since is not None else '')
+                window = dated('+r.started_at') + (' AND r.started_at >= ?' if since is not None else '')
                 where = f" WHERE r.kind = 'main' AND {window}"
                 timed = db.execute("SELECT 1 FROM sqlite_master WHERE name = 'request_timing'").fetchone()
                 q = ('SELECT r.*, t.event_id IS NOT NULL AS timed, t.first_chunk_at, t.finish_reason FROM requests r '
@@ -180,7 +179,7 @@ def profile_starts(home, only=None):
             with reader(d / 'tokenscope' / 'ledger.sqlite3') as db:
                 if db is None:
                     continue
-                v = db.execute(f'SELECT MIN(started_at) FROM requests WHERE {DATED}').fetchone()[0]
+                v = db.execute(f'SELECT MIN(started_at) FROM requests WHERE {dated()}').fetchone()[0]
                 if v is not None:
                     starts[name] = v
         except (OSError, sqlite3.Error):
@@ -243,7 +242,7 @@ def latest_contexts(home, only=None, agents=True):
                 main_chat, newest = _main_chat(name, d), None
                 named = '' if name.startswith('agent:') else 'AND session_id IS NOT NULL '  # an agent without one is named as unread
                 for r in db.execute(f"SELECT * FROM requests WHERE outcome = 'success' AND kind = 'main' {named}"
-                                    f"AND {DATED} ORDER BY started_at DESC"):
+                                    f"AND {dated()} ORDER BY started_at DESC"):
                     row = dict(r, profile=name)
                     newest = newest or row
                     is_main, why = main_chat(row)
@@ -422,7 +421,7 @@ def _named_projects(home, only=None):
             if db is None or not db.execute(f'SELECT 1 FROM setups WHERE {named} LIMIT 1').fetchone():
                 continue
             rows = db.execute(f'''SELECT session_id, setup, max(started_at) FROM requests JOIN setups ON setups.id = setup_id
-                WHERE {named} AND session_id IS NOT NULL AND {DATED} GROUP BY session_id''')
+                WHERE {named} AND session_id IS NOT NULL AND {dated()} GROUP BY session_id''')
             out[name.removeprefix('agent:')] = {sid: p for sid, setup, _ in rows if (p := json.loads(setup).get('project'))}
     return out
 

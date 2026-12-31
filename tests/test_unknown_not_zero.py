@@ -3,6 +3,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from tokenscope import cli, compress
 from tokenscope import experiment as ex
 from tokenscope import gate
@@ -11,6 +13,7 @@ from tokenscope.diagnose import diagnose
 from tokenscope.summary import build, context_chats, context_meter
 
 T = 1_800_000_000.0
+pytestmark = pytest.mark.usefixtures('after_the_data')
 SCHEMAS = Path(__file__).resolve().parents[1] / 'schemas'
 
 

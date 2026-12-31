@@ -201,8 +201,8 @@ def test_the_observer_dates_its_drops(tmp_path):
         assert float(dict(db.execute('SELECT * FROM ledger_meta'))['last_dropped_at']) >= before
 
 
-@pytest.mark.parametrize('bad', [None, 'yesterday', float('inf'), float('-inf'), -1.0, 1e20],
-                         ids=['missing', 'text', 'inf', '-inf', 'negative', 'absurd'])
+@pytest.mark.parametrize('bad', [None, 'yesterday', float('inf'), float('-inf'), -1.0, 1e20, 9e9, time.time() + 86400],
+                         ids=['missing', 'text', 'inf', '-inf', 'negative', 'absurd', 'in a later century', 'tomorrow'])
 def test_calls_without_a_usable_start_time_are_counted_apart(tmp_path, capsys, bad):
     sdk.record_many([ev('a', **FULL), ev('b')], tmp_path)
     with closing(sqlite3.connect(sdk.ledger_path(tmp_path, 'bot'))) as db, db:

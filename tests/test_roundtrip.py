@@ -191,6 +191,7 @@ def test_batching_fixture_end_to_end(tmp_path):
     assert bad['pass_rate'] == 0 and bad['cost_per_success'] is None and not by['batch-all', 'dependent']['recommended']
 
 
+@pytest.mark.usefixtures('after_the_data')
 def test_only_the_standalone_page_pays_for_round_trips(tmp_path):
     from tokenscope import dashboard_data, demo, webdash
     home = tmp_path / 'home'
