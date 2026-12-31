@@ -47,7 +47,7 @@ STALE = 86400  # a cached value this old is still shown, marked with a trailing 
 
 def _sum_24h(home, since):
     """(rows, rows with known usage, tokens or None when none was reported, a ledger was skipped) over every ledger, summed in SQL. Raises TimeoutError past BUDGET."""
-    from .core import DATED, reader
+    from .core import dated, reader
     from .measure import total
     from .sources import profile_dirs
 
@@ -60,7 +60,7 @@ def _sum_24h(home, since):
                 if db is None:
                     continue
                 db.set_progress_handler(lambda: time.monotonic() > deadline, 20000)
-                n, k, *t = db.execute(SUM_24H.format(DATED), (since,)).fetchone()
+                n, k, *t = db.execute(SUM_24H.format(dated()), (since,)).fetchone()
         except (OSError, sqlite3.Error):
             if time.monotonic() > deadline:
                 raise TimeoutError from None

@@ -285,7 +285,7 @@ def windows_report(rows, now, limits=None, reserve=0.25, weights=None, multiplie
             entry[name] = dict(used=round(used) if ok else None, unknown_usage_calls=left_out, lower_bound=bool(known and left_out),
                                used_bounds=public(span_sum),
                                # no known call in the loaded data but unknown ones: the peak is unknown, not 0
-                               peak_in_data=None if not pts and unknown_ts else round(peak), limit=lim if lim else 'unknown',
+                               peak_in_data=None if not pts and unknown_ts else round(peak), peak_lower_bound=bool(pts and unknown_ts), limit=lim if lim else 'unknown',
                                # with calls of unknown size in the data, used and peak are both lower bounds: no ratio
                                pct_of_peak=round(100 * used / peak, 1) if ok and peak and not unknown_ts else 'unknown',
                                pct_of_limit=round(100 * used / lim, 1) if ok and lim else 'unknown',

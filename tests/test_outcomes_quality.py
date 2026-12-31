@@ -57,6 +57,7 @@ def write_results(tmp_path, rows):
     return f
 
 
+@pytest.mark.usefixtures('after_the_data')
 def test_record_happy_path_and_store_read(home, capsys):
     assert rec(capsys, home, '--id', 't1', '--passed', '--session', 's1', '--score', '0.5', '--kind', 'review',
                '--label', 'repo=x')[0] == 0
@@ -133,6 +134,7 @@ def test_run_missing_command_is_127_and_failed(home):
     assert run_cmd(home, 'pass', '--kind', 'bogus') == 3  # validated before anything runs
 
 
+@pytest.mark.usefixtures('after_the_data')
 def test_scores_jsonl_and_promptfoo(home, tmp_path, capsys):
     f = write_results(tmp_path, [{'id': 'a', 'passed': True, 'score': 0.75, 'kind': 'eval', 'labels': {'k': 'v'}}])
     assert outcomes.parse_jsonl(f.read_text())[0]['score'] == 0.75
@@ -152,6 +154,7 @@ def test_scores_jsonl_and_promptfoo(home, tmp_path, capsys):
     assert code == 0 and d['score_out_of_range'] == 1 and d['scored_tasks'] == 1
 
 
+@pytest.mark.usefixtures('after_the_data')
 def test_quality_point_metric_and_undefined(home, tmp_path, capsys):
     f = write_results(tmp_path, [{'id': 'a', 'passed': True, 'session_id': 's1', 'score': 0.5},
                                  {'id': 'b', 'passed': False, 'session_id': 's2', 'score': 0.25},
@@ -167,6 +170,7 @@ def test_quality_point_metric_and_undefined(home, tmp_path, capsys):
     assert d['weighted_per_quality_point'] is None and d['weighted_per_quality_point_text'] == 'undefined: scores sum to 0'
 
 
+@pytest.mark.usefixtures('after_the_data')
 def test_small_sample_flag_and_warning(home, tmp_path, capsys):
     f = write_results(tmp_path, [{'id': 'a', 'passed': True, 'session_id': 's1'}])
     assert report(capsys, '--results', f, '--home', home)[1]['small_sample'] is True and outcomes.MIN_RELIABLE_N == 30
@@ -180,6 +184,7 @@ def groups(d):
     return {g['group']: g for g in d['group_by']['groups']}
 
 
+@pytest.mark.usefixtures('after_the_data')
 def test_group_by_model_mixed_unjoined_and_unknown(home, tmp_path, capsys):
     f = write_results(tmp_path, [{'id': 'a', 'passed': True, 'session_id': 's1'},
                                  {'id': 'b', 'passed': False, 'session_id': 's2'},
@@ -214,6 +219,7 @@ def test_group_by_profile_kind_label(home, tmp_path, capsys):
         main(['outcomes', '--results', str(f), '--home', str(home), '--group-by', 'label:a b'])
 
 
+@pytest.mark.usefixtures('after_the_data')
 def test_group_by_kind_counts_unjoined_tasks_in_their_group(home, tmp_path, capsys):
     f = write_results(tmp_path, [{'id': 'a', 'passed': True, 'session_id': 's1', 'kind': 'review', 'labels': {'t': 'x'}},
                                  {'id': 'b', 'passed': False, 'kind': 'review', 'labels': {'t': 'x'}},  # unjoined

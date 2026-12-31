@@ -209,7 +209,7 @@ def deleted(home, profiles, since, meta=None, now=None):
             with core.reader(ledger) as db:
                 if db is None:
                     continue
-                first = db.execute(f'SELECT min(started_at) FROM requests WHERE {core.DATED}').fetchone()[0]
+                first = db.execute(f'SELECT min(started_at) FROM requests WHERE {core.dated()}').fetchone()[0]
                 files, kept, stored = sdk.file_meta(db), kept_from(db, now), path_of(ledger).is_file()
                 if first is not None and max(first, kept) <= since or not (stored or files.get('from') or _pruned(db)):
                     continue

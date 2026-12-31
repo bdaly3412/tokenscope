@@ -19,7 +19,7 @@ Reports need a cheap answer (one query per ledger); the full view may load more.
 
 ## Shape
 
-- A usable start time: `tokenscope/core.py:DATED` and `UNDATED`; the loaders in `tokenscope/sources.py` use the same rule, so `undated_calls` are the ones they leave out.
+- A usable start time: `tokenscope/core.py:dated` and `undated`, no later than the clock; the loaders in `tokenscope/sources.py` use the same rule, so `undated_calls` are the ones they leave out.
 - Report side: `tokenscope/health.py:trust`, `tokenscope/health.py:line`, `tokenscope/health.py:stamp`. Each report calls it where it prints, for example `tokenscope/cli.py:_v2`. `--db` commands use `tokenscope/health.py:for_ledger`. Which surface carries it: [the table](../../../measurement.md#data-health), pinned by `tests/test_data_line_inventory.py:REPORTS`.
 - Dashboards: `tokenscope/dashboard_data.py:data_trust` and `data_health` (`tokenscope/health.py:sections`, `todo`, `HEADLINES`).
 - View: `tokenscope/health.py:view`, per ledger from `tokenscope/core.py:measurement_health`; capabilities from `tokenscope/optimise.py:capabilities`.

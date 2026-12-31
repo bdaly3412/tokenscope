@@ -164,6 +164,17 @@ def test_calendar_windows():
     assert d(calendar_bounds(7, now)[0]) == datetime.datetime(2026, 12, 7) and d(calendar_bounds(7, now)[1]) == datetime.datetime(2026, 11, 30)
 
 
+def test_a_call_at_midnight_is_in_the_day_that_begins(tmp_path, monkeypatch, capsys):
+    midnight = calendar_bounds(1, NOW)[0]
+    for n, at in enumerate((midnight, midnight - 1)):
+        call(tmp_path / 'tokenscope' / 'ledger.sqlite3', n, 'a', at, at + 1, 1000)
+    now = midnight + 3600
+    assert [build(tmp_path, days=1, now=now, calendar=c)['calls'] for c in (True, False)] == [1, 2]
+    monkeypatch.setattr(time, 'time', lambda: now)
+    assert main(['trend', '--local', '--json', '--home', str(tmp_path)]) == 0
+    assert [b['calls'] for b in json.loads(capsys.readouterr().out)['buckets']][-2:] == [1, 1]
+
+
 def test_calendar_flag_and_unmatched_line(tmp_path, capsys):
     home = make_home(tmp_path)
     assert 'unmatched' not in capsys.readouterr().out
@@ -184,7 +195,7 @@ def test_meter_uses_total_prompt_with_cache_and_latest_profile(tmp_path, capsys)
     m = context_meter(home)
     assert m['profile'] == 'coder' and m['context_tokens'] == 7
     assert context_meter(home, ['default'])['context_tokens'] == 5000
-    call(new, 5, 'b', NOW + 1, NOW + 2, 130_000, read=100_000, write=20_000)
+    call(new, 5, 'b', NOW - 5, NOW - 4, 130_000, read=100_000, write=20_000)
     m = context_meter(home)  # total prompt (uncached + cache read + cache write), not the 10K uncached part
     assert m['context_tokens'] == 130_000 and m['status'] == 'handoff soon'
     assert main(['context', '--home', str(home)]) == 0
