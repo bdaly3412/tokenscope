@@ -208,6 +208,19 @@ def test_outcomes_the_page_does_not_read_are_not_said_to_be_missing(demo_home):
     assert not re.search(r'\b0 (recorded outcomes|verified tasks)|Too few recorded outcomes', page)
 
 
+def test_two_measures_of_the_same_tool_do_not_share_a_name(demo_home):
+    """The parts leave out the call a result first entered in ("Entered once" beside them), the tools and findings count it: 22.0M and
+    23.1M of `read_file` were both "sent again"."""
+    got = {}
+    out = show(demo_home, 14, change=got.update)['texts']['open']
+    part = {p['component']: p for s in got['composition']['sources'] for p in s['components']['parts']}['read_file']
+    tool = {t['tool']: t for t in got['tools']['tools']}['read_file']
+    assert tool['reread_tokens'] == part['est_resent_tokens'] + part['est_tokens']  # every result here was followed by a call
+    assert 'Sent again' in out['sec-context'] and 'leaves out the call it first entered in' in out['sec-context']
+    assert 'Sent as context (est.)' in str(out) and 'Sent again (est.)' not in str(out)
+    assert 'tokens of tool output sent as context' in out['sec-look'] and 'sent again as context' not in out['sec-look']
+
+
 def test_one_agent_that_records_no_session_files(tmp_path):
     texts = complete(show(home_of(tmp_path, [event('bot', n, 60 + n) for n in range(3)]), 1))
     assert 'SDK agents: not checked' in texts['sec-context'] and 'No context reading' in texts['sec-ctx']

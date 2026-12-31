@@ -831,7 +831,7 @@ function renderContext(data, ctx) {
     el('p', 'sub', 'What enters the context stays there and is sent again with every later call. The size of a prompt is measured. The sizes of its parts are estimated from the length of their text.')), tabs,
     l ? el('div', '', el('h3', '', 'The largest prompt, opened: ', num(l.measured_prompt_tokens), ' tokens'),
       el('p', 'sub', `Session ${l.session}, ${short(l.profile)}${l.subagent ? ' (a subagent)' : ''}, call ${exact(l.request)}. \u201cNot named\u201d is the system prompt, messages, replies and the error of the estimate.`), promptBar(l, ctx)) : null,
-    el('div', '', el('h3', '', `Sent again, ${range(data.days)}`), el('p', 'sub', 'Estimated size of each part, times the later calls that carried it. An upper bound where no compaction was recorded.'),
+    el('div', '', el('h3', '', `Sent again, ${range(data.days)}`), el('p', 'sub', 'Estimated size of each part, times the later calls that carried it. It leaves out the call it first entered in. An upper bound where no compaction was recorded.'),
       el('div', 'gapt', table('Parts sent again', head, rows.slice(0, 8))), rows.length > 8 ? disclose(plural(rows.length - 8, 'smaller part'), table('Smaller parts', head, rows.slice(8))) : null, imagesNote(parts, 'component') ? el('p', 'hint', imagesNote(parts, 'component')) : null),
     s.support.state === 'partial' ? el('p', 'hint', `Incomplete: ${s.support.reason}.`) : null, unable);
 }
@@ -1052,8 +1052,8 @@ function prepareTools(get, days, ctl) {
     const gap = unread(data.tool_output);
     if (!data.tool_results) return body.replaceChildren(el('p', 'hint', gap || `No tool results were recorded in ${range(state.days)}.`));
     const rows = data.tools.map((t) => cells([t.tool, num(t.calls), least(t.result_tokens, t.image_results), t.image_results ? least(t.reread_tokens, t.image_results && !(t.upper_bound && t.reread_tokens)) : el('span', '', t.upper_bound ? 'up to ' : '', num(t.reread_tokens))]));
-    body.replaceChildren(el('div', 'more-body', gap ? el('p', 'hint', gap) : null, el('p', 'hint', 'Sizes are estimated from the length of the text. \u201cSent again\u201d is the size of the results times the later calls: do not add it to measured tokens.'), imagesNote(data.tools, 'tool') ? el('p', 'hint', imagesNote(data.tools, 'tool')) : null,
-      table('Tools', ['Tool', 'Calls', 'Result tokens (est.)', 'Sent again (est.)'], rows), roundTrips(data.round_trips)));
+    body.replaceChildren(el('div', 'more-body', gap ? el('p', 'hint', gap) : null, el('p', 'hint', 'Sizes are estimated from the length of the text. \u201cSent as context\u201d is the size of the results times the calls after them, the first of these included: do not add it to measured tokens.'), imagesNote(data.tools, 'tool') ? el('p', 'hint', imagesNote(data.tools, 'tool')) : null,
+      table('Tools', ['Tool', 'Calls', 'Result tokens (est.)', 'Sent as context (est.)'], rows), roundTrips(data.round_trips)));
   }
   report.addEventListener('toggle', load, { signal: ctl.signal });
   load();
