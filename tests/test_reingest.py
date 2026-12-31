@@ -220,6 +220,15 @@ def test_a_ledger_of_0_10_0_gets_its_calls_back_once(tmp_path, capsys, clock, ag
     assert ingest(capsys, agent, root, home)['written'] == 0 and calls(capsys, home, 90) == 60
 
 
+def test_a_row_without_a_start_time_does_not_stop_the_first_ingest_after_the_upgrade(tmp_path, capsys, clock):
+    root, home = files('claude-code', tmp_path / 'files', {'s': spread(3)}), tmp_path / 'home'
+    ingest(capsys, 'claude-code', root, home)
+    with closing(sqlite3.connect(sdk.ledger_path(home, 'claude-code'))) as db, db:
+        db.execute("DELETE FROM ledger_meta WHERE name = 'files'")
+        db.execute('UPDATE requests SET started_at = NULL WHERE rowid = 1')
+    assert ingest(capsys, 'claude-code', root, home)['duplicates'] == 30
+
+
 @pytest.mark.parametrize('agent', AGENTS)
 def test_a_deleted_ledger_is_filled_again(tmp_path, capsys, clock, agent):
     root, home = files(agent, tmp_path / 'files', {'old': spread(20)}), tmp_path / 'home'
@@ -354,6 +363,18 @@ def test_a_window_longer_than_the_record_is_said_first(tmp_path, capsys, clock, 
     if command[0] == 'optimise':
         assert not check(SCHEMAS / 'recommendations.json', data)
     assert report(capsys, home, *command, '--days', '15')['data_trust']['stored_from'] == {}
+
+
+def test_an_experiment_whose_earlier_period_is_not_all_stored_says_so(tmp_path, capsys, clock):
+    root, home, store = files('codex', tmp_path / 'files', {'s': spread(20)}), tmp_path / 'home', ['--store', str(tmp_path / 'e.json')]
+    ingest(capsys, 'codex', root, home)
+    for name, days in (('long', 15), ('short', 9)):  # its two periods reach back 30 and 18 days
+        at = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(START - days * DAY))
+        assert main(['experiment', *store, '--home', str(home), 'start', name, '--lever', 'x', '--profile', 'agent:codex', '--from', at]) == 0
+        capsys.readouterr()
+        assert main(['experiment', *store, '--home', str(home), 'report', name, '--json']) == 0
+        found = json.loads(capsys.readouterr().out)['data_trust']
+        assert (list(found['stored_from']), found['state']) == ((['agent:codex'], 'partial') if name == 'long' else ([], 'no_known_gaps'))
 
 
 def test_the_dashboard_is_told_too(tmp_path, capsys, clock):

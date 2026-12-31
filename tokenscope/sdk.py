@@ -21,7 +21,7 @@ from pathlib import Path
 
 from . import sources
 from .core import measurement_health as measurement_health
-from .core import (HEALTH_RESERVE, SETUP_COUNTS, SETUP_FIELDS, SETUP_WORDS, SPLIT_COLUMNS, TOKEN_FIELDS, LedgerFull, LedgerTooNew,
+from .core import (DATED, HEALTH_RESERVE, SETUP_COUNTS, SETUP_FIELDS, SETUP_WORDS, SPLIT_COLUMNS, TOKEN_FIELDS, LedgerFull, LedgerTooNew,
                    Request, _has_table, _integer, _timestamp, admit, connect_writer, identifier, insert, insert_setup, maintain,
                    max_ledger_bytes, model_id, prune, reader, retention_window, set_meta, study_mode, task_name, writer_transaction)
 
@@ -432,7 +432,7 @@ class _Files:
                 before = retention_window() if used else None
             with writer_transaction(db):
                 db.execute('INSERT OR REPLACE INTO request_receipts SELECT event_id, started_at + ? FROM requests '
-                           'WHERE event_id >= ? AND event_id < ?', (self.retain, *self.range))
+                           f'WHERE event_id >= ? AND event_id < ? AND {DATED}', (self.retain, *self.range))
                 if others:
                     set_meta(db, {LIVE_AT: repr(time.time())})
             self.meta.update(keep=self.keep, gone=max(self.meta.get('gone', 0), 0 if before is None else now - before))

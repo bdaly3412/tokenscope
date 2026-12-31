@@ -30,6 +30,10 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 - `ingest opencode` reads the messages once to find sessions without any, instead of once for each session. A full ingest of 60,000 synthetic messages took 56 seconds where OpenCode has no index on that column.
 - `ingest opencode` no longer slows down with the square of the history where OpenCode has no index on a message's session: 56 seconds became a few on a synthetic database of 60,000 messages.
 - The dashboard no longer marks an estimated size as measured: a tool output finding (R01) now says it was seen in your data and its size is estimated, in the Hermes tabs too. In the session charts every cache rebuild is drawn, also when it falls between the sampled calls, and OpenCode is shown by its name (#203).
+### Fixed
+- An ingest no longer fails for good with `IntegrityError` when a ledger of an earlier version holds a call without a start time.
+- `experiment report` says in its data line when the period before the change is only partly stored. It said `no_known_gaps`, also when most of that period had been deleted.
+- MCP results showed the end of a Hermes profile name when another profile's name is how it begins (`work` and `work-client`), in the reason that a period is not all stored. They now say `hermes`.
 - `experiment report` and `history` compare the shares of all models of the two periods (#221). Only the six most used counted, so a model that dropped to seventh place could overstate the shift and withhold a verdict.
 - MCP tools named a Hermes profile in `totals.unreadable_ledgers` when its ledger could not be read (#216). They now say `hermes`, as everywhere else in MCP results.
 - `health --profile` and the dashboard with one agent selected counted the possibly duplicated rows of other agents too. They now count only the selected agent's rows that match another row, wherever that row is.
