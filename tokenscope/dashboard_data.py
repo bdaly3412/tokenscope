@@ -289,7 +289,7 @@ METRIC_WORDS = {
     'cache_write_tokens': '{v} cache-write tokens', 'weighted_units': '{v} weighted units',
     'estimated_context_exposure_tokens': '{v} tokens of tool output re-sent as context', 'failed_calls': '{v} failed model calls',
     'mean_result_est_tokens': '{v} tokens per tool result on average', 'pct_of_configured_limit': '{v}% of a configured budget',
-    'joined_tasks': '{v} recorded outcomes', 'joined_outcomes_in_comparable_strata': '{v} comparable recorded outcomes',
+    'alerts': 'Days or sessions flagged: {v}', 'joined_tasks': '{v} recorded outcomes', 'joined_outcomes_in_comparable_strata': '{v} comparable recorded outcomes',
 }
 QUALIFIER = {'upper_bound': 'up to ', 'estimate': 'about ', 'simulated': 'a simulated '}
 EVIDENCE = {'observed': 'Observed in your data', 'experimentally_verified': 'Verified by an experiment',

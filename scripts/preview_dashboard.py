@@ -21,24 +21,32 @@ from tokenscope import webdash  # noqa: E402
 STUB = """
 window.previewData = %s;
 history.replaceState = () => {};
+window.IntersectionObserver = class {  // a section that loads when it is scrolled to loads at once: a preview is one long picture
+  constructor(seen) { this.seen = seen; }
+  observe() { setTimeout(() => this.seen && this.seen([{ isIntersecting: true }])); }
+  disconnect() { this.seen = null; }
+};
 window.fetch = async (url) => {
-  const body = previewData[String(url).split('/api/')[1].split('?')[0]];
+  const [route, query] = String(url).split('/api/')[1].split('?');
+  const body = previewData[route + '@' + new URLSearchParams(query).get('days')] || previewData[route];
   return { status: 200, ok: true, json: async () => structuredClone(body) };
 };
 """
 
 
 def payloads(home, days, source=None, drop=()):
-    """{route: payload}, each for the range the page asks for (refreshAll in app.js)."""
+    """{route: payload}, each for the range the page asks for (refreshAll in app.js). Below 7 days it asks for the sessions
+    twice; the second answer is under 'sessions@7'."""
     ranges = {'trend': max(days, 7), 'anomalies': max(days, 14)}
     service = webdash.Service(home)
     try:
         out = {}
-        for route in ('sources', *webdash.ROUTES):
-            query = {'days': [str(ranges.get(route, days))]}
+        for name in ('sources', *webdash.ROUTES, *(['sessions@7'] if days < 7 else [])):
+            route, _, at = name.partition('@')
+            query = {'days': [at or str(ranges.get(route, days))]}
             if source and route != 'sources':
                 query['source'] = [source]
-            out[route] = dict(status='error', issues=['preview: dropped']) if route in drop else service.handle(route, query)[1]
+            out[name] = dict(status='error', issues=['preview: dropped']) if route in drop else service.handle(route, query)[1]
         return out
     finally:
         service.close()
