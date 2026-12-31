@@ -3,6 +3,7 @@
 import argparse
 import collections
 import contextlib
+import difflib
 import json
 import math
 import os
@@ -136,7 +137,7 @@ def _doctor_home(home=None):
     good = next((entry['db_path'] for entry in ledgers if not entry['damaged']), None)
     if good:
         top['possible_cross_ledger_overlap'] = _cross_overlap(good)
-    top.update(_doctor_extras(max((path for _, path in found), key=core.ledger_bytes, default=own)))
+    top.update(_doctor_extras(dict(found) or {'default': own}))
     if not ledgers:
         top['warnings'].append('no ledger found: record with the Hermes plugin or run `tokenscope init`')
     top['warnings'] += [f"ledger {entry['name']} fails the check: {entry['reason']}"
@@ -219,17 +220,29 @@ def _shim_problem():
     return exe, core.error_text(RuntimeError(line or f'exit {code}'))
 
 
-def _doctor_extras(db_path):
-    """Checks beyond the ledger itself: study mode, and a PATH launcher whose environment is gone. Warnings only."""
-    out, warnings = {'study_mode': core.study_mode()}, []
-    if out['study_mode']:
+def _in_study(path):
+    try:
+        with reader(path) as db:
+            return core.study_mode(db)
+    except (OSError, sqlite3.Error):
+        return core.study_mode()
+
+
+def _doctor_extras(ledgers):
+    """Checks beyond the ledger itself: study mode, and a PATH launcher whose environment is gone. Warnings only.
+    ``ledgers``: {name: path}."""
+    studies = {name: path for name, path in ledgers.items() if _in_study(path)}
+    out, warnings = {'study_mode': bool(studies)}, []
+    if studies:
+        db_path = max(studies.values(), key=core.ledger_bytes) if len(studies) > 1 else next(iter(studies.values()))
         try:
             with reader(db_path) as db:
                 used, ceiling = core.ledger_bytes(db_path), core.max_ledger_bytes(db)
         except (OSError, sqlite3.Error, ValueError):
             used = ceiling = None
         share = f' ({used / ceiling:.0%} of the {ceiling:,}-byte ceiling TOKENSCOPE_MAX_BYTES)' if ceiling else ''
-        warnings.append('TOKENSCOPE_STUDY=1: time-based pruning is OFF, the ledger grows until its size ceiling' + share
+        noted = f"study noted in {', '.join(studies)}; it holds until an ingest or init with {core.STUDY}=0"
+        warnings.append((f'{core.STUDY}=1' if core.study_mode() else noted) + ': time-based pruning is OFF, the ledger grows until its size ceiling' + share
                         + '; at the ceiling new rows are REFUSED (counted as dropped). Export or archive before then.')
         if ceiling and used / ceiling >= 0.9:
             warnings.append('study mode: the ledger is above 90% of its size ceiling; raise TOKENSCOPE_MAX_BYTES or export now')
@@ -400,7 +413,7 @@ def _v2(args):
                                 covered_from=sources.profile_starts(home, only))
         text = getattr(bd, f'render_{args.command}')(data)
     elif args.command == 'anomalies':
-        from . import anomalies, gate, outcomes
+        from . import anomalies, gate, outcomes, refresh
 
         try:
             cfg = anomalies.load_config(home)
@@ -421,7 +434,8 @@ def _v2(args):
                                 min_baseline=args.min_baseline or cfg.get('min_baseline'), recent_days=args.recent_days,
                                 seasonal=args.seasonal, by_project=args.by_project, project_cfg=cfg, tasks=tasks, task_rows=every,
                                 include_projects=args.include_projects, lost=lost)
-        for q in (x['quality'] for x in data['days'] if (lost or tasks and sources.unreadable(home)) and 'quality' in x):
+        late = refresh.behind(args)
+        for q in (x['quality'] for x in data['days'] if (lost or late or tasks and sources.unreadable(home)) and 'quality' in x):
             q.pop('difference', None), q.pop('difference_ci95', None)  # lost calls move or remove tasks: no comparison
             q['verdict'] = 'record incomplete'
         from . import health
@@ -429,10 +443,14 @@ def _v2(args):
         data, text = health.stamp(data, anomalies.render(data), home, only, oldest, told=bool(lost), window=since)
         if lost:
             data, text = incomplete(data, lost), f"INCOMPLETE: the ledger of {', '.join(lost)} could not be read and was not assessed\n{text}"
+        late = [e for e in late if not only or e['agent'] in only]  # the others only hold calls of the tasks
+        data['not_up_to_date'] = late
+        if late:
+            text = f"INCOMPLETE: the newest usage of {', '.join(e['label'] for e in late)} is missing and was not assessed\n{text}"
         print(json.dumps(data, indent=2) if args.json else text)
         if not args.fail_on_anomaly:
             return 0
-        return 1 if anomalies.has_high(data) else gate.UNKNOWN_STRICT if lost else 0  # "nothing unusual" was not established
+        return 1 if anomalies.has_high(data) else gate.UNKNOWN_STRICT if lost or late else 0  # "nothing unusual" was not established
     elif args.command == 'latency':
         from . import latency
 
@@ -563,7 +581,7 @@ def _experiment(args, parser):
     import sqlite3
     import time
 
-    from . import compressexp, evalharness, experiment as ex, findings, sources
+    from . import compressexp, evalharness, experiment as ex, findings, refresh, sources
 
     try:
         if args.action == 'start':
@@ -583,7 +601,7 @@ def _experiment(args, parser):
             if e:
                 _linked(findings.link(home, found, 'period', e['name'], exp=findings.period(e)))
                 if e['stopped_at'] is not None:
-                    _concluded(findings.conclude(home, e))
+                    _concluded(findings.conclude(home, e, refresh.behind(args, e['stopped_at'])))
             elif args.eval:
                 _linked(findings.link(home, found, 'eval', args.eval[1], base=args.eval[0], head=args.eval[1]))
             else:
@@ -592,7 +610,8 @@ def _experiment(args, parser):
             e = ex.stop(args.store, args.name)
             print(f"stopped {e['name']}")
             home = sources.hermes_home(args.home)
-            o, damaged = findings.conclude(home, e), findings.load(home)[1]
+            late = refresh.behind(args, e['stopped_at'])
+            o, damaged = findings.conclude(home, e, late), findings.load(home)[1]
             _concluded(o)
             from . import health
 
@@ -601,9 +620,9 @@ def _experiment(args, parser):
             if not o and damaged:
                 print(f'note: {damaged}. If this experiment was recorded against a finding, its result was not', file=sys.stderr)
             if 'result' not in e:  # kept with the experiment: the ledger will lose the calls behind it (`tokenscope history`)
-                data = None if o else findings.Data(home, e['stopped_at'])
+                data = None if o else findings.Data(home, e['stopped_at'], late)
                 if data and data.blind:
-                    print(f'note: {data.blind}; the result was not kept. Run the same command again once it can be read', file=sys.stderr)
+                    print(f"note: {data.blind}; the result was not kept. {data.again(e['name'])}", file=sys.stderr)
                 else:
                     ex.keep_result(args.store, e['name'], home, o or ex.summary(data.report(e)))
         elif args.action == 'list':
@@ -616,7 +635,8 @@ def _experiment(args, parser):
             tasks, why = ex.load_outcomes(home, args.results, ex.window_start(e, now))
             sources.require_readable(home)
             r = ex.report(e, sources.load_attempts(home), sources.load_sessions(home),
-                          cfg.get('multipliers') or {}, home, control=args.control, now=now, tasks=tasks, outcomes_reason=why)
+                          cfg.get('multipliers') or {}, home, control=args.control, now=now, tasks=tasks, outcomes_reason=why,
+                          missing=refresh.missing(refresh.behind(args, e['stopped_at'])))
             fid = findings.of_experiment(home, e['name'])
             from . import health
 
@@ -675,7 +695,7 @@ def _record(args):
         else:
             written, bad = sdk.record_many(events, args.home)
     except (OSError, sqlite3.Error) as exc:
-        print(f'tokenscope record: could not write ledger: {type(exc).__name__}', file=sys.stderr)
+        print(f'tokenscope record: could not write ledger: {core.why(exc)}', file=sys.stderr)
         return 2
     except ValueError as exc:  # an invalid TOKENSCOPE_MAX_BYTES / TOKENSCOPE_RETENTION_SECONDS setting
         print(f'tokenscope record: {exc}', file=sys.stderr)
@@ -1349,10 +1369,44 @@ def build_parser():
     return parser
 
 
+def _leaf(parser, args):
+    """The parser of the command that was named, for an error found after parsing."""
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            chosen = action.choices.get(getattr(args, action.dest, None))
+            if chosen is not None:
+                return _leaf(chosen, args)
+    return parser
+
+
+# these write into a home, so they may make a new one; every other command reads the one it is given
+MAKES_HOME = frozenset({'init', 'ingest', 'record', 'otlp-receiver', 'outcome', 'hook'})
+
+
+def _missing_home(args):
+    """A --home that is no folder is a typing mistake: a report of it would read as no usage."""
+    home = getattr(args, 'home', None)
+    writes = (args.command in MAKES_HOME or (args.command == 'task' and args.action in ('define', 'bind'))
+              or (args.command == 'eval' and args.eval == 'run')  # its results go into the home; `plan` is its dry run
+              or (args.command == 'compress-experiment' and args.compress in ('plan', 'run'))
+              or (args.command == 'alert' and (args.state != 'status' or args.auto_file
+                                               or any(getattr(args, k) is not None for k in ('cap', 'soon', 'now')))))
+    if home is None or writes:
+        return False
+    if Path(home).is_dir():
+        return False
+    print(f"tokenscope: --home {home} is {'not a folder' if Path(home).exists() else 'not there'}. Check the path, or make it with "
+          f"`tokenscope init --home {home}`.", file=sys.stderr)
+    return True
+
+
 def _parse(parser, argv):
     """parse_args, except that a bad `hook` line (an unknown agent) exits 0 and silent: a hook never fails its host."""
     if (sys.argv[1:] if argv is None else argv)[:1] != ['hook']:
-        return parser.parse_args(argv)
+        args, extra = parser.parse_known_args(argv)
+        if extra:  # argparse gives these to the top parser: the command that was named says it
+            _leaf(parser, args).error(f"unrecognized arguments: {' '.join(extra)}")
+        return args
     try:
         with open(os.devnull, 'w') as quiet, contextlib.redirect_stderr(quiet):
             return parser.parse_args(argv)
@@ -1372,6 +1426,28 @@ def _roll_history(args):
         lost = [('history', type(error).__name__)]
     for name, what in lost:
         print(f'tokenscope: the history of {name} was {what}', file=sys.stderr)
+
+
+def _settle_study(args):
+    """Say that the ledger keeps its calls for a study, or end that. False when it could not be ended."""
+    from . import sdk, sources
+
+    agent, dry = args.agent if args.source == 'otlp' else args.source, getattr(args, 'dry_run', False)
+    ends = os.environ.get(core.STUDY) == '0' and not dry
+    if agent is None:  # each record names its own
+        if ends:
+            print(f'tokenscope ingest: {core.STUDY}=0 ends no study here; name the agent with --agent, or run `tokenscope init`', file=sys.stderr)
+        return True
+    try:
+        if sources.valid_agent(agent):
+            path = sdk.ledger_path(sources.hermes_home(args.home), agent)
+            if line := sdk.settle_study(f'agent:{agent}', path, agent, dry):
+                print(f'tokenscope ingest: {line}', file=sys.stderr)
+    except (OSError, sqlite3.Error) as exc:
+        if ends:
+            print(f'tokenscope ingest: could not end the study, nothing was ingested: {core.why(exc)}', file=sys.stderr)
+            return False
+    return True
 
 
 def _ingest(args):
@@ -1394,10 +1470,30 @@ def _ingest(args):
 
 class Parser(argparse.ArgumentParser):
     """Python 3.14 colours help and usage errors. That text is argparse's own, so it goes past _Plain; only the message of an
-    error can hold recorded or typed text, and is escaped first."""
+    error can hold recorded or typed text, and is escaped first.
+
+    An error says what is wrong first, then how that one command is used. The top parser's usage is a list of every command,
+    so it points to --help instead."""
 
     def error(self, message):
-        super().error(core.plain(message))
+        self._print_message(f'{self.prog}: error: {core.plain(message)}\n', sys.stderr)
+        if ' ' in self.prog:
+            self.print_usage(sys.stderr)
+        else:
+            self._print_message(f'Run `{self.prog} --help` for the commands.\n', sys.stderr)
+        self.exit(2)
+
+    def _check_value(self, action, value):
+        choices = action.choices
+        if choices is None or value in choices:
+            return
+        names = [str(c) for c in choices]
+        close = difflib.get_close_matches(str(value), names, n=3)
+        if isinstance(choices, dict):  # a command: the full list is long, so only the nearest are named
+            hint = f". Did you mean {', '.join(close)}?" if close else ''
+            raise argparse.ArgumentError(action, f'unknown command {value!r}{hint}')
+        hint = f". Did you mean {', '.join(close)}?" if close else ''
+        raise argparse.ArgumentError(action, f"invalid choice: {value!r} (choose from {', '.join(names)}){hint}")
 
     def _print_message(self, message, file=None):
         file = file or sys.stderr
@@ -1423,14 +1519,15 @@ class _Plain:
         return getattr(self._stream, name)
 
 
-def main(argv=None, *, ingest_timeout=10.0):
-    """``ingest_timeout``: seconds an ingest waits for a busy ledger. The hook's child passes the short default."""
+def main(argv=None, *, ingest_timeout=10.0, person=True):
+    """``ingest_timeout``: seconds an ingest waits for a busy ledger. The hook's child passes the short default, and that no
+    ``person`` asked for it: such an ingest never ends a study."""
     wrap = lambda s: s and _Plain(s)  # None under pythonw
     with contextlib.redirect_stdout(wrap(sys.stdout)), contextlib.redirect_stderr(wrap(sys.stderr)):
-        return _main(argv, ingest_timeout)
+        return _main(argv, ingest_timeout, person)
 
 
-def _main(argv, ingest_timeout):
+def _main(argv, ingest_timeout, person):
     if argv is None:  # a real command line, not a host or a test calling in: it may start processes
         from . import fanout
 
@@ -1444,6 +1541,9 @@ def _main(argv, ingest_timeout):
     args = _parse(parser, argv)
     if args is None:
         return 0
+    if args.db is None and _missing_home(args):
+        return 3
+    parser = _leaf(parser, args)
     if args.command == 'experiment' and args.store is None:
         from . import experiment
 
@@ -1454,11 +1554,11 @@ def _main(argv, ingest_timeout):
     from . import refresh
 
     if refresh.applies(args):
-        return refresh.around(args, lambda: _dispatch(args, parser, ingest_timeout))
-    return _dispatch(args, parser, ingest_timeout)
+        return refresh.around(args, lambda: _dispatch(args, parser, ingest_timeout, person))
+    return _dispatch(args, parser, ingest_timeout, person)
 
 
-def _dispatch(args, parser, ingest_timeout):
+def _dispatch(args, parser, ingest_timeout, person):
     if args.command == 'mcp':
         from . import mcpserver
 
@@ -1531,6 +1631,8 @@ def _dispatch(args, parser, ingest_timeout):
         _roll_history(args)
         previous, core.WRITER_TIMEOUT = core.WRITER_TIMEOUT, ingest_timeout  # a person is waiting: outwait a background ingest
         try:
+            if person and not _settle_study(args):
+                return 2
             code = _ingest(args)
             if not code and not getattr(args, 'dry_run', False):  # the first calls of a home: reports can name their projects from now on
                 from . import projects, sources
@@ -1652,7 +1754,7 @@ def _dispatch(args, parser, ingest_timeout):
         else:
             health = _health(db, doctor=args.command == 'doctor')
             if args.command == 'doctor':
-                health.update(_doctor_extras(db))
+                health.update(_doctor_extras({'this ledger': db}))
                 health['warnings'] += _overlap_warnings(health)
             print(json.dumps(health, indent=2))
             return int(args.command == 'doctor' and _damaged(health) is not None)

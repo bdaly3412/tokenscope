@@ -975,6 +975,9 @@ def test_how_long_calls_are_kept_is_read_from_the_ledger(tmp_path, monkeypatch, 
     assert r['before']['calls_not_in_ledger'] == r['after']['calls_not_in_ledger'] == 2
     monkeypatch.setenv('TOKENSCOPE_RETENTION_SECONDS', str(7 * DAY))  # the variable still wins: such calls may be pruned at the next write
     assert lost() == {}
+    with closing(core.connect_writer(path)) as db, core.writer_transaction(db):  # a study that the ledger notes keeps them all (#245)
+        core.set_meta(db, {core.SETTINGS_META: json.dumps({**core._stored_settings(db), core.STUDY: 1})})
+    assert lost() == {('default', 's'): 2}
 
 
 def test_a_lost_call_only_counts_against_a_policy_that_could_move_it(tmp_path, capsys):
@@ -1257,7 +1260,7 @@ def test_argparse_keeps_its_own_colours(capsys, monkeypatch):
     from tokenscope.cli import main
     monkeypatch.setenv('FORCE_COLOR', '1')
     monkeypatch.delenv('NO_COLOR', raising=False)
-    for args in (['today', '--help'], ['no-such-command'], ['latency', '--percentile', '0']):
+    for args in (['today', '--help'], ['today', '--no-such-option'], ['latency', '--percentile', '0']):
         with pytest.raises(SystemExit):
             main(args)
         got = capsys.readouterr()

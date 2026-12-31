@@ -946,8 +946,9 @@ def _experiments(home, store, names, since):
         return [], f'the recorded experiments cannot be read: {type(error).__name__}'
 
 
-def build(home, only=None, days=28, now=None, store=None, _read=None):
-    """The report as a dict (schemas/history.json). Reads only. `_read`: (live, mult, records) that the caller has read already."""
+def build(home, only=None, days=28, now=None, store=None, _read=None, behind=()):
+    """The report as a dict (schemas/history.json). Reads only. `_read`: (live, mult, records) that the caller has read already.
+    `behind`: refresh.behind, the agents whose newest usage is not in the ledger yet."""
     from . import capture  # it needs this module
     from .experiment import STORE
     home, now = Path(home), time.time() if now is None else now
@@ -974,6 +975,8 @@ def build(home, only=None, days=28, now=None, store=None, _read=None):
     reasons += [f'{p} is recorded only from {day_text(day_of(starts[p]))}, after the earlier period began' for p in uncovered]
     reasons += [f'{p}: {why} ({_span(ds)})' for p, whys in _coverage(active, first, last)[0].items() for why, ds in whys.items()
                 if not (p in uncovered and why in ('not recorded', 'the record starts during this day'))]
+    from .refresh import missing
+    reasons += filter(None, [missing([e for e in behind if e['agent'] in names])])
     withheld, answer = 'part of a period is not recorded' if reasons else None, 'cannot_tell'
     cost, quality, verdict, doubts, unpriced = (_compare(home, records, wanted, live, mult, first, middle, last, now, short)
                                                 if earlier and later else (None, None, None, [], None))
@@ -997,7 +1000,7 @@ def build(home, only=None, days=28, now=None, store=None, _read=None):
         notes.append(f"no calls of {', '.join(silent)} in the later period: it stopped working or stopped recording")
     # each profile is judged by itself, exactly as --profile does: pooled use cannot be tied to the settings of one
     configuration = [_configuration(r, answer, reasons, first, middle, last) for r in active] if len(wanted) == 1 else [
-        c for name in wanted for c in build(home, [name], days, now, store, _read)['configuration']]
+        c for name in wanted for c in build(home, [name], days, now, store, _read, behind)['configuration']]
     if undated := sum(r.days[UNDATED]['calls'] for r in chosen if UNDATED in r.days):
         notes.append(f'{undated:,} calls without a usable start time are in no day')
 
@@ -1129,11 +1132,11 @@ def render(d, daily=False):
     return '\n'.join(L)
 
 
-def stamped(home, only, days, store=None, show=None):
+def stamped(home, only, days, store=None, show=None, behind=()):
     """(build() with `data_trust`, show() of it with the warning line): what the command and `sdk.history` give."""
     from . import health
 
-    data = build(home, only, days, store=store)
+    data = build(home, only, days, store=store, behind=behind)
     return health.stamp(data, show and show(data), home, only, time.time() - 2 * days * 86400,  # both periods it compares
                         window=time.time())  # its daily totals outlive the rows, so no `stored_from`
 
@@ -1145,6 +1148,9 @@ def run(args):
         print(json.dumps({'updated': dict(results)}, indent=2) if args.json else
               '\n'.join(f'{name}: {what}' for name, what in results) or f'no ledger under {home}')
         return 2 if failed(results) else 0
-    data, text = stamped(home, args.profile, args.days, args.store, None if args.json else lambda d: render(d, args.daily))
+    from .refresh import behind
+
+    data, text = stamped(home, args.profile, args.days, args.store, None if args.json else lambda d: render(d, args.daily),
+                         behind(args, day_of(time.time()) * DAY))  # today is in neither period
     print(json.dumps(data, indent=2) if args.json else text)
     return 0

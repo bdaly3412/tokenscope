@@ -133,13 +133,19 @@ def _target(home):
 
 
 def _suggest(args):
+    from . import refresh  # it loads the readers of the agents' files
+
     home, now = sources.hermes_home(args.home), time.time()
     cfg, notes = sources.load_config(home), {}
     budgets, detail = suggest(home, args.profile, now, args.days, args.percentile, args.headroom, cfg.get('multipliers') or {},
                               notes)
     path, written = _target(home), None
     code = 0 if budgets else gate.CONFIG
-    if args.write and budgets:
+    late = refresh.missing(refresh.behind(args))
+    if args.write and budgets and late:  # the file is what `check` goes by from now on
+        print(f'tokenscope budgets: not written: {late}', file=sys.stderr)
+        code = gate.CONFIG
+    elif args.write and budgets:
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             export.write_atomic(path, json.dumps(budgets, indent=2) + '\n', args.force)

@@ -376,6 +376,8 @@ def _names(args):
 
 
 def run(args):
+    from . import refresh  # it loads the readers of the agents' files
+
     home = sources.hermes_home(args.home)
     try:
         _names(args)
@@ -396,7 +398,7 @@ def run(args):
         return 3
     try:
         d = compare(tasks, rows, meta, mult, args.to, args.from_, band, args.strata, args.min_stratum, args.quality_target,
-                    args.seed, args.resamples, args.profile, stats.get('damaged'))
+                    args.seed, args.resamples, args.profile, stats.get('damaged') or refresh.missing(refresh.behind(args)))
     except InputError as e:
         print(f'tokenscope counterfactual: {e}', file=sys.stderr)
         return 3

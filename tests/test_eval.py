@@ -384,6 +384,7 @@ def test_list_runs(tmp_path, capsys):
     assert (row['run_id'], row['suite'], row['label'], row['attempts'], row['passed']) == ('r1', 's1', 'base', 2, 1)
     code, out, _ = cli(capsys, 'list', '--home', home)
     assert 'r1' in out and '1/2' in out
+    (tmp_path / 'empty').mkdir()
     assert 'no eval runs' in cli(capsys, 'list', '--home', tmp_path / 'empty')[1]
 
 

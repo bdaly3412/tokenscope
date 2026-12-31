@@ -94,7 +94,7 @@ Outside the contract, on purpose: source readers and `export` (they pass on each
 
 A session is `(profile, session id)`. Ids are not assumed unique across profiles. Project, model and parent come from the session's own `state.db` when several profiles share an id, and the parent is the session of that `state.db`. A shared id that its own `state.db` does not have is in no project and is a delegation tree of its own. Task outcomes are recorded with the bare id, so there TokenScope does not guess: those tasks are unjoined.
 
-A ledger that exists but cannot be read is named in `unreadable_ledgers`. Totals are then lower bounds, `check` cannot answer `ok`, and `outcomes`, `experiment report`, `counterfactual` and `route` refuse to conclude.
+A ledger that exists but cannot be read is named in `unreadable_ledgers`. Totals are then lower bounds, `check` cannot answer `ok`, and `outcomes`, `experiment report`, `counterfactual` and `route` refuse to conclude. When the update before a report could not read the newest usage of an agent, [no verdict is given either](commands.md#automatic-update); totals are then those of the time the report names.
 
 ## Who is counted
 
@@ -254,6 +254,8 @@ The interval formula follows from linearity, as described above; there is no mac
 | MCP tools | at the start of the text and as `data_trust`; Hermes profile names are sent as `hermes`, in `capture` as well |
 | Weekly digest (`scripts/tokenscope_digest.py`) | the text line under the title |
 | SDK | `home_health` and `measurement_health` are the data view; the other calls only write |
+
+When the only thing to say is that the window reaches back before the first stored call, as on a new history, the line says so plainly: `Data is stored from ...`, not `DATA PARTIAL`. The state in JSON stays `partial`, and a figure that needs the whole window is still withheld. A full ledger, missing counts, a known gap or an unreadable ledger keep the strong word.
 
 `--db` commands check the one ledger they read. A file that is not at `<dir>/tokenscope/ledger.sqlite3` cannot be checked: `data_trust` is `null` and the line says `DATA UNKNOWN`.
 

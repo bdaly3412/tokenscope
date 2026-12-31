@@ -18,7 +18,8 @@ It is also "cannot tell" when:
 - a day in either period was not wholly recorded, for any profile with calls in them. No change figure is given then;
 - the models or the projects shifted by more than 15 points, or the project of many calls is not known (not recorded, or [stored by an older version](projects.md#results-from-before-this)): that may be different work;
 - calls were stored without the model that `state.db` names for them, and your multipliers make that matter ([below](#what-is-kept)). No change figure is given then;
-- a history file cannot be used.
+- a history file cannot be used;
+- an agent was not read since the last full day ended, because the [update before the report](commands.md#automatic-update) did not finish or did not work.
 
 Settings, versions, models and profiles that changed on the way are listed under "What changed", with where the change falls: in the earlier period, between the two, or in the later one. That does not say they caused anything.
 

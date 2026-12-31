@@ -29,11 +29,20 @@ Set these in the environment of the process that writes the ledger. For Hermes, 
 | `TOKENSCOPE_RETENTION_SECONDS` | 604,800 (7 days); 90 days for [calls ingested from agent files](sdk.md#calls-read-from-an-agents-own-files) | 1 to 315,360,000 |
 | `TOKENSCOPE_HISTORY` | on | `0` keeps no [daily history](history.md) |
 | `TOKENSCOPE_AUTO_INGEST` | on | `0`: no report reads new agent files first ([automatic update](commands.md#automatic-update)) |
-| `TOKENSCOPE_STUDY` | off | Not stored in the ledger. `1` turns **study mode** on: no time-based pruning, so a study keeps all its rows. `TOKENSCOPE_MAX_BYTES` still caps the ledger; at the cap new rows are refused and counted as dropped. `doctor` warns while it is on, **from the environment of the shell that runs `doctor`**: it cannot see the environment of the Hermes process that writes the ledger, so check it there too. **Turning study mode off resumes pruning**: receipts already past `retain_until` are deleted, a batch per housekeeping pass, so within a few passes the rows older than the retention window disappear. Export first. Default behaviour is unchanged |
+| `TOKENSCOPE_STUDY` | off | `1` turns [study mode](#study-mode) on, `0` ends it |
 | `TOKENSCOPE_QUEUE_CAPACITY` | 512 | 1 to 8,192 |
 | `TOKENSCOPE_WRITE_RETRIES` | 3 | 0 to 5 |
 
 Leave `TOKENSCOPE_CONTEXT_FIXTURE_PORT` unset. A ledger too large for the default limit and without a stored one was filled by an earlier version under a higher limit: it gets a limit with room for at least a quarter more. Details and caveats: [ledger-pilot.md](ledger-pilot.md).
+
+### Study mode
+
+`TOKENSCOPE_STUDY=1` keeps every call of a ledger, however old. Set it for one write, for example `TOKENSCOPE_STUDY=1 tokenscope ingest codex`, or in the environment that starts Hermes. **The ledger notes the study**, and from then on no hook, automatic update, SDK program or Hermes observer deletes a call from it, whatever its own environment says.
+
+- **A study does not end when you unset the variable.** To end it, run one `tokenscope ingest <agent>` with `TOKENSCOPE_STUDY=0`, or `tokenscope init` for every ledger in the home, those of Hermes included. Nothing else ends it. First remove `TOKENSCOPE_STUDY=1` from every environment that still has it, or the next write starts the study again.
+- Ending it deletes the calls that are past their retention time, and says how many. An ingest without the variable tells you the number beforehand. To keep them, [export](export.md) first. For Claude Code, Codex and OpenCode you can instead set a longer `TOKENSCOPE_RETENTION_SECONDS` in the same command.
+- `TOKENSCOPE_MAX_BYTES` still applies. A full ledger refuses new calls and keeps the old ones: an ingest fails and says why, the Hermes observer warns once and counts what it dropped.
+- `doctor` warns while a ledger is in a study. `doctor` (`limits`) and `health` say whether that comes from the ledger or from your shell.
 
 ## Stop or remove
 

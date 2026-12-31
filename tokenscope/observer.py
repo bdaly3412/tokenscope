@@ -17,7 +17,7 @@ from contextlib import suppress
 from pathlib import Path
 
 # Nothing from the optional cache-bust module: an error there must not stop request rows being recorded.
-from .core import (HEALTH_RESERVE, Fingerprint, FingerprintPurge, LedgerFull, LedgerTooNew, add_health, admit,
+from .core import (HEALTH_RESERVE, STUDY_FULL, Fingerprint, FingerprintPurge, LedgerFull, LedgerTooNew, add_health, admit,
                    connect_writer, error_text, insert, insert_fingerprint, maintain, max_ledger_bytes, project,
                    purge_fingerprints, retention_window, runtime_setting, set_meta, sweep_timing, writer_transaction)
 
@@ -277,7 +277,7 @@ class Observer:
                     return True  # a diagnostic's headroom or its single attempt; request rows are unaffected
                 if not self._warned:
                     logger.warning('TokenScope ledger %s; metadata may be lost',
-                                   'disk budget exhausted' if disk else 'busy' if busy else 'unavailable')
+                                   'disk budget exhausted' + (STUDY_FULL if STUDY_FULL in str(error) else '') if disk else 'busy' if busy else 'unavailable')
                 self._warned = True
                 return True
 

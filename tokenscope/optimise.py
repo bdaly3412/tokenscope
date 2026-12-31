@@ -2172,7 +2172,7 @@ def _observed(s):
 
 
 def build(home, only=None, days=7, now=None, source='hermes', claude_dir=None, multipliers=None, rules=None, snap=None,
-          project=None, scope_sessions=False, *, include_shared_evidence=True, lifecycle=True):
+          project=None, scope_sessions=False, *, include_shared_evidence=True, lifecycle=True, behind=()):
     if snap is not None and not include_shared_evidence and getattr(snap, 'shared_evidence', True):
         raise ValueError('snap was loaded with shared evidence; include_shared_evidence=False needs a snapshot without it')
     s = snap or Snapshot(home, only, days, now, source, claude_dir, multipliers, scope_sessions,
@@ -2223,7 +2223,7 @@ def build(home, only=None, days=7, now=None, source='hermes', claude_dir=None, m
         for f in fs:  # the settings and profiles a test of it would be about
             f['_lever'] = next((c['key'] for c in f.get('configuration') or ()), None)
             f['_profiles'] = _profiles_of(s, f['_sessions']) or sorted({r['profile'] for r in s.rows})
-        track = findings.attach(full.home, fs, full.now, dict(project=project) if project else None)
+        track = findings.attach(full.home, fs, full.now, dict(project=project) if project else None, behind)
     for f in fs:
         for k in ('_sessions', '_mech', '_demoted', '_lever', '_profiles'):
             f.pop(k, None)
@@ -2492,7 +2492,10 @@ def run(args):
     if project is not None and not valid_project(project):
         print('tokenscope optimise: --project takes a project name (a directory base name), not a path.')
         return 2
-    doc = build(home, args.profile, args.days, source=args.source, claude_dir=args.claude_dir, multipliers=args.multipliers, project=project)
+    from . import refresh
+
+    doc = build(home, args.profile, args.days, source=args.source, claude_dir=args.claude_dir, multipliers=args.multipliers, project=project,
+                behind=refresh.behind(args))
     if project is not None and doc['project']['status'] in ('not_found', 'ambiguous') and not args.json:
         print(render(doc))
         return 2

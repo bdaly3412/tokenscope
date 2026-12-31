@@ -21,9 +21,10 @@ from pathlib import Path
 
 from . import sources
 from .core import measurement_health as measurement_health
-from .core import (DATED, HEALTH_RESERVE, RETENTION, SETUP_COUNTS, SETUP_FIELDS, SETUP_WORDS, SPLIT_COLUMNS, TOKEN_FIELDS, LedgerFull, LedgerTooNew,
-                   Request, _has_table, _integer, _ledger_version, _timestamp, admit, connect_writer, identifier, insert, insert_setup,
-                   ledger_setting, maintain, max_ledger_bytes, model_id, prune, reader, retention_window, set_meta, study_mode, task_name, writer_transaction)
+from .core import (DATED, HEALTH_RESERVE, RETENTION, SETUP_COUNTS, SETUP_FIELDS, SETUP_WORDS, SPLIT_COLUMNS, STUDY, TOKEN_FIELDS, LedgerFull, LedgerTooNew,
+                   Request, _has_table, _integer, _ledger_version, _timestamp, admit, connect_writer, disk_full, end_study, identifier, insert,
+                   insert_setup, ledger_setting, maintain, max_ledger_bytes, model_id, prune, reader, retention_window, set_meta, study_mode,
+                   task_name, writer_transaction)
 
 SCHEMA = 'tokenscope.usage.v1'
 IDENTIFIERS = ('event_id', 'request_id', 'provider', 'model', 'api_mode', 'session_id', 'turn_id', 'error_type',
@@ -301,17 +302,17 @@ def file_meta(db):
     return data if data.get('schema', 0) >= FILE_SCHEMA else {k: v for k, v in data.items() if k not in ('full', 'keep')}
 
 
-def _file_window(now, db=None):
+def _file_window(now, db=None, study=None):
     """(seconds a call is kept, the time before which calls are not stored). By default whole UTC days, so that calls expire
-    once a day; TOKENSCOPE_RETENTION_SECONDS, or what the ledger ``db`` has of it, is taken as it is. Study mode keeps everything."""
+    once a day; TOKENSCOPE_RETENTION_SECONDS, or what the ledger ``db`` has of it, is taken as it is. A study keeps everything."""
     given = ledger_setting(RETENTION, db)[0]
     keep = FILE_DAYS * DAY if given is None else given
     low = now - keep
-    return keep, 0.0 if study_mode() else low if given is not None else low - low % DAY
+    return keep, 0.0 if (study_mode(db) if study is None else study) else low if given is not None else low - low % DAY
 
 
 def _file_settings(keep, db):
-    return [0 if study_mode() else keep, max_ledger_bytes(db)]
+    return [0 if study_mode(db) else keep, max_ledger_bytes(db)]
 
 
 def _raised(meta, low, db):
@@ -479,6 +480,8 @@ class _Files:
         if not _to_history(self.path, self.now):
             return None
         with writer_transaction(self.db):
+            if study_mode(self.db):  # one that began in another process since the window was read
+                return 0
             prune(self.db, ids)
         self.checkpoint()
         self.deleted += len(ids)
@@ -487,8 +490,8 @@ class _Files:
     def make_room(self):
         """The ledger is full: delete its oldest calls, an eighth of them, and store nothing older from now on. False when there
         is nothing to delete. Raises LedgerFull while a reader pins the log, or for a study, which must keep its rows."""
-        if study_mode() or not self.checkpoint():
-            raise LedgerFull('TokenScope ledger disk budget exhausted')
+        if study_mode(self.db) or not self.checkpoint():
+            raise disk_full(self.db)
         gone = self.forget(self.low)  # only here to reach the history
         if gone is None:
             return False
@@ -531,6 +534,41 @@ class _Files:
     def save(self, **more):
         with writer_transaction(self.db):
             set_meta(self.db, {FILE_META: json.dumps(self.meta), **more})
+
+
+def _past(db, agent, now):
+    """How many calls the ledger keeps only for its study: those past their time, which are deleted once it ends."""
+    prefix = FILE_IDS.get(agent, '')
+    ours = (prefix, prefix[:-1] + '.' if prefix else '')
+    keep, low = _file_window(now, db, study=False)
+    # as _Files.forget: a receipt that promises more counts, unless somebody set a time
+    promised = '' if ledger_setting(RETENTION, db)[1] != 'default' else (
+        'AND NOT EXISTS (SELECT 1 FROM request_receipts a WHERE a.event_id = r.event_id AND a.retain_until > max(r.started_at + ?3, ?5))')
+    return db.execute(f"""SELECT count(*) FROM requests r LEFT JOIN request_receipts t ON t.event_id = r.event_id
+        WHERE CASE WHEN r.event_id >= ?1 AND r.event_id < ?2 THEN r.started_at < ?4 {promised}
+        ELSE coalesce(t.retain_until, (SELECT legacy_retain_until FROM ledger_retention)) < ?5 END""",
+                      (*ours, keep + DAY, _raised(file_meta(db), low, db), now)).fetchone()[0]
+
+
+def settle_study(name, path, agent=None, dry_run=False, now=None):
+    """What a person's own ``ingest`` or ``init`` says about a ledger that notes a study; None for any other. With
+    TOKENSCOPE_STUDY=0 it ends the study first. Nothing else does, whatever its environment says: no hook, automatic update,
+    SDK program or observer calls this."""
+    given = os.environ.get(STUDY)
+    if given == '1':
+        return None
+    with reader(path) as db:
+        if db is None or not study_mode(db):
+            return None
+        past = _past(db, agent, time.time() if now is None else now)
+    calls = f"{past:,} call{'' if past == 1 else 's'}"
+    if given != '0' or dry_run:
+        return (f'{name} keeps all its calls for a study ({STUDY}=1 of an earlier run). To end that, set {STUDY}=0 for one ingest or init: '
+                f'{calls} past the retention time will then be deleted')
+    end_study(path)
+    longer = f'set a longer {RETENTION} together with {STUDY}=0' if agent in FILE_IDS else 'export them first'
+    return (f'the study in {name} has ended ({STUDY}=0). {calls} past the retention time {"is" if past == 1 else "are"} deleted from now on. '
+            f'To keep such calls next time, leave {STUDY} unset, or {longer}')
 
 
 UNREAD = ('unreadable_file', 'unreadable_dir', 'unreadable_db')  # what an adapter counts when it could not read everything

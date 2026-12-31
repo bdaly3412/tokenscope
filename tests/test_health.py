@@ -29,13 +29,16 @@ def view(capsys, home):
     return data
 
 
-def test_missing_home_is_no_data_and_blocked_and_nothing_is_created(tmp_path, capsys):
+def test_a_missing_home_is_refused_and_an_empty_one_is_no_data_and_blocked(tmp_path, capsys):
     home = tmp_path / 'absent'
+    assert main(['health', '--json', '--home', str(home)]) == 3 and not home.exists()
+    assert 'is not there' in capsys.readouterr().err
+    home.mkdir()
     data = view(capsys, home)
     assert data['ledgers'] == [] and data['data_trust']['state'] == 'no_data'
     assert data['data_trust']['dropped_events'] is None
     assert data['efficiency_conclusion']['state'] == 'blocked'
-    assert not home.exists()
+    assert not list(home.iterdir())
     assert 'No ledger' in cli(capsys, home, 'health')
 
 

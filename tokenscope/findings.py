@@ -155,9 +155,10 @@ def of_experiment(home, name):
     return next((x['finding'] for x in load(home)[0] if x['kind'] == 'period' and x['name'] == name), None)
 
 
-def conclude(home, exp):
+def conclude(home, exp, behind=()):
     """Record the result of a stopped experiment, once, if it is linked to a finding: experiment.report over its own fixed
-    windows. Returns the line, or None when it is not linked. The first result stays: the ledger only loses rows from here."""
+    windows. Returns the line, or None when it is not linked. The first result stays: the ledger only loses rows from here. So
+    none is recorded while a ledger cannot be read or lacks the newest usage (`behind`: refresh.behind)."""
     path = log_path(home)
     if not path.exists():
         return None
@@ -170,9 +171,9 @@ def conclude(home, exp):
     if json.loads(json.dumps(period(exp))) != x['exp']:
         raise LogError(f"{exp['name']} is not as it was recorded against {x['finding']} (start, lever or profiles differ); no result was recorded")
     projects.make_key(home)  # a result kept under a key that is not stored could be compared with nothing
-    data = Data(home, exp['stopped_at'])
+    data = Data(home, exp['stopped_at'], behind)
     if data.blind:
-        raise LogError(f'{data.blind}; no result was recorded. Run the same command again once it can be read')
+        raise LogError(f"{data.blind}; no result was recorded. {data.again(exp['name'])}")
     r = data.report(exp)
     o = dict(event='result', finding=x['finding'], name=exp['name'], at=time.time(), stopped_at=exp['stopped_at'], **ex.summary(r),
              warnings=r['config_warnings'])
@@ -190,10 +191,17 @@ def conclude(home, exp):
 class Data:
     """The ledger and outcomes, read once and only when an experiment needs them."""
 
-    def __init__(self, home, now):
+    def __init__(self, home, now, behind=()):
+        from . import refresh
+
         self.home, self.now, self._read = home, now, None
         gone = sources.unreadable(home)
-        self.blind = f"the ledger of {', '.join(gone)} cannot be read" if gone else None
+        self.blind = f"the ledger of {', '.join(gone)} cannot be read" if gone else refresh.missing(behind)
+        self.stored = not gone and bool(behind)  # what is there can be read
+
+    def again(self, name):
+        """What to do for a result that was not kept."""
+        return f'Run `tokenscope experiment stop {name}` again once it can be read' + (', or with `--no-ingest` to judge what is stored' if self.stored else '')
 
     def _get(self, i):
         if self._read is None:
@@ -437,13 +445,13 @@ def _life(fid, rule, f, links, entries, damaged, view):
     return out
 
 
-def attach(home, fs, now, view=None):
+def attach(home, fs, now, view=None, behind=()):
     """Put `lifecycle` on each finding of a report. Returns the report's own block: the state of the log, and the findings it
     knows that are not in this report (below the thresholds now, or found in another view)."""
     links, damaged = load(home)
     entries = []
     if links:
-        data, suites = Data(home, now), _suites(links, home)
+        data, suites = Data(home, now, behind), _suites(links, home)
         entries = [_entry(x, suites[i] if i in suites else _period(x, links, data), damaged) for i, x in enumerate(links)]
     for f in fs:
         f['lifecycle'] = _life(f['id'], f['rule'], f, links, entries, damaged, view)

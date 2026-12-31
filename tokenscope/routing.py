@@ -409,6 +409,8 @@ def render(d):
 
 
 def run(args):
+    from . import refresh  # it loads the readers of the agents' files
+
     home = sources.hermes_home(args.home)
     try:
         band = parse_band(args.token_ratio)
@@ -434,7 +436,7 @@ def run(args):
         sim = simulate(rows, meta, mult, policy, now - args.days * 86400, band, not args.no_switch_penalty,
                        lost=outcomes.lost_calls(all_rows, meta, args.profile, now, kept=outcomes.kept_from(home, now)), silent=outcomes.not_recorded(all_rows, meta, args.profile))
         sim['quality'] = quality_evidence(tasks, all_rows, meta, mult, sim['targets'], args.quality_target, args.profile,
-                                          stats.get('damaged'))
+                                          stats.get('damaged') or refresh.missing(refresh.behind(args)))
     except (InputError, outcomes.InputError) as e:
         print(f'tokenscope route: {e}', file=sys.stderr)
         return 3

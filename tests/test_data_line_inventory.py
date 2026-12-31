@@ -70,7 +70,7 @@ SDK_CARRIES = {'home_health', 'measurement_health',  # data about the data
 SDK_OTHER = {'update_history', 'record', 'record_many', 'track', 'define_task', 'bind_task'}  # write, never read a figure
 # the rest is what the importers are built from: it reads an agent's own files and ledger bookkeeping, never a figure
 SDK_HELPERS = {'setup_key', 'setup_hash', 'setup_word', 'validate', 'ledger_path', 'request_hash', 'ingest_files', 'record_files', 'file_state', 'file_meta', 'full_text',
-               'folder_id', 'last_read', 'read_then', 'checkpoint_path', 'file_key', 'file_mark', 'load_checkpoint', 'save_checkpoint'}
+               'folder_id', 'last_read', 'read_then', 'checkpoint_path', 'file_key', 'file_mark', 'load_checkpoint', 'save_checkpoint', 'settle_study'}
 # every route is a part of one of three pages, each of which shows /trust above all of them
 PAGE_ROUTES = {'overview', 'models', 'sessions', 'trend', 'anomalies', 'tools', 'waste', 'optimise', 'recommendations',
                'context', 'windows', 'composition'}

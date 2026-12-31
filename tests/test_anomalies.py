@@ -162,6 +162,7 @@ def test_cli_json_shape_and_fail_on_anomaly(tmp_path, capsys):
     assert main(['anomalies', '--home', str(dip), '--fail-on-anomaly']) == 0  # a low anomaly never fails
     assert main(['anomalies', '--home', str(spiky), '--threshold', '10000', '--fail-on-anomaly']) == 0
     capsys.readouterr()
+    (tmp_path / 'none').mkdir()
     assert main(['anomalies', '--home', str(tmp_path / 'none'), '--local']) == 0  # no ledger: reported, not an error
 
 

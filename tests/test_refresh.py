@@ -82,6 +82,18 @@ def test_calls_a_report_dropped_while_the_clock_was_ahead_come_back(tmp_path, mo
     assert only(refresh.update(home))['state'] == 'updated' and len(stored(home, agent)) == 9
 
 
+@pytest.mark.parametrize('agent', AGENTS)
+def test_a_short_read_after_the_clock_was_ahead_does_not_hide_that_calls_are_missing(tmp_path, monkeypatch, agent):
+    day, now, home = 86400, time.time(), tmp_path / 'home'
+    root = files(agent, tmp_path / agent, {'old': ago(60 * day), 'new': ago(7200)})
+    ingest = MODULE[agent].ingest
+    ingest(root, home, now=now + 60 * day)
+    ingest(root, home, since_days=1)  # it notes a time that is right again, with the old calls still missing
+    assert len(stored(home, agent)) == 3 and not sdk.file_state(home, agent)[1]
+    ingest(root, home)
+    assert len(stored(home, agent)) == 6 and sdk.file_state(home, agent)[1]
+
+
 # ---- new calls appear, with no ingest ----------------------------------------------------------------------------------
 
 @pytest.mark.parametrize('agent', AGENTS)

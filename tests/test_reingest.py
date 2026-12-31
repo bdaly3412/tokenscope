@@ -374,7 +374,7 @@ def test_a_full_ledger_loses_nothing_when_that_would_not_be_right(tmp_path, caps
     args = ['ingest', 'codex', '--codex-dir', str(root), '--home', str(home)]
     monkeypatch.setenv('TOKENSCOPE_STUDY', '1')
     assert main(args) == 2 and 'LedgerFull' in capsys.readouterr().err
-    monkeypatch.delenv('TOKENSCOPE_STUDY')
+    monkeypatch.setenv('TOKENSCOPE_STUDY', '0')
     with closing(sqlite3.connect(sdk.ledger_path(home, 'codex'))) as pin:
         pin.execute('BEGIN')
         pin.execute('SELECT count(*) FROM requests').fetchone()
@@ -450,7 +450,7 @@ def test_a_window_longer_than_the_record_is_said_first(tmp_path, capsys, clock, 
     first = time.strftime('%Y-%m-%d', time.gmtime(START - 20 * DAY))
     assert main([*command, '--days', '40', '--home', str(home)]) == 0
     head = capsys.readouterr().out.splitlines()[0]
-    assert head.startswith('DATA PARTIAL: ') and f'but calls are stored only from {first} (agent:codex)' in head
+    assert head.startswith(f'Data is stored from {first} (agent:codex): the window starts ')
     data = report(capsys, home, *command, '--days', '40')
     assert data['data_trust']['stored_from'] == {'agent:codex': pytest.approx(spread(20)[0], abs=1)}
     assert data['data_trust']['state'] == 'partial'

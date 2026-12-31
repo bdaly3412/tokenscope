@@ -45,7 +45,7 @@ a suggestion made with `--profile` is sized for those profiles, so run `check` w
 
 Without `--write` it only prints the per-rule explanation and the JSON. `--write` creates
 `<hermes home>/tokenscope/budgets.json` (the only file it ever writes; exactly the schema above, no extra keys). It
-exits 2 if the file exists unless `--force`, and 3 if no rule could be suggested. `budgets show` prints the file and
+exits 2 if the file exists unless `--force`, and 3 if no rule could be suggested or the newest usage of an agent [could not be read](commands.md#automatic-update). `budgets show` prints the file and
 whether `check` would accept it (exit 3 when missing or invalid).
 
 | Rule | Observed value |
@@ -67,7 +67,9 @@ quiet day with ledger rows older than 24 h is a real 0. Weighted rules count eve
 | `compliant` | `ok` | the whole window was recorded and the most it could be is within the limit |
 | `breach` | `breach` | the least it could be is above the limit, even if part of the window is missing |
 | `insufficient_coverage` | `unknown` | recorded use is within the limit, but a profile's record starts inside the window (`covered_hours`, `partly_recorded_profiles`) |
-| `measurement_unavailable` | `unknown` | something the rule needs was not recorded or could not be read |
+| `measurement_unavailable` | `unknown` | something the rule needs was not recorded or could not be read, or the newest usage of an agent is missing |
+
+`check` first [reads new agent files](commands.md#automatic-update). If that did not finish or did not work, a limit may already be broken by calls it has not seen, so every rule that is not a breach is `unknown`. The reason names the agent, the last line says why and what to do, and `not_up_to_date` in `--json` has both. After a long time without a report the first `check` can end like this: run it again in a moment, or run `tokenscope ingest <agent>` before it. In a CI or cron job, do the second.
 
 So on a new ledger `--strict` exits 4 for a weekly rule until every profile has a week of history; start with `--max-5h`
 or `--max-day`, or leave a new profile out with `--profile`. The waste rule reads tool results as `waste` does ([mcp.md](mcp.md) lists where from). It is unknown unless the output of every session with calls in the last 24 h was read (Hermes `state.db`, Claude Code transcripts, Codex and OpenCode files), unless the waste that was seen already breaches. A profile with no reader (an SDK or OTLP agent) leaves it unknown. `budgets suggest` leaves out, and counts as unknown, every period whose output was not all read.
@@ -80,7 +82,7 @@ or `--max-day`, or leave a new profile out with `--profile`. The waste rule read
 | 4 | nothing breached, some rule unknown (`insufficient_coverage` or `measurement_unavailable`), and `--strict` was given |
 
 Argument-parser usage errors (an unknown flag) exit 2, as for every other command, so CI can tell a typo from missing data. `--json` prints
-`{label, strict, exit_code, counts, rules: [{rule, route, status, state, observed, limit, reason}]}`.
+`{label, strict, exit_code, counts, rules: [{rule, route, status, state, observed, limit, reason}], not_up_to_date: [{agent, label, state, updated_at, note}]}`.
 
 ## `tokenscope outcomes`: cost per verified success
 
@@ -170,6 +172,7 @@ the store exits 2 unless `--replace` (rewrites the store through a temp file and
 
 `outcome run` runs CMD (argv list, **no shell**; CMD is resolved with `shutil.which` first; on Windows batch files (`.bat`/`.cmd`) would be parsed by cmd.exe, so they are refused with exit 3: use `outcome run -- cmd /c script.bat` explicitly), records passed = exit code 0 and the wall-clock window around
 it, and returns the command's own exit code **verbatim**: 127 if not found on PATH, including an existing file that is not executable (recorded as failed), 126 if it cannot be started, 130 on Ctrl-C (recorded as failed), 128+N when a POSIX signal N kills it. Because of that, the child's own 2 or 3 cannot be told apart from tokenscope's; tokenscope's own pre-launch errors (exit 2 id exists, 3 invalid) print `tokenscope outcome:` on stderr. The default
+When it has recorded, it says so on stderr: `tokenscope outcome: recorded <id>: passed (exit 0)`. The default
 id is `run-<UTC time>-<8 hex>`. A time-window join counts every ledger call that started in the window, **including unrelated
 concurrent work**; pass `--session` when you know it. If the store write fails the command's exit code is still returned and a warning is printed.
 
