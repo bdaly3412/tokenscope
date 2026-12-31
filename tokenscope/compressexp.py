@@ -1102,6 +1102,10 @@ def render(r):
         lines.append(f"missing eval runs (left out): {', '.join(r['missing_runs'])}")
     if r['invalid_runs']:
         lines.append(f"invalid eval runs (left out): {', '.join(i['run_id'] for i in r['invalid_runs'])}")
+        why = {}
+        for i in r['invalid_runs']:
+            why.setdefault(i['reason'], []).append(i['run_id'])
+        lines += [f"  {'all of them' if len(why) == 1 else ', '.join(ids)}: {reason}" for reason, ids in why.items()]
     if r['missing_runs'] or r['invalid_runs']:
         lines.append('note: the per-arm cells below include attempts that are unpaired because those runs are left out')
     for lab, a in r['arms'].items():
