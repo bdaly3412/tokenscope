@@ -77,6 +77,7 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 - Dashboard profiler: section navigation, a session explorer that compares two sessions call by call, and on-demand tool exposure in the standalone dashboard; matching section navigation in the Hermes tab and desktop page. See [docs/dashboard-redesign.md](docs/dashboard-redesign.md).
 
 ### Fixed
+- `optimise` says "at least" for weighted units per active day too when calls did not report their usage.
 - `windows` and the dashboards show the highest use in the data as "at least" when a call in it did not report its usage (`peak_lower_bound` in JSON). It read as exact.
 - `context`, its meters and `check --max-context-pct` say unknown when the newest call reported a prompt of 0 tokens. They said "0% ok".
 - `today --calendar` and `week --calendar` count a call that began exactly at midnight, as `trend --local` does. They left it out.

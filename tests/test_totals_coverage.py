@@ -2,6 +2,7 @@
 from the CLI, and every expected number is worked out by hand from the synthetic population.
 """
 import json
+import re
 import sqlite3
 import time
 
@@ -74,6 +75,7 @@ def test_optimise_and_its_data_line_count_the_same_calls_of_unknown_usage(tmp_pa
     out = text(capsys, 'optimise', '--home', home)
     assert '4 of 5 calls have missing or contradictory usage' in out
     assert '4 calls with missing or contradictory usage (1 of them among the attempts left out)' in out and 'unknown usage' not in out
+    assert re.search(r'at least [\d,]+ weighted units .*, at least [\d,]+ per active day', out)
     assert 'at least 3,000 input tokens' in out  # the counters that are known are still summed, and one call has none
 
 

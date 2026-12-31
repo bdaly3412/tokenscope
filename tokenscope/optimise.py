@@ -2437,7 +2437,7 @@ def render(doc, top=DEFAULT_TOP, show_all=False):
     if u:
         b = u['baseline']
         lines += ['', 'Workload (your own observed usage)',
-                  f"  {figure(u['weighted_units'], o['unweighed_calls'])} weighted units (proxy, not billing), {_n(u['weighted_per_active_day'])} per active day over {u['active_days']} day(s)"
+                  f"  {figure(u['weighted_units'], o['unweighed_calls'])} weighted units (proxy, not billing), {figure(u['weighted_per_active_day'], o['unweighed_calls'])} per active day over {u['active_days']} day(s)"
                   + (f"; {b['change_ratio']:+.0%} vs your own {b['active_days']} earlier active days ({_n(b['weighted_per_active_day'])}/day)" if b['change_ratio'] is not None
                      else f"; {b['basis'].rsplit('; ', 1)[1]}" if 'no change is given' in b['basis'] or b['uncovered_profiles']
                      else '; no baseline yet (needs earlier active days of your own)')]
