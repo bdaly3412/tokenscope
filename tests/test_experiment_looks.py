@@ -138,6 +138,26 @@ def test_an_experiment_of_an_earlier_version_is_judged_up_to_the_day_you_look():
     assert 'decision' not in findings.period(dict(old, note=''))
 
 
+def test_a_stopped_experiment_of_an_earlier_version_is_not_kept_running():
+    old = {k: v for k, v in EXP.items() if k != 'decision'}
+    few = rows_with_ids(build(*CHEAPER, n_before=3, n_after=3))
+    steps = {stop: ' '.join(rep(dict(old, stopped_at=stop), S + 2 * DAY, few)['next']) for stop in (None, S + 2 * DAY)}
+    assert 'keep it running: 3 sessions before / 3 after' in steps[None] and 'keep it running' not in steps[S + 2 * DAY]
+    assert 'it was stopped with too few sessions: 3 before / 3 after' in steps[S + 2 * DAY] and 'a new experiment' in steps[S + 2 * DAY]
+
+
+@pytest.mark.parametrize('ahead', (True, False))
+def test_the_day_until_which_calls_are_stored_is_not_given_when_it_has_passed(monkeypatch, ahead):
+    """0.10.0 kept what it ingested for seven days from the ingest, so older calls can still be there after the time a ledger keeps them."""
+    until = S + (3 if ahead else 1) * DAY
+    monkeypatch.setattr(ex, 'comparable', lambda *a: dict(until=until, gone_at=S + 7 * DAY, profile='agent:claude-code', kept_seconds=7 * DAY))
+    old = dict({k: v for k, v in EXP.items() if k != 'decision'}, stopped_at=None)
+    said = ' '.join(rep(old, S + 2 * DAY, rows_with_ids(build(*CHEAPER, n_before=3, n_after=3)))['next'])
+    assert (f'stored whole until {ex._date(until)}' in said) is ahead
+    assert ('agent:claude-code keeps its calls for 7 days, so those from before the change can go at any time' in said) is not ahead
+    assert ex.KEEP in said
+
+
 def cli(store, home, *args, code=0):
     try:
         assert main(['experiment', '--store', str(store), '--home', str(home), *map(str, args)]) == code
