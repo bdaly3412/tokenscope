@@ -316,7 +316,7 @@ def judged(home, only=None, **limits):
 def test_a_window_is_as_long_as_its_name_and_a_total_at_the_limit_is_within_it(tmp_path, name, hours):
     db = tmp_path / 'tokenscope' / 'ledger.sqlite3'
     # input tokens at an age in seconds; the 10 output tokens of each call are 50 units more
-    for n, (age, size) in enumerate(((400 * 3600, 7), (hours * 3600, 1000), (hours * 3600 - 1, 10), (0, 1), (-60, 1000))):
+    for n, (age, size) in enumerate(((400 * 3600, 7), (hours * 3600, 1000), (hours * 3600 - 1, 10), (0, 1))):
         call(db, n, 's', NOON - age, size)
     for limit, status in ((111, 'ok'), (110.9, 'breach')):
         rule, = judged(tmp_path, **{f'max_weighted_{name}': limit}).values()
@@ -324,6 +324,10 @@ def test_a_window_is_as_long_as_its_name_and_a_total_at_the_limit_is_within_it(t
         assert rule['reason'] == ('111.0 <= limit 111' if status == 'ok' else '111.0 > limit 110.9')
         rule, = judged(tmp_path, routes={'p': {f'max_weighted_{name}': limit}}).values()
         assert (rule['route'], rule['observed'], rule['observed_max'], rule['status']) == ('p', 111, 111, status)
+    call(db, 9, 's', NOON + 60, 1000)  # from a clock that was ahead: it began at an unknown time, so it may belong to any window
+    for limit, status in ((1161, 'ok'), (1160.9, 'unknown'), (111, 'unknown'), (110.9, 'breach')):
+        rule, = judged(tmp_path, **{f'max_weighted_{name}': limit}).values()
+        assert (rule['observed'], rule['observed_max'], rule['status']) == (111, 1161, status)
 
 
 def test_a_call_without_a_cache_split_is_judged_at_both_ends(tmp_path):
