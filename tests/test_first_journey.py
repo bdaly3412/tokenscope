@@ -1,6 +1,9 @@
 """What a new user meets with an installed TokenScope: answers that must be readable, true and followed by a step that works."""
 import json
+import os
+import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 import synthetic_homes as S
@@ -83,3 +86,21 @@ def test_history_update_does_not_advise_itself(tmp_path, monkeypatch, capsys):
     assert main(['history', 'update', '--home', str(tmp_path)]) == 2
     out = json.dumps(capsys.readouterr())
     assert 'cannot be opened or written' in out and 'repairs that' not in out
+
+
+def command(home, *args, **kw):
+    """`tokenscope` as its own process on a demo home, so that its real stdout is under test."""
+    env = dict({k: v for k, v in os.environ.items() if not k.startswith('PYTHON')}, HOME=str(home), USERPROFILE=str(home),
+               HERMES_HOME=str(home), TOKENSCOPE_AUTO_INGEST='0', CLAUDE_CONFIG_DIR=str(home / 'none'),
+               CODEX_HOME=str(home / 'none'), OPENCODE_DATA_DIR=str(home / 'none'), XDG_DATA_HOME=str(home / 'none'),
+               PYTHONPATH=str(Path(__file__).resolve().parents[1]), **kw.pop('env', {}))
+    return subprocess.run([sys.executable, '-m', 'tokenscope', *args], env=env, cwd=home, stderr=subprocess.PIPE, timeout=120, **kw)
+
+
+@pytest.mark.parametrize('encoding', ['ascii', 'cp1252'])
+def test_init_prints_a_folder_that_the_console_cannot_encode(tmp_path, encoding):
+    home = tmp_path / 'p\u00e2th \u6f22'
+    home.mkdir()
+    done = command(home, 'init', env={'PYTHONIOENCODING': encoding}, stdout=subprocess.PIPE)
+    assert done.returncode == 0, done.stderr
+    assert b'\\u6f22' in done.stdout and b'No agent data found' in done.stdout

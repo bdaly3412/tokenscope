@@ -1545,21 +1545,31 @@ class Parser(argparse.ArgumentParser):
 
 class _Plain:
     """A text stream for a terminal: recorded names (models, tasks, profiles) can hold characters a terminal would act on, so
-    whatever is not printable is written as \\uXXXX, which JSON reads as the same character. Everything else is the stream's."""
+    whatever is not printable is written as \\uXXXX, which JSON reads as the same character, and so is a character the stream
+    cannot encode.
+    Everything else is the stream's."""
 
     def __init__(self, stream):
         self._stream = stream
 
     def write(self, text):
-        self._stream.write(core.plain(text))
+        shown = core.plain(text)
+        try:
+            self._stream.write(shown)
+        except UnicodeEncodeError as e:  # a path or name the console has no letters for
+            self._stream.write(''.join(c if _encodes(c, e.encoding) else json.dumps(c)[1:-1] for c in shown))
         return len(text)
-
-    def writelines(self, lines):
-        for line in lines:
-            self.write(line)
 
     def __getattr__(self, name):
         return getattr(self._stream, name)
+
+
+def _encodes(char, encoding):
+    try:
+        char.encode(encoding)
+        return True
+    except (UnicodeEncodeError, LookupError):
+        return False
 
 
 def main(argv=None, *, ingest_timeout=10.0, person=True):
