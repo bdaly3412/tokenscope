@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 import tomllib
+import types
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -341,6 +342,18 @@ def test_a_client_that_leaves_prints_nothing(tmp_path, capfd):
         server.shutdown()
         server.server_close()
     assert capfd.readouterr().err == ''
+
+
+def test_port_80_is_not_in_the_host_a_browser_sends():
+    def allowed(port, host, origin=None):
+        headers = http.client.HTTPMessage()
+        headers['Host'] = host
+        if origin:
+            headers['Origin'] = origin
+        me = types.SimpleNamespace(server=types.SimpleNamespace(server_address=('127.0.0.1', port)), headers=headers)
+        return webdash._Handler._allowed_host(me)
+    assert allowed(80, '127.0.0.1') and allowed(80, 'localhost', 'http://localhost') and allowed(80, '127.0.0.1:80')
+    assert not allowed(8080, '127.0.0.1') and not allowed(80, 'evil.example') and not allowed(80, '127.0.0.1', 'http://evil.example')
 
 
 def test_slow_header_client_is_cut_off_by_a_total_deadline(live, monkeypatch):

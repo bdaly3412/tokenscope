@@ -441,11 +441,14 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
     def _allowed_host(self):
         port = self.server.server_address[1]
+        own = [f'{name}:{port}' for name in ('127.0.0.1', 'localhost')]
+        if port == 80:  # a browser leaves out the default port
+            own += ['127.0.0.1', 'localhost']
         host = (self.headers.get('Host') or '').lower()
-        if len(self.headers.get_all('Host') or ()) != 1 or host not in (f'127.0.0.1:{port}', f'localhost:{port}'):
+        if len(self.headers.get_all('Host') or ()) != 1 or host not in own:
             return False
         origin = self.headers.get('Origin')
-        return origin is None or origin.lower() in (f'http://127.0.0.1:{port}', f'http://localhost:{port}')
+        return origin is None or origin.lower() in [f'http://{name}' for name in own]
 
     def _get(self):
         if not self._allowed_host():
