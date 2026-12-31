@@ -985,7 +985,7 @@ def r02_repeated_reads(s):
         if r['tool'] in attrib.READ_TOOLS and r['path']:
             groups[(r['session'], r['path'])].append(r)
     mods = _modifiers(s.rs)
-    same, clean_same, shell_same, diff, across, after_write, unordered = [], [], [], 0, 0, 0, 0
+    same, clean_same, shell_same, diff, across, after_write, unordered, imaged = [], [], [], 0, 0, 0, 0, 0
     files, sess = set(), set()
     for (sid, path), rs in groups.items():
         rs.sort(key=lambda r: r['ts'] if isinstance(r.get('ts'), (int, float)) else 0)
@@ -998,6 +998,8 @@ def r02_repeated_reads(s):
                 across += 1
             elif w:  # a write/edit tool ran in this session between the reads (target not recorded): a legitimate re-read
                 after_write += 1
+            elif a.get('images') or b.get('images'):  # the size of a picture is not recorded, so it cannot be the same
+                imaged += 1
             elif a['chars'] != b['chars']:  # a different slice, or the file changed: indistinguishable here
                 diff += 1
             else:
@@ -1024,6 +1026,7 @@ def r02_repeated_reads(s):
                          identical_size_after_shell_command=len(shell_same), files=len(files), sessions=len(sess),
                          different_size_repeats_excluded=diff, possibly_across_compaction_excluded=across,
                          after_write_or_edit_tool_excluded=after_write, order_unknown_excluded=unordered,
+                         images_of_unknown_size_excluded=imaged,
                          repeated_discovery_same_size=disc['repeats'],
                          extra_read_est_tokens=extra, estimated_reread_tokens=exposure,
                          worst_file=clean(re.split(r'[\\/]', worst[1] or '')[-1]),  # base name only, / or \ paths

@@ -19,7 +19,7 @@ from collections import Counter, defaultdict
 from statistics import median
 
 from . import cachebust, claudecode, measure, profile, sources
-from .attrib import tool_group
+from .attrib import images_text, tool_group
 from .core import _has_table, reader
 
 SCHEMA = 'tokenscope.composition.v1'
@@ -141,12 +141,13 @@ def _context(source, profile_name, session, *, name=None, covered=False, compact
                 covered=covered, compactions=sorted(compactions), calls=[], items=[], changes=[], start=None)
 
 
-def _item(component, chars, ts, later=None, bounded=False, referenced=None, until=None, lasting=False):
+def _item(component, chars, ts, later=None, bounded=False, referenced=None, until=None, lasting=False, image=False):
     """One thing with a recorded size that entered a context at `ts`. `referenced`: a later turn repeated a name from it;
     None when that could not be judged. `later` is None for what is not a tool result. `until`: when it was taken out.
-    `lasting`: it is sent beside the conversation, so a compaction or a rewind does not remove it."""
+    `lasting`: it is sent beside the conversation, so a compaction or a rewind does not remove it. `image`: it also held a
+    picture, whose size is not recorded, so `tokens` is the least it can be."""
     return dict(component=component, tokens=chars // 4, ts=ts, later=later, bounded=bounded, referenced=referenced, until=until,
-                lasting=lasting)
+                lasting=lasting, image=image)
 
 
 def _describe(ctx, said):
@@ -159,7 +160,7 @@ def _describe(ctx, said):
 def _tool_item(r):
     unref = r.get('unreferenced')
     name = sources.tool_name(tool_group(r['tool']) if type(r['tool']) is str else None)
-    return _item(name, r['chars'], r['ts'], r['later_calls'], r['bounded'], None if unref is None else not unref)
+    return _item(name, r['chars'], r['ts'], r['later_calls'], r['bounded'], None if unref is None else not unref, image=bool(r.get('images')))
 
 
 def _add_items(results, contexts, profile_name=None):
@@ -431,12 +432,13 @@ def _requests_with(ctx):
 
 
 def _components(contexts):
-    parts = defaultdict(lambda: dict(items=0, est_tokens=0, est_resent_tokens=0, requests=0))
+    parts = defaultdict(lambda: dict(items=0, est_tokens=0, est_resent_tokens=0, requests=0, image_results=0))
     for ctx in contexts:
         for it in ctx['placed']:
             p = parts[it['component']]
             p['items'] += 1
             p['est_tokens'] += it['tokens']
+            p['image_results'] += it['image']
             p['est_resent_tokens'] += it['tokens'] * (it['end'] - it['first'] - 1)  # every request after its first
         for name, n in _requests_with(ctx).items():
             parts[name]['requests'] += n
@@ -760,6 +762,11 @@ def _est(v):
     return 'unknown' if v is None else f'~{v:,}'
 
 
+def _least(v, p):
+    """`_est` of a part's size. A picture has no recorded size: with one in the part, 0 is unknown and the rest is the least."""
+    return 'unknown' if p['image_results'] and not v else _est(v)
+
+
 def _who(x):
     return x['session'] + (' (subagent)' if x['subagent'] else '')
 
@@ -808,8 +815,8 @@ def _text_components(d, top):
         lines.append(f"  {'not explained':<28} " + ('unknown: the estimate is larger than the prompt' if left is None else
                                                     f'{_est(left):>12} measured minus estimated'))
     lines.append('1 REPEATED ACROSS REQUESTS (estimated)')
-    lines += [f"  {p['component']:<28} {p['items']:>5,} items {_est(p['est_tokens']):>11} once, {_est(p['est_resent_tokens']):>13} "
-              f"sent again, in {p['requests']:,} requests" for p in parts[:top]] or ['  no part with a recorded size']
+    lines += [f"  {p['component']:<28} {p['items']:>5,} items {_least(p['est_tokens'], p):>11} once, {_least(p['est_resent_tokens'], p):>13} "
+              f"sent again, in {p['requests']:,} requests{images_text(p)}" for p in parts[:top]] or ['  no part with a recorded size']
     if len(parts) > top:
         lines.append(f'  {len(parts) - top} more (--top, --json)')
     whole = u['of_measured_input_tokens']

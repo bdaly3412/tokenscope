@@ -193,13 +193,14 @@
     "part": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["component", "items", "est_tokens", "est_resent_tokens", "requests"],
+      "required": ["component", "items", "est_tokens", "est_resent_tokens", "requests", "image_results"],
       "properties": {
         "component": { "type": "string" },
         "items": { "$ref": "#/$defs/count" },
         "est_tokens": { "$ref": "#/$defs/count", "description": "Each item once." },
         "est_resent_tokens": { "$ref": "#/$defs/count", "description": "Each item in every request after its first." },
-        "requests": { "$ref": "#/$defs/count", "description": "Requests that carried at least one item." }
+        "requests": { "$ref": "#/$defs/count", "description": "Requests that carried at least one item." },
+        "image_results": { "$ref": "#/$defs/count", "description": "Items that held an image. Its size is not recorded: above 0, both sizes are the least they can be, and 0 means unknown." }
       }
     },
     "cause": {

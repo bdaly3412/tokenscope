@@ -125,6 +125,11 @@ def tools(home, only=None, days=7, now=None, trips=False):
     return out
 
 
+def _images(f):
+    """How many results of a finding held an image, whose size is not recorded: its tokens are then the least they can be."""
+    return {'image_results': f['image_results']} if f.get('image_results') else {}
+
+
 def waste(home, only=None, days=7, now=None):
     now = now or time.time()
     since = now - days * 86400
@@ -135,7 +140,7 @@ def waste(home, only=None, days=7, now=None):
                **{k: d[k] for k in ('unknown_cache_write_calls', 'idle_gap_rebuilds', 'idle_gap_rebuilds_unknown',
                                     'failed_calls_left_out', 'other_attempts_left_out')},
                 findings=[dict(what=f['kind'].replace('_', ' '), kind=f['kind'], count=f['count'], tokens=f['tokens'],
-                               worst=f['worst'], heuristic=bool(f.get('heuristic')), fix=f['fix']) for f in d['findings']])
+                               worst=f['worst'], heuristic=bool(f.get('heuristic')), fix=f['fix'], **_images(f)) for f in d['findings']])
     return incomplete(out, sources.unreadable(home, _only(only)))
 
 
@@ -240,7 +245,7 @@ def recommendations(home, only=None, days=7, now=None, context=True):
     f = by_kind.get('repeated_file_reads')
     if f:
         add('repeated_reads', f['kind'], 'The same files are read more than once in a session',
-            {'files': f['count'], 'repeat_read_tokens': f['tokens'], 'worst': f['worst']},
+            {'files': f['count'], 'repeat_read_tokens': f['tokens'], 'worst': f['worst'], **_images(f)},
             'Re-use the earlier read or grep for the lines you need.', 'estimate')
     f = next((v for k, v in by_kind.items() if k.startswith('results_over_')), None)
     if f:

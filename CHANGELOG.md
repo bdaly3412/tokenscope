@@ -79,6 +79,7 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 - Dashboard profiler: section navigation, a session explorer that compares two sessions call by call, and on-demand tool exposure in the standalone dashboard; matching section navigation in the Hermes tab and desktop page. See [docs/dashboard-redesign.md](docs/dashboard-redesign.md).
 
 ### Fixed
+- A picture that was read is no longer 0 tokens in `composition`, the dashboards, the MCP server, `profile` and the re-read line of `week`: they show `unknown`, or `at least` when text came with it, and how many results held one (`image_results`). `optimise` (R02) no longer calls two reads of a picture identical in size.
 - `anomalies` and the dashboard agree on how many sessions were judged. Sessions that are all alike equal their flat baseline, so they are judged without a score. The text called them "unscored" beside "none of the 7 sessions judged is unusual", and the dashboard said that there was not enough history.
 - `optimise` (R03) no longer reports pressure above 100% of a model's context size. A session with prompts over the recorded size ran on a larger variant, such as `[1m]`, so its capacity counts as unknown.
 - A verified improvement no longer reads `NO LONGER HOLDS`, or `holds`, because its suite was run again on another model: `optimise --status` says `cannot tell` and names both models.
