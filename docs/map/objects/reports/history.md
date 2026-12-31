@@ -23,6 +23,7 @@ The ledger keeps seven days, 90 for ingested files. Sums are grouped by which co
 - `tokenscope/history.py:roll` adds the ledger; `tokenscope/history.py:_roll_day` rewrites a day while all its rows exist and only adds once one is gone. `seen` holds a digest per counted call for as long as the day is kept, so late calls are told from counted ones; without it (`NULL`) the day is closed and any row marks it `late`.
 - Loss: `tokenscope/history.py:_roll` compares the ledger's `pruned` and `dropped` counters with the rows it saw go. A gap is never removed: `tokenscope/history.py:GAPS`.
 - Limits: `tokenscope/history.py:_trim` gives up digests older than `tokenscope/history.py:CLOSE_DAYS` before it deletes whole days.
+- Projects: `tokenscope/projects.py:Folders.stamp`; `tokenscope/history.py:roll` makes the key. A stored one without a colon is a hash of a name, from before.
 - Report: `tokenscope/history.py:Record` rolls the newest rows into a copy in memory; `tokenscope/history.py:_rows` and `tokenscope/history.py:_calls` make rows; `tokenscope/history.py:build` withholds.
 
 ## Connected to

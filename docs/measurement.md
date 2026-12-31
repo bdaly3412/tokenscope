@@ -139,7 +139,7 @@ An experiment compares two periods. It describes a difference; without a control
 
 - **`no_longer_holds`** needs one of two things shown. Either cost per answered call is surely above 90% of the period before the change, per answered main call and for everything consumed, with every missing number set against that answer; the claim was "at least 10% less", so this refutes it. Or the pass rate surely fell since the measured period (90% interval below 0).
 - **`holds`** needs what `improved` needs against the period before the change, and the pass rate held.
-- **`cannot_tell`** is everything else: too little data, unknown usage that could change the answer, a shifted model or project mix, projects that are not recorded, a control that may have risen by 10% as well, another linked change that began while the experiment ran.
+- **`cannot_tell`** is everything else: too little data, unknown usage that could change the answer, a shifted model or project mix, projects that are not recorded or were [stored by an older version or under another key](projects.md), a control that may have risen by 10% as well, another linked change that began while the experiment ran.
 
 A dearer period than the measured one is not enough: part of the gain may be left. The numbers of the period before the change are kept with the result, per session and without ids. **Not covered:** a change of work inside the same projects; a lever or model version that changed without a record (a changed Hermes lever is named beside the answer); and repeated looks, which are not corrected for.
 

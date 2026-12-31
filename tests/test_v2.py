@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from tokenscope.attrib import project_key
+from tokenscope.projects import Folders
 from tokenscope.cli import main
 from tokenscope.core import record
 from tokenscope.summary import build, calendar_bounds, context_meter, diff_metrics, digest_metrics
@@ -199,7 +199,11 @@ def test_null_started_at_rows_ignored(tmp_path):
 
 
 def test_projects_case_normalised_and_days_validated(tmp_path, capsys):
-    assert project_key(dict(root='C:\\X\\Proj', cwd=None), HOME_DIR) == project_key(dict(root=None, cwd='c:/x/proj'), HOME_DIR)
+    a, b = (Folders().project(m, HOME_DIR) for m in (dict(root='C:\\X\\Proj', cwd=None), dict(root=None, cwd='c:/x/proj')))
+    assert a.id != b.id  # each report without a key has its own
+    folders = Folders()
+    a, b = (folders.project(m, HOME_DIR) for m in (dict(root='C:\\X\\Proj', cwd=None), dict(root=None, cwd='c:/x/proj')))
+    assert a.id == b.id and a.name == 'Proj'  # a Windows path, on any machine
     home = make_home(tmp_path)
     for bad in ('0', '-1', 'x'):
         with pytest.raises(SystemExit):

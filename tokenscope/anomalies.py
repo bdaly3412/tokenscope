@@ -11,7 +11,7 @@ import math
 import statistics
 from pathlib import Path
 
-from . import attrib, breakdown, outcomes
+from . import attrib, breakdown, outcomes, projects
 from .diagnose import LABEL
 from .gate import ConfigError, _num
 from .sources import left_out_text, sid8, split_answered
@@ -435,21 +435,21 @@ def _quality(day, prior, placed, strays=0):
     return dict(out, verdict=v, difference=round(q['pass_rate'] - base['pass_rate'], 4), difference_ci95=[round(worst, 4), round(best, 4)])
 
 
-def _project_of(r, meta, home_dir, shared):
-    m = session_meta(meta, session_key(r), shared) if r['session_id'] else None
-    return attrib.project_key(m, home_dir) if m else None
-
-
 def _projects(rows, meta, now, days, mult, local, covered_from, seasonal, threshold, min_baseline, cfg, home_dir, names,
               span, begins):
-    by, unmatched = {}, []
-    shared = shared_ids(session_key(r) for r in rows if r['session_id'])
+    by, found, unmatched = {}, {}, []
+    shared, folders = shared_ids(session_key(r) for r in rows if r['session_id']), projects.of(meta)
     for r in rows:
-        p = _project_of(r, meta, home_dir, shared)
-        if p is None:
+        m = session_meta(meta, session_key(r), shared) if r['session_id'] else None
+        if not m:
             unmatched.append(r)
         else:
-            by.setdefault(p, []).append(r)
+            p = folders.project(m, home_dir)
+            by.setdefault(p.id, []).append(r)
+            found[p.id] = min(p, found.get(p.id, p), key=lambda x: x.sort)
+    shown, own = projects.labels(found.values()), {}  # own: the settings given for each project, one for its identifier last
+    for name, c in sorted((cfg or {}).get('projects', {}).items(), key=lambda kv: '~' in kv[0]):
+        own.update(dict.fromkeys((p.id for p in projects.match(name, found.values())), c) if name != projects.NO_PROJECT else {None: c})
     more = {}  # day -> the most its unmatched calls used: any of them may be any project's
     for r in unmatched:
         if r['started_at'] is not None:
@@ -458,10 +458,12 @@ def _projects(rows, meta, now, days, mult, local, covered_from, seasonal, thresh
             d, hi = breakdown._day(r['started_at'], local).isoformat(), attrib.weighted_bounds(r, attrib.DEFAULT_WEIGHTS, mult, meta)[1]
             more[d] = more.get(d, 0) + (UNBOUNDED if hi is None else hi)
     out = []
-    for name in sorted(by):
-        c = (cfg or {}).get('projects', {}).get(name, {})
+    for n, (key, p) in enumerate(sorted(found.items(), key=lambda kv: kv[1].sort), 1):
+        c, name = own.get(key, {}), shown.get(key, p.name)
+        if key and not names:
+            name = key[:projects.TAG] if folders.stable else f'project {n}'  # without a key the identifier is new in every report
         th, mb = c.get('threshold', threshold), c.get('min_baseline', min_baseline)
-        rs = by[name]
+        rs = by[key]
         first = min((r['started_at'] for r in rs if r['started_at'] is not None), default=covered_from)
         seen = {}
         t = breakdown.trend_report(rs, meta, span, now, mult, local, covered_from=first, seen=seen)
@@ -469,7 +471,7 @@ def _projects(rows, meta, now, days, mult, local, covered_from, seasonal, thresh
         d, unc, unk, part, _ = _days(t['buckets'][:-1], days, start_day, seasonal, th, mb, PROJECT_METRICS, sparse=True,
                                      seen=seen, begins=begins, more=more)
         wm = [x['metrics']['weighted_units'] for x in d if 'baseline_days' in x['metrics']['weighted_units']]
-        out.append(dict(project=name if names else sid8(name), threshold=th, min_baseline=mb,
+        out.append(dict(project=name, project_id=folders.public(p), threshold=th, min_baseline=mb,
                         active_baseline_days=next((m['baseline_days'] for m in reversed(wm) if m['reason'] != 'idle'),
                                                   None),
                         idle_days=sum(m['reason'] == 'idle' for m in wm),

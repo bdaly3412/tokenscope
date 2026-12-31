@@ -21,7 +21,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import anomalies, attrib, breakdown, hermesconfig, latency, measure, modelcaps, outcomes, profile, roundtrip, sources, summary
+from . import anomalies, attrib, breakdown, hermesconfig, latency, measure, modelcaps, outcomes, profile, projects, roundtrip, sources, summary
 from .diagnose import DEFAULT_WEIGHTS, LABEL, tokens_known
 from .measure import answered, figure, separate_sessions
 
@@ -248,7 +248,7 @@ class Snapshot:
         self.bad_results = len(self.results) - len(self.rs)
         self._calls_ix = None
         self._row_ix = None
-        self._proj = {}
+        self._proj, self._names = {}, None
 
     def reads_tools(self, prof):
         """True when this run read the tool results behind a ledger row's profile."""
@@ -280,20 +280,37 @@ class Snapshot:
 
     def project_of(self, sid):
         """(label, attribution) of a session. explicit: state.db recorded a git repo root; inferred: only a working
-        directory (its base name); unavailable: no state.db session, or the home folder. Labels are base names, never paths."""
+        directory; unavailable: no state.db session, or the home folder. A label is the name of a folder, never a path, and
+        stands for one project of this snapshot (projects.labels)."""
         if sid not in self._proj:
             m = self.meta.get(sid) if sid else None
-            key = attrib.project_key(m, Path.home())
-            self._proj[sid] = (key, 'unavailable' if m is None or key == attrib.NO_PROJECT else 'explicit' if m['root'] else 'inferred')
+            p = projects.of(self.meta).project(m)
+            self._proj[sid] = (self.projects().get(p.id, (p.name,))[0], 'unavailable' if p.id is None else 'explicit' if m['root'] else 'inferred')
         return self._proj[sid]
 
-    def for_project(self, name):
-        """A view holding only the sessions attributed (explicit or inferred) to project `name`: no reload."""
-        want = name.lower()
+    def projects(self):
+        """{identifier: (label, Project)} of every session with calls or results here."""
+        if self._names is None:
+            folders = projects.of(self.meta)
+            ids = {r['session_id'] for r in self.attempts} | {r['session_id'] for r in self.all_rows} | {r['session'] for r in self.recorded[1] if _valid_result(r)}
+            found = {p.id: p for p in sorted((folders.project(self.meta[i]) for i in ids if i in self.meta), key=lambda p: p.sort, reverse=True)}
+            self._names = {i: (label, found[i]) for i, label in projects.labels(found.values()).items()}
+        return self._names
 
+    def project_labels(self, name):
+        """The labels of the projects that `name`, as given on the command line, stands for: [] or several is no one project."""
+        shown = self.projects()
+        return sorted(shown[p.id][0] for p in projects.match(name, [p for _, p in shown.values()]))
+
+    def project_subject(self, label):
+        """What tells the findings of this project from those of another: its identifier, or its name while the home has no key."""
+        return next((i for i, (x, _) in self.projects().items() if x == label and projects.of(self.meta).stable), label.lower())
+
+    def for_project(self, label):
+        """A view holding only the sessions attributed (explicit or inferred) to the project with this label: no reload."""
         def mine(sid):
-            label, attr = self.project_of(sid)
-            return attr != 'unavailable' and label.lower() == want
+            x, attr = self.project_of(sid)
+            return attr != 'unavailable' and x == label
         v = copy.copy(self)
         rows, results = self.recorded
         v.rows = [r for r in rows if mine(r['session_id'])]
@@ -1802,7 +1819,7 @@ def r16_workload(s):
             continue  # intervals overlap: no difference is claimed
         sessions = set().union(*(t['_sids'] for t in tasks))
         out.append(finding(
-            'R16', ('drift', key), category='workload',
+            'R16', ('drift', (s.project_subject(key[0]), *key[1:])), category='workload',
             title=f'Weighted units per verified success are {direction} in the later half of one workload stratum ({label})',
             status='experiment' if direction == 'higher' else 'observation', level='inferred', scope=_stratum_scope(s, key, tasks),
             observation=dict(base, stratum=label, comparison='same stratum, earlier half of tasks vs later half (by first ledger call); never across strata',
@@ -1889,15 +1906,14 @@ def project_table(s):
     return tab, un
 
 
-def r14_project(s, name):
-    """Findings for project `name` against comparable projects of the same window. Only with reliable attribution: >= 80% of
+def r14_project(s, label):
+    """Findings for the project with this label against comparable projects of the same window. Only with reliable attribution: >= 80% of
     calls attributed (explicit or inferred), >= 2 comparable projects with enough calls. Unallocated calls are never
     assigned to any project."""
     tab, un = project_table(s)
-    label = next((k for k in tab if k.lower() == name.lower()), None)
     attributed = sum(t['calls'] for t in tab.values())
     total = attributed + un['calls']
-    if label is None or not total or attributed / total < R14_MIN_ATTRIBUTED or tab[label]['calls'] < R14_MIN_CALLS:
+    if label not in tab or not total or attributed / total < R14_MIN_ATTRIBUTED or tab[label]['calls'] < R14_MIN_CALLS:
         return []
     me = tab[label]
     comps = {k: t for k, t in tab.items() if k != label and t['calls'] >= R14_MIN_CALLS}
@@ -1914,7 +1930,7 @@ def r14_project(s, name):
                 and rate >= R14_RATIO * max(med(crates), 1e-9):
             share = _share(me['cache_write'], s.input_whole)
             out.append(finding(
-                'R14', ('cache_writes', label), category='project', title=f'Project {clean(label)} writes the cache disproportionately often',
+                'R14', ('cache_writes', s.project_subject(label)), category='project', title=f'Project {clean(label)} writes the cache disproportionately often',
                 status=_tier_by_share(share), level=level, scope=dict(source=s.source, project=clean(label), project_attribution=me['attribution']),
                 observation=dict(base, cache_write_rate=round(rate, 4), comparable_median_cache_write_rate=round(med(crates), 4),
                                  cache_write_tokens=me['cache_write'], calls=me['calls']),
@@ -1933,7 +1949,7 @@ def r14_project(s, name):
         mean = me['result_tokens'] / me['results']
         if mean >= R14_MIN_MEAN_TOKENS and mean >= R14_RATIO * max(med(rm), 1e-9):
             out.append(finding(
-                'R14', ('tool_output', label), category='project', title=f'Project {clean(label)} tool outputs are larger than in comparable projects',
+                'R14', ('tool_output', s.project_subject(label)), category='project', title=f'Project {clean(label)} tool outputs are larger than in comparable projects',
                 status='observation', level=level, scope=dict(source=s.source, project=clean(label), project_attribution=me['attribution']),
                 observation=dict(base, mean_result_est_tokens=round(mean), comparable_median_mean_result_est_tokens=round(med(rm)),
                                  results=me['results']),
@@ -1951,22 +1967,24 @@ def r14_project(s, name):
 
 
 def project_block(s, name):
-    """The `project` section of the document: how the window's calls were attributed and what was left unallocated."""
+    """(the `project` section of the document, the label of the one project that `name` stands for, or None). The section says
+    how the window's calls were attributed and what was left unallocated."""
     tab, un = project_table(s)
     attributed = sum(t['calls'] for t in tab.values())
     total = attributed + un['calls']
     attr_sessions = dict(explicit=0, inferred=0, unavailable=len(un['sessions']))
     for t in tab.values():
         attr_sessions[t['attribution']] += len(t['sessions'])
-    label = next((k for k in tab if k.lower() == name.lower()), None)
-    status = 'ok' if label else 'attribution_unavailable' if not tab else 'not_found'
-    return dict(requested=clean(name), status=status, attribution_sessions=attr_sessions,
+    named = [k for k in s.project_labels(name) if k in tab]
+    status = 'ok' if len(named) == 1 else 'ambiguous' if named else 'attribution_unavailable' if not tab else 'not_found'
+    ids = {label: projects.of(s.meta).public(p) for label, p in s.projects().values()}
+    return dict(requested=clean(name), status=status, matches=[clean(k) for k in named], attribution_sessions=attr_sessions,
                 unallocated=dict(calls=un['calls'], share_of_calls=_share(un['calls'], total),
                                  note='calls whose session has no state.db project (Claude Code and SDK sources, home folder, sessions missing from state.db); '
                                       'never assigned to any project'),
-                attribution_note='explicit = git repository root recorded; inferred = working-directory base name only; unavailable = neither',
-                projects=[dict(project=clean(k), attribution=t['attribution'], sessions=len(t['sessions']), calls=t['calls'])
-                          for k, t in sorted(tab.items(), key=lambda kv: (-kv[1]['calls'], kv[0]))[:10]])
+                attribution_note='explicit = git repository root recorded; inferred = working directory only; unavailable = neither',
+                projects=[dict(project=clean(k), project_id=ids[k], attribution=t['attribution'], sessions=len(t['sessions']), calls=t['calls'])
+                          for k, t in sorted(tab.items(), key=lambda kv: (-kv[1]['calls'], kv[0]))[:10]]), named[0] if len(named) == 1 else None
 
 
 RULES = (r01_tool_output, r02_repeated_reads, r03_context_growth, r04_cache_rebuilds, r05_model_allocation,
@@ -2105,8 +2123,8 @@ def _finite(v, path='$'):
 
 
 def valid_project(name):
-    """A project is named by a plain label (a directory base name): never a path."""
-    return isinstance(name, str) and 0 < len(name) <= 64 and not re.search(r'[\\/]', name) and not _CTRL.search(name)
+    """A project is named by a plain label (a directory base name, with or without `~` and its identifier): never a path."""
+    return isinstance(name, str) and 0 < len(re.sub(r'~[0-9a-f]{8}$', '', name)) <= 64 and not re.search(r'[\\/]', name) and not _CTRL.search(name)
 
 
 def _observed(s):
@@ -2134,13 +2152,13 @@ def build(home, only=None, days=7, now=None, source='hermes', claude_dir=None, m
         raise ValueError('snap was loaded with shared evidence; include_shared_evidence=False needs a snapshot without it')
     s = snap or Snapshot(home, only, days, now, source, claude_dir, multipliers, scope_sessions,
                          include_shared_evidence=include_shared_evidence)
-    fs, errors, proj, full = [], [], None, s
+    fs, errors, proj, label, full = [], [], None, None, s
     if project is not None:
         if not valid_project(project):
             raise ValueError('project must be a plain name, not a path')
-        proj = project_block(full, project)
-        # not found / nothing attributable: the view is empty, no rule runs and nothing is assigned to the project
-        s = full.for_project(project)
+        proj, label = project_block(full, project)
+        # not one project / nothing attributable: the view is empty, no rule runs and nothing is assigned to the project
+        s = full.for_project(label)
     for rule in (rules or RULES) if proj is None or proj['status'] == 'ok' else ():
         try:
             fs += rule(s)
@@ -2148,14 +2166,14 @@ def build(home, only=None, days=7, now=None, source='hermes', claude_dir=None, m
             errors.append(dict(rule=rule.__name__.split('_')[0].upper(), error=type(e).__name__))
     if proj is not None and proj['status'] == 'ok':
         try:
-            fs += r14_project(full, project)
+            fs += r14_project(full, label)
         except Exception as e:  # noqa: BLE001
             errors.append(dict(rule='R14', error=type(e).__name__))
-        label, attr = next((full.project_of(sid) for sid in s.by_session), (clean(project), 'unavailable'))
+        attr = next((full.project_of(sid)[1] for sid in s.by_session), 'unavailable')
         for f in fs:  # a project-scoped finding is a different subject from the same rule over all work
             f['scope'].setdefault('project', clean(label))
             f['scope'].setdefault('project_attribution', attr)
-            f['id'] = _fid(f['rule'], f['id'], label.lower())
+            f['id'] = _fid(f['rule'], f['id'], full.project_subject(label))
     for f in fs:  # so is one about some profiles only, or about another agent's tool results
         subject = _subject(s, f['rule'])
         if subject:
@@ -2367,6 +2385,8 @@ def render(doc, top=DEFAULT_TOP, show_all=False):
         if p['status'] != 'ok':
             return '\n'.join(lines + [('No session of this window could be attributed to any project (state.db session metadata is needed)'
                                        if p['status'] == 'attribution_unavailable' else
+                                       f"{clean(p['requested'])} is the name of {len(p['matches'])} projects. Name one: {', '.join(p['matches'])}"
+                                       if p['status'] == 'ambiguous' else
                                        'No such project in this window. Known: ' + (', '.join(x['project'] for x in p['projects']) or 'none')) + '.'])
     if doc['conclusion'] == 'no_data':
         return '\n'.join(lines + ['No calls recorded in this window. Make a few agent calls with the plugin enabled, or pass --days / --home.'])
@@ -2442,7 +2462,7 @@ def run(args):
         print('tokenscope optimise: --project takes a project name (a directory base name), not a path.')
         return 2
     doc = build(home, args.profile, args.days, source=args.source, claude_dir=args.claude_dir, multipliers=args.multipliers, project=project)
-    if project is not None and doc['project']['status'] == 'not_found' and not args.json:
+    if project is not None and doc['project']['status'] in ('not_found', 'ambiguous') and not args.json:
         print(render(doc))
         return 2
     if getattr(args, 'status', False) and not args.json:

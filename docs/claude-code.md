@@ -96,7 +96,7 @@ Claude Code 2.1.358, except memory files loaded later from a subfolder.
 
 ## Projects and child sessions
 
-Reports take a session's project from the `cwd` of its main transcript (base name only, `inferred`), read at report time for the sessions the ledger holds. Subagent calls carry their parent's session id in the ledger, so Claude Code has no child sessions there and R06 (delegation) does not apply.
+Reports take a session's project from the `cwd` of its main transcript ([how](projects.md); `inferred`), read at report time for the sessions the ledger holds. Subagent calls carry their parent's session id in the ledger, so Claude Code has no child sessions there and R06 (delegation) does not apply.
 
 ## Privacy
 
