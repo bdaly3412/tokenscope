@@ -1,6 +1,7 @@
 import io
 import json
 import sqlite3
+import threading
 import time
 
 import pytest
@@ -203,6 +204,24 @@ def test_agent_in_export_and_summary_not_in_hermes_views(tmp_path, capsys):
     said = json.loads(out.out)  # an SDK agent is named as unread: its events do not say which context a call is in
     assert [c['profile'] for c in said['chats']] == ['default']
     assert [(u['profile'], u['reason']) for u in said['unread']] == [('agent:bot', sources.SDK_CONTEXT)]
+
+
+def test_an_event_waits_for_another_writer_and_is_not_lost(tmp_path, monkeypatch):
+    sdk.record(ev(), tmp_path)
+    other = sqlite3.connect(sdk.ledger_path(tmp_path, 'bot'), isolation_level=None, check_same_thread=False)
+    other.execute('BEGIN IMMEDIATE')  # another process in the middle of a write, for longer than core.WRITER_TIMEOUT
+    monkeypatch.setattr(sdk, 'BUSY_WAIT', 30.0)
+    release = threading.Timer(core.WRITER_TIMEOUT * 6, other.execute, ['ROLLBACK'])
+    release.start()
+    with sdk.track('bot', home=tmp_path, event_id='e2'):
+        pass
+    release.join()
+    assert [r[0] for r in rows(tmp_path)] == ['e1', 'e2']
+    other.execute('BEGIN IMMEDIATE')
+    monkeypatch.setattr(sdk, 'BUSY_WAIT', 0.1)
+    with pytest.raises(sqlite3.OperationalError, match='locked'):  # said, not waited for without end
+        sdk.record(ev(event_id='e3'), tmp_path)
+    other.close()
 
 
 # --- CLI ---------------------------------------------------------------------------------------------------------------

@@ -11,6 +11,7 @@ import hmac
 import json
 import logging
 import os
+import random
 import re
 import sqlite3
 import tempfile
@@ -22,7 +23,7 @@ from pathlib import Path
 from . import sources
 from .core import measurement_health as measurement_health
 from .core import (DATED, HEALTH_RESERVE, RETENTION, SETUP_COUNTS, SETUP_FIELDS, SETUP_WORDS, SPLIT_COLUMNS, STUDY, TOKEN_FIELDS, LedgerFull, LedgerTooNew,
-                   Request, _has_table, _integer, _ledger_version, _stored_settings, _timestamp, admit, connect_writer, disk_full, end_study, identifier, insert,
+                   Request, _busy_error, _has_table, _integer, _ledger_version, _stored_settings, _timestamp, admit, connect_writer, disk_full, end_study, identifier, insert,
                    insert_setup, ledger_setting, maintain, max_ledger_bytes, model_id, prune, reader, retention_window, set_meta, study_mode,
                    task_name, writer_transaction)
 
@@ -32,6 +33,7 @@ IDENTIFIERS = ('event_id', 'request_id', 'provider', 'model', 'api_mode', 'sessi
 FIELDS = frozenset({'schema', 'agent', 'outcome', 'kind', 'started_at', 'ended_at', 'first_chunk_at', 'retry_count',
                     'status_code', 'task_id', *IDENTIFIERS, *TOKEN_FIELDS, *SPLIT_COLUMNS, *SETUP_FIELDS})
 REQUIRED = ('agent', 'event_id', 'outcome', 'started_at')
+BUSY_WAIT = 1.0  # seconds an event waits for a ledger that others write to, beyond core.WRITER_TIMEOUT: then it is lost
 LEDGER_OUTCOME = {'success': 'success', 'failure': 'failed'}
 MAX_WORD = 64  # characters of a setup value: the daily history keeps the values for a year
 
@@ -226,6 +228,41 @@ def _drop_twins(db, rows, twins=None):
     return kept
 
 
+def _patiently(write, *args):
+    """``write(*args)``, again while another process or thread holds the ledger, for at most BUSY_WAIT seconds. A write that found it
+    busy stored nothing, and storing an event twice counts it once."""
+    deadline = time.monotonic() + BUSY_WAIT
+    while True:
+        try:
+            return write(*args)
+        except sqlite3.OperationalError as error:
+            if not _busy_error(error) or time.monotonic() >= deadline:
+                raise
+        time.sleep(random.uniform(0.001, 0.01))
+
+
+def _store(path, agent, rows):
+    """Write one agent's rows in one transaction; how many were new."""
+    with closing(connect_writer(path)) as db:
+        retention, max_bytes = retention_window(db), max_ledger_bytes(db)
+        with writer_transaction(db):
+            saved = described = 0
+            for row in _drop_twins(db, rows):
+                if insert(db, row, retention):
+                    saved += 1
+                    if row[6] is not None:  # the caller named the task: an explicit binding (core.ATTRIBUTED), not an inferred id
+                        db.execute('INSERT INTO task_bindings VALUES (?, ?) ON CONFLICT DO NOTHING', (row[6], row[6]))
+                described += insert_setup(db, row)
+            set_meta(db, {'last_ingest_at': repr(time.time())})  # the batch was accepted, new or already recorded
+            if saved and agent in FILE_IDS:  # beside calls read from its files, these are deleted sooner
+                set_meta(db, {LIVE_AT: repr(time.time())})
+            if saved or described:
+                admit(db, path.resolve(), max_bytes, reserve=HEALTH_RESERVE)
+        with suppress(OSError, sqlite3.Error):  # housekeeping only: never fails a write that committed
+            maintain(db, path.resolve(), max_bytes)
+    return saved
+
+
 def record_many(events, home=None):
     """Write events; return ``(written, rejected)``. ``rejected`` is ``[(index into events, reason)]``; ``written``
     counts new rows only (a repeated event_id, or a request another source of the agent recorded, is a no-op). One connection and transaction per agent, committed agent
@@ -242,25 +279,7 @@ def record_many(events, home=None):
     written = 0
     max_ledger_bytes(), retention_window()  # an invalid one fails even when there is nothing to write
     for agent, rows in by_agent.items():
-        path = ledger_path(home, agent)
-        with closing(connect_writer(path)) as db:
-            retention, max_bytes = retention_window(db), max_ledger_bytes(db)
-            with writer_transaction(db):
-                saved = described = 0
-                for row in _drop_twins(db, rows):
-                    if insert(db, row, retention):
-                        saved += 1
-                        if row[6] is not None:  # the caller named the task: an explicit binding (core.ATTRIBUTED), not an inferred id
-                            db.execute('INSERT INTO task_bindings VALUES (?, ?) ON CONFLICT DO NOTHING', (row[6], row[6]))
-                    described += insert_setup(db, row)
-                set_meta(db, {'last_ingest_at': repr(time.time())})  # the batch was accepted, new or already recorded
-                if saved and agent in FILE_IDS:  # beside calls read from its files, these are deleted sooner
-                    set_meta(db, {LIVE_AT: repr(time.time())})
-                if saved or described:
-                    admit(db, path.resolve(), max_bytes, reserve=HEALTH_RESERVE)
-            written += saved
-            with suppress(OSError, sqlite3.Error):  # housekeeping only: never fails a write that committed
-                maintain(db, path.resolve(), max_bytes)
+        written += _patiently(_store, ledger_path(home, agent), agent, rows)
     return written, rejected
 
 

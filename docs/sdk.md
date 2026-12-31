@@ -86,6 +86,8 @@ with sdk.track('my-bot', provider='anthropic', model='claude-x') as call:
 
 `track` times the block and records `success`, or `failure` with the exception's type name (the exception is re-raised). A recording problem is logged, never raised.
 
+Threads and processes can record to the same agent at once. A write waits up to about a second for a ledger that another one holds. After that `track` logs that the usage was not recorded, and `record` raises `sqlite3.OperationalError`; recording the event again is safe.
+
 ## Tasks
 
 A task can span agents, sessions and ledgers ([what counts and what does not](v2-attribution.md#tasks-across-agents)). A call that carries `task_id` is tied to it explicitly. The other calls of a task are tied by a binding:
