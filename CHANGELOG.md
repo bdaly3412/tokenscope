@@ -78,6 +78,7 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 - Dashboard profiler: section navigation, a session explorer that compares two sessions call by call, and on-demand tool exposure in the standalone dashboard; matching section navigation in the Hermes tab and desktop page. See [docs/dashboard-redesign.md](docs/dashboard-redesign.md).
 
 ### Fixed
+- `check --max-week` no longer says `unknown` for most of the day when all that is missing from the week are older calls that expired. Hermes calls are kept for 7 days, so the first one left was always younger than the week, and `--strict` ended with exit 4. When a call of the week itself is gone, the rule is still `unknown`.
 - The processes that read transcripts side by side (#231) end when the command that started them is killed, for example by a time limit. They stayed for good, up to 8 at a time.
 - `tokenscope mcp --home PATH` starts again when the folder is not there yet or cannot be read. It ended with exit 3 before it answered, so the agent had no TokenScope tools until its next start. The problem is said on stderr. Every other command with a `--home` in a folder that cannot be read says so with exit 3 instead of a traceback.
 - `tokenscope history` gives a call whose model only `state.db` names the multiplier of that model, as every other report does (#249). Days stored without it are written again while the ledger holds all their calls; for older ones the answer is "cannot tell" when a multiplier would make a difference ([how](docs/history.md#what-is-kept)).

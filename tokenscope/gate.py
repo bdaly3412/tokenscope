@@ -6,7 +6,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import attrib, sources, summary
+from . import attrib, capture, sources, summary
 from .diagnose import DEFAULT_WEIGHTS, LABEL
 from .measure import UNBOUNDED, add, answered, cache_write, compliance, silent_writers
 
@@ -212,9 +212,12 @@ def evaluate(home, only, budgets, now, multipliers=None, context_max_age_h=CONTE
         if not span or r['observed'] is None or not starts:
             continue
         short = sources.unrecorded(starts, starts, now - span)  # recorded for only part of the window
+        if short:  # one whose earlier calls expired was recorded before it
+            older = capture.expired_before(home, short, now - span, now)
+            short = [p for p in short if p not in older]
         if not short:
             continue
-        whole = min(starts.values()) > now - span  # nothing was recorded at the start of the window
+        whole = len(short) == len(starts)  # nothing was recorded at the start of the window
         since = min(starts.values()) if whole else max(starts[p] for p in short)
         r.update(covered_hours=round((now - since) / 3600, 1), partly_recorded_profiles=short)
         who = 'the ledger covers' if whole else f"{', '.join(short)} recorded for"

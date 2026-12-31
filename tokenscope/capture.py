@@ -233,6 +233,20 @@ def _pruned(db):
         "SELECT 1 FROM observer_health WHERE name = 'pruned' AND count > 0").fetchone() is not None
 
 
+def expired_before(home, profiles, since, now):
+    """Those of `profiles` that recorded calls before `since` and have deleted only such calls: all they recorded after it is
+    still there, though their first row is later. A call is kept for its time to the second, so a second is no gap."""
+    out = set()
+    for name, folder in sources.profile_dirs(Path(home), sorted(profiles)):
+        try:
+            with core.reader(folder / 'tokenscope' / 'ledger.sqlite3') as db:
+                if db is not None and _pruned(db):
+                    out.add(name)
+        except (OSError, sqlite3.Error):
+            continue
+    return out - deleted(home, out, since + 1, now=now).keys() if out else out
+
+
 def gone_before(spans, profiles, a, b):
     """The time up to which calls of a <= t < b are, or may be, among the `deleted` ones of these profiles; None when none are."""
     return max((min(hi, b) for p in profiles for lo, hi in (spans or {}).get(p, ()) if lo < b and hi > a), default=None)
