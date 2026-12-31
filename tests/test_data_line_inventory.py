@@ -231,7 +231,8 @@ def test_no_mcp_result_names_a_hermes_profile(tmp_path, state):
                 db.execute(statement.format(now=now))
     for tool, spec in mcpserver.BY_NAME.items():
         props = spec['inputSchema']['properties']
-        choices = [p.get('enum') or sorted({p['minimum'], p['default'], p['maximum']}) for p in props.values()]
+        ids = ['latest', *(s['session'] for s in mcpserver.call_tool(home, 'expensive_sessions', dict(days=30), now)['structuredContent']['sessions'])]
+        choices = [p.get('enum') or ('pattern' in p and ids) or sorted({p['minimum'], p['default'], p['maximum']}) for p in props.values()]
         for values in itertools.product(*choices):
             args = dict(zip(props, values))
             out = mcpserver.call_tool(home, tool, args, now)
