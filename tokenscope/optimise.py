@@ -23,7 +23,7 @@ from pathlib import Path
 
 from . import anomalies, attrib, breakdown, capture, hermesconfig, latency, measure, modelcaps, outcomes, profile, projects, roundtrip, sources, summary
 from .diagnose import DEFAULT_WEIGHTS, LABEL, tokens_known
-from .measure import answered, figure, separate_sessions, session_meta, shared_ids
+from .measure import answered, figure, separate_sessions, session_meta, share_text, shared_ids
 
 SCHEMA = 'tokenscope.recommendations.v1'
 # Evidence levels, strongest first. 'experimentally_verified' needs a completed paired experiment with a predeclared
@@ -684,7 +684,8 @@ def usage_context(s):
                       basis=f'your own active days in the {anomalies.BASELINE_DAYS} days before this window (same profiles), answered calls only; needs {BASELINE_MIN_DAYS}+ active days'
                             + ''.join(f'; {w}' for w in why)),
         concentration=dict(sessions=len(sw), top_session_share_of_weighted=_share(max(sw.values(), default=0), whole) if len(sw) > 1 else None,
-                           top_project=clean(top[0]) if top else None, top_project_share_of_weighted=_share(top[1], whole) if top else None,
+                           top_project=clean(top[0]) if top and [*proj.values()].count(top[1]) == 1 else None,  # level: none is the largest
+                           top_project_share_of_weighted=_share(top[1], whole) if top else None,
                            attributed_share_of_weighted=_share(sum(proj.values()), whole)),
         verified=dict(joined_tasks=len(s.tied), min_tasks=MIN_TASKS,
                       partially_unknown_tasks=sum(t['cost'] is None or bool(t.get('unknown_rows')) for t in s.tied),
@@ -2295,7 +2296,7 @@ def _n(v):
 
 
 def _pct(v):
-    return 'unknown' if v is None else f'{100 * v:.1f}%'
+    return share_text(v, 1)
 
 
 _LEVEL_TEXT = {'experimentally_verified': 'experimentally verified', 'observed': 'observed', 'inferred': 'inferred (cause not verified)',
@@ -2468,7 +2469,9 @@ def render(doc, top=DEFAULT_TOP, show_all=False):
         k = u['concentration']
         if k['top_session_share_of_weighted'] is not None:
             lines.append(f"  Largest session: {_pct(k['top_session_share_of_weighted'])} of weighted units across {k['sessions']} sessions"
-                         + (f"; largest project {k['top_project']}: {_pct(k['top_project_share_of_weighted'])}" if k['top_project'] else ''))
+                         + ('' if k['top_project_share_of_weighted'] is None else
+                            f"; largest project{' ' + k['top_project'] if k['top_project'] else ': none, several are level at'}{':' if k['top_project'] else ''} "
+                            f"{_pct(k['top_project_share_of_weighted'])}"))
         v = u['verified']
         lines.append(f"  Per verified success: {'at least ' if v['lower_bound'] else ''}{_n(v['weighted_per_verified_success'])} weighted units"
                      + (f" ({v['unjoined_tasks']} tasks without calls in the ledger are not in it)" if v['unjoined_tasks'] else '')

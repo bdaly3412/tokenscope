@@ -1,5 +1,6 @@
 """Read-side diagnostics over a ledger: weighted proxy, context growth, cache rebuilds. No ledger schema change."""
 
+import math
 import hashlib
 import sqlite3
 from collections import defaultdict
@@ -59,8 +60,9 @@ def _root(sid, parents):
 
 
 def _multiplier(model, multipliers):
-    """Longest matching substring key wins, so 'opus-5' beats 'opus' regardless of dict order."""
-    hits = [(len(k), m) for k, m in (multipliers or {}).items() if model and k in model]
+    """Longest matching substring key wins, so 'opus-5' beats 'opus' regardless of dict order. JSON files may say Infinity:
+    nothing can be weighed with that, so it counts as not given."""
+    hits = [(len(k), m) for k, m in (multipliers or {}).items() if model and k in model and m != math.inf]
     return max(hits, key=lambda h: h[0])[1] if hits else 1.0
 
 

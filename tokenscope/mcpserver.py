@@ -15,7 +15,7 @@ from pathlib import Path
 
 from . import breakdown, dashboard_data as dd, health, refresh, sources
 from .attrib import waste_size
-from .measure import answered, figure, incomplete, public, span_text
+from .measure import answered, figure, incomplete, public, share_text, weighted_text
 from .optimise import clean
 
 SUPPORTED = ('2025-06-18', '2024-11-05')  # 2025-03-26 allowed JSON-RPC batches, which this server does not answer
@@ -101,11 +101,14 @@ def _agg(home, only, days, now):
     meta = sources.load_sessions(home, only, folders=False)
     mult = sources.load_config(home).get('multipliers')
     w, w_unknown, span = breakdown._price(rows, meta, mult)
+    starts = sources.profile_starts(home, only)
+    if not rows and not starts:  # an agent nothing was ever recorded for: unknown, where a quiet one has 0
+        w = None
     sums, unknown = breakdown._sums(rows)
     lat = [r['ended_at'] - r['started_at'] for r in rows if answered(r) and r['ended_at'] is not None and r['ended_at'] >= r['started_at']]
     out = dict(calls=len(rows), failed_calls=breakdown._failed(rows), weighted=None if w is None else round(w),
                 weighted_bounds=public(span), unknown_usage_calls=w_unknown, **sums,
-                unrecorded_profiles=_agents(sources.unrecorded(sources.profile_starts(home, only), {r['profile'] for r in rows}, since)),
+                unrecorded_profiles=_agents(sources.unrecorded(starts, {r['profile'] for r in rows}, since)),
                 unknown_rows=unknown, cache_read_share=breakdown._cache_share(rows), latency_p50_s=breakdown._pct(lat, 0.5))
     return incomplete(out, _agents(sources.unreadable(home, only, since)))
 
@@ -120,13 +123,12 @@ def _num(v):
 
 def _units(d):
     """Weighted units as text: 'at least' when calls without usage, or a whole unreadable ledger, are missing from them."""
-    if d['weighted'] is None and d.get('weighted_bounds'):  # none could be weighed, but what they did report has a least
-        return span_text(d['weighted_bounds'])
-    return figure(d['weighted'], d.get('unknown_usage_calls') or d.get('weighted_unknown_rows') or d.get('unreadable_ledgers'))
+    return weighted_text(d['weighted'], d.get('unknown_usage_calls') or d.get('weighted_unknown_rows') or d.get('unreadable_ledgers'),
+                         d.get('weighted_bounds'))
 
 
 def _pct(v):
-    return 'unknown' if v is None else f'{v * 100:.0f}%'
+    return share_text(v)
 
 
 def _new(d):

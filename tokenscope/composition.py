@@ -834,7 +834,7 @@ def _text_components(d, top):
     if len(parts) > top:
         lines.append(f'  {len(parts) - top} more (--top, --json)')
     whole = u['of_measured_input_tokens']
-    lines.append(f"  not explained: {_est(u['tokens'])}" + (f" ({u['tokens'] / whole:.0%} of their measured input)" if whole else '')
+    lines.append(f"  not explained: {_est(u['tokens'])}" + (f" ({measure.share_text(u['tokens'] / whole)} of their measured input)" if whole else '')
                  + f" over {u['requests']:,} requests" + (f"; in {u['requests_estimate_too_large']:,} more the estimate is larger than "
                                                           'the prompt' if u['requests_estimate_too_large'] else ''))
     return lines + _why(d['support']['repeated'])[-1:]
@@ -887,7 +887,7 @@ def _text_source(d, top):
     lines = ['', f"== {d['source']} ({', '.join(d['profiles'])}): {d['sessions']:,} sessions, {m['requests']:,} requests",
              f"MEASURED  input {measure.figure(m['input_tokens'], m['input_unknown'])}; read from cache "
              f"{measure.figure(m['cache_read_tokens'], m['cache_read_unknown'])}"
-             + (f" ({m['cache_read_tokens'] / m['cache_read_of_input_tokens']:.0%} of the input of the calls that reported it)"
+             + (f" ({measure.share_text(m['cache_read_tokens'] / m['cache_read_of_input_tokens'])} of the input of the calls that reported it)"
                 if m['cache_read_of_input_tokens'] else '')
              + f"; written to cache {measure.figure(m['cache_write_tokens'], m['cache_write_unknown'])}"]
     for item, key, title, text in (

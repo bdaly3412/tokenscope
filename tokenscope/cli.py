@@ -17,7 +17,7 @@ from pathlib import Path
 from . import core
 from .core import LEDGER_SCHEMA_VERSION, inspect_task, reader, summary
 from .diagnose import DEFAULT_WEIGHTS, TTL_1H_WEIGHT
-from .measure import figure, incomplete
+from .measure import incomplete, weighted_text
 
 
 def _default_db():
@@ -390,10 +390,12 @@ def _v2(args):
     elif args.command == 'whatif':
         from . import whatif
 
-        rows = sources.load_requests(home, only, since)
+        rows, failed, other = sources.split_answered(sources.load_attempts(home, only, since))
         results, read = sources.load_outputs(home, only, since)
         data = whatif.whatif(rows, results, sources.load_sessions(home, folders=False), args.days, multipliers=mult,
-                             summary=args.summary_tokens, refetch=args.refetch, rewrite_base=args.rewrite_base, read=read)
+                             summary=args.summary_tokens, refetch=args.refetch, rewrite_base=args.rewrite_base, read=read,
+                             recorded=not (failed or other) and bool(rows or sources.profile_starts(home, only)))
+        data.update(failed_calls_left_out=failed, other_attempts_left_out=other)
         text = whatif.render(data)
     elif args.command == 'compress-audit':
         from . import compress
@@ -406,7 +408,8 @@ def _v2(args):
         rows = sources.load_attempts(home, only, now - (args.days + 1) * 86400)
         meta = sources.load_sessions(home, rows=rows, folders=args.command == 'sessions')
         if args.command == 'models':
-            data = bd.models_report([r for r in rows if r['started_at'] >= since], meta, mult)
+            data = bd.models_report([r for r in rows if r['started_at'] >= since], meta, mult,
+                                    recorded=bool(rows or sources.profile_starts(home, only)))
         elif args.command == 'sessions':
             data = bd.sessions_report([r for r in rows if r['started_at'] >= since], meta, mult, args.top, args.tree)
         else:
@@ -472,16 +475,17 @@ def _v2(args):
         data = attrib.projects_report(rows, sources.load_sessions(home, rows=rows), multipliers=mult)
         text = '\n'.join([f"weighted units ({data['label']}); model multipliers: {mult or 'none configured'}"] +
                          [f"{p['project']:<34} sessions {p['sessions']:>4}  raw {_num(p['raw_tokens']):>12}  "
-                          f"weighted {figure(p['weighted'], p['unknown_usage_rows']):>12}" + _left_out(p['unknown_usage_rows'])
+                          f"weighted {weighted_text(p['weighted'], p['unknown_usage_rows'], p['weighted_bounds']):>12}"
+                          + _partly_known(p['unknown_usage_rows'], ' left out of raw')
                           for p in data['projects']] +
                          ([f"{data['total_projects'] - len(data['projects'])} smaller projects not listed; all projects: "
-                           f"{figure(data['total']['weighted'], data['total']['unknown_usage_rows'])}"]
+                           f"{weighted_text(data['total']['weighted'], data['total']['unknown_usage_rows'], data['total']['weighted_bounds'])}"]
                           if data['total_projects'] > len(data['projects']) else []) +
                          ([f"unmatched sessions: {data['unmatched_sessions']} (ledger rows whose session is not in any "
                            'state.db, so no project)'] if data['unmatched_sessions'] else []) +
                          projects.notes(data) + ['delegation trees (hub + children):'] +
-                         [f"  tree {t['tree']}  sessions {t['sessions']}  weighted {figure(t['weighted'], t['unknown_usage_rows'])}"
-                          + _left_out(t['unknown_usage_rows']) for t in data['delegation_trees']])
+                         [f"  tree {t['tree']}  sessions {t['sessions']}  weighted {weighted_text(t['weighted'], t['unknown_usage_rows'], t['weighted_bounds'])}"
+                          + _partly_known(t['unknown_usage_rows']) for t in data['delegation_trees']])
     elif args.command == 'waste':
         rows = sources.load_attempts(home, only, since, columns=attrib.WASTE_COLUMNS)
         if args.source == 'claude-code':  # request findings must describe the same source as the tool findings
@@ -501,7 +505,7 @@ def _v2(args):
                                      meta=sources.load_sessions(home, folders=False), route_limits=cfg.get('routes'))
         text = '\n'.join([f"weighted units ({data['label']}); reserve {data['interactive_reserve']:.0%} for interactive; "
                           'account not in ledgers, route = provider is the finest grain; limits from flags or limits.json, else unknown'] +
-                         [f"{route}: {n} used {attrib.used_text(w)}{_left_out(w['unknown_usage_calls'])} limit {w['limit']} pct {attrib.pct_text(w, 'pct_of_limit')} peak {'at least ' if w['peak_lower_bound'] else ''}{_num(w['peak_in_data'])}"
+                         [f"{route}: {n} used {attrib.used_text(w)}{_partly_known(w['unknown_usage_calls'])} limit {w['limit']} pct {attrib.pct_text(w, 'pct_of_limit')} peak {'at least ' if w['peak_lower_bound'] else ''}{_num(w['peak_in_data'])}"
                           for route, ws in data['routes'].items() for n, w in ws.items()])
     from . import health
 
@@ -844,8 +848,8 @@ def _num(v):
     return 'unknown' if v is None else f'{v:,}'
 
 
-def _left_out(n):
-    return f' ({n:,} calls with unknown usage left out)' if n else ''
+def _partly_known(n, note=''):
+    return f' ({n:,} calls with unknown usage{note})' if n else ''
 
 
 # The PyPI distribution is `tokenscope-ai` (`tokenscope` on PyPI is an unrelated project); Git installs made before

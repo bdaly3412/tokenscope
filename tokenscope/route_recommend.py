@@ -231,7 +231,7 @@ def recommend(all_rows, meta, mult, tasks, args, now, damaged=None, kept=None):
 
 
 def _cell(x):
-    return 'unknown' if x is None else f'{x:+.1f}%'
+    return 'unknown' if x is None else f'{x:+z.1f}%'
 
 
 def _sim_lines(tag, s):

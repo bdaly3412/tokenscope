@@ -77,7 +77,7 @@ The other reports follow the same rule:
 - **A share of an incomplete total** is withheld, given as an interval, or says what it is a share of: `share_basis` is `total` or `known usage`. A share of known usage never starts a recommendation.
 - **A rate** over the calls that reported both its halves (`measure.cache_read_share`) is allowed, because both halves describe the same calls. It is not a share of the window.
 - **Order.** Models, sessions, projects and flagged sessions are listed by the least they can have used (`weighted_bounds[0]`), so a large session with a missing cache split is not listed last.
-- **A partial sum** is printed as `at least`.
+- **A partial sum** is printed as `at least`. A weighted total includes what its incomplete calls did report, so it reads `at least N`, or `between N and M` when only the cache split is missing.
 
 ## Adding a report
 

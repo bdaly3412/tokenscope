@@ -11,8 +11,8 @@ from . import projects
 from .attrib import tree_ids, weighted_bounds, weighted_or_none
 from .diagnose import DEFAULT_WEIGHTS, LABEL, _multiplier
 from .measure import cache_read_share as _cache_share  # over the calls that reported both; used by mcpserver too
-from .measure import (UNBOUNDED, add, answered, cache_write, figure, model_of, pct_range, pct_range_text, public, session_key,
-                      session_meta, shared_ids, silent_writers, span_text, tally, usage_known)
+from .measure import (UNBOUNDED, add, answered, cache_write, figure, model_of, pct_range, pct_range_text, percent, public, session_key,
+                      session_meta, share_text, shared_ids, silent_writers, span_text, tally, usage_known)
 from .sources import change_coverage, sid8
 
 REBUILD_MIN = 30_000  # cache-write tokens that count as a rebuild (diagnose's rebuild_min)
@@ -38,11 +38,11 @@ def _price(rows, meta, mult):
     """Each row priced once: (_wsum's total, its count of unknown rows, _span's interval)."""
     spans = [weighted_bounds(r, DEFAULT_WEIGHTS, mult, meta) for r in rows]
     ws = [s[0] for r, s in zip(rows, spans, strict=True) if usage_known(r)]  # a known row's interval is one point
-    return (sum(ws) if ws else None), len(rows) - len(ws), add(spans)
+    return (sum(ws) if ws or not rows else None), len(rows) - len(ws), add(spans)  # no call is 0, not unknown
 
 
 def _wsum(rows, meta, mult):
-    """(sum over rows with known usage or None when none is known, count of unknown rows)."""
+    """(sum over rows with known usage, None when there are rows and none is known; count of unknown rows)."""
     return _price(rows, meta, mult)[:2]
 
 
@@ -71,7 +71,8 @@ def _sums(rows):
             {k: len(rows) - len(v) for k, v in known.items()})
 
 
-def models_report(rows, meta, multipliers=None):
+def models_report(rows, meta, multipliers=None, recorded=True):
+    """`recorded`: whether these profiles have a ledger at all. No call in one is 0 units; without one the use is unknown."""
     groups = defaultdict(list)
     for r in rows:
         groups[_model(r, meta)].append(r)
@@ -85,13 +86,13 @@ def models_report(rows, meta, multipliers=None):
                if answered(r) and r['ended_at'] is not None and r['started_at'] is not None and r['ended_at'] >= r['started_at']]
         out.append(dict(model=name, calls=len(rs), failed_calls=_failed(rs), weighted_bounds=public(span), **sums, unknown_rows=unknown, cache_read_share=_cache_share(rs),
                         weighted=None if w is None else round(w), weighted_unknown_rows=w_unknown,
-                        share_pct=round(100 * w / total, 1) if w is not None and total else None,
+                        share_pct=percent(w, total, 1) if w is not None and total else None,
                         avg_prompt_tokens=round(sum(inputs) / len(inputs)) if inputs else None,
                         latency_p50_s=_pct(lat, 0.5), latency_p95_s=_pct(lat, 0.95),
                         kinds={k: sum(r['kind'] == k for r in rs) for k in ('main', 'auxiliary')}))
     out.sort(key=heaviest)
     return {'label': LABEL, 'calls': len(rows), 'failed_calls': _failed(rows),
-            'weighted_bounds': public(total_span), 'weighted': None if total is None else round(total),
+            'weighted_bounds': public(total_span), 'weighted': None if total is None or not rows and not recorded else round(total),
             'weighted_unknown_rows': total_unknown, 'cache_read_share': _cache_share(rows), 'share_basis': 'known usage' if total_unknown else 'total', 'models': out}
 
 
@@ -191,7 +192,7 @@ def sessions_report(rows, meta, multipliers=None, top=10, tree=False, home_dir=N
     of = {key: (shown.get(p.id, p.name), folders.public(p)) for key, p in found.items()}
     # calls that name no session belong to none of the rows below; they are part of the total all the same
     loose = [r for r in rows if not r['session_id']]
-    w, w_unknown = _wsum(loose, meta, multipliers) if loose else (0, 0)
+    w, w_unknown = _wsum(loose, meta, multipliers)
     unattributed = dict(calls=len(loose), weighted=None if w is None else round(w), weighted_unknown_rows=w_unknown,
                         weighted_bounds=public(_span(loose, meta, multipliers)))
     if tree:
@@ -268,7 +269,7 @@ def trend_report(rows, meta, days=14, now=0, multipliers=None, local=False, *, c
     every profile; None or {} means no ledger (required: pass 0 to treat every day as covered). A day without calls
     that some profile's record does not reach is unknown (calls/weighted/tokens None, covered False); one with calls
     keeps them as a lower bound and names the missing profiles. A day whose rows all lack usage has weighted None.
-    change_pct compares the last 7 days with the 7 before (sources.change_coverage). `seen`, a dict, receives
+    change_pct compares the last 7 days, today so far, with the 7 before to the same time of day (sources.change_coverage). `seen`, a dict, receives
     {day: profiles with calls} from the same pass. `detail` adds `agents` and `cache` to each covered day, for a chart."""
     days = max(1, min(int(days), MAX_DAYS))
     today = _day(now, local)
@@ -297,7 +298,7 @@ def trend_report(rows, meta, days=14, now=0, multipliers=None, local=False, *, c
             continue
         sums, unreported = _sums(rs)
         unreported = {k: unreported[k] for k in ('input_tokens', 'output_tokens') if unreported[k]}
-        w, w_unknown, span = priced[d] = _price(rs, meta, multipliers) if rs else (0, 0, (0, 0))
+        w, w_unknown, span = priced[d] = _price(rs, meta, multipliers)
         out.append(dict(day=d.isoformat(), covered=True, calls=len(rs), failed_calls=_failed(rs),
                         weighted_bounds=public((span[0], UNBOUNDED) if missing else span),
                         weighted=None if w is None else round(w), weighted_unknown_rows=w_unknown,
@@ -307,6 +308,11 @@ def trend_report(rows, meta, days=14, now=0, multipliers=None, local=False, *, c
                         **(dict(agents=_by_agent(rs, meta, multipliers), cache=_cache_day(rs, meta, multipliers, mute)) if detail else {})))
     pct, pct_bounds, uncovered, silent = None, None, [], []
     if days >= 14:
+        # today is not over: the day a week before it counts to the same time of day, or steady use would read as a fall
+        week_ago = _midnight(dates[-8], local) + now - _midnight(today, local)
+        by[dates[-8]] = [r for r in by[dates[-8]] if r['started_at'] <= week_ago]
+        if dates[-8] in priced:
+            priced[dates[-8]] = _price(by[dates[-8]], meta, multipliers)
         earlier, later = ({r['profile'] for d in part for r in by[d]} for part in (dates[-14:-7], dates[-7:]))
         since = _midnight(dates[-14], local)
         if starts is not None:
@@ -334,10 +340,6 @@ def _field(d, key):
     return figure(d[key], (d.get('unknown_rows') or {}).get(key))
 
 
-def _share(v):
-    return 'unknown' if v is None else f'{v:.0%}'
-
-
 def _wt(m):
     """A point only when the interval is one: otherwise 'at least N' or 'between N and M'."""
     if m.get('weighted_bounds') and (m.get('weighted_unknown_rows') or m.get('unrecorded_profiles')):
@@ -351,8 +353,8 @@ def render_models(d):
         f"{m['model']:<28} calls {m['calls']:>6,} (main {m['kinds']['main']}, aux {m['kinds']['auxiliary']})  "
         f"in {_field(m, 'input_tokens')}  out {_field(m, 'output_tokens')}  cached {_field(m, 'cached_input_tokens')}  "
         f"cache-write {_field(m, 'cache_write_tokens')}  reasoning {_n(m['reasoning_tokens'])} "
-        f"(unknown rows {m['unknown_rows']['reasoning_tokens']})  cache-read {_share(m['cache_read_share'])}  "
-        f"weighted {_wt(m)} ({'unknown' if m['share_pct'] is None else str(m['share_pct']) + '%'})  avg prompt {_n(m['avg_prompt_tokens'])}  "
+        f"(unknown rows {m['unknown_rows']['reasoning_tokens']})  cache-read {share_text(m['cache_read_share'])}  "
+        f"weighted {_wt(m)} ({share_text(None if m['share_pct'] is None else m['share_pct'] / 100, 1)})  avg prompt {_n(m['avg_prompt_tokens'])}  "
         f"p50 {_n(m['latency_p50_s'])}s p95 {_n(m['latency_p95_s'])}s" for m in d['models']])
 
 
@@ -378,9 +380,9 @@ def _printable(text):
 
 
 def render_trend(d):
-    chg = '' if d['change_pct'] is None else f"; last 7d vs previous 7d {d['change_pct']:+d}%"
+    chg = '' if d['change_pct'] is None else f"; last 7d vs previous 7d to the same time of day {d['change_pct']:+d}%"
     if not chg and (d.get('change_pct_bounds') or [-100])[0] > -100:  # "at least -100%" says nothing
-        chg = f"; last 7d vs previous 7d: some usage unknown, change is {pct_range_text(d['change_pct_bounds'])}"
+        chg = f"; last 7d vs previous 7d to the same time of day: some usage unknown, change is {pct_range_text(d['change_pct_bounds'])}"
     if d.get('uncovered_profiles'):
         chg = f"; no change figure: {', '.join(d['uncovered_profiles'])} not recorded for all of the previous 7d"
     if d.get('silent_profiles'):
@@ -388,6 +390,6 @@ def render_trend(d):
     return '\n'.join([f"trend ({d['label']}), {d['days']} days ({d['timezone']}){chg}", _printable(d['sparkline'])] + [
         f"{b['day']}  not covered by the ledger (unknown)" if not b['covered'] else
         f"{b['day']}  calls {b['calls']:>5,}  weighted {_wt(b):>10}  in {_field(b, 'input_tokens')}  "
-        f"out {_field(b, 'output_tokens')}  cache-read {_share(b['cache_read_share'])}"
+        f"out {_field(b, 'output_tokens')}  cache-read {share_text(b['cache_read_share'])}"
         + (f"  ({', '.join(b['unrecorded_profiles'])} not recorded yet)" if b.get('unrecorded_profiles') else '')
         for b in d['buckets']])

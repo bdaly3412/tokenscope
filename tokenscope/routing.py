@@ -376,7 +376,7 @@ def not_recorded_text(names):
 
 def render(d):
     q = d['quality']
-    cell = lambda x: 'unknown' if x is None else f'{x:+.1f}%'
+    cell = lambda x: 'unknown' if x is None else f'{x:+z.1f}%'
     lines = [f"tokenscope route simulate: policy {d['policy']!r} ({d['label']})",
              f"calls priced {d['calls_priced']:,} (left out: {d['calls_unknown_usage_left_out']:,} answers with unknown usage, {d['failed_calls_left_out']:,} failed calls); moved {d['calls_moved']:,} "
              f"= {_p(d['share_of_actual_units_moved'])} of actual units; switch penalty {'on' if d['switch_penalty'] else 'off'} "

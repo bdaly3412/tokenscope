@@ -224,6 +224,15 @@ def test_check_judges_the_reading_context_gives(where, capsys, agent):
     assert old['status'] == 'unknown' and 'older than' in old['reason']
 
 
+@pytest.mark.parametrize('tokens, status, observed', [(128_600, 'breach', 80.38), (128_001, 'breach', 80.01), (128_000, 'ok', 80), (127_999, 'ok', 80)])
+def test_check_compares_the_exact_share_with_the_limit(where, monkeypatch, tokens, status, observed):
+    tmp_path, home = where
+    monkeypatch.setattr(gate.summary, 'context_chats', lambda *a, **k: [dict(
+        age_s=60, context_tokens=tokens, cap=160_000, pct=round(100 * tokens / 160_000), profile='p', session='s')])
+    rule = context_rule(home, 80)
+    assert (rule['status'], rule['observed']) == (status, observed)
+
+
 @pytest.mark.parametrize('agent', AGENTS)
 def test_check_never_passes_an_old_reading(where, capsys, agent):
     tmp_path, home = where

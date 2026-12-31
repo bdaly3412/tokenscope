@@ -12,8 +12,8 @@ from statistics import median
 
 from .attrib import _weighted_total
 from .diagnose import DEFAULT_WEIGHTS, _multiplier, usage_known
-from .measure import cache_write, model_of, session_key, silent_writers
-from .sources import not_checked_text, output_coverage
+from .measure import cache_write, model_of, session_key, share_text, silent_writers
+from .sources import left_out_text, not_checked_text, output_coverage
 
 BASE_CUTS = (5_000, 10_000, 15_000)
 CAPS, CLIPS, MASKS = (60_000, 80_000, 100_000, 120_000), (2_000, 5_000, 10_000, 20_000), (5, 10, 20)
@@ -99,7 +99,7 @@ def _delta(sessions, results, weights, mult, meta, refetch, summary, **policy):
 
 
 def whatif(rows, results, meta, days, weights=None, multipliers=None, summary=4000, refetch=0.10, rewrite_base=False,
-           read=None):
+           read=None, recorded=True):
     """Unknown usage is never summed as 0: a row whose usage is unknown (diagnose.usage_known) is left out and counted,
     and a main session with any such call is left out whole (the replay needs every prompt size in order). A profile
     with no row left has weighted units None (unknown). `read` (``sources.load_outputs``) says whose tool output was read: a
@@ -109,6 +109,7 @@ def whatif(rows, results, meta, days, weights=None, multipliers=None, summary=40
     cov = output_coverage(rows, read) if read else dict(status='checked', not_checked=[])
     blind = {p for p in cov['not_checked'] if output_coverage([r for r in rows if r['profile'] == p], read)['status'] == 'not_checked'}
     profiles = {r['profile'] for r in rows}
+    quiet = recorded and not rows  # no call in a ledger is 0; without a ledger (`recorded`) the use is unknown
     unknown = [r for r in rows if not usage_known(r)]
     lost = [r for r in unknown if r['kind'] == 'main' and r['session_id']]
     gone = {session_key(r) for r in lost}
@@ -116,7 +117,7 @@ def whatif(rows, results, meta, days, weights=None, multipliers=None, summary=40
     left_out = dict(unknown_usage_rows=len(unknown), unknown_usage_sessions=len(gone),
                     known_rows_in_those_sessions=len(rows) - len(unknown) - len(kept),
                     session_profiles=sorted({r['profile'] for r in lost}))
-    rows = kept
+    every, rows = rows, kept
     mains = defaultdict(list)
     for r in rows:
         if r['kind'] == 'main' and r['session_id']:
@@ -144,7 +145,7 @@ def whatif(rows, results, meta, days, weights=None, multipliers=None, summary=40
         d = _delta(mains, res, weights, multipliers, meta, refetch, summary, rewrite_base=rewrite_base, **kw)
         out.append(dict(policy=name, by_profile={p: round(d.get(p, 0)) if p in base and p not in dark else None
                                                  for p in sorted(profiles)},
-                        total=round(sum(d.values())) if base and not dark else None))
+                        total=round(sum(d.values())) if (base or quiet) and not dark else None))
     one_m, unnamed = defaultdict(float), set()
     for calls in mains.values():
         big = _one_m(calls, meta)
@@ -153,6 +154,14 @@ def whatif(rows, results, meta, days, weights=None, multipliers=None, summary=40
                 one_m[calls[0]['profile']] += sum(_weighted_total(c, weights, multipliers, meta) for c in big)
             elif any(str(c.get('event_id') or '').startswith('cc-') for c in calls):
                 unnamed.add(calls[0]['profile'])  # a Claude Code transcript never names the variant
+    dark = defaultdict(list)
+    for r in every:
+        if r['kind'] == 'main' and session_key(r) in gone:
+            dark[session_key(r)].append(r)
+    for calls in dark.values():  # left out whole, but one of them may be such a session: then the size is unknown, not 0
+        if max(_n(c, 'input_tokens') for c in calls) < ONE_M_CAP and (
+                _one_m(calls, meta) or any(str(c.get('event_id') or '').startswith('cc-') for c in calls)):
+            unnamed.add(calls[0]['profile'])
     bases, cut = defaultdict(list), defaultdict(lambda: defaultdict(float))
     for calls in mains.values():
         p = calls[0]['profile']
@@ -175,7 +184,7 @@ def whatif(rows, results, meta, days, weights=None, multipliers=None, summary=40
                              f'clip/mask refetch penalty = {refetch:.0%} of removed tokens written + read once; no cache-prefix '
                              'invalidation or quality effect modelled (biases toward lower simulated use); only main calls change'),
                 baseline=dict(by_profile={p: round(base[p]) if p in base else None for p in sorted(profiles)},
-                              total=round(sum(base.values())) if base else None),
+                              total=round(sum(base.values())) if base or quiet else None),
                 left_out=left_out,
                 policies=out,
                 one_m_below_160k=dict(by_profile={p: None if p in unnamed else round(one_m[p]) for p in sorted({*one_m, *unnamed})},
@@ -184,12 +193,14 @@ def whatif(rows, results, meta, days, weights=None, multipliers=None, summary=40
 
 def render(d):
     profs, tot = list(d['baseline']['by_profile']), d['baseline']['total']
-    pct = lambda v, b: 'unknown' if v is None or b is None else f'{100 * v / b:+.1f}%' if b else 'n/a'
+    pct = lambda v, b: 'unknown' if v is None or b is None else f'{100 * v / b:+z.1f}%' if b else 'n/a'
     num = lambda v: 'unknown' if v is None else f'{v:,}'
-    lo = d['left_out']
+    lo, failed, other = d['left_out'], d.get('failed_calls_left_out'), d.get('other_attempts_left_out')
     lines = [f"tokenscope whatif: last {d['days']}d, weighted-unit change vs actual ({d['label']})", 'assumptions: ' + d['assumptions'],
              f"baseline weighted units: total {num(d['baseline']['total'])}; " +
              ', '.join(f"{p} {num(v)}" for p, v in d['baseline']['by_profile'].items())]
+    if failed or other:
+        lines.append(left_out_text(failed, other))
     if lo['unknown_usage_rows']:
         lines.append(f"left out: {lo['unknown_usage_rows']:,} calls with unknown usage, never counted as 0; "
                      f"{lo['unknown_usage_sessions']:,} main sessions with such a call left out whole "
@@ -206,17 +217,17 @@ def render(d):
         lines.append(f"{p['policy']:<34}{gap if p['total'] is None else format(p['total'], '+,'):>14}"
                      f"{'' if p['total'] is None else pct(p['total'], tot):>8}  " + ' '.join(f'{n[:6]} {v}' for n, v in zip(profs, by)))
     m = d['one_m_below_160k']
-    share = 'unknown' if tot is None or m['total'] is None else f'{100 * m["total"] / tot:.1f}%' if tot else 'n/a'
+    share = 'unknown' if tot is None or m['total'] is None else share_text(m["total"] / tot, 1) if tot else 'n/a'
     lines.append(f"1M-variant sessions with no call of 160K or more in this period: {num(m['total'])} weighted units ({share} of total; "
                  'standard-model candidates, no price claim) ' + ', '.join(f"{p} {num(v)}" for p, v in m['by_profile'].items())
-                 + ('; unknown where Claude Code transcripts do not name the variant' if m['total'] is None else ''))
+                 + ('; unknown where Claude Code transcripts do not name the variant or a session was left out' if m['total'] is None else ''))
     lines.append('(g) smaller base prompt, UPPER BOUND: every main call carries X fewer tokens, each priced as that call paid for the start '
                  'of its prompt')
     lines.append(f"{'profile':<24}{'sessions':>9}{'median base':>12}" + ''.join(f'{x // 1000}K %'.rjust(10) for x in BASE_CUTS))
     for p, b in sorted(d['base_prompt'].items(), key=lambda kv: -d['baseline']['by_profile'].get(kv[0], 0))[:8]:
         pb = d['baseline']['by_profile'].get(p) or 1
-        lines.append(f"{p[:23]:<24}{b['sessions']:>9}{num(b['median_base']):>12}" + ''.join(f"{100 * b['delta'][str(x)] / pb:>+10.1f}" for x in BASE_CUTS))
+        lines.append(f"{p[:23]:<24}{b['sessions']:>9}{num(b['median_base']):>12}" + ''.join(f"{100 * b['delta'][str(x)] / pb:>+z10.1f}" for x in BASE_CUTS))
     lines.append('(h) 1M-variant sessions with no call of 160K or more in this period, per profile (weighted units, % of profile; no price claim)')
     for p, v in sorted(m['by_profile'].items(), key=lambda kv: -(kv[1] or 0))[:8]:
-        lines.append(f"{p[:23]:<24}{num(v):>12}" + ('' if v is None else f"{100 * v / (d['baseline']['by_profile'].get(p) or 1):>8.1f}%"))
+        lines.append(f"{p[:23]:<24}{num(v):>12}" + ('' if v is None else f"{share_text(v / (d['baseline']['by_profile'].get(p) or 1), 1):>9}"))
     return '\n'.join(lines)

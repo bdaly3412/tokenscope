@@ -23,7 +23,7 @@ Each profile's record starts at its own first row ([who is counted](measurement.
 | `tokenscope models` | Per-model calls, tokens, cache-read share, weighted share and latency |
 | `tokenscope sessions` | Top sessions by weighted units (`--top`, `--tree` for delegation trees) |
 | `tokenscope session ID` | Why was this one session heavy: what it used and what is unknown, where the prompt grew, cache rebuilds, files read again, children it started, and what to look at first. `latest` is the newest one; `--compare OTHER` shows two side by side ([docs/session.md](session.md)) |
-| `tokenscope trend` | Daily calls and weighted units with a sparkline (`--days`, `--local`) |
+| `tokenscope trend` | Daily calls and weighted units with a sparkline (`--days`, `--local`). From 14 days on it compares the last 7 days, today so far, with the 7 before to the same time of day |
 | `tokenscope history` | Is my agent more efficient than in the weeks before (`--days`, `--daily`)? From daily aggregates that outlive the ledger; `history update` writes them ([docs/history.md](history.md)) |
 | `tokenscope anomalies` | Days and sessions unusual compared with your recent baseline (median/MAD score; `--seasonal` weekday baseline, `--by-project` with per-project thresholds, `--outcomes` pass rate on flagged days, `--fail-on-anomaly` for cron, with `--strict` also when nothing could be judged; [docs/anomalies.md](anomalies.md)) |
 | `tokenscope latency` | Time to first chunk, output tokens/s and duration per model, with weighted units per call; retried and untimed calls counted apart ([docs/latency.md](latency.md)) |

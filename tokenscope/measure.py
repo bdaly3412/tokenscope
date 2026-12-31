@@ -209,6 +209,32 @@ def span_text(pair):
     return f'at least {lo:,}' if hi is None else f'{lo:,}' if lo == hi else f'between {lo:,} and {hi:,}'
 
 
+def percent(part, whole, places=None):
+    """100 * part / whole rounded to `places`, but 0 only for nothing and 100 only for all of it: what would round to
+    either keeps two digits instead."""
+    if not 0 < part < whole:
+        return round(100 * part / (whole or 1), places)
+    pct = 100 * part / whole
+    if round(pct, places) in (0, 100):
+        rest = float(f'{min(pct, 100 - pct):.2g}')
+        return rest if pct < 50 else round(100 - rest, 9)
+    return round(pct, places)
+
+
+def share_text(v, places=0):
+    """A share (0 to 1) as a percentage: 0% only for nothing and 100% only for all of it, so a small part never reads as none."""
+    if v is None:
+        return 'unknown'
+    text, step = f'{100 * v:z.{places}f}', 10 ** -places  # z: no "-0"
+    return (f'<{step:g}%' if v > 0 and not float(text) else f'>{100 - step:g}%' if v < 1 and float(text) >= 100 else f'{text}%')
+
+
+def weighted_text(n, missing, pair):
+    """A weighted total for text output, where `missing` calls did not report all of their usage. What those calls did
+    report counts too: `pair` is the public() interval of all calls, without an upper end when a ledger is missing."""
+    return span_text(pair) if pair and (missing or pair[1] is None) else figure(n, missing)
+
+
 def compliance(pair, limit):
     """'ok' only if the whole interval is within the limit, 'breach' only if the whole interval is above it."""
     lo, hi = pair

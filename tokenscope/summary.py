@@ -5,10 +5,10 @@ import time
 from collections import defaultdict
 
 from . import codex, modelcaps
-from .attrib import _weighted_total, least, pct_text, projects_report, tools_report, used_text, waste_report, waste_size, weighted_bounds, windows_report
+from .attrib import _weighted_total, least, pct_text, period_text, projects_report, tools_report, used_text, waste_report, waste_size, weighted_bounds, windows_report
 from .diagnose import DEFAULT_WEIGHTS, LABEL, usage_known
 from .diagnose import weighted as _weighted
-from .measure import add, answered, figure, model_of, pct_range, pct_range_text, public
+from .measure import add, answered, model_of, pct_range, pct_range_text, percent, public, share_text
 from .sources import (NO_SIZE, change_coverage, latest_contexts, load_attempts, load_config, load_outputs, load_sessions,
                       not_checked_text, output_coverage, profile_starts, sid8, unreadable, unrecorded)
 
@@ -19,7 +19,7 @@ STALE_S = 6 * 3600  # a chat whose last call is older than this is 'idle': shown
 
 def _shares(d, top):
     total = sum(d.values()) or 1
-    return [(k, round(100 * v / total)) for k, v in sorted(d.items(), key=lambda kv: -kv[1])[:top]]
+    return [(k, percent(v, total)) for k, v in sorted(d.items(), key=lambda kv: -kv[1])[:top]]
 
 
 def _weigh(rows, meta, multipliers=None):
@@ -116,7 +116,10 @@ def first_action(d):
         return NOT_ALL_CHECKED
     if d['by_model'] and d['by_model'][0][1] >= 50 and d.get('share_basis') != 'known usage':  # usage share alone is no evidence for a model change (optimise R05)
         model, pct = d['by_model'][0]
-        return (f'{model} is {pct}% of weighted use; usage share alone does not justify a model change '
+        if len(d['by_model']) > 1 and d['by_model'][1][1] == pct:
+            return (f"{model} and {d['by_model'][1][0]} are level at {share_text(pct / 100)} of weighted use each; usage share alone does not "
+                    'justify a model change (record outcomes, then run `tokenscope optimise`)')
+        return (f'{model} is {share_text(pct / 100)} of weighted use; usage share alone does not justify a model change '
                 '(record outcomes, then run `tokenscope optimise`)')
     if d.get('waste_unknown_calls'):
         return (f"no waste finding in what was reported; {d['waste_unknown_calls']:,} calls did not report cache writes, "
@@ -125,7 +128,7 @@ def first_action(d):
 
 
 def render(d, name):
-    f = lambda xs: ', '.join(f'{k} {v}%' for k, v in xs) or 'n/a'
+    f = lambda xs: ', '.join(f'{k} {share_text(v / 100)}' for k, v in xs) or 'n/a'
     span = ('this local day so far' if d['days'] == 1 else 'this local week so far (Mon start)') if d.get('calendar') else f"last {d['days']}d"
     chg = (f"{d['change_pct']:+d}% vs same span of previous period" if d.get('calendar') else
            f"{d['change_pct']:+d}% vs previous {d['days']}d") if d['change_pct'] is not None else (
@@ -137,16 +140,16 @@ def render(d, name):
         else 'no previous period')
     if d.get('silent_profiles'):
         chg += f"; no calls from {', '.join(d['silent_profiles'])} this period (stopped, or not recording)"
-    wt = figure(d['weighted'], d.get('unknown_usage_calls'))
+    wt = period_text(d['weighted'], d.get('unknown_usage_calls'), d['weighted_bounds'])
     cov = d.get('tool_output') or dict(status='checked', not_checked=[])
     none = dict(not_checked='not checked', partial='none found in what was read').get(cov['status'], 'none found')
     lines = [f"tokenscope {name}: {span}, {d['calls']:,} calls, {wt} weighted units"
-             + (f" ({d['unknown_usage_calls']:,} calls with unknown usage left out"
+             + (f" ({d['unknown_usage_calls']:,} calls with unknown usage"
                 + (f", {d['failed_calls']:,} failed" if d.get('failed_calls') else '') + ')' if d.get('unknown_usage_calls') else '')
              + " "
              f"({d['label']}), {chg}",
              f"model:   {f(d['by_model'])}", f"profile: {f(d['by_profile'])}",
-             f"project: {f([(k, round(100 * v / (d['weighted'] or 1))) for k, v in d['by_project']])}",
+             f"project: {f([(k, percent(v, d['weighted'] or 0)) for k, v in d['by_project']])}",
              'tool re-read (est. tokens): ' + (', '.join(f"{t['tool']} {least(t, 'reread_tokens')}" for t in d['tools'])
                                                  or ('not checked' if cov['status'] == 'not_checked' else 'n/a'))]
     lines += [f"waste:   {w['kind']} x{w['count']} = {waste_size(w)}" for w in d['waste'][:3]] or [f'waste:   {none}']

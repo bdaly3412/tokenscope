@@ -132,7 +132,11 @@ def context_rule(home, only, limit, now, max_age_h):
     blind = min((u for u in unread if young(u)), key=lambda u: u['age_s'], default=None)
     why = (f"{blind['profile']}: {blind['reason']}" if blind else
            f'latest main call is older than {max_age_h:g}h' if chats or unread else 'no main call recorded')
-    rule = _rule('context_pct', limit, worst and worst['pct'], f'{why} (context unknown)',
+    pct = worst and worst['pct']
+    exact = worst and 100 * worst['context_tokens'] / worst['cap']
+    if worst and (pct > limit) != (exact > limit):  # the whole percent `context` shows is on the other side of the limit
+        pct = max(round(exact, 2), limit + 0.01) if exact > limit else min(round(exact, 2), limit)
+    rule = _rule('context_pct', limit, pct, f'{why} (context unknown)',
                  note=f" (profile {worst['profile']}, session {worst['session']})" if worst else '')
     if blind and rule['status'] == 'ok':
         rule.update(status='unknown', reason=f"{rule['reason']}, but {why} (context unknown)")

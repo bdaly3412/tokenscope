@@ -419,6 +419,7 @@ ALLOWED = [
     (('codex', 'opencode'), r'capture\.(sessions|missing_tokens)', None,
      'only these two keep a total of their own to compare the calls with; the others are always `not_checked` (docs/measurement.md)'),
     (INGESTED, r'limits\.retention_seconds$', None, 'calls read from an agent\'s files are kept for 90 days, others for 7 (docs/sdk.md)'),
+    (INGESTED, r'^calls_not_read', None, 'only Hermes keeps messages that `cache-sim` reads, and it says which calls it did not read'),
     (INGESTED, r'(^|\.)main$', None, 'the main chat is the one of the default Hermes profile'),
 ]
 
