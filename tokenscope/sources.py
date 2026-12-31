@@ -1169,5 +1169,5 @@ def load_config(home):
     num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0
     mult, routes = cfg.get('multipliers'), cfg.get('routes')
     return {'multipliers': {k: v for k, v in mult.items() if num(v)} if isinstance(mult, dict) else {},
-            'routes': ({r: {k: v for k, v in lim.items() if num(v)} for r, lim in routes.items() if isinstance(lim, dict)}
+            'routes': ({r: {k: v for k, v in lim.items() if num(v) and v != float('inf')} for r, lim in routes.items() if isinstance(lim, dict)}
                        if isinstance(routes, dict) else {})}
