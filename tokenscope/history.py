@@ -1162,8 +1162,8 @@ def render(d, daily=False):
     L = ['TOKENSCOPE / HISTORY', f"Are your agents {d['question']} {ANSWERS[d['answer']]}", *(f'  - {r}' for r in d['reasons'])]
     c = d['cost']
     if c and c['rel'] is not None:
-        L.append(f"  units per answered main call that reported: {100 * c['rel']:+.1f}% "
-                 f"(90% interval {100 * c['interval_rel'][0]:+.1f}..{100 * c['interval_rel'][1]:+.1f}%)")
+        L.append(f"  units per answered main call that reported: {100 * c['rel']:+z.1f}% "
+                 f"(90% interval {100 * c['interval_rel'][0]:+.1f}..{100 * c['interval_rel'][1]:+z.1f}%)")
     L += [f"  {d['label']}. Days are UTC, today is left out", '', f"{'':<32}{'before':>26}{'after':>26}"]
     num = lambda v: 'unknown' if v is None else f'{v:,}'  # noqa: E731
     cmp_, tasks = (lambda p: p['comparison'] or {}), (lambda p: p['tasks'] or {})
@@ -1198,7 +1198,7 @@ def render(d, daily=False):
               *(f"  {x['day']}  {x['period']:<7}  {x['profile']}: {_changed(x)}" for x in d['changes'])]
     if d['experiments']:
         L += ['', 'Experiment results', *(f"  {e['name']} ({e['lever']} on {', '.join(e['profiles'])}): {e['verdict']}"
-                                          + ('' if e['rel'] is None else f", {100 * e['rel']:+.1f}% per call") for e in d['experiments'])]
+                                          + ('' if e['rel'] is None else f", {100 * e['rel']:+z.1f}% per call") for e in d['experiments'])]
     if daily:
         L += ['', f"{'day (UTC)':<12}{'calls':>12}  weighted units", *map(_day_line, d['daily'])]
     L += ['', *(f'note: {n}' for n in d['notes'])] if d['notes'] else []

@@ -17,7 +17,7 @@ from . import outcomes, sources
 from .anomalies import QUALITY_MIN_TASKS, newcombe
 from .core import base_model, identifier, model_id
 from .diagnose import DEFAULT_WEIGHTS, usage_known, weighted
-from .measure import model_of
+from .measure import model_of, share_text
 
 SCHEMA = 'tokenscope.counterfactual.v1'
 LABEL = 'ESTIMATE, bounded by stated assumptions; weighted proxy units, not money; association, not proof'
@@ -300,7 +300,7 @@ def _n(v, d=0):
 
 
 def _p(v):
-    return 'unknown' if v is None else f'{v:.1%}'
+    return share_text(v, 1)
 
 
 def _ci(ci, f=_p):
@@ -338,13 +338,13 @@ def render(d):
         if c:
             ch = c['change_vs_actual_pct']
             lines.append(f"  cost on target: {_n(c['per_task'])} units/task (band {_n(c['per_task_low'])}-{_n(c['per_task_high'])}); "
-                         + ('change not known' if ch[1] is None else f"change {ch[1]:+.1f}% (band {ch[0]:+.1f}% to {ch[2]:+.1f}%)"))
+                         + ('change not known' if ch[1] is None else f"change {ch[1]:+z.1f}% (band {ch[0]:+z.1f}% to {ch[2]:+z.1f}%)"))
             if c.get('break_even_pass_rate') and c['break_even_pass_rate'][1] is not None:
                 be = c['break_even_pass_rate'][1]
                 lines.append(f"  break-even: the target must pass {_p(be) if be <= 1 else 'more than 100% (unreachable)'} of these tasks to cost no more per success")
         lines.append(f"  quality: target passed {q['target_passed']}/{q['target_tasks']}{_ci(q['target_wilson95'])}; "
                      f"base passed {q['base_passed']}/{q['base_tasks']}{_ci(q['base_wilson95'])}; {q['verdict']}"
-                     + (f" ({q['difference']:+.1%}{_ci(q['difference_ci95'], lambda x: f'{x:+.1%}')})" if q['difference'] is not None else ''))
+                     + (f" ({q['difference']:+z.1%}{_ci(q['difference_ci95'], lambda x: f'{x:+z.1%}')})" if q['difference'] is not None else ''))
         adj = q['adjustment']
         if isinstance(adj, dict):
             lines.append(f"  adjusted for `{_s(adj['label'])}`: target {_p(adj['standardised_target_pass_rate'])}{_ci(adj['standardised_target_ci95'])} vs "

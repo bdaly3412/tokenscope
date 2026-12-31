@@ -12,7 +12,7 @@ from statistics import median
 
 from .attrib import _weighted_total
 from .diagnose import DEFAULT_WEIGHTS, _multiplier, usage_known
-from .measure import cache_write, model_of, session_key, silent_writers
+from .measure import cache_write, model_of, session_key, share_text, silent_writers
 from .sources import left_out_text, not_checked_text, output_coverage
 
 BASE_CUTS = (5_000, 10_000, 15_000)
@@ -193,7 +193,7 @@ def whatif(rows, results, meta, days, weights=None, multipliers=None, summary=40
 
 def render(d):
     profs, tot = list(d['baseline']['by_profile']), d['baseline']['total']
-    pct = lambda v, b: 'unknown' if v is None or b is None else f'{100 * v / b:+.1f}%' if b else 'n/a'
+    pct = lambda v, b: 'unknown' if v is None or b is None else f'{100 * v / b:+z.1f}%' if b else 'n/a'
     num = lambda v: 'unknown' if v is None else f'{v:,}'
     lo, failed, other = d['left_out'], d.get('failed_calls_left_out'), d.get('other_attempts_left_out')
     lines = [f"tokenscope whatif: last {d['days']}d, weighted-unit change vs actual ({d['label']})", 'assumptions: ' + d['assumptions'],
@@ -217,7 +217,7 @@ def render(d):
         lines.append(f"{p['policy']:<34}{gap if p['total'] is None else format(p['total'], '+,'):>14}"
                      f"{'' if p['total'] is None else pct(p['total'], tot):>8}  " + ' '.join(f'{n[:6]} {v}' for n, v in zip(profs, by)))
     m = d['one_m_below_160k']
-    share = 'unknown' if tot is None or m['total'] is None else f'{100 * m["total"] / tot:.1f}%' if tot else 'n/a'
+    share = 'unknown' if tot is None or m['total'] is None else share_text(m["total"] / tot, 1) if tot else 'n/a'
     lines.append(f"1M-variant sessions with no call of 160K or more in this period: {num(m['total'])} weighted units ({share} of total; "
                  'standard-model candidates, no price claim) ' + ', '.join(f"{p} {num(v)}" for p, v in m['by_profile'].items())
                  + ('; unknown where Claude Code transcripts do not name the variant or a session was left out' if m['total'] is None else ''))
@@ -226,8 +226,8 @@ def render(d):
     lines.append(f"{'profile':<24}{'sessions':>9}{'median base':>12}" + ''.join(f'{x // 1000}K %'.rjust(10) for x in BASE_CUTS))
     for p, b in sorted(d['base_prompt'].items(), key=lambda kv: -d['baseline']['by_profile'].get(kv[0], 0))[:8]:
         pb = d['baseline']['by_profile'].get(p) or 1
-        lines.append(f"{p[:23]:<24}{b['sessions']:>9}{num(b['median_base']):>12}" + ''.join(f"{100 * b['delta'][str(x)] / pb:>+10.1f}" for x in BASE_CUTS))
+        lines.append(f"{p[:23]:<24}{b['sessions']:>9}{num(b['median_base']):>12}" + ''.join(f"{100 * b['delta'][str(x)] / pb:>+z10.1f}" for x in BASE_CUTS))
     lines.append('(h) 1M-variant sessions with no call of 160K or more in this period, per profile (weighted units, % of profile; no price claim)')
     for p, v in sorted(m['by_profile'].items(), key=lambda kv: -(kv[1] or 0))[:8]:
-        lines.append(f"{p[:23]:<24}{num(v):>12}" + ('' if v is None else f"{100 * v / (d['baseline']['by_profile'].get(p) or 1):>8.1f}%"))
+        lines.append(f"{p[:23]:<24}{num(v):>12}" + ('' if v is None else f"{share_text(v / (d['baseline']['by_profile'].get(p) or 1), 1):>9}"))
     return '\n'.join(lines)

@@ -137,3 +137,15 @@ def test_cache_sim_names_the_calls_whose_messages_it_did_not_read(tmp_path, caps
     d = json.loads(said(capsys, 'cache-sim', '--home', tmp_path, '--json'))
     assert d['turns'] == 0 and d['calls_not_read'] == {'agent:codex': 1}
     assert "not read: 1 main calls of agent:codex. Only messages in Hermes' state.db are read" in said(capsys, 'cache-sim', '--home', tmp_path)
+
+
+def test_a_change_that_rounds_to_nothing_has_no_minus_sign():
+    from tokenscope import counterfactual, route_recommend, whatif
+    d = whatif.whatif([], [], {}, 14)
+    d['baseline'] = dict(by_profile={'p': 1_000_000}, total=1_000_000)
+    d['policies'] = [dict(policy='compress at 60K', by_profile={'p': -9}, total=-9)]
+    d['one_m_below_160k'] = dict(by_profile={'p': 9}, total=9)
+    d['base_prompt'] = {'p': dict(sessions=1, median_base=1, delta={str(x): -9 for x in whatif.BASE_CUTS})}
+    text = whatif.render(d)
+    assert '-0.0' not in text and '(<0.1% of total' in text
+    assert route_recommend._cell(-0.04) == '+0.0%' and counterfactual._p(0.9999) == '>99.9%'
