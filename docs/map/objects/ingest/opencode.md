@@ -26,13 +26,14 @@ Message JSON holds prompts and tool output, so SQL extracts only the mapped fiel
 - `agent`, `variant` and the session's version are the setup of a call ([sdk-and-otel](sdk-and-otel.md)).
 - Successful rows without a completion time are skipped as `in_progress`; errored rows are recorded as failures.
 - No checkpoint: every run reads every row; stored rows are only completed (`tokenscope/claudecode.py:complete`).
+- The session totals are compared with the calls (`tokenscope/opencode.py:_totals`, `tokenscope/opencode.py:_captured`); the difference is kept by `tokenscope/capture.py:save`.
 - Report time, nothing stored: `tokenscope/opencode.py:load_tool_results` and `tokenscope/opencode.py:session_meta` read tool and text parts, `directory` and `parent_id`; `tokenscope/opencode.py:load_contexts` sizes the recorded instruction blocks for [composition](../reports/composition.md). `tokenscope/opencode.py:_uncovered` counts sessions with usage and no assistant message.
 
 ## Connected to
 
 - **owns:** `opencode` agent rows
 - **owned-by:** `tokenscope ingest opencode` (`tokenscope/opencode.py:run`)
-- **joins:** [sdk-and-otel](sdk-and-otel.md), [hooks-and-init](hooks-and-init.md)
+- **joins:** [health](../reports/health.md), [sdk-and-otel](sdk-and-otel.md), [hooks-and-init](hooks-and-init.md)
 - **looks-like-but-is-not:** Hermes `state.db`, also SQLite session data, is read by [loaders](../ledger/loaders.md).
 
 ## If you change this

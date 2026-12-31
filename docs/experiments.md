@@ -84,6 +84,9 @@ ingested from agent files) unless you raise `TOKENSCOPE_RETENTION_SECONDS`, so a
   the calls on a side are not recorded, a shift can be neither shown nor ruled out: `improved` becomes `improved (projects not known)`, and other
   verdicts stay. That is always so for SDK and OTLP sources and for work in the home folder. The 14-day baseline and the control are
   checked the same way, each with its own projects. In `--json`: `project_mix_shift_points` and `project_mix_flag`, `null` when not known.
+- **Calls that were never recorded.** The verdict is followed by the [capture state](measurement.md#calls-that-were-never-recorded) of each profile. Use that the
+  source counted and stored no call for is set against the claim (`capture_gap_sessions`, `capture_gap_at_most` per side). `not_checked`
+  is stated and withholds nothing.
 - **Quality guard.** Outcomes (the outcome store written by `tokenscope outcome record|run`, or `--results` files) are
   joined to the ledger as in `tokenscope outcomes`. An outcome counts only if it covers at least one call of an affected
   profile (known usage or not) and ALL its calls fall inside BEFORE or inside AFTER, so its cost never crosses the start;

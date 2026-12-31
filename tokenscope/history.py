@@ -822,7 +822,7 @@ def _span(days):
     return day_text(days[0]) if len(days) == 1 else f'{len(days)} days, {day_text(days[0])} to {day_text(days[-1])}'
 
 
-def _compare(home, records, wanted, live, mult, first, middle, last, now):
+def _compare(home, records, wanted, live, mult, first, middle, last, now, short):
     """experiment.report's comparison, over the two periods: same thresholds, same tests. (cost, quality, verdict, doubts)"""
     from . import experiment as ex, modelcaps, outcomes, projects
     tasks, why = ex.load_outcomes(home, window_start=first * DAY)
@@ -838,9 +838,9 @@ def _compare(home, records, wanted, live, mult, first, middle, last, now):
                                          (d['compressions'] - d['rebuilt'] - d['kept'] - d['silent'], None, False)) for _ in range(n)]
     lost = outcomes.may_have_run(outcomes.lost_calls(rows, meta, now=now, named=wanted), rows, meta)
     absent = {**outcomes.may_have_run(outcomes.without_rows(rows, meta, now=now, named=wanted), rows, meta), **lost}
-    before, after, _ = ex._compare_profiles(rows, meta, mult, wanted, windows, modelcaps.load(home), lost, events)
+    before, after, _ = ex._compare_profiles(rows, meta, mult, wanted, windows, modelcaps.load(home), lost, events, short)
     cost = ex.compare(before, after)
-    quality = ex.quality(tasks, rows, meta, mult, wanted, windows, why or (None if tasks else 'no outcomes recorded'), absent)
+    quality = ex.quality(tasks, rows, meta, mult, wanted, windows, why or (None if tasks else 'no outcomes recorded'), absent, short)
     # what was stored, if it was under the key of now; else what the session's own record still says
     of = {(rec.name, sid): s['project'] if folders.current(s['project']) else
           folders.stamp(folders.project(known.get((rec.name, sid)) or known.get(sid))) or s['project']
@@ -854,7 +854,8 @@ def _compare(home, records, wanted, live, mult, first, middle, last, now):
     for m, side in ((before, 'before'), (after, 'after')):
         cost[side] = dict(main_calls=m['calls'], sessions=m['sessions'], weighted_per_main_call=m['wu_per_call'],
                           all_use_per_answered_call_at_least=m['consumed_per_answered_call_at_least'], model_mix=m['model_mix'],
-                          calls_not_in_ledger=m['calls_not_in_ledger'])
+                          calls_not_in_ledger=m['calls_not_in_ledger'], capture_gap_sessions=m['capture_gap_sessions'],
+                          capture_gap_at_most=m['capture_gap_at_most'])
     return cost, quality, ex.gated(cost['verdict'], quality), doubts
 
 
@@ -888,6 +889,7 @@ def _experiments(home, store, names, since):
 
 def build(home, only=None, days=28, now=None, store=None, _read=None):
     """The report as a dict (schemas/history.json). Reads only. `_read`: (live, mult, records) that the caller has read already."""
+    from . import capture  # it needs this module
     from .experiment import STORE
     home, now = Path(home), time.time() if now is None else now
     last = day_of(now)  # today is not finished, so it is in neither period
@@ -905,6 +907,8 @@ def build(home, only=None, days=28, now=None, store=None, _read=None):
     active = [r for r in chosen if r.name in wanted]
     starts = {r.name: r.start for r in chosen if r.start is not None}
     uncovered, silent = sources.change_coverage(starts, earlier, later, first * DAY)
+    short = capture.load(home, mult=mult, hashed=True)  # {(profile, session hash): (most units its source counted beyond its calls, from, to)}
+    beside = capture.beside(home, wanted, first * DAY)
     reasons, notes = [r.lost for r in records if r.lost], []  # any profile's: a session may have delegated to it
     if not earlier or not later:
         reasons.append('no calls are recorded in ' + ('either period' if not wanted else 'the earlier period' if later else 'the later period'))
@@ -912,7 +916,7 @@ def build(home, only=None, days=28, now=None, store=None, _read=None):
     reasons += [f'{p}: {why} ({_span(ds)})' for p, whys in _coverage(active, first, last)[0].items() for why, ds in whys.items()
                 if not (p in uncovered and why in ('not recorded', 'the record starts during this day'))]
     withheld, answer = bool(reasons), 'cannot_tell'
-    cost, quality, verdict, doubts = (_compare(home, records, wanted, live, mult, first, middle, last, now)
+    cost, quality, verdict, doubts = (_compare(home, records, wanted, live, mult, first, middle, last, now, short)
                                       if earlier and later else (None, None, None, []))
     if withheld and cost:  # no change figure over a period that was only partly recorded
         cost.update(verdict='withheld', diff=None, rel=None, interval_rel=None, break_even_per_failed_call=None,
@@ -936,6 +940,11 @@ def build(home, only=None, days=28, now=None, store=None, _read=None):
     if undated := sum(r.days[UNDATED]['calls'] for r in chosen if UNDATED in r.days):
         notes.append(f'{undated:,} calls without a usable start time are in no day')
 
+    notes += [f'capture: {x}' for x in beside['notes']]
+
+    def beyond(a, b):
+        return sum(capture.within(short, [r.name for r in chosen], a * DAY, b * DAY).values())
+
     results, why = _experiments(home, store or STORE, names, first * DAY)
     notes += [why] if why else []
 
@@ -944,8 +953,10 @@ def build(home, only=None, days=28, now=None, store=None, _read=None):
         use = _use([g for r in chosen for g in r.usage if a <= g['day'] < b], mult)
         if not use['calls'] and (gaps or not active):  # nothing recorded is not nothing used
             use = dict.fromkeys(use)
-        elif gaps:
+        elif gaps or (more := beyond(a, b)) == math.inf:
             use['weighted_bounds'][1] = None
+        elif more and use['weighted_bounds'][1] is not None:
+            use['weighted_bounds'][1] += math.ceil(more)
         gone = lambda why: sum(g['calls'] for r in active for g in r.gaps if g['why'] == why and g['first'] < b and g['last'] >= a)  # noqa: E731
         return dict(first_day=day_text(a), last_day=day_text(b - 1), days=b - a, days_wholly_recorded=whole,
                     profiles=earlier if side == 'before' else later, **use,
@@ -958,9 +969,10 @@ def build(home, only=None, days=28, now=None, store=None, _read=None):
         gaps = {r.name: why for r in active if (why := r.partial(day))}
         if not groups and (gaps or not active):
             return dict(day=day_text(day), calls=None, weighted=None, weighted_bounds=None, unknown_usage_calls=None, partly_recorded=gaps)
-        u = _use(groups, mult)
+        u, more = _use(groups, mult), beyond(day, day + 1)
+        lo, hi = u['weighted_bounds']
         return dict(day=day_text(day), calls=u['calls'], weighted=u['weighted'],
-                    weighted_bounds=[u['weighted_bounds'][0], None if gaps else u['weighted_bounds'][1]],
+                    weighted_bounds=[lo, None if gaps or hi is None or more == math.inf else hi + math.ceil(more)],
                     unknown_usage_calls=u['unknown_usage_calls'], partly_recorded=gaps)
     return dict(
         schema='tokenscope.history.v1', label=LABEL, question=f'more efficient than in the {days} days before?', answer=answer,
@@ -969,7 +981,7 @@ def build(home, only=None, days=28, now=None, store=None, _read=None):
         quality=quality and {k: quality[k] for k in ('status', 'reason', 'diff', 'interval', 'cost_per_accepted', 'skipped')},
         configuration=configuration, changes=_changes(chosen, first, middle, last),
         experiments=results,
-        notes=notes, daily=[daily(d) for d in range(first, last)],
+        capture=beside['profiles'], notes=notes, daily=[daily(d) for d in range(first, last)],
         store=dict(max_days=MAX_DAYS, max_bytes=MAX_BYTES, profiles=[
             dict(profile=r.name, stored=r.stored, bytes=r.bytes, first_day=None if r.start is None else day_text(day_of(r.start)),
                  days=sum(d != UNDATED for d in r.days), usable=r.lost is None) for r in chosen]))

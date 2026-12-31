@@ -24,7 +24,7 @@ import time
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from statistics import median
 
-from . import anomalies, attrib, claims, experiment, latency, modelcaps, outcomes, sources
+from . import anomalies, attrib, capture, claims, experiment, latency, modelcaps, outcomes, sources
 from .core import identifier, taskkill_tree
 from .diagnose import DEFAULT_WEIGHTS, LABEL, usage_known
 from .export import write_atomic
@@ -272,12 +272,14 @@ def saved_exposure(attempt, declaration):
     return evidence
 
 
-def window_cost(a, rows, failed, meta, mult, llm=True, caps=None):
+def window_cost(a, rows, failed, meta, mult, llm=True, caps=None, gaps=None):
     """Cost block of one attempt from ledger `rows` (answered) with a.started_at <= started_at <= a.ended_at, minus
     rows of sessions that started before the attempt (`excluded_calls`; see `scoped`). status 'known' with weighted
     units, or 'unknown' with a reason and weighted None. llm=False declares zero. `failed` attempts are paid for too: one
     with reported usage is in `weighted`; one without is counted in `failed_unknown_calls`. `weighted_bounds` = [least, most]
-    the attempt can have used, for a comparison: measure.claim_bounds of every call, most = None without an upper end."""
+    the attempt can have used, for a comparison: measure.claim_bounds of every call, most = None without an upper end. `gaps`
+    (capture.load): what the source of its sessions counted and stored no call for, or of a session without calls that began in
+    the attempt. It is in the most, and in `capture_gap` (None without a known size), never in `weighted`."""
     lo, hi = a['started_at'], a['ended_at']
     inw, out, unscoped = scoped(rows, lo, hi, meta)
     lost = scoped(failed, lo, hi, meta)[0]
@@ -288,6 +290,12 @@ def window_cost(a, rows, failed, meta, mult, llm=True, caps=None):
                     input_tokens=0, output_tokens=0, cache_read_tokens=0, cache_write_tokens=0)
     least, most = add(claim_bounds(r, DEFAULT_WEIGHTS, attrib._multiplier(model_of(r, meta), mult), modelcaps.resolve(caps or {}, model_of(r, meta))[0])
                       for r in inw + lost) if inw or lost else (0.0, UNBOUNDED)
+    here, elsewhere = ({(r.get('profile'), r.get('session_id')) for r in rs} for rs in (inw + lost, out))
+    more = [m for k, (m, first, _) in (gaps or {}).items() if k in here or k not in elsewhere and lo <= first <= hi]
+    if more:
+        beyond = sum(more)
+        most += beyond
+        block['capture_gap'] = None if beyond == UNBOUNDED else round(beyond, 3)
     block['weighted_bounds'] = [round(least, 3), None if most == UNBOUNDED else round(most, 3)]
     unknown = [r for r in inw if not usage_known(r)]
     blank = dict(weighted=None, input_tokens=None, output_tokens=None, cache_read_tokens=None, cache_write_tokens=None)
@@ -329,12 +337,16 @@ def attach_costs(home, attempts, llm_of, since, profiles=None):
     lat = sources.load_latency_rows(home, only=profiles, since=since)
     meta, mult = sources.load_sessions(home), sources.load_config(home).get('multipliers') or {}
     lost, caps = sources.unreadable(home, profiles, since), modelcaps.load(home)
+    gaps = {k: v for k, v in capture.load(home, every, mult).items() if not profiles or k[0] in profiles}
     for a in attempts:
-        c = a['cost'] = window_cost(a, rows, failed, meta, mult, llm_of[a['task']], caps)
+        c = a['cost'] = window_cost(a, rows, failed, meta, mult, llm_of[a['task']], caps, gaps)
         if lost and llm_of[a['task']]:  # its calls may be in the ledger that was skipped
             c.update(status='unknown', weighted=None, weighted_bounds=[c['weighted_bounds'][0], None],
                      reason=f"the ledger of {', '.join(lost)} could not be read")
         c['ttfc_s'], c['ttfc_missing'] = _first_chunks(lat, a['started_at'], a['ended_at'], meta)
+    first, last = min(a['started_at'] for a in attempts), max(a['ended_at'] for a in attempts)
+    return capture.beside(home, {r['profile'] for r in every if first <= r['started_at'] <= last}
+                          | {p for p, _ in capture.within(gaps, capture.OWN_TOTALS, first, last)}, since)
 
 
 def _utc(ts):
@@ -398,11 +410,11 @@ def run_suite(home, suite_path, label=None, run_id=None, show=False, extra_env=N
                                     end=a['ended_at'], labels=dict(suite=suite['suite'], run=run_id, task=a['task'],
                                                                   attempt=str(a['attempt']), config=label))
     ended = time.time()
-    attach_costs(home, attempts, {t['id']: t.get('llm', True) for t in suite['tasks']}, started, profiles)
+    captured = attach_costs(home, attempts, {t['id']: t.get('llm', True) for t in suite['tasks']}, started, profiles)
     m = dict(version=1, run_id=run_id, suite=suite['suite'], suite_sha256=suite_hash(suite), label=label,
              attribution=ATTRIBUTION, **({'profiles': profiles} if profiles else {}),
              env={k: hashlib.sha256(v.encode()).hexdigest() for k, v in sorted(cfg_env.items())},
-             started_at=started, ended_at=ended, started=_utc(started), ended=_utc(ended), attempts=attempts)
+             started_at=started, ended_at=ended, started=_utc(started), ended=_utc(ended), capture=captured, attempts=attempts)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     write_atomic(path, json.dumps(m, indent=2) + '\n')
     return m
@@ -497,10 +509,10 @@ def cost_bounds(cost):
     return cost['weighted'], UNBOUNDED if cost.get('failed_unknown_calls', cost.get('failed_calls')) else cost['weighted']
 
 
-def _cost_verdict(ub, uh):
+def _cost_verdict(ub, uh, short=0):
     """(verdict, reason or None) for units (least, most, count): every attempt, whether or not its cost is known. A direction
     comes from claims.cheaper, with every missing number against it; with a missing number and no direction nothing is
-    concluded, not even "no change"."""
+    concluded, not even "no change". `short`: how many attempts have a capture gap (window_cost)."""
     t = experiment.THRESHOLD
     if min(len(ub), len(uh)) < MIN_N:
         return 'inconclusive', f'fewer than {MIN_N} attempts on a side'
@@ -510,7 +522,8 @@ def _cost_verdict(ub, uh):
         return 'regression', None
     missing = sum(lo != hi for lo, hi, _ in ub + uh)
     if missing:
-        return 'inconclusive', f'{missing} attempts include calls whose usage is not known'
+        return 'inconclusive', f'{missing} attempts include ' + ('use that their source counted and stored no call for' if short == missing
+                                                                 else 'calls whose usage is not known')
     if not all(sum(n for *_, n in u) for u in (ub, uh)):
         return 'inconclusive', 'no accepted attempt on a side: its cost per accepted attempt is undefined'
     w = claims.worst_case(ub, uh, reps=experiment._reps(ub, uh))
@@ -534,7 +547,7 @@ def _cost_metric(ab, ah, accepted=False):
     ub, uh = ([(*cost_bounds(a['cost']), a['passed'] if accepted else 1) for a in x] for x in (ab, ah))
     kb, kh = ([a['cost']['weighted'] for a in x if a['cost']['status'] == 'known'] for x in (ab, ah))
     unknown, (nb, nh) = [len(ab) - len(kb), len(ah) - len(kh)], (sum(n for *_, n in u) for u in (ub, uh))
-    verdict, reason = _cost_verdict(ub, uh)
+    verdict, reason = _cost_verdict(ub, uh, sum('capture_gap' in a['cost'] for x in (ab, ah) for a in x))
     why = recorded_differently(ab, ah)
     if why:
         verdict, reason = 'inconclusive', why
@@ -577,12 +590,30 @@ def compare_runs(base, head):
     verdicts = [m['verdict'] for m in metrics.values()]
     code = REGRESSION if 'regression' in verdicts else OK
     return dict(note=NOTE, label=LABEL, base=_ident(base), head=_ident(head), overall=_overall(metrics), metrics=metrics, tasks=tasks,
-                regressed_tasks=[t for t, m in tasks.items() if m['verdict'] == 'regression'],
+                capture={k: _captured(m) for k, m in (('base', base), ('head', head))}, regressed_tasks=[t for t, m in tasks.items() if m['verdict'] == 'regression'],
                 any_inconclusive='inconclusive' in verdicts), code
+
+
+NOT_COMPARED = 'whether every call was recorded is not checked: the run was made before that was compared'
+
+
+def _captured(m):
+    """What a run says about calls that were never recorded (capture.beside), None when it was made before that was asked."""
+    c = m.get('capture')
+    return c if isinstance(c, dict) and isinstance(c.get('notes'), list) and isinstance(c.get('profiles'), dict) else None
 
 
 def _ident(m):
     return dict(run_id=m['run_id'], label=m['label'], attempts=len(m['attempts']), suite_sha256=m['suite_sha256'][:12])
+
+
+def capture_lines(sides):
+    """_captured() of each named side as text, what several of them say only once."""
+    said = {}
+    for name, c in sides.items():
+        for x in [NOT_COMPARED] if c is None else c['notes']:
+            said.setdefault(x, []).append(name)
+    return [f"capture ({', '.join(names)}): {x}" for x, names in said.items()]
 
 
 def render(r):
@@ -602,6 +633,7 @@ def render(r):
             extra += f", change {pct_range_text(m['change_pct_bounds'])}" if m.get('change_pct_bounds') else ''
         lines.append(f"{name:<18}{m['verdict'].upper()}{extra}" + (f"; {m['reason']}" if m.get('reason') else ''))
     lines.append(f"overall: {r['overall']}")
+    lines += capture_lines(r['capture'])
     for t, m in r['tasks'].items():
         lines.append(f"  task {t}: {m['verdict']} ({m['base_n']}/{m['head_n']} attempts)")
     return '\n'.join(lines)

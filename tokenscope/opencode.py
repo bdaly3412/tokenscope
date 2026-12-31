@@ -23,7 +23,7 @@ from collections import Counter, defaultdict
 from contextlib import closing
 from pathlib import Path
 
-from . import sdk, sources
+from . import capture, sdk, sources
 from .claudecode import _int, combine, complete, new_context
 
 AGENT = 'opencode'
@@ -101,6 +101,38 @@ def _uncovered(db):
         return 0
     return db.execute("SELECT count(*) FROM session_v2 s WHERE s.tokens_output > 0 AND NOT EXISTS (SELECT 1 FROM "
                       "session_message m WHERE m.session_id = s.id AND m.type = 'assistant')").fetchone()[0]
+
+
+def _totals(db):
+    """{session id: (usage dict of the session's own totals, created, updated)}. OpenCode adds up every request there, also
+    those it stores no message for."""
+    names = ('tokens_input', 'tokens_output', 'tokens_reasoning', 'tokens_cache_read', 'tokens_cache_write', 'time_created', 'time_updated')
+    if not {'id', *names} <= _columns(db, 'session_v2'):
+        return {}
+    out = {}
+    for sid, *counts, created, updated in db.execute(f"SELECT id, {', '.join(names)} FROM session_v2"):
+        inp, visible, think, read, write = map(_big, counts)
+        if _text(sid):
+            out[sid] = ({'input_tokens': None if None in (inp, read, write) else inp + read + write, 'cached_input_tokens': read,
+                         'output_tokens': None if None in (visible, think) else visible + think, 'cache_write_tokens': write},
+                        _ms(created), _ms(updated))
+    return out
+
+
+def _big(v):
+    """A session's sum, which may exceed what one call can hold (_num)."""
+    return v if type(v) is int and v >= 0 else None
+
+
+def _captured(totals, events):
+    """capture.save's `found`: every session with a total, against the events the ledger takes."""
+    calls, found = defaultdict(list), {}
+    for e in events:
+        calls[e['session_id']].append(e)
+    for sid, (total, first, last) in totals.items():
+        if any(total.values()) or sid in calls:
+            found[sid] = dict(missing=capture.shortfall(total, calls[sid]), first=first, last=last)
+    return found
 
 
 def _rows(db, skipped):
@@ -458,7 +490,7 @@ def ingest(data_dir, home=None, since_days=None, dry_run=False, now=None):
     database copies; ``sdk.record_files`` deduplicates on re-runs."""
     now = now or time.time()
     since = now - since_days * 86400 if since_days else None
-    skipped, found, key = Counter(), {}, sdk.setup_key(home, AGENT, dry_run)
+    skipped, found, totals, taken, key = Counter(), {}, {}, [], sdk.setup_key(home, AGENT, dry_run)
     files = databases(data_dir, skipped)
     for path in files:
         try:
@@ -468,18 +500,25 @@ def ingest(data_dir, home=None, since_days=None, dry_run=False, now=None):
                     if e is not None:  # another channel database's copy only fills what the first did not know
                         old = found.get(e['event_id'])
                         found[e['event_id']] = e if old is None else combine(old, e)
+                for sid, new in _totals(db).items():  # of two copies the one that counted more
+                    if sid not in totals or (new[0]['output_tokens'] or 0) > (totals[sid][0]['output_tokens'] or 0):
+                        totals[sid] = new
         except (OSError, sqlite3.Error):
             skipped['unreadable_db'] += 1
     events = []
     for e in found.values():
-        if since is not None and e['started_at'] < since:
-            skipped['before_since'] += 1
-            continue
         try:
             sdk.validate(e)
-            events.append(e)
+            taken.append(e)
         except ValueError:
-            skipped['rejected_invalid'] += 1
+            if since is None or e['started_at'] >= since:
+                skipped['rejected_invalid'] += 1
+                continue
+        if since is not None and e['started_at'] < since:
+            skipped['before_since'] += 1
+        else:
+            events.append(e)
+    captured = _captured(totals, taken)  # whatever `since` leaves out: it is about the source, not about this run
     out, upgraded, issues = {}, 0, []
     stored = sdk.ingest_files(AGENT, events, home, out, skipped, full=since is None, dry_run=dry_run, now=now)
     if stored:  # some were already stored: fill what this read knows and the row does not
@@ -488,9 +527,14 @@ def ingest(data_dir, home=None, since_days=None, dry_run=False, now=None):
         except (OSError, sqlite3.Error) as exc:  # the new rows are committed; report, don't fail
             upgraded = None
             issues.append(f'upgrade skipped: {type(exc).__name__}')
+    if captured and not dry_run:
+        try:
+            capture.save(sdk.ledger_path(sources.hermes_home(home), AGENT), captured, now=now)
+        except (OSError, sqlite3.Error) as exc:
+            issues.append(f'capture check not kept: {type(exc).__name__}')
     skipped = {k: v for k, v in sorted(skipped.items()) if v}
     return {'files': len(files), **out, 'upgraded': upgraded, 'skipped': skipped,
-            'dry_run': dry_run, **({'issues': issues} if issues else {})}
+            'capture': capture.summary(captured), 'dry_run': dry_run, **({'issues': issues} if issues else {})}
 
 
 def run(args):
@@ -510,4 +554,6 @@ def run(args):
         skips = ', '.join(f'{k} {v}' for k, v in out['skipped'].items()) or 'none'
         print(f"files {out['files']}, calls {out['calls']}, written {out['written']}, "
               f"duplicates {out['duplicates']}, skipped: {skips}" + (' (dry run: nothing written)' if args.dry_run else '') + sdk.full_text(out))
+        if out['capture']['sessions_compared']:
+            print(capture.compared(AGENT, out['capture']))
     return 0

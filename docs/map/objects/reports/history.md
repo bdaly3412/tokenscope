@@ -26,7 +26,7 @@ The ledger keeps seven days, 90 for ingested files. Sums are grouped by which co
 - Projects: `tokenscope/projects.py:Folders.stamp`; `tokenscope/history.py:roll` makes the key. A stored one without a colon is a hash of a name, from before.
 - Settings: a Hermes profile's are a change log (`tokenscope/history.py:_roll_config`); other agents' come with each call and are counted per day and value (`tokenscope/history.py:_put`, table `setup`). `tokenscope/history.py:_settings` gives both one shape.
 - `tokenscope/history.py:_configuration` judges one profile and never credits a change of version, model or project; `tokenscope/history.py:_moved` is three-valued, None when unknown calls decide.
-- Report: `tokenscope/history.py:Record` rolls the newest rows into a copy in memory; `tokenscope/history.py:_rows` and `tokenscope/history.py:_calls` make rows; `tokenscope/history.py:build` withholds.
+- Report: `tokenscope/history.py:Record` rolls the newest rows into a copy in memory; `tokenscope/history.py:_rows` and `tokenscope/history.py:_calls` make rows; `tokenscope/history.py:build` withholds, also for known gaps in what was recorded (`tokenscope/capture.py:load`).
 
 ## Connected to
 
