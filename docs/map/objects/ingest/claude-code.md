@@ -5,8 +5,8 @@ status: verified
 verified: 2026-12-26 514bcda
 title: claude-code
 description: Ingest Claude Code transcripts and derive their tool results
-files: [tokenscope/claudecode.py]
-tests: [tests/test_claudecode.py, tests/test_review_split.py, tests/test_integrity.py, tests/test_composition.py, tests/test_composition_sources.py, tests/test_history_config.py]
+files: [tokenscope/claudecode.py, tokenscope/fanout.py]
+tests: [tests/test_claudecode.py, tests/test_review_split.py, tests/test_integrity.py, tests/test_composition.py, tests/test_composition_sources.py, tests/test_history_config.py, tests/test_fanout.py]
 ---
 
 # claude-code
@@ -28,7 +28,7 @@ One response spans several transcript lines, may appear in several files and may
 - How Claude Code was set up at each response: `tokenscope/claudecode.py:_Setup`, from an allowlist; names and texts stay in memory.
 - `tokenscope ingest` reads every transcript. The automatic update (`changed=True`) skips files that match `claude-code-checkpoint.json`; a file with a deferred response is never in it.
 - `tokenscope/claudecode.py:complete` and `tokenscope/claudecode.py:combine` complete stored Codex and OpenCode rows; `tokenscope/claudecode.py:session_meta` gives a session's project.
-- `tokenscope/claudecode.py:load_tool_results` runs at report time, stores nothing; a subagent is its own session `<sessionId>:<agentId>`. `tokenscope/claudecode.py:load_contexts` (for [composition](../reports/composition.md)) maps responses to contexts and lists what was loaded, with the system prompt and tools of each recorded request.
+- `tokenscope/claudecode.py:load_tool_results` runs at report time, stores nothing; a subagent is its own session `<sessionId>:<agentId>`. `tokenscope/claudecode.py:load_contexts` (for [composition](../reports/composition.md)) maps responses to contexts and lists what was loaded, with the system prompt and tools of each recorded request. Both read one transcript at a time, in several processes when started from the command line (`tokenscope/fanout.py:each`).
 
 ## Connected to
 

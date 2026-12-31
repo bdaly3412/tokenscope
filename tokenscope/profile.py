@@ -488,8 +488,8 @@ def run(args):
     cfg = sources.load_config(home)
     mult = {**(cfg.get('multipliers') or {}), **(args.multipliers or {})}
     tasks, note = (None, None) if args.session else _load_outcomes(home, args)
-    meta = sources.load_sessions(home)
     every = sources.load_attempts(home, None if tasks else only, None if tasks else since, columns=COLUMNS)  # one read serves both
+    meta = sources.load_sessions(home, rows=None if args.session else every)
     rows = [r for r in every if r['started_at'] >= since and (not only or r['profile'] in only)]
     results, read = sources.load_outputs(home, only, since, source=source, claude_dir=claude_dir)
     session, lost = None, sources.unreadable(home, only)

@@ -393,6 +393,13 @@ def test_codex_without_its_files_answers_from_the_counters_alone(tmp_path, monke
     assert 'codex session files' in d['support']['components']['reason']
 
 
+def test_equally_large_contexts_come_in_the_same_order_in_every_run(tmp_path, monkeypatch):
+    monkeypatch.setenv('CODEX_HOME', str(tmp_path / 'none'))
+    sdk.record_many([dict(e, event_id=f'{s}{e["event_id"]}', session_id=s) for s in 'hbfdgace' for e in events('codex', 1)], tmp_path / 'home')
+    order = [c['session'] for c in composition.load(tmp_path / 'home')[1]]
+    assert order == sorted(order) and len(order) == 8
+
+
 def test_a_codex_output_logged_before_its_counters_is_not_in_that_call():
     ctx = composition._context('codex', 'agent:codex', 's', covered=True)
     ctx['calls'] = [dict(started_at=t, input_tokens=1_000, model='m') for t in (10, 20, 30)]

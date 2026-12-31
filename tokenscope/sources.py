@@ -335,7 +335,7 @@ def _each_state(home, only=None, *, strict=False):
             continue
 
 
-def load_sessions(home, only=None, dirs=None, *, strict=False):
+def load_sessions(home, only=None, dirs=None, *, strict=False, rows=None, folders=True):
     """session_id -> dict(profile, model, cwd, root, parent, started) merged over state.db files. Default: all profiles,
     unfiltered (delegation trees cross profiles). With `only` (profile names), just those profiles' state.db files are
     opened: the dashboard uses it so one profile's page never shows another's model or project metadata. `started` is
@@ -345,6 +345,8 @@ def load_sessions(home, only=None, dirs=None, *, strict=False):
     cwd, the parent it names, and ``parent_known`` (the files could say whether there is one). Held in memory only.
     A session whose SDK events named a project, and whose folder is not known, has that name in ``project``.
     ``projects.of(result)`` tells the project of each.
+    A report that uses the metadata of its own calls only passes them as ``rows``, and one that needs no folder or parent,
+    only the model, passes ``folders=False``: then an agent's files are not opened for sessions that could not matter.
     Strict exposure capture reads Hermes state.db metadata only (the source of its tool rows), propagating read failures."""
     from .projects import Sessions  # it reads a key through cachebust, which imports this module
 
@@ -378,14 +380,19 @@ def load_sessions(home, only=None, dirs=None, *, strict=False):
             continue
     if strict:
         return meta
-    said, wanted = _named_projects(home, only), agent_sessions(home, only)
-    for agent in {**wanted, **said}:
-        found = {}
-        if agent in wanted:
+    seen = None if rows is None else {r['session_id'] for r in rows}
+    said, recorded_ids = _named_projects(home, only), agent_sessions(home, only)
+    for agent in {**recorded_ids, **said}:
+        wanted, named, found = recorded_ids.get(agent, set()), said.get(agent, {}), {}
+        if not folders:  # an agent's files name no model, but an id Hermes also has stops being known by either
+            wanted, named = {s for s in wanted if s in meta}, {s: p for s, p in named.items() if s in meta}
+        elif seen is not None and agent == 'claude-code':  # one file a session, and none names a parent to follow
+            wanted = wanted & seen
+        if wanted:
             with contextlib.suppress(OSError, sqlite3.Error, ValueError):
                 mod = _adapter(agent)
-                found = mod.session_meta(mod.default_dir((dirs or {}).get(agent)), wanted[agent])
-        name, named = f'agent:{agent}', said.get(agent, {})
+                found = mod.session_meta(mod.default_dir((dirs or {}).get(agent)), wanted)
+        name = f'agent:{agent}'
         for sid in {**found, **named}:
             m = found.get(sid) or dict(cwd=None, parent=None, parent_known=False)
             add(name, sid, dict(profile=name, model=None, cwd=m['cwd'], root=None, parent=m['parent'], started=None,

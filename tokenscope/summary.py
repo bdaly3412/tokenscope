@@ -54,7 +54,7 @@ def build(home, only=None, days=1, now=None, home_dir=None, calendar=False, mult
     rows = load_attempts(home, only, since=pstart)  # what was used, so failed attempts too
     cur = [r for r in rows if r['started_at'] > start]
     prev = [r for r in rows if pstart <= r['started_at'] <= pend and r['started_at'] <= start]
-    meta = load_sessions(home, only if scope_sessions else None)  # scope_sessions: session metadata stays inside `only`
+    meta = load_sessions(home, only if scope_sessions else None, rows=rows)  # scope_sessions: session metadata stays inside `only`
     results, read = ([], None) if light else load_outputs(home, only, since=start)  # light: the caller wants no tools/waste
     by = _weigh(cur, meta, mult)
     proj = projects_report(cur, meta, home_dir=home_dir, top=None, multipliers=mult)
