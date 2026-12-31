@@ -2,7 +2,7 @@
 
 [Design standard](../DESIGN.md) · [How the page works today](dashboard-standalone.md) · issue #203
 
-Status, 2026-12-31: built. The page follows `DESIGN.md`, every step below is done, and what nobody has checked yet is [at the end](#checked-and-not-checked).
+Status, 2026-12-31: built. The page follows `DESIGN.md`, every step below is done, and what was checked in a real browser, and what still needs a person, is [at the end](#checked-and-not-checked).
 
 ## What was wrong
 
@@ -93,11 +93,39 @@ python scripts/design_tokens.py --check
 
 ### Checked and not checked
 
-Looked at as pictures, light and dark, at 320, 390, 768, 1024 and 1440px (not every pair): demo data for 5 and 30 days, 8 agents with 40-character names, one SDK agent, only OpenCode, 10,000 sessions over 90 days, usage that nobody reported, a day of zero usage, one ledger and every ledger unreadable, an empty home, failed sections, a chat near its limit, open details and two sessions compared.
+**In a real browser,** on 2026-12-31: Chromium 140 (Qt WebEngine 6.140, offscreen, Linux) against `tokenscope dashboard` with its real security policy, on synthetic homes only. No other engine was used: not Firefox, not Safari.
 
-`tests/test_dashboard_page.py` runs the whole script under Node on what the server really answers for most of those homes. It opens every disclosure, uses every menu and presses the buttons in the timeline, the sessions and the context tabs.
+| Checked | Result |
+|---|---|
+| Keyboard only: tab order in both directions at 1440 and 390px, agent menu, Escape, days, opening and comparing sessions | 51 stops in reading order, each with a visible outline and none under the bar. Fixed: stepping to the last day, and Retry, sent the keyboard back to the top of the page |
+| Names, roles and headings, from the browser's accessibility tree | Every control has a name. Fixed: three charts were 98 separate graphics, the headings of the day panel hung under the lane before it, and the heading of the total ran two words together |
+| 320, 390, 768, 1024 and 1440px, and 720 and 512px for 200% zoom of a 1440 and a 1024px window | Nothing scrolls sideways except two wide tables on narrow screens, inside their own frame. Fixed: targets of 34 to 38px on phones and 18 to 23px with a pointer |
+| Forced colours, light and dark, by emulation | Hatching and outlines stay. Fixed: the chosen range and session lost their mark, and chart text kept its own grey |
+| Reduced motion | No transition is left |
+| Printing to PDF on A4, with and without background graphics | Fixed: agents, meters and hatching vanished, a dark page printed black, and the controls were printed |
+| Links in the bar, at six widths | No heading ends up under the bar. Fixed: the last link was never marked as the current one |
+| Loading, with each answer held back in turn at 390, 900 and 1440px | Fixed: the footer could be painted first and then jump, and the lead grew when it was filled (layout shift up to 1.0, now at most 0.03) |
+| Console and policy | No violation of the policy. Fixed: `ResizeObserver loop completed with undelivered notifications` (charts were drawn inside the observer) and a 404 for the icon |
+| Demo data for 5 and 30 days, a million calls at 14 and 90 days, 8 agents with 40-character names, usage nobody reported, one day of one agent, an empty home, an unreadable one | Looked at as pictures. Fixed: words set as large as a figure broke badly |
 
-**Nobody has checked** the page in a real browser under the real security policy: keyboard only, a screen reader, forced colours, 200% zoom, touch, printing, scrolling with the sticky bar, and the timings against the budgets in `DESIGN.md`. The pictures come from a previewer that has no server.
+**Speed,** the page before and after these changes in turn, on one Linux machine that was busy with other work the whole time. The home had a million calls, 2,188 of them in the 14 days shown. Medians, with the lowest and highest of 7 and 8 loads, and of 28 and 32 for a warm page:
+
+| | Before | After | Budget |
+|---|---|---|---|
+| Complete, new server | 1,401 ms (1,041 to 2,738) | 1,452 ms (1,072 to 1,856) | - |
+| Complete, warm | 126 ms (46 to 369) | 148 ms (80 to 251) | 60 ms |
+| Another range | 912 ms (697 to 1,533) | 971 ms (719 to 1,235) | - |
+| Longest gap while scrolling | 50 ms (33 to 83) | 50 ms (50 to 67) | 34 ms |
+| Layout shift while loading | 0.08 (0.08 to 0.99) | 0.00 (0.00 to 0.00) | - |
+| Server peak after the whole page | 440 MB (367 to 532) | 433 MB (290 to 547) | 160 MB |
+
+The spread is far wider than the difference, so this shows no change in speed, and it cannot rule out a small one: charts are now drawn before the page counts as complete. The budgets for a warm page and for scrolling were **not met here, before or after**. Repeat this on a quiet machine before drawing a conclusion.
+
+The server peak is over its budget for another reason. Read alone on that home, `composition` (the Context section) took 1.0 GB and 4.4 s, and `health` (**Everything that was checked**) 1.9 GB and 20 s. The other routes stayed below 55 MB each.
+
+`tests/test_dashboard_page.py` runs the whole script under Node on what the server really answers for most of these homes. It opens every disclosure, uses every menu and presses the buttons in the timeline, the sessions and the context tabs. It also holds the fixes above that need no layout.
+
+**Still needs a person:** a screen reader (names and roles were read from the tree, nobody listened to the page), a real touch screen, a real high contrast theme of Windows, paper from a real printer, and somebody who has never seen the page. Firefox and Safari have not been tried.
 
 ### The Hermes tab and the desktop tab
 

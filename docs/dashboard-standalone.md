@@ -38,6 +38,7 @@ Standalone mode defaults to **all sources** (the same as the CLI with no `--prof
 |---|---|
 | **Bar** | How old the figures are. Open it to see when each agent was last [brought up to date](commands.md#automatic-update). When that did not work for an agent, the bar names it and the list says why and what to run |
 | **Lead** | Tokens in the range (reported input plus output; cache reads are part of input), the change against the period before or why there is none, and how full each agent's current chat is. When usage is missing it says "at least". When the range is longer than what is stored, a line says from which day on calls are stored |
+| **Look at first** | The first finding by name, with a link to it. Empty when nothing was found or the evidence is missing |
 | **Data line** | Whether these figures can be trusted for the chosen agent and range, with the reasons, what to do and, on request, everything `tokenscope health` shows ([rules](measurement.md#data-health)). It is open from the start when a ledger could not be read |
 | **Timeline** | Usage by agent, cache use and sessions over the same UTC days, at least seven. Click a day, or use the day menu, to read it in the panel beside the lanes: agents, cache, sessions started and how it compares with your own baseline. The table of exact values and the unusual days (at least 14 days are compared) open below |
 | **What to look at first** | Findings in the engine's order: evidence, then how directly you can act, then how many sessions. Each names the tool, model or agents it is about, as `tokenscope optimise` does; findings of one rule with the same advice share a row. **Why it is listed** has the rule, other explanations, trade-offs and how to check. Below them stands which agents' tool output was not checked |
@@ -51,6 +52,8 @@ A solid mark was measured by the provider and a hatched one was estimated. A das
 The rolling ranges of the lead (the last 24 hours, 7 days and so on) and the UTC days of the timeline do not start at the same moment, so their sums can differ slightly.
 
 Everything a mouse can do on a chart is also in a menu, a button or a table. Every disclosure is a native `<details>` element, so it opens with Enter or Space.
+
+The page can be printed. It prints in light colours without its controls and says which agent and range it shows. Open what you want on paper first, and scroll to **Context** once, because it is read only when you get there.
 
 ## API
 
