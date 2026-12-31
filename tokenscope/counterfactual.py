@@ -17,6 +17,7 @@ from . import outcomes, sources
 from .anomalies import QUALITY_MIN_TASKS, newcombe
 from .core import base_model, identifier, model_id
 from .diagnose import DEFAULT_WEIGHTS, usage_known, weighted
+from .measure import model_of
 
 SCHEMA = 'tokenscope.counterfactual.v1'
 LABEL = 'ESTIMATE, bounded by stated assumptions; weighted proxy units, not money; association, not proof'
@@ -205,7 +206,7 @@ def _target_block(key, joined, loose, by_key, meta, multipliers, base_key, band,
         rows.update(t.get('rowweights') or {})
     n, cps, lower = len(base), rep['weighted_per_success'], rep['lower_bound']
     blocked = bool(lower or rep['links']['time'] or damaged)  # no change or break-even figure then
-    assumed = sum(price_factor(by_key[k].get('model') or (meta.get(by_key[k].get('session_id')) or {}).get('model'), multipliers) is None for k in rows)
+    assumed = sum(price_factor(model_of(by_key[k], meta), multipliers) is None for k in rows)
     actual = dict(total=rep['total_weighted'], per_task=rep['weighted_per_attempted_task'], successes=rep['accepted_with_calls'],
                   rows_with_assumed_multiplier=assumed,
                   per_success=cps, per_success_ci95=rep['weighted_per_success_ci95'],

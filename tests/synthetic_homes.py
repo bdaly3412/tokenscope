@@ -49,6 +49,7 @@ class Call:
     failed: bool = False
     kind: str = 'main'
     parent: str = None  # the session that started this one as a subagent; only Hermes records it here
+    named: bool = True  # False: the call does not name its model, only the state.db of its session does (Hermes)
 
 
 def scenario(seed, *, sessions=3, calls=6, days=5, spacing=600):
@@ -158,7 +159,7 @@ class Home:
                              **({} if c.out is None else {'output_tokens': c.out}))
                 hook = 'api_request_error' if c.failed else 'post_auxiliary_call' if c.kind == 'auxiliary' else 'post_api_request'
                 core.insert(db, core.project(hook, dict(
-                    api_request_id=f'request-{c.n}', session_id=c.session, provider='anthropic', model=c.model,
+                    api_request_id=f'request-{c.n}', session_id=c.session, provider='anthropic', model=c.model if c.named else None,
                     started_at=c.at, ended_at=c.at and c.at + LENGTH, usage=None if c.failed else usage,
                     **(dict(error_type='Timeout') if c.failed else {}))), core.retention_window())
         with closing(sqlite3.connect(folder / 'state.db')) as db:

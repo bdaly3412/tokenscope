@@ -29,6 +29,7 @@ from tokenscope import (
     outcomes,
     profile,
     roundtrip,
+    routing,
     sdk,
     sources,
     summary,
@@ -199,6 +200,26 @@ def interleaved():
 
 def renamed(items, key):
     return [dict(x, **{key: f"{x[key]}-{x['profile']}"}) for x in items]
+
+
+NOW = 1_800_000_000
+
+
+def one_id_two_models():
+    """Calls that name no model, of two profiles with one session id, and what each state.db says of it."""
+    meta = {('ab'[k], 'same'): dict(profile='ab'[k], model=('dear', 'cheap')[k], cwd=None, root=None, parent=None) for k in (0, 1)}
+    return ([row('same', k, NOW - 5000 + 100 * k, 1000, prof='ab'[k % 2], model=None) for k in range(6)],
+            {**meta, 'same': dict(profile=None, model=None, cwd=None, root=None, parent=None)}, dict(dear=5.0, cheap=0.5))
+
+
+def test_a_shared_id_keeps_the_model_that_its_own_state_db_names():
+    rows, meta, mult = one_id_two_models()
+    s = optimise.Snapshot.of(rows=rows, meta=meta, mult=mult, now=NOW)
+    assert [s.w[id(r)] for r in s.rows] == [5000, 500] * 3 == [lo for lo, _ in (s.spans[id(r)] for r in s.rows)]
+    assert optimise.capabilities(s)['hermes']['delegation'] == 'available'  # their metadata was found
+    assert profile.build(rows, meta, [], multipliers=mult)['weighted'] == 16_500
+    d = routing.simulate(rows, meta, mult, dict(rules=[], default=None, name='none'))
+    assert d['actual_assumed_multiplier_calls'] == 0 and d['actual_units'] == 16_500
 
 
 def test_round_trips_are_the_same_whether_or_not_the_ids_collide():

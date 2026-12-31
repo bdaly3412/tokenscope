@@ -443,7 +443,7 @@ def capabilities(s):
         reasons = {}
         if kind == 'hermes':
             tools = 'available' if s.hermes_results else 'unavailable'
-            deleg = 'available' if any(r['session_id'] in s.meta for r in rs) else 'unavailable'
+            deleg = 'available' if any(sid in s.meta for sid in sids) else 'unavailable'
         elif kind == 'claude-code':
             tools = 'available' if any(r.get('profile') is None for r in s.results[s.hermes_results:]) else (
                 'not loaded: pass --source claude-code or all' if s.source == 'hermes' else 'unavailable')
