@@ -227,15 +227,17 @@ def cache_efficiency(home, a, now):
     models = [{k: m[k] for k in ('model', 'calls', 'cache_read_share', 'cached_input_tokens', 'cache_write_tokens')}
               for m in dd.models(home, only, a['days'], now)['models'][:10]]
     byday = [{k: b[k] for k in ('day', 'covered', 'cache_read_share')} for b in dd.trend(home, only, a['days'], now)['buckets']]
-    _, found = _waste(home, only, a['days'], now)
+    waste, found = _waste(home, only, a['days'], now)
+    # calls without a count, or, when more, the calls that could be a rebuild: those with a 0 that says nothing are in it too
+    dark = max(total['unknown_rows']['cache_write_tokens'], waste['unknown_cache_write_calls'])
     rebuilds = next((f for f in found if f['kind'] == 'idle_gap_cache_rebuilds'), None)
     out = dict(days=a['days'], agent=a['agent'], note=NOTE, totals=total, by_model=models, by_day=byday, idle_rebuilds=rebuilds)
     text = (f"Cache-read share {_pct(total['cache_read_share'])}{' of calls that reported it' if total['unknown_rows']['cached_input_tokens'] else ''}, "
             f"cache-write tokens {figure(total['cache_write_tokens'], total['unknown_rows']['cache_write_tokens'])} "
             f"(last {a['days']} days, {a['agent']}). " + (f"{rebuilds['count']} idle-gap rebuilds, ~{_num(rebuilds['tokens'])} tokens."
-                                                          if rebuilds else 'No idle-gap rebuilds found.')
-            + (f" {total['unknown_rows']['cache_write_tokens']} calls did not report cache writes, so rebuilds may be missing."
-               if total['unknown_rows']['cache_write_tokens'] else ''))
+                                                          if rebuilds else 'Idle-gap rebuilds: unknown.' if waste['idle_gap_rebuilds'] is None
+                                                          else 'No idle-gap rebuilds found.')
+            + (f" {dark} calls did not report cache writes, so rebuilds may be missing." if dark else ''))
     return text, out
 
 

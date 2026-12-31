@@ -71,6 +71,7 @@ RAW = {
     ('breakdown.py', '_cache_day'): 'only calls with known usage, `unknown_calls` beside the sums',
     ('breakdown.py', 'models_report'): 'a mean prompt over the calls that reported one, `unknown_rows` beside it',
     ('cachebust.py', 'report'): 'only pairs that reported both cache counters; the others are `cache_fields_missing`',
+    ('cachebust.py', 'lost_prefix'): 'null when a counter it needs is missing; a write that is never reported adds nothing, so the loss is the least it can be',
     ('capture.py', 'check'): 'what the totals hold beyond the recorded calls; null when one gap has no known size',
     ('capture.py', 'load'): 'the most a gap can have used, through measure.bounds; infinite without a size',
     ('capture.py', 'shortfall'): 'a total less its calls: a call that did not report counts as 0, so the rest is the most missing',
@@ -79,6 +80,7 @@ RAW = {
     ('composition.py', '_growth'): 'only stretches in which every request has a size; growth is null when none can be compared',
     ('composition.py', '_largest'): 'picks the largest reported prompt; requests without a size are left out',
     ('composition.py', '_measured'): 'measure.total: null when nothing was reported, with the silent requests counted beside each sum',
+    ('composition.py', '_pair'): 'only pairs for which cachebust.lost_prefix could say; tells a shorter prompt from a break',
     ('composition.py', 'load'): 'adds no counter: the 0 is a missing start time, used for order only',
     ('compress.py', 'events'): 'null when a write is missing',
     ('compressexp.py', '_sum4'): 'attempts that _exact() found complete; the others are intervals',
@@ -89,6 +91,7 @@ RAW = {
     ('evalharness.py', '_tokens'): 'null when one row did not report the field',
     ('experiment.py', 'window_metrics'): 'known writes only; the others are counted by tally()',
     ('gate.py', 'rebuild_count'): 'counts calls, with the number that reported; the gate turns the rest into `unknown`',
+    ('gate.py', 'waste_tokens'): 'counts the calls whose write is null; it adds findings, never a counter',
     ('history.py', '_calls'): 'splits a group back into its calls: a counter that is null in the group is null in each',
     ('history.py', '_groups'): 'a sum per set of reported counters: null when the calls of the group did not report it',
     ('history.py', '_known'): 'the 0 is only in the check that the known cache parts fit in the prompt',
@@ -158,6 +161,8 @@ def adds_counters(function, lists):
             return False  # asks whether it was reported
         if isinstance(node, ast.Constant):
             return isinstance(node.value, str) and node.value in COUNTERS
+        if called(node) in ('cache_write', 'after_idle'):  # measure.cache_write reads the counter named after it, attrib.after_idle yields it
+            return True
         if isinstance(node, ast.Name) and node.id in held or isinstance(node, ast.Attribute) and node.attr in lists:
             return True
         return any(map(reads, node.values if isinstance(node, ast.Dict) else ast.iter_child_nodes(node)))
@@ -212,6 +217,7 @@ def test_every_function_that_adds_up_raw_counters_says_what_it_does_with_unknown
     "t = 0\n    for r in rows:\n        t += r['input_tokens']\n    return t",
     "t = 0\n    for r in rows:\n        t = t + r['input_tokens']\n    return t",
     "sizes = [r['input_tokens'] for r in rows]\n    known = [s for s in sizes if s]\n    return statistics.median(known)",
+    "return sum(measure.cache_write(r, silent) or 0 for r in rows)",
     "return {k: sum(r[k] or 0 for r in rows) for k in FIELDS}",
     "return sum(sum(r[k] for r in rows) for k in measure.FIELDS)",
     "return rows.execute('SELECT SUM(input_tokens) FROM requests')",

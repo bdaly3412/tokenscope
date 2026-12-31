@@ -16,7 +16,7 @@ Tool results come from where `waste` reads them. `tool_output` in the JSON says 
 | compress at 60/80/100/120K | when a call's context exceeds C, reset it to session base + summary (4K). Charged: summary written once, summary output tokens; the base stays cached (`--rewrite-base`: base rewritten too, pessimistic). |
 | clip results to 2/5/10/20K | every tool result larger than K loses (size-K) tokens from the call that first carries it (comes out of its cache write) and every later call (comes out of cache read). |
 | mask results older than 5/10/20 turns | a result older than M main calls is replaced by a 50-token stub in later calls. |
-| hand off after >1h idle rebuild | a call that rewrites >=30K tokens of cache after a gap >1h is replaced by a fresh session: base + summary written, summary output charged. |
+| hand off after >1h idle rebuild | a call that rewrites >=30K tokens of cache after a gap >1h is replaced by a fresh session: base + summary written, summary output charged. `unknown` for a profile with such a gap before a call of a provider that never reports cache writes. |
 | clip terminal only to K | the clip policy restricted to `terminal` results. |
 | 1M variant below 160K | not a counterfactual: weighted units of sessions whose state.db model has `[1m]` and whose context never reached 160K. |
 | (g) smaller base prompt | not a replay: per profile, the median base prompt (smallest cache_read+cache_write of a session's first 5 calls) and the weighted-unit change if every main call read X in 5/10/15K fewer cache-read tokens (capped at the call's actual read; nothing else charged, so an upper bound). |

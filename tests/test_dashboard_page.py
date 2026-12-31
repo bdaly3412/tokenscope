@@ -258,3 +258,19 @@ def test_the_colours_of_the_page_are_the_ones_in_the_standard():
     for theme, block in enumerate((light, dark)):
         have = dict(re.findall(r'(--[\w-]+): (#[0-9a-f]{6})', block))
         assert {k: v[theme].lower() for k, v in table.items()} == {k: have.get(k) for k in table}
+
+
+def test_rebuilds_of_an_agent_that_never_reports_writes_are_not_drawn_as_none(tmp_path):
+    """Codex sends 0 cache writes with every answer (#213): the page may not show that as "no rebuild"."""
+    silent = [event('codex', n, d * DAY + 90 * n + 60, f's{d}', 90_000, cache_write_tokens=0) for d in range(4) for n in range(3)]
+    texts = complete(show(home_of(tmp_path / 'one', silent), 7))
+    trend = texts['sec-trend']
+    assert 'Rebuilds are unknown: no call here reported what it wrote' in trend and 'below the cache line: rebuilds not reported' in trend
+    assert re.search(r'rebuilt\s*not reported', trend) and re.search(r'Rebuilds\s*not reported', trend), trend
+    assert re.search(r'Rebuilds\s*not reported', texts['sec-sessions']) and 'writes not reported' in texts['sec-sessions']
+    assert not re.search(r'Rebuilds\s*(none|0)', trend + texts['sec-sessions']) and '0 written to it' not in texts['sec-sessions']
+    # beside an agent that reports them, the count is a lower bound and says whose calls are missing from it
+    mixed = silent + [event('bot', n, 90 * n + 60, 'b', 90_000, cached_input_tokens=0, cache_write_tokens=40_000) for n in range(2)]
+    trend = complete(show(home_of(tmp_path / 'two', mixed), 7))['sec-trend']
+    assert '12 calls did not report what they wrote, so rebuilds may be missing' in trend and 'at least 2 (80K tokens)' in trend
+    assert 'Rebuilds are unknown' not in trend

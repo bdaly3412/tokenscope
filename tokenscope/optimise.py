@@ -228,6 +228,7 @@ class Snapshot:
         self.shared = shared_ids({k for k in self._session_keys() if k[0] is not None})
         self.rows, self.results = separate_sessions(self.rows, self.results)
         self.w = {id(r): attrib.weighted_or_none(r, DEFAULT_WEIGHTS, self.mult, self.meta) for r in self.rows}
+        self.silent = measure.silent_writers(self.attempts)
         known = [r for r in self.rows if tokens_known(r)]  # raw tokens; weighted units (self.w) also need the cache split
         self.input_total = sum(r['input_tokens'] for r in known)
         # Tool-result shares (R01/R02/R15) are divided by the input of the profiles whose tool results this run read, so
@@ -612,7 +613,7 @@ def pressure(s, sids):
     inp, out = sum(r['input_tokens'] for r in rows), sum(r['output_tokens'] for r in rows)
     c = [r for r in rows if r['cached_input_tokens'] is not None]
     cin, read = sum(r['input_tokens'] for r in c), sum(r['cached_input_tokens'] for r in c)
-    cw = [r for r in c if r['cache_write_tokens'] is not None]
+    cw = [r for r in c if measure.cache_write(r, s.silent) is not None]
     sw = {sid: sum(s.w[id(r)] for r in s.by_session[sid] if s.w[id(r)] is not None) for sid in set(sids) if sid in s.by_session}
     return dict(basis='the sessions this finding describes; shares of their own tokens, not of any account limit',
                 sessions=len(sw), calls=len(rows), input_tokens=inp, output_tokens=out,
@@ -1050,7 +1051,7 @@ def _uncached(calls):
     return _share(part, sum(r['input_tokens'] for r in said)), _share(part, sum(r['input_tokens'] for r in calls))
 
 
-def _r03_session(calls, caps, soon):
+def _r03_session(calls, caps, soon, silent=frozenset()):
     """Per-call metrics for one session; capacity and pressure are resolved per call (model switches, capacity changes)."""
     res = [modelcaps.resolve(caps, r['model']) for r in calls]
     pressure = [r['input_tokens'] / c if c else None for r, (c, _) in zip(calls, res)]
@@ -1068,7 +1069,7 @@ def _r03_session(calls, caps, soon):
              growth_per_call=round((last - first) / (n - 1)), drops=drops, rebuilds=rebuilds, rebuilds_unknown=unknown,
              rebuild_rate=None if rebuilds is None else round(rebuilds / (n - 1), 3),
              uncached_share=uncached,
-             cache_write_tokens=measure.total(r['cache_write_tokens'] for r in calls),
+             cache_write_tokens=measure.total(measure.cache_write(r, silent) for r in calls),
              peak_pressure=max((p for p in pressure if p is not None), default=None),
              capacity_sources=sorted({lab for _, lab in res}))
     hot = [r for r, p in zip(calls, pressure) if p is not None and p >= R03_PRESSURE]
@@ -1095,7 +1096,7 @@ def r03_context_growth(s):
         # growth and rewrites are read from the whole run of calls: a session with a prompt of unknown size is left out
         if len(calls) < R03_MIN_CALLS or len(calls) != sum(r['kind'] == 'main' for r in rs):
             continue
-        m, trig, over = _r03_session(calls, s.caps, soon)
+        m, trig, over = _r03_session(calls, s.caps, soon, s.silent)
         if not trig:
             continue
         weights += [s.w[id(r)] for r in calls]
@@ -1158,7 +1159,7 @@ def r04_cache_rebuilds(s):
                   read_unknown=[])
     unknown_writes = 0
     for sid, calls in ((sid, c) for sid, rs in s.by_session.items() for c in _unbroken(rs)):
-        unknown_writes += sum(c['cache_write_tokens'] is None for c in calls[1:])
+        unknown_writes += sum(measure.cache_write(c, s.silent) is None for c in calls[1:])
         groups['read_unknown'] += [(sid, c['cache_write_tokens']) for c in calls[1:] if profile.read_unknown(c)]  # may be rebuilds
         for i, gap, idle in profile._rebuilds(calls):
             a, b = calls[i - 1], calls[i]
@@ -1775,7 +1776,7 @@ def _r16_tasks(s):
         if attr == 'unavailable':
             ex['no_project'] += not silent
             continue
-        cw = [r['cache_write_tokens'] for r in rows]
+        cw = [measure.cache_write(r, s.silent) for r in rows]
         ends = [r['ended_at'] for r in rows]
         sids = {r['session_id'] for r in rows}
         start = min(r['started_at'] for r in rows)
@@ -1901,7 +1902,7 @@ def project_table(s):
                                      results=0, result_tokens=0))
         t['sessions'].add(r['session_id'])
         t['calls'] += 1
-        size, read, write = r['input_tokens'], r['cached_input_tokens'], r['cache_write_tokens']
+        size, read, write = r['input_tokens'], r['cached_input_tokens'], measure.cache_write(r, s.silent)
         if size is None:
             t['unsized'] += 1
         else:  # `cache_write` is the least this project wrote, `most_write` the most the calls allow

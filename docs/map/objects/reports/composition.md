@@ -24,7 +24,7 @@ Provider counters and sizes of recorded text are different things, so each block
 - What was loaded comes from one shape, `tokenscope/claudecode.py:new_context`, filled by `load_contexts` in `claudecode.py`, `codex.py` and `opencode.py`; `tokenscope/composition.py:_hermes_state` reads the length of Hermes' stored system prompt.
 - `tokenscope/composition.py:_place` gives each item the span of requests that carried it: until a recorded compaction or a drop below `tokenscope/composition.py:DROP`. A `lasting` item (system prompt) stays through both.
 - `tokenscope/composition.py:_start` bounds the parts a source does not record, from first prompts.
-- `tokenscope/composition.py:_pair` judges one pair for a cache break, with `tokenscope/cachebust.py:classify` or a recorded change for the cause; for Codex, which reports 0 cache writes, from reads alone. `tokenscope/composition.py:_runs` finds the stretches growth is read in.
+- `tokenscope/composition.py:_pair` judges one pair for a cache break by `tokenscope/cachebust.py:lost_prefix`, with `tokenscope/cachebust.py:classify` or a recorded change for the cause. `tokenscope/composition.py:_runs` finds the stretches growth is read in.
 - `tokenscope/composition.py:_never` names listings and definitions without a recorded use; Hermes only gives a count, from `tokenscope/cachebust.py:FINGERPRINT_FIELDS` (`tool_count`).
 - `tokenscope/composition.py:_support` says per source and question what could be answered, and what is measured, estimated and not recorded (`tokenscope/composition.py:UNRECORDED`). Unavailable is `null` with a reason.
 - JSON: `schemas/composition.json:tokenscope.composition.v1`.

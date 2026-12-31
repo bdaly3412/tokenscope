@@ -94,18 +94,18 @@ def _waste(rows, results):
             if k not in ('failed_calls_left_out', 'other_attempts_left_out')}
 
 
-def _rebuild_counts(main, rb):
+def _rebuild_counts(main, rb, silent):
     """(rebuilds, idle rebuilds, later calls that may be one more) of one session's main calls; the first two are None when
     no later call reported enough to tell."""
     hit = {i: idle for i, _, idle in rb}
-    dark = lambda c: c['cache_write_tokens'] is None or read_unknown(c)
+    dark = lambda c: measure.cache_write(c, silent) is None or read_unknown(c)
     said = [None if dark(c) else i in hit for i, c in enumerate(main) if i]
     return (measure.tally(said)[0], measure.tally(None if f is None else hit.get(i, False) for i, f in enumerate(said, 1))[0],
             said.count(None))
 
 
 def _sessions(rows, meta, mult):
-    by = defaultdict(list)
+    by, silent = defaultdict(list), measure.silent_writers(rows)
     for r in rows:
         if r['session_id']:
             by[r['session_id']].append(r)
@@ -114,12 +114,12 @@ def _sessions(rows, meta, mult):
         calls, ends = _calls(rs), measure.add(attrib.weighted_bounds(r, DEFAULT_WEIGHTS, mult, meta) for r in rs)
         ws = [w for w in (attrib.weighted_or_none(r, DEFAULT_WEIGHTS, mult, meta) for r in rs) if w is not None]
         peaks = [r['input_tokens'] for r in calls if r['input_tokens'] is not None]
-        rebuilds, idle, dark = _rebuild_counts(calls, _rebuilds(calls))
+        rebuilds, idle, dark = _rebuild_counts(calls, _rebuilds(calls), silent)
         out.append(dict(session=sources.sid8(sid), profile=rs[0]['profile'], calls=len(rs),
                         weighted=round(sum(ws)) if ws else None, unknown_usage_calls=len(rs) - len(ws),
                         peak_prompt_tokens=max(peaks, default=None),
                         cache_rebuilds=rebuilds, rebuild_unknown_calls=dark,  # above 0: the rebuild counts are lower bounds
-                        cache_write_unknown_calls=sum(c['cache_write_tokens'] is None for c in calls),
+                        cache_write_unknown_calls=sum(measure.cache_write(c, silent) is None for c in calls),
                         idle_rebuilds=idle, weighted_bounds=measure.public(ends), _w=sum(ws) if ws else None, _ends=ends))
     return out
 
@@ -215,10 +215,10 @@ def _build_session(rows, meta, results, session, days, multipliers, top):
     mine, failed, other = sources.split_answered(r for r in rows if r['session_id'] == session)
     res = sorted((r for r in results if r['session'] == session), key=lambda r: r['ts'] or 0)
     calls = sorted(mine, key=lambda r: (r['started_at'] or 0, r['ended_at'] or 0))
-    main = _calls(mine)
+    main, silent = _calls(mine), measure.silent_writers(rows)
     found = _rebuilds(main)
     rebuilt = {id(main[i]): (gap, idle) for i, gap, idle in found}
-    rebuilds, idle_rebuilds, dark = _rebuild_counts(main, found)
+    rebuilds, idle_rebuilds, dark = _rebuild_counts(main, found, silent)
     starts = [c['started_at'] or 0 for c in calls]
     slots = defaultdict(list)  # tool results land on the next call (they sit in its prompt); None = after the last call
     for r in res:
@@ -245,7 +245,7 @@ def _build_session(rows, meta, results, session, days, multipliers, top):
                             weighted_bounds=measure.public(measure.add(attrib.weighted_bounds(r, DEFAULT_WEIGHTS, multipliers, meta) for r in calls)),
                             unknown_usage_calls=len(calls) - len(ws), peak_prompt_tokens=max(peaks, default=None),
                             cache_rebuilds=rebuilds, idle_rebuilds=idle_rebuilds, rebuild_unknown_calls=dark,
-                            cache_write_unknown_calls=sum(c['cache_write_tokens'] is None for c in main),
+                            cache_write_unknown_calls=sum(measure.cache_write(c, silent) is None for c in main),
                             tool_results=len(res), tool_result_tokens=sum(r['chars'] // 4 for r in res)),
                 prompt_sparkline=_sparkline([t['prompt_tokens'] for t in timeline]),
                 timeline=timeline, after_last_call=_group_tokens(slots.get(None, [])), waste=waste,
@@ -444,7 +444,7 @@ def resolve_session(rows, arg):
 
 
 # the only ledger columns profile (and the outcome join it feeds) read: loading just these keeps ~10 of 21 fields per call
-COLUMNS = ('event_id', 'kind', 'outcome', 'session_id', 'model', 'started_at', 'ended_at', 'input_tokens', 'output_tokens',
+COLUMNS = ('event_id', 'kind', 'outcome', 'session_id', 'provider', 'model', 'started_at', 'ended_at', 'input_tokens', 'output_tokens',
            'cached_input_tokens', 'cache_write_tokens')
 
 

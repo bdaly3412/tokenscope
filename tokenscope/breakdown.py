@@ -11,8 +11,8 @@ from . import projects
 from .attrib import tree_ids, weighted_bounds, weighted_or_none
 from .diagnose import DEFAULT_WEIGHTS, LABEL, _multiplier
 from .measure import cache_read_share as _cache_share  # over the calls that reported both; used by mcpserver too
-from .measure import (UNBOUNDED, add, answered, figure, model_of, pct_range, pct_range_text, public, session_key,
-                      session_meta, shared_ids, span_text, usage_known)
+from .measure import (UNBOUNDED, add, answered, cache_write, figure, model_of, pct_range, pct_range_text, public, session_key,
+                      session_meta, shared_ids, silent_writers, span_text, tally, usage_known)
 from .sources import change_coverage, sid8
 
 REBUILD_MIN = 30_000  # cache-write tokens that count as a rebuild (diagnose's rebuild_min)
@@ -99,13 +99,13 @@ def _iso(t):
     return datetime.datetime.fromtimestamp(t, UTC).strftime('%Y-%m-%dT%H:%M:%SZ')
 
 
-def _session(key, rs, meta, mult, project, shared):
+def _session(key, rs, meta, mult, project, shared, silent):
     sid, m = key[1], session_meta(meta, key, shared)
     last = max(r['ended_at'] or r['started_at'] for r in rs)
     first = min(r['started_at'] for r in rs)
     w, w_unknown, span = _price(rs, meta, mult)
     peaks = [r['input_tokens'] for r in rs if r['input_tokens'] is not None]
-    writes = [r['cache_write_tokens'] for r in rs if r['cache_write_tokens'] is not None]
+    writes = [x for x in (cache_write(r, silent) for r in rs) if x is not None]
     return dict(session=sid8(sid), profile=rs[0]['profile'], model=next((r['model'] for r in rs if r['model']), None)
                 or (m or {}).get('model') or 'unknown',
                 project=project[0] if m else 'unmatched', project_id=project[1], calls=len(rs), failed_calls=_failed(rs),
@@ -118,17 +118,19 @@ def _session(key, rs, meta, mult, project, shared):
                 delegated=bool(m and m['parent']))
 
 
-def _rebuilt(row):
-    return row['cache_write_tokens'] is not None and row['cache_write_tokens'] >= REBUILD_MIN
+def _rebuilt(row, silent):
+    """Did this call rebuild the cache? None if what it wrote was not reported."""
+    wrote = cache_write(row, silent)
+    return None if wrote is None else wrote >= REBUILD_MIN
 
 
-def _profile_calls(rows):
+def _profile_calls(rows, silent=()):
     """Bound chart payload per visible session. Keep observed endpoints, the peak and the calls that rebuilt the cache (the
     largest MAX_POINTS of them), never prompt content."""
     ordered = sorted(rows, key=lambda r: r['started_at'])
     last = len(ordered) - 1
     indices = {round(i * last / (MAX_POINTS - 2)) for i in range(MAX_POINTS - 1)} if last >= MAX_POINTS else set(range(last + 1))
-    rebuilds = sorted((i for i in range(last + 1) if _rebuilt(ordered[i])), key=lambda i: -ordered[i]['cache_write_tokens'])
+    rebuilds = sorted((i for i in range(last + 1) if _rebuilt(ordered[i], silent)), key=lambda i: -ordered[i]['cache_write_tokens'])
     indices.update(rebuilds[:MAX_POINTS])
     indices.add(max(range(last + 1), key=lambda i: ordered[i]['input_tokens'] if ordered[i]['input_tokens'] is not None else -1))
     points = []
@@ -136,7 +138,7 @@ def _profile_calls(rows):
         r = ordered[i]
         points.append(dict(call=i + 1, at=_iso(r['started_at']), model=r.get('model'),
                            input=r['input_tokens'], output=r['output_tokens'], read=r['cached_input_tokens'],
-                           write=r['cache_write_tokens']))
+                           write=cache_write(r, silent)))
     sums, missing = _sums(rows)
     return dict(points=points, tokens={k: v if not missing[k] else None for k, v in sums.items()},
                 cache_share=_cache_share(rows))
@@ -156,7 +158,7 @@ def sessions_report(rows, meta, multipliers=None, top=10, tree=False, home_dir=N
     for r in rows:
         if r['session_id']:
             by[session_key(r)].append(r)
-    shared, folders = shared_ids(by), projects.of(meta)
+    shared, folders, silent = shared_ids(by), projects.of(meta), silent_writers(rows)
     found = {key: folders.project(session_meta(meta, key, shared), home_dir) for key in by}
     shown = projects.labels(found.values())
     of = {key: (shown.get(p.id, p.name), folders.public(p)) for key, p in found.items()}
@@ -175,18 +177,18 @@ def sessions_report(rows, meta, multipliers=None, top=10, tree=False, home_dir=N
             own = [s for s in sids if root in (s, s[1])]  # the root session itself, when the ledger has rows for it
             lead = own[0] if own else max(sids, key=lambda s: _span(by[s], meta, multipliers)[0])
             root = lead[1] if own else root
-            e = _session(lead, rs, meta, multipliers, of[lead], shared)  # root's attributes, summed over the whole tree
+            e = _session(lead, rs, meta, multipliers, of[lead], shared, silent)  # root's attributes, summed over the whole tree
             e.update(session=sid8(root), delegated=False, sessions=len(sids), children=len(sids) - bool(own),
                      profile=by[lead][0]['profile'])
             out.append(e)
     elif profile_calls:
-        ranked = [(_session(key, rs, meta, multipliers, of[key], shared), rs) for key, rs in by.items()]
+        ranked = [(_session(key, rs, meta, multipliers, of[key], shared, silent), rs) for key, rs in by.items()]
         ranked.sort(key=lambda pair: heaviest(pair[0]))
-        out = [dict(summary, **_profile_calls(rs)) for summary, rs in ranked[:top]]
+        out = [dict(summary, **_profile_calls(rs, silent)) for summary, rs in ranked[:top]]
         return {'label': LABEL, 'tree': False, 'total_sessions': len(ranked), 'sessions': out, 'sizes': _sizes([s for s, _ in ranked]),
                 'unattributed': unattributed}
     else:
-        out = [_session(key, rs, meta, multipliers, of[key], shared) for key, rs in by.items()]
+        out = [_session(key, rs, meta, multipliers, of[key], shared, silent) for key, rs in by.items()]
     out.sort(key=heaviest)
     return {'label': LABEL, 'tree': tree, 'total_sessions': len(out), 'sessions': out[:top], 'unattributed': unattributed}
 
@@ -217,17 +219,21 @@ def _by_agent(rows, meta, mult):
     return out
 
 
-def _cache_day(rows, meta, mult):
+def _cache_day(rows, meta, mult, silent):
     """What the calls of a day read from the cache and what they wrote to it again, in tokens and weighted units. Only calls
-    with known usage count; `unknown_calls` are the others, so each figure is a lower bound when there are any."""
+    with known usage count; `unknown_calls` are the others, so each figure is a lower bound when there are any. A rebuild shows
+    only in a reported write: `rebuild_unknown_calls` could be one more, and the rebuild figures are None when no call could say."""
     known = [r for r in rows if usage_known(r)]
-    again = [r for r in known if _rebuilt(r)]
+    flags = [_rebuilt(r, silent) for r in known]
+    again, (rebuilds, unsaid) = [r for r, f in zip(known, flags) if f], tally(flags + [None] * (len(rows) - len(known)))
+    said = lambda v: None if rebuilds is None else v
 
     def units(rs, field, weight):
         return round(sum(r[field] * DEFAULT_WEIGHTS[weight] * _multiplier(_model(r, meta), mult) for r in rs))
-    return dict(read_units=units(known, 'cached_input_tokens', 'cache_read'), rebuilds=len(again),
-                rebuilt_tokens=sum(r['cache_write_tokens'] for r in again), rebuilt_units=units(again, 'cache_write_tokens', 'cache_write'),
-                unknown_calls=len(rows) - len(known))
+    return dict(read_units=units(known, 'cached_input_tokens', 'cache_read'), rebuilds=rebuilds,
+                rebuilt_tokens=said(sum(r['cache_write_tokens'] for r in again)),
+                rebuilt_units=said(units(again, 'cache_write_tokens', 'cache_write')),
+                unknown_calls=len(rows) - len(known), rebuild_unknown_calls=unsaid)
 
 
 def trend_report(rows, meta, days=14, now=0, multipliers=None, local=False, *, covered_from, seen=None, detail=False):
@@ -249,7 +255,7 @@ def trend_report(rows, meta, days=14, now=0, multipliers=None, local=False, *, c
     for r in rows:
         if r['started_at'] is not None and _day(r['started_at'], local) in by:
             by[_day(r['started_at'], local)].append(r)
-    out, priced = [], {}
+    out, priced, mute = [], {}, silent_writers(rows) if detail else ()
     for d in dates:
         rs, missing = by[d], sorted(p for p, begin in begins.items() if begin > d)
         if seen is not None and rs:
@@ -268,7 +274,7 @@ def trend_report(rows, meta, days=14, now=0, multipliers=None, local=False, *, c
                         input_tokens=sums['input_tokens'] if rs else 0, output_tokens=sums['output_tokens'] if rs else 0,
                         cache_read_share=_cache_share(rs), **({'unrecorded_profiles': missing} if missing else {}),
                         **({'unknown_rows': unreported} if unreported else {}),  # calls without the field: its sum is a lower bound
-                        **(dict(agents=_by_agent(rs, meta, multipliers), cache=_cache_day(rs, meta, multipliers)) if detail else {})))
+                        **(dict(agents=_by_agent(rs, meta, multipliers), cache=_cache_day(rs, meta, multipliers, mute)) if detail else {})))
     pct, pct_bounds, uncovered, silent = None, None, [], []
     if days >= 14:
         earlier, later = ({r['profile'] for d in part for r in by[d]} for part in (dates[-14:-7], dates[-7:]))

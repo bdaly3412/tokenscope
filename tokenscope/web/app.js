@@ -426,10 +426,13 @@ function usageLane(agents) {
 function cacheLane() {
   const bs = tl.d.buckets, read = bs.map((b) => b.cache?.read_units || 0), again = bs.map((b) => b.cache?.rebuilt_units || 0);
   const calls = sum(bs.map((b) => b.calls || 0)), unknown = sum(bs.map((b) => b.cache?.unknown_calls || 0));
-  const row = (cls, text, value) => el('li', '', el('div', 'it', sq(cls), el('span', '', text), num(value)));
+  // A provider such as Codex reports what it read and never what it wrote: rebuilds are then unknown, not 0.
+  const unsaid = sum(bs.map((b) => b.cache?.rebuild_unknown_calls || 0)), dark = calls && unsaid === calls;
+  const row = (cls, text, value) => el('li', '', el('div', 'it', sq(cls), el('span', '', text), value));
   const text = calls && unknown === calls ? 'No call here reported what it read from the cache.'
-    : `Units read from the cache, above the line. Below it, calls that wrote 30K tokens or more to it, most often after a break.${unknown ? ` ${plural(unknown, 'call')} did not report it.` : ''}`;
-  return lane('Cache', text, unknown === calls ? null : el('ul', 'lg', row('cr', 'read', sum(read)), row('ch', 'rebuilt', sum(again))), 124, (s, w, bw, h) => {
+    : `Units read from the cache, above the line. ${dark ? 'Rebuilds are unknown: no call here reported what it wrote.' : 'Below it, calls that wrote 30K tokens or more to it, most often after a break.'}${unknown ? ` ${plural(unknown, 'call')} did not report it.` : ''}${
+      !dark && unsaid > unknown ? ` ${plural(unsaid - unknown, 'call')} did not report what they wrote, so rebuilds may be missing.` : ''}`;
+  return lane('Cache', text, unknown === calls ? null : el('ul', 'lg', row('cr', 'read', num(sum(read))), row('ch', 'rebuilt', dark ? 'not reported' : atLeast(sum(again), unsaid))), 124, (s, w, bw, h) => {
     const up = nice(Math.max(...read) || Math.max(...again) / 4 || 1), down = Math.max(...again, up * 0.2) * 1.12;
     const zero = TOP + ((h - TOP) * up) / (up + down), k = (zero - TOP) / up, bar = Math.max(2, Math.min(28, bw * 0.6));
     if (sum(read)) rule(s, w, TOP, compact(up));
@@ -439,6 +442,7 @@ function cacheLane() {
       if (!b.covered) return gap(s, GUTTER + i * bw, bw, zero);
       if (b.calls && b.cache?.unknown_calls === b.calls) return s.append(svg('rect', { x, y: zero - 12, width: bar, height: 12, class: 'unk' }));
       if (read[i]) s.append(svg('path', { d: barPath(x, zero - read[i] * k, bar, Math.max(1, read[i] * k), 4), class: 'f cr' }));
+      if (b.calls && b.cache?.rebuilds === null) s.append(svg('rect', { x, y: zero + 4, width: bar, height: 8, class: 'unk' }));
       if (again[i]) s.append(svg('path', { d: barPath(x, zero + 1, bar, Math.max(2, again[i] * k), 4, false), class: 'f ch' }));
     });
   });
@@ -525,8 +529,9 @@ function readDay() {
     el('div', '', agents.length ? [el('h4', '', 'By agent'), kv(agents.slice(0, LISTED).map(([id, a]) => line(dot(id), short(id), atLeast(a.weighted, a.weighted_unknown_rows)))),
       agents.length > LISTED ? el('p', '', `and ${plural(agents.length - LISTED, 'smaller agent')}`) : null] : null,
     b.calls ? [el('h4', '', 'Cache'), kv(line(null, 'Input read from cache', num(b.cache_read_share, { pct: true })),
-      line(null, 'Rebuilds', c.unknown_calls === b.calls ? num(null) : c.rebuilds ? `${exact(c.rebuilds)} (${compact(c.rebuilt_tokens)} tokens)` : 'none'),
-      c.unknown_calls ? line(null, 'Calls that did not report it', exact(c.unknown_calls)) : null)] : null),
+      line(null, 'Rebuilds', c.rebuilds == null ? 'not reported' : c.rebuilds ? `${c.rebuild_unknown_calls ? 'at least ' : ''}${exact(c.rebuilds)} (${compact(c.rebuilt_tokens)} tokens)` : c.rebuild_unknown_calls ? 'none reported' : 'none'),
+      c.unknown_calls ? line(null, 'Calls that did not report it', exact(c.unknown_calls)) : null,
+      c.rebuild_unknown_calls > c.unknown_calls ? line(null, 'Calls that did not report writes', exact(c.rebuild_unknown_calls)) : null)] : null),
     el('div', '', of && (of.length || !cut) ? [el('h4', '', `Sessions started${of.length ? ` (${cut ? 'at least ' : ''}${of.length})` : ''}`), of.length ? kv(of.slice(0, 4).map(session)) : el('p', '', 'None with a reported size.'),
       of.length > 4 ? el('p', '', `and ${of.length - 4} smaller`) : null] : null,
     el('h4', '', 'Against your own baseline'), el('p', '', usualLine(b.day))));
@@ -555,9 +560,10 @@ function renderTrend(d, ctx, models) {
   const key = [];
   if (bs.some((b) => b.calls && b.weighted != null && partly(b))) key.push(el('span', '', el('i', 'capm'), 'a lower bound: some usage is missing'));
   if (bs.some((b) => b.calls && b.weighted == null)) key.push(el('span', '', el('i', 'outm'), 'calls that did not report usage'));
+  if (bs.some((b) => b.calls && b.weighted != null && b.cache?.rebuilds === null)) key.push(el('span', '', el('i', 'outm'), 'below the cache line: rebuilds not reported'));
   if (bs.some((b) => !b.covered)) key.push(el('span', '', el('i', 'brm'), 'not recorded, so unknown'));
   const values = bs.map((b) => cells([dayLong(b.day), ...(b.covered ? [exact(b.calls), atLeast(b.weighted, partly(b)), atLeast(b.input_tokens, b.unknown_rows?.input_tokens), atLeast(b.output_tokens, b.unknown_rows?.output_tokens),
-    num(b.cache_read_share, { pct: true }), atLeast(b.cache?.unknown_calls === b.calls && b.calls ? null : b.cache?.rebuilds, b.cache?.unknown_calls)] : ['not recorded', '', '', '', '', ''])]));
+    num(b.cache_read_share, { pct: true }), atLeast(b.cache?.rebuilds, b.cache?.rebuild_unknown_calls)] : ['not recorded', '', '', '', '', ''])]));
   tl.last = sessionLane();
   tl.more = disclose('Unusual days and sessions', el('p', 'hint', 'Reading your baseline\u2026'));
   tl.more.id = 'unusual';
@@ -864,7 +870,7 @@ function beforeAfter(buckets, cut) {
   const add = (days, f) => days.reduce((t, b) => (t == null || f(b) == null ? null : t + f(b)), 0);
   const calls = (days) => add(days, (b) => b.calls), units = (days) => add(days, (b) => (b.weighted_unknown_rows ? null : b.weighted));
   const input = (days) => add(days, (b) => (b.unknown_rows && b.unknown_rows.input_tokens ? null : b.input_tokens));
-  const rebuilds = (days) => add(days, (b) => (b.cache && !b.cache.unknown_calls ? b.cache.rebuilds : null));
+  const rebuilds = (days) => add(days, (b) => (b.cache && !b.cache.rebuild_unknown_calls ? b.cache.rebuilds : null));
   const per = (f, by) => (days) => { const a = f(days), c = by(days); return a == null || !c ? null : a / c; };
   const days = (list) => list.length;
   const rows = [['Weighted units per day', per(units, days)], ['Calls per day', per(calls, days)], ['Weighted units per call', per(units, calls)],
