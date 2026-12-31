@@ -373,6 +373,40 @@ def test_the_last_section_is_marked_at_the_end_of_the_page(demo_home):
     assert show(demo_home, 14, ['scroll'])['current'] and show(demo_home, 14, ['scroll', 'bottom'])['current'] == ['Tools']
 
 
+def test_the_lead_points_to_the_first_finding_that_has_evidence(demo_home):
+    def only(*found):
+        def change(payloads):
+            payloads['optimise']['findings'] = list(found)
+            payloads['recommendations']['recommendations'] = []
+        return complete(show(demo_home, 14, change=change))['first']
+    strong, weak = finding('R05', dict(model='model-a'), 501_000), finding('R10', {}, 0, 'insufficient_evidence')
+    assert only(strong, weak) == 'Look at first: model-a carries most of the usage, and 1 more'
+    assert only(strong).endswith('most of the usage') and only(weak) == only() == ''
+
+    def fail(payloads):
+        payloads['optimise'] = dict(status='error', issues=['TestError'])
+    assert show(demo_home, 14, change=fail)['texts']['menu']['first'] == ''
+
+
+def test_a_session_row_says_whose_it_is_in_words(demo_home):
+    row = show(demo_home, 14)['texts']['start']['sec-sessions']
+    assert re.search(r'[0-9a-f]{8}[\d.KM]+coder, [\w-]+', row)
+
+
+def test_a_day_nobody_chose_is_not_shown_as_a_change(demo_home):
+    out = show(demo_home, 14, ['scroll', 'use'])['texts']
+    assert 'Until you choose' in out['scroll']['sec-change'] and 'Until you choose' not in out['use']['sec-change']
+
+
+def test_the_unit_is_explained_where_it_is_first_used(demo_home):
+    trend = show(demo_home, 14)['texts']['start']['sec-trend']
+    assert 'a new input token counts 1, one read from cache 0.1, an output token 5.' in trend
+
+    def without(payloads):
+        del payloads['models']['weights']
+    assert 'a new input token' not in show(demo_home, 14, change=without)['texts']['start']['sec-trend']
+
+
 def test_paper_says_what_was_chosen_and_what_was_not_read(demo_home):
     texts = show(demo_home, 14, ['print', 'scroll'])['texts']
     assert re.match(r'All agents, the last 14 days\. Printed \d+ \w+, \d\d:\d\d UTC', texts['print']['printed'])
