@@ -273,6 +273,8 @@ def _main_chat(name, directory):
             return None, "session record not found: a subagent's call cannot be told from the chat's"
         if agent != 'claude-code':  # a subagent is a session of its own
             return calls, None
+        if not calls:  # a subagent is started by a call of the chat, so a transcript without one cannot say whose this is
+            return None, "no call could be read from the session's transcript: a subagent's call cannot be told from the chat's"
         # Its subagents share the session id: only a call in the session's own transcript is the chat's.
         rid = row['request_id'] or ''
         if row['event_id'] in calls or rid in calls or mod.sdk.request_hash(rid) in calls:

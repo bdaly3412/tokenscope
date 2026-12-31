@@ -27,6 +27,7 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 - `compress-experiment plan` says how many different tasks a quality claim needs, has the power figures in `--json`, and no longer understates the runs per arm. `eval` manifests and the report also record models, prompt sizes, compressions and check time ([protocols](docs/experiment-protocols.md) for #144, #145, #146).
 
 ### Fixed
+- `context` and the dashboard no longer drop a Claude Code chat without a word when its transcript cannot be read (#228). They took every call for a subagent's and said that no main call was recorded. The chat is now listed as not read, with the reason, and `check --max-context-pct` answers `unknown` for it.
 - `optimise` no longer names the wrong project as the largest when two Hermes profiles use the same session id (#227). It looked the project up by the id alone and left such sessions out of every project, also with `--project`.
 - The recommendations in the HTML `report` use the tool output of every agent (#226), as `optimise` and the dashboard do. They used only Hermes', so findings about Claude Code, Codex and OpenCode were missing. Where tool output could not be read, the section says so.
 - The sessions of the standalone dashboard and MCP `expensive_sessions` say how many calls name no session (#225; `unattributed`, as in `sessions --json`). Those calls were left out without a word.

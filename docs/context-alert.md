@@ -68,7 +68,7 @@ A subagent's call is never the chat's:
 | Source | How a subagent is told apart |
 |---|---|
 | Hermes | `state.db`: the session's `source` is `subagent` or its `model_config` names `_delegate_from`. A session without that record counts as a chat |
-| Claude Code | subagents share the session id, so only a call found in the session's own transcript counts |
+| Claude Code | subagents share the session id, so only a call found in the session's own transcript counts. When no call can be read from that transcript, the chat is listed as unread |
 | Codex | the thread's rollout header has a `subagent` source |
 | OpenCode | the session table's `parent_id` |
 | SDK, OTLP | the events do not say, so no size is shown |
