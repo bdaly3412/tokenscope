@@ -250,12 +250,12 @@ def _file_events(path, skipped, stats, related, key):
 
 
 def _record_id(thread, rid):
-    return 'cx-' + hashlib.sha256(f'{thread}\n{rid}'.encode()).hexdigest()[:32]
+    return 'cx-' + hashlib.sha256(f'{thread}\n{rid}'.encode('utf-8', 'surrogatepass')).hexdigest()[:32]
 
 
 def _count_id(session, total):
     """Id of a response known only from a token_count line: its session and running total."""
-    return 'cx-' + hashlib.sha256(f'{session}\ntc\n{total}'.encode()).hexdigest()[:32]
+    return 'cx-' + hashlib.sha256(f'{session}\ntc\n{total}'.encode('utf-8', 'surrogatepass')).hexdigest()[:32]
 
 
 def _accepted(event):

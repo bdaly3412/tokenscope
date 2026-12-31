@@ -239,3 +239,15 @@ def test_sessions_without_messages_are_found_in_one_pass():
         db.set_trace_callback(None)
         plan = [r[3] for r in db.execute('EXPLAIN QUERY PLAN ' + ran[-1])]
     assert not any('CORRELATED' in step for step in plan), plan
+
+
+def test_a_text_that_is_not_valid_costs_only_itself(tmp_path):
+    bad = list(assistant('m1', 0))
+    bad[-1] = json.dumps({**json.loads(bad[-1]), 'agent': '\ud83d', 'content': [{'type': 'tool', 'callID': 'c', 'tool': 'bash', 'state': {
+        'status': 'completed', 'input': {}, 'output': 'x', 'time': {'end': 10**400}}}]})
+    root = write_default(tmp_path, [bad, assistant('m2', 5, seq=2)])
+    with sqlite3.connect(root / 'opencode.db') as con:  # bytes that are no UTF-8 in a column of their own
+        con.execute("UPDATE session_v2 SET version = CAST(x'ff31' AS TEXT)")
+    out = opencode.ingest(root, tmp_path / 'h')
+    assert out['written'] == 2 and 'unreadable_db' not in out['skipped']
+    assert len(opencode.load_tool_results(root, {SID})[0]) == 1

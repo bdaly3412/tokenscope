@@ -687,3 +687,13 @@ def test_a_file_time_ahead_of_the_clock_does_not_hold_the_last_response_back(tmp
     os.utime(path, (now + 40 * 86400, now + 40 * 86400))  # copied from a machine with a wrong clock, or this clock was set back
     out = claudecode.ingest(proj, tmp_path / 'h', now=now, changed=True)
     assert out['skipped'] == {} and len(ledger(tmp_path / 'h')) == 2
+
+
+@pytest.mark.parametrize('field', ('requestId', 'id', 'sessionId'))
+def test_an_id_that_is_no_valid_text_costs_no_other_response(tmp_path, field):
+    bad = asst(0, 'm1', 'r1')
+    (bad['message'] if field == 'id' else bad)[field] = '\ud83d'  # half of a surrogate pair: valid JSON, no valid text
+    proj = write(tmp_path, [bad, asst(1, 'm2', 'r2')])
+    claudecode.ingest(proj, tmp_path / 'h')
+    assert len(ledger(tmp_path / 'h')) == (1 if field == 'sessionId' else 2)
+    claudecode.load_contexts(proj, {SID})

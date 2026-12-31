@@ -186,7 +186,7 @@ SOURCES = ('cc-', 'otlp-')
 
 def request_hash(request_id):
     """What a transcript row stores for its provider request id: enough to recognise the request, not the id itself."""
-    return 'rq-' + hashlib.sha256(request_id.encode()).hexdigest()[:32]
+    return 'rq-' + hashlib.sha256(request_id.encode('utf-8', 'surrogatepass')).hexdigest()[:32]
 
 
 def _source(event_id):

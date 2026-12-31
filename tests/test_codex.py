@@ -391,3 +391,12 @@ def test_differently_named_copy_that_lost_a_record_counts_once_in_one_run(tmp_pa
     write(cdir, [meta(), ctx(), count(1, 110)], name='a.jsonl')
     write(cdir, [meta(), ctx(), use(1, 'r1'), count(1, 110)], name='b.jsonl')
     assert codex.ingest(cdir, home)['calls'] == 1
+
+
+@pytest.mark.parametrize('field', ('thread_id', 'response_id'))
+def test_an_id_that_is_no_valid_text_costs_no_other_response(tmp_path, field):
+    bad = use(1, 'r1')
+    bad['payload'][field] = '\ud83d'
+    write(tmp_path / 'c', [meta(), ctx(), bad, use(2, 'r2')])
+    codex.ingest(tmp_path / 'c', tmp_path / 'h')
+    assert len(rows(tmp_path / 'h')) == (1 if field == 'thread_id' else 2)

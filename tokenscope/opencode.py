@@ -13,7 +13,6 @@ none of it is stored.
 import hashlib
 import itertools
 import json
-import math
 import os
 import re
 import sqlite3
@@ -76,18 +75,20 @@ def databases(data_dir, skipped):
 def _ro(path):
     """Open the database strictly read-only: the database file is never modified. (SQLite may still create its ``-shm``
     sidecar when OpenCode keeps the database in WAL mode.)"""
-    return sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True)  # as_uri escapes ? # % in the path
+    db = sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True)  # as_uri escapes ? # % in the path
+    db.text_factory = lambda raw: raw.decode('utf-8', 'replace')  # one text that is no UTF-8 must not cost the whole database
+    return db
 
 
 def _ms(v):
     """Epoch seconds of a millisecond timestamp (a JSON number), else None."""
-    if type(v) in (int, float) and math.isfinite(v) and 0 < v < 32503680000000:  # 3000-01-01 in ms; later values are not trusted
+    if type(v) in (int, float) and 0 < v < 32503680000000:  # 3000-01-01 in ms; later values are not trusted
         return v / 1000
     return None
 
 
 def _num(v):
-    return int(v) if type(v) in (int, float) and math.isfinite(v) and 0 <= v <= 2**31 - 1 and int(v) == v else None
+    return int(v) if type(v) in (int, float) and 0 <= v <= 2**31 - 1 and int(v) == v else None
 
 
 def _text(v):

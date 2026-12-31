@@ -145,7 +145,7 @@ def _split(usage):
 
 
 def _event_id(rid, mid):
-    return 'cc-' + hashlib.sha256(f'{rid or ""}\n{mid or ""}'.encode()).hexdigest()[:32]
+    return 'cc-' + hashlib.sha256(f'{rid or ""}\n{mid or ""}'.encode('utf-8', 'surrogatepass')).hexdigest()[:32]
 
 
 def _event(obj, ts):
