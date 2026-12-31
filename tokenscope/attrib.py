@@ -3,6 +3,7 @@
 from collections import defaultdict
 from pathlib import Path
 
+from . import projects
 from .diagnose import DEFAULT_WEIGHTS, LABEL, _bucket, _multiplier, usage_known
 from .diagnose import weighted as _weighted
 from .measure import add, bounds, claim_bounds, model_of, public, session_key, session_meta, shared_ids, tally
@@ -10,7 +11,7 @@ from .sources import READ_TOOLS, sid8, split_answered
 
 TOOL_NOTE = ('result tokens = chars/4 (estimate); re-read = result tokens x later assistant turns, counted only up to '
              'a detected compression summary; where none is detectable it is an upper bound')
-NO_PROJECT = 'no project (home folder)'
+NO_PROJECT = projects.NO_PROJECT
 # Hermes, Claude Code, Codex and OpenCode shell tools: report command families
 SHELL_TOOLS = frozenset({'terminal', 'Bash', 'PowerShell', 'bash', 'shell', 'exec_command', 'shell_command', 'local_shell'})
 # READ_TOOLS (whole-file reads: repeated reads of one path are waste) lives in sources; re-exported here.
@@ -70,17 +71,6 @@ def task_bounds(row, weights, multipliers=None, meta=None):
     return lo, hi, claim_bounds(row, weights, mult)[1]
 
 
-def project_key(meta, home_dir):
-    if meta is None:
-        return 'unmatched (session not in state.db)'
-    if meta['root']:
-        return (Path(meta['root'].replace('\\', '/')).name or meta['root']).lower()
-    cwd = (meta['cwd'] or '').replace('\\', '/').rstrip('/').lower()
-    if not cwd or cwd == str(home_dir).replace('\\', '/').rstrip('/').lower():
-        return NO_PROJECT
-    return Path(cwd).name
-
-
 def _root(sid, meta):
     seen = set()
     while sid not in seen and meta.get(sid) and meta[sid]['parent']:
@@ -114,12 +104,17 @@ def projects_report(rows, meta, weights=None, home_dir=None, top=8, multipliers=
                 s[2] += 1
             else:
                 s[3] += 1
+    folders = projects.of(meta)
     new = lambda **kw: dict(sessions=0, raw_tokens=0, weighted=0.0, known_rows=0, unknown_usage_rows=0,
                             weighted_bounds=(0.0, 0.0), **kw)
-    proj, trees = defaultdict(new), {}
+    proj, trees = defaultdict(lambda: new(path_only_sessions=0)), {}
     tree_of, shared = tree_ids(per_session, meta), shared_ids(per_session)
     for key, (raw, w, known, unknown, span) in per_session.items():
-        for d in (proj[project_key(session_meta(meta, key, shared), home_dir)], trees.setdefault(tree_of[key], new(children=0))):
+        p = folders.project(session_meta(meta, key, shared), home_dir)
+        mine = proj[p.id or p.name]
+        mine['project'] = min(p, mine.get('project') or p, key=lambda x: x.sort)  # one folder can be recorded in two spellings
+        mine['path_only_sessions'] += not p.found
+        for d in (mine, trees.setdefault(tree_of[key], new(children=0))):
             d['sessions'] += 1
             d['raw_tokens'] += raw
             d['weighted'] += w
@@ -131,10 +126,12 @@ def projects_report(rows, meta, weights=None, home_dir=None, top=8, multipliers=
         t['children'] = t['sessions'] - (root in with_rows)
 
     def fmt(d):
-        out = {k: round(v) if isinstance(v, float) else v for k, v in d.items() if k != 'known_rows'}
+        out = {k: round(v) if isinstance(v, float) else v for k, v in d.items() if k not in ('known_rows', 'project')}
         if not d['known_rows']:
             out['raw_tokens'] = out['weighted'] = None
         out['weighted_bounds'] = public(d['weighted_bounds'])
+        if d.get('project') == projects.MISSING:
+            out['path_only_sessions'] = None  # nothing is known of their folders
         return out
 
     def part(s):
@@ -143,13 +140,16 @@ def projects_report(rows, meta, weights=None, home_dir=None, top=8, multipliers=
 
     # by the least it can have used: a sum of known usage would put a project whose cache split went unreported last
     key = lambda kv: (-kv[1]['weighted_bounds'][0], -kv[1]['weighted'])
-    unmatched = proj.get('unmatched (session not in state.db)', {}).get('sessions', 0)
+    unmatched = proj.get(projects.UNMATCHED, {}).get('sessions', 0)
+    shown = projects.labels(v['project'] for v in proj.values())
     return {'label': LABEL, 'unmatched_sessions': unmatched,
             'unknown_usage_rows': everything[3],
             # total = all projects (also those below `top`) + unattributed
             'total': part(everything), 'unattributed': part(loose),
             'total_projects': len(proj),  # `projects` lists the `top` largest
-            'projects': [dict(project=k, **fmt(v)) for k, v in sorted(proj.items(), key=key)[:top]],
+            'path_only_sessions': sum(v['path_only_sessions'] for v in proj.values()),
+            'projects': [dict(project=shown.get(k, k), project_id=folders.public(v['project']), **fmt(v))
+                         for k, v in sorted(proj.items(), key=key)[:top]],
             'delegation_trees': [dict(tree=sid8(k if isinstance(k, str) else k[1]), **fmt(v)) for k, v in
                                  sorted(trees.items(), key=key)[:top] if v['sessions'] > 1]}
 

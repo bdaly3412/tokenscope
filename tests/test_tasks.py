@@ -106,7 +106,7 @@ def test_a_task_across_two_agents_with_a_child_a_retry_a_failed_attempt_and_an_o
     used = {(u['profile'], u['model'], u['agent_version'], u['config_version']): u['calls'] for u in r['used']}
     # the versions were given for `lead`; what it delegated to another profile has none
     assert used == {('default', 'm-1', '1.2', 'sha-a1'): 3, ('coder', 'm-1', None, None): 1, ('agent:bot', 'b-1', None, None): 3}
-    assert r['project'] == {'name': 'shop', 'source': 'explicit', 'seen': ['shop'], 'sessions_without_project': 1}
+    assert r['project'] == {'name': 'shop', 'id': None, 'source': 'explicit', 'seen': ['Shop'], 'sessions_without_project': 1}
     assert r['unavailable'] == {'failed_calls': [], 'delegation': ['agent:bot']}
     assert show(home, 'ship.tests')['total']['weighted'] == 1050 and show(home, 'chores')['total']['weighted_bounds'] == [1000, 1000]
 
@@ -121,7 +121,7 @@ def test_a_task_whose_calls_are_all_recorded_has_an_exact_cost(home):
     tasks.bind('t', 'default', 'lead', home=home)
     r = show(home, 't')
     assert r['total']['weighted_bounds'] == [1900, 1900] and not r['total']['lower_bound'] and r['incomplete'] == []
-    assert r['project']['name'] == 'shop' and r['project']['source'] == 'inferred' and not r['defined']
+    assert r['project']['name'] == 'Shop' and r['project']['source'] == 'inferred' and not r['defined']
     assert [(b['calls'], b['delegated_calls']) for b in r['bindings']] == [(1, 1)]
 
 

@@ -16,7 +16,7 @@ The verdict is the one [`experiment report`](experiments.md) would give for the 
 It is also "cannot tell" when:
 
 - a day in either period was not wholly recorded, for any profile with calls in them. No change figure is given then;
-- the models or the projects shifted by more than 15 points, or the project of many calls is not known: that is different work;
+- the models or the projects shifted by more than 15 points, or the project of many calls is not known (not recorded, or [stored by an older version](projects.md#results-from-before-this)): that may be different work;
 - a history file cannot be used.
 
 Settings, models and profiles that changed on the way are listed under "What changed". That does not say they caused anything.
@@ -36,7 +36,7 @@ A day is written again from its rows while they all exist, so late calls and com
 
 **Limits.** 400 days and 32 MB per ledger. Above either, the oldest whole days are deleted and then read "not recorded", not 0. A day with over 5,000 groups keeps its sums but no sessions, and cannot be compared. A comparison reads at most 300,000 calls.
 
-**Privacy.** No prompts, paths, task text or ids are stored. Session ids and project names are stored as short SHA-256 hashes without a key: someone who can guess a project name can check the guess. Model names and the allowlisted Hermes settings are stored as they are. 
+**Privacy.** No prompts, paths, task text or ids are stored. Session ids are stored as short SHA-256 hashes. Projects are stored as hashes made with a [key that stays in the home](projects.md#the-key); entries from before that are unkeyed hashes of a folder name, which a guess can confirm. Model names and the allowlisted Hermes settings are stored as they are.
 
 **To keep none,** set `TOKENSCOPE_HISTORY=0` where your agents and ingests run, then delete the file. Without the setting it is made again from the calls still in the ledger. `history update` by hand still writes.
 

@@ -22,7 +22,7 @@ tokenscope ingest opencode --since 7        # only calls from the last 7 days
 | `session_part` rows of type `text`, and text in `content` | whether a large result was referred to later |
 | `state.input` of `read` (`path` or `filePath`) and `shell` or `bash` (`command`) | R02 repeated reads; the command family from the fixed allow-list |
 | `session_message` order, rows of type `compaction` | model calls after a result, compaction boundary |
-| `session_v2` or `session`: `directory`, `parent_id` | project (base name, `inferred`) and the child session's parent |
+| `session_v2` or `session`: `directory`, `parent_id` | [project](projects.md) (`inferred`) and the child session's parent |
 
 A missing table or column leaves that capability unavailable; an output whose size cannot be told makes tool attribution `partial`, never 0.
 

@@ -23,6 +23,7 @@ The ledger keeps seven days. Sums are grouped by which counters were reported, s
 - `tokenscope/history.py:roll` adds the ledger; `tokenscope/history.py:_roll_day` rewrites a day while all its rows exist and only adds once one is gone.
 - Loss: `tokenscope/history.py:_roll` compares the ledger's `pruned` and `dropped` counters with the rows it saw go. A gap is never removed: `tokenscope/history.py:GAPS`.
 - Limits: `tokenscope/history.py:_trim`.
+- Projects: `tokenscope/projects.py:Folders.stamp`; `tokenscope/history.py:roll` makes the key. A stored one without a colon is a hash of a name, from before.
 - Report: `tokenscope/history.py:Record` rolls the newest rows into a copy in memory; `tokenscope/history.py:_rows` and `tokenscope/history.py:_calls` make rows; `tokenscope/history.py:build` withholds.
 
 ## Connected to
