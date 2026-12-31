@@ -8,9 +8,10 @@ from contextlib import closing
 import pytest
 from test_json_schemas import SCHEMAS, check, write_demo
 
-from tokenscope import core, health, observer, sdk, sources
+from tokenscope import core, health, observer, sdk, source_overlap, sources
 from tokenscope.cli import main
 
+DAY = 86400
 FULL = dict(input_tokens=100, output_tokens=10, cached_input_tokens=50, cache_write_tokens=0)
 
 
@@ -190,6 +191,64 @@ def test_a_drop_warns_only_windows_it_may_fall_in(tmp_path):
     assert health.trust(tmp_path, since=now - 3600)['dropped_events'] == 2  # the count itself stays visible
 
 
+def test_a_ledger_without_a_drop_or_without_the_time_of_one(tmp_path):
+    sdk.record_many([ev('a', **FULL)], tmp_path)
+    with closing(sqlite3.connect(sdk.ledger_path(tmp_path, 'bot'))) as db:
+        with db:
+            db.execute("INSERT INTO observer_health VALUES ('dropped', 0)")
+        found = health.trust(tmp_path)
+        assert (found['dropped_events'], found['reasons'], found['state']) == (0, [], 'no_known_gaps')
+        with db:
+            db.execute("UPDATE observer_health SET count = 2 WHERE name = 'dropped'")
+            db.execute('DROP TABLE ledger_meta')  # an early version: it can be read, and says nothing about when
+    found = health.trust(tmp_path, since=time.time() - 3600)
+    assert found['unreadable_ledgers'] == [] and found['calls'] == 1 and '2 events were dropped' in found['reasons'][0]
+
+
+def test_a_window_is_partly_stored_only_when_it_starts_over_a_day_before_the_calls(tmp_path):
+    first = time.time() - 5 * DAY
+    sdk.record_many([dict(ev('a', **FULL), started_at=first), ev('b', **FULL)], tmp_path)
+    for since, short in ((first - DAY, {}), (first - DAY - 1, {'agent:bot': first})):  # the first day of a window may just be quiet
+        found = health.trust(tmp_path, since=since)
+        assert found['stored_from'] == short and found['state'] == ('partial' if short else 'no_known_gaps')
+        assert health.short_only(found) is bool(short) and len(found['reasons']) == len(short)
+    found = health.trust(tmp_path, since=first - 1, window=first - 9 * DAY)  # the report reads further back than it counts
+    assert found['stored_from'] == {'agent:bot': first} and time.strftime('%Y-%m-%d', time.gmtime(first)) in health.line(found)
+
+
+def test_a_line_leaves_out_only_the_unreadable_ledger_that_the_report_names_itself():
+    found = dict(state='partial', unreadable_ledgers=[], reasons=['x'])
+    assert health.line(found, told=True) == health.line(found) == 'DATA PARTIAL: x. See `tokenscope health`.'
+    found = dict(state='unreadable', unreadable_ledgers=['a'], reasons=['a could not be read', 'x'])
+    assert health.line(found, told=True) == 'DATA PARTIAL: x. See `tokenscope health`.'
+    assert health.line(found) == 'DATA UNREADABLE: a could not be read; x. See `tokenscope health`.'
+    assert health.line(dict(found, reasons=found['reasons'][:1]), told=True) is None
+
+
+LEDGER = dict(name='default', ledger='readable', first_call_at=1.0, capture=dict(state='reconciled'))
+CLAUDE = dict(LEDGER, name='agent:claude-code')
+SOUND = dict(ledgers=[LEDGER], found=dict(calls=5, undated_calls=0, unknown_usage_calls=0, dropped_events=None), store='recorded', overlap=dict(state='none_detected'))
+
+
+@pytest.mark.parametrize('change, blocks, says', [
+    ({}, False, None),
+    (dict(ledgers=[LEDGER, dict(name='x', ledger='unavailable', first_call_at=None, capture=None)]), True, 'the ledger of x could not be read'),
+    (dict(found=dict(calls=0)), True, 'no call is recorded'), (dict(store='2 torn lines'), True, '2 torn lines'),
+    (dict(found=dict(unknown_usage_calls=3)), False, 'contradictory usage: 3'), (dict(found=dict(undated_calls=2)), False, 'no report total: 2'),
+    (dict(found=dict(dropped_events=4)), False, 'dropped events, in no report: 4'), (dict(overlap=dict(state='possible_overlap')), False, 'recorded twice'),
+    (dict(ledgers=[dict(LEDGER, capture=dict(state='known_gap'))]), False, 'calls that default counted and did not store'),
+    (dict(ledgers=[dict(LEDGER, capture=dict(state='not_checked'))]), False, 'not checked for default'),
+    (dict(ledgers=[dict(LEDGER, first_call_at=None, capture=dict(state='not_checked'))]), False, None),  # it recorded nothing
+    (dict(ledgers=[LEDGER, CLAUDE]), False, 'agent:claude-code never shows failed calls'), (dict(ledgers=[CLAUDE]), False, None),
+    (dict(ledgers=[dict(LEDGER, first_call_at=None), CLAUDE]), False, None),
+    (dict(store='none'), False, 'no task outcomes are recorded'), (dict(store=None), False, 'were not read here')])
+def test_each_thing_that_weakens_a_conclusion_is_named_and_nothing_else(change, blocks, says):
+    end = health._conclusion(*{**SOUND, **change, 'found': {**SOUND['found'], **change.get('found', {})}}.values())
+    assert end['state'] == ('blocked' if blocks else 'not_established')
+    named, others = (end['blockers'], end['limits'])[::1 if blocks else -1]
+    assert others == [] and len(named) == bool(says) and (not says or says in named[0])
+
+
 def test_the_observer_dates_its_drops(tmp_path):
     path = tmp_path / 'tokenscope' / 'ledger.sqlite3'
     obs = observer.Observer(path)
@@ -237,3 +296,38 @@ def test_a_ledger_of_only_undated_calls_is_partial_not_empty(tmp_path, capsys):
     assert data['ledgers'][0]['first_call_at'] is None and data['ledgers'][0]['undated_calls'] == 2
     assert data['efficiency_conclusion']['blockers'] == ['no call has a usable start time, so there is nothing to compare']
     assert sources.profile_starts(tmp_path) == {}
+
+
+@pytest.mark.parametrize('within, across, want', [
+    (dict(state='none_detected'), dict(state='none_detected'), ('none_detected', 0)), (dict(state='none_detected', truncated=True), dict(state='none_detected'), ('incomplete', 0)),
+    (dict(state='none_detected'), dict(state='none_detected', unreadable_ledgers=['p']), ('incomplete', 0)), (OSError(), dict(state='none_detected'), ('incomplete', 0)),
+    (dict(state='possible_overlap', truncated=True, ids='ab'), dict(state='possible_overlap', others='c'), ('possible_overlap', 2))])  # c: of a ledger not asked for
+def test_a_check_for_duplicates_that_was_cut_short_found_none_only_so_far(tmp_path, monkeypatch, within, across, want):
+    core.connect_writer(tmp_path / 'tokenscope' / 'ledger.sqlite3').close()
+
+    def one(db, ids):
+        if isinstance(within, OSError):
+            raise within
+        ids.update(within.get('ids', ()))
+        return within
+
+    def all_of_them(path, matched):
+        matched.update((str(tmp_path / 'elsewhere'), i) for i in across.get('others', ()))
+        return across
+    monkeypatch.setattr(source_overlap, 'possible_overlap', one)
+    monkeypatch.setattr(source_overlap, 'cross_ledger_overlap', all_of_them)
+    readable, broken = dict(name='default', ledger='readable'), dict(name='default', ledger='unavailable')
+    got = health._overlap(tmp_path, [readable])
+    assert (got['state'], got['rows']) == want
+    assert health._overlap(tmp_path, [broken]) == health._overlap(tmp_path, []) == dict(state='not_checked', rows=None)
+
+
+@pytest.mark.parametrize('capture, text', [
+    (None, 'unknown'), (dict(sessions=None), 'not checked, it has no total of tokens to compare with'),
+    (dict(state='reconciled'), 'yes, by its own totals (3 sessions)'), (dict(state='not_checked', sessions_not_checked=2), 'not checked; 2 sessions not compared'),
+    (dict(state='known_gap', sessions_with_gap=1), 'no, 1 of 3 sessions used more by its own totals: how much is not known'),
+    (dict(state='known_gap', sessions_with_gap=1, missing_tokens=dict(input_tokens=1200, output_tokens=0)),
+     'no, 1 of 3 sessions used more by its own totals: 1,200 input and 0 output tokens')])
+def test_whether_all_calls_were_recorded_is_said_in_words(capture, text):
+    whole = dict(state='reconciled', sessions=3, sessions_with_gap=0, sessions_not_checked=0, sessions_partly_stored=0, missing_tokens=None)
+    assert health._captured(capture and {**whole, **capture}) == text
