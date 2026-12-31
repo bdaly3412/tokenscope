@@ -16,7 +16,7 @@
   font-variant-numeric: tabular-nums;
 }
 .ts-page * { box-sizing: border-box; }
-.ts-page :is(h1, h2, h3, p, ul, ol, dl, dd, dt) { margin: 0; padding: 0; }
+:where(.ts-page) :is(h1, h2, h3, p, ul, ol, dl, dd, dt) { margin: 0; padding: 0; }  /* :where, so that .ts-note and .ts-do below keep their spacing */
 .ts-page :is(ul, ol) { list-style: none; }
 
 /* header */
