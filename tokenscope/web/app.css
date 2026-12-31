@@ -239,6 +239,8 @@ td.m { width: 22%; }
 .finds > li { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) 144px; gap: 6px 40px; padding: 18px 0; border-top: 1px solid var(--line); }
 .finds h3 { font-size: 15.5px; line-height: 1.48; letter-spacing: -.01em; }
 .finds .obs { color: var(--ink-2); overflow-wrap: anywhere; }
+.finds .obs + .obs { margin-top: 6px; }
+.finds .ev + .obs { margin-top: 10px; }
 .finds .obs b { color: var(--ink); font-weight: 550; }
 .ev { display: inline-flex; gap: 7px; align-items: center; font-size: 12.5px; color: var(--ink-2); margin-top: 8px; }
 .finds .go { text-align: right; }

@@ -77,7 +77,7 @@ All fields are additive and sent only to the standalone page, so the CLI and the
 ### Different from the plan
 
 - The comparison in the lead uses the period before the chosen range when it is recorded, and otherwise the last 7 days against the 7 before. The plan had only the second.
-- Findings with the same headline and advice are one row, so two tools with large results are not two findings.
+- Findings of one rule with the same advice are one row, so two tools with large results are not two findings. The headline names them, and each has its own size and its own evidence mark.
 - Unusual activity is not a section. The day panel says it for the chosen day, and the list opens below the lanes.
 - The data check of #143 is the line under the lead. Its slow part is read when somebody opens it.
 

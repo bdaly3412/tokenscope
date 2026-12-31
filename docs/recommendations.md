@@ -37,7 +37,7 @@ PRIORITY 1  [INVESTIGATE]  R01-5603fa
   Scope: tool read_file
   estimated context exposure tokens: up to 26.2M (45.3% of window)
   Evidence: observed
-  Action: Narrow or paginate this tool's output (offsets, filters, result limits, targeted queries) before it enters context.
+  Action: Narrow or paginate the tool's output (offsets, filters, result limits, targeted queries) before it enters context.
   Risk: A narrower result can omit information the task needed, causing extra calls
   Overlaps 6 other findings (same sessions; do not add)
   Inspect: tokenscope tools
