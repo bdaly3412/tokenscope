@@ -97,6 +97,7 @@ def test_exclude_marker_leaves_profile_out(tmp_path):
 
 def test_alert_switch(tmp_path, capsys):
     home = tmp_path / 'hermes'
+    home.mkdir()
     assert cli.main(['alert', '--home', str(home)]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out['enabled'] is True and out['auto_file'] is False and not (home / 'tokenscope').exists()
@@ -194,7 +195,7 @@ def test_empty_home_explains_itself(tmp_path, capsys):
     assert 'no ledger' in err and str(tmp_path) in err
 
 
-def test_plugin_registers_hermes_cli_command(capsys, monkeypatch):
+def test_plugin_registers_hermes_cli_command(tmp_path, capsys, monkeypatch):
     import argparse
     import importlib.util
     spec = importlib.util.spec_from_file_location('ts_plugin_entry', ROOT / '__init__.py',
@@ -204,7 +205,7 @@ def test_plugin_registers_hermes_cli_command(capsys, monkeypatch):
     spec.loader.exec_module(entry)
     parser = argparse.ArgumentParser()
     entry._cli_setup(parser)
-    ns = parser.parse_args(['alert', 'status', '--home', str(ROOT / 'no-such-home')])
+    ns = parser.parse_args(['alert', 'status', '--home', str(tmp_path)])
     assert entry._cli_run(ns) == 0
     assert 'alert' in capsys.readouterr().out
     assert entry._cli_run(parser.parse_args([])) == 0  # no args prints help instead of failing

@@ -3,6 +3,7 @@
 import argparse
 import collections
 import contextlib
+import difflib
 import json
 import math
 import os
@@ -1368,10 +1369,44 @@ def build_parser():
     return parser
 
 
+def _leaf(parser, args):
+    """The parser of the command that was named, for an error found after parsing."""
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            chosen = action.choices.get(getattr(args, action.dest, None))
+            if chosen is not None:
+                return _leaf(chosen, args)
+    return parser
+
+
+# these write into a home, so they may make a new one; every other command reads the one it is given
+MAKES_HOME = frozenset({'init', 'ingest', 'record', 'otlp-receiver', 'outcome', 'hook'})
+
+
+def _missing_home(args):
+    """A --home that is no folder is a typing mistake: a report of it would read as no usage."""
+    home = getattr(args, 'home', None)
+    writes = (args.command in MAKES_HOME or (args.command == 'task' and args.action in ('define', 'bind'))
+              or (args.command == 'eval' and args.eval == 'run')  # its results go into the home; `plan` is its dry run
+              or (args.command == 'compress-experiment' and args.compress in ('plan', 'run'))
+              or (args.command == 'alert' and (args.state != 'status' or args.auto_file
+                                               or any(getattr(args, k) is not None for k in ('cap', 'soon', 'now')))))
+    if home is None or writes:
+        return False
+    if Path(home).is_dir():
+        return False
+    print(f"tokenscope: --home {home} is {'not a folder' if Path(home).exists() else 'not there'}. Check the path, or make it with "
+          f"`tokenscope init --home {home}`.", file=sys.stderr)
+    return True
+
+
 def _parse(parser, argv):
     """parse_args, except that a bad `hook` line (an unknown agent) exits 0 and silent: a hook never fails its host."""
     if (sys.argv[1:] if argv is None else argv)[:1] != ['hook']:
-        return parser.parse_args(argv)
+        args, extra = parser.parse_known_args(argv)
+        if extra:  # argparse gives these to the top parser: the command that was named says it
+            _leaf(parser, args).error(f"unrecognized arguments: {' '.join(extra)}")
+        return args
     try:
         with open(os.devnull, 'w') as quiet, contextlib.redirect_stderr(quiet):
             return parser.parse_args(argv)
@@ -1435,10 +1470,30 @@ def _ingest(args):
 
 class Parser(argparse.ArgumentParser):
     """Python 3.14 colours help and usage errors. That text is argparse's own, so it goes past _Plain; only the message of an
-    error can hold recorded or typed text, and is escaped first."""
+    error can hold recorded or typed text, and is escaped first.
+
+    An error says what is wrong first, then how that one command is used. The top parser's usage is a list of every command,
+    so it points to --help instead."""
 
     def error(self, message):
-        super().error(core.plain(message))
+        self._print_message(f'{self.prog}: error: {core.plain(message)}\n', sys.stderr)
+        if ' ' in self.prog:
+            self.print_usage(sys.stderr)
+        else:
+            self._print_message(f'Run `{self.prog} --help` for the commands.\n', sys.stderr)
+        self.exit(2)
+
+    def _check_value(self, action, value):
+        choices = action.choices
+        if choices is None or value in choices:
+            return
+        names = [str(c) for c in choices]
+        close = difflib.get_close_matches(str(value), names, n=3)
+        if isinstance(choices, dict):  # a command: the full list is long, so only the nearest are named
+            hint = f". Did you mean {', '.join(close)}?" if close else ''
+            raise argparse.ArgumentError(action, f'unknown command {value!r}{hint}')
+        hint = f". Did you mean {', '.join(close)}?" if close else ''
+        raise argparse.ArgumentError(action, f"invalid choice: {value!r} (choose from {', '.join(names)}){hint}")
 
     def _print_message(self, message, file=None):
         file = file or sys.stderr
@@ -1486,6 +1541,9 @@ def _main(argv, ingest_timeout, person):
     args = _parse(parser, argv)
     if args is None:
         return 0
+    if args.db is None and _missing_home(args):
+        return 3
+    parser = _leaf(parser, args)
     if args.command == 'experiment' and args.store is None:
         from . import experiment
 

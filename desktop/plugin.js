@@ -312,7 +312,7 @@ function DataState({ res, detail }) {
   return h(Async, { res, label: "the data check" }, (d) => {
     const found = d.data_trust;
     if (!found) return null;
-    const warn = found.state === "partial" || found.state === "unreadable";
+    const warn = d.warn;
     const all = (detail.data && detail.data.sections) || [];
     return h("div", { className: "ts-sec" },
       h(Note, { kind: warn ? "unavailable" : "ok" }, h("strong", null, d.headline + " (last " + d.days + " days)."),

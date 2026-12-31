@@ -254,7 +254,7 @@ const alertIcon = () => { const s = svg('svg', { width: 15, height: 14, 'aria-hi
 function renderData(t, get) {
   const found = t.data_trust, n = found.reasons.length, was = SECTIONS.data.querySelector('details')?.open;
   if (found.state === 'no_data') return settle(SECTIONS.data);  // the lead already says there are no calls
-  const checked = disclose('Everything that was checked'), body = checked.lastChild, warn = found.state !== 'no_known_gaps';
+  const checked = disclose('Everything that was checked'), body = checked.lastChild, warn = t.warn;
   const box = disclose('', n ? el('ul', '', found.reasons.map((r) => el('li', '', r + '.'))) : el('p', '', 'This is about what was recorded. It is not proof that nothing is missing.'),
     (t.todo || []).map((x) => el('p', '', commands(x))), checked);
   box.className = 'trust' + (warn ? ' warn ' + found.state : '');

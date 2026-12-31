@@ -363,8 +363,8 @@ def data_trust(home, only=None, days=7, now=None):
     from . import health
 
     found = health.trust(home, _only(only), (now or time.time()) - days * 86400)
-    return dict(days=days, data_trust=found, headline=health.HEADLINES.get(found['state'], found['state']),
-                todo=health.todo(found))
+    return dict(days=days, data_trust=found, headline=health.headline(found),
+                warn=found['state'] != 'no_known_gaps' and not health.short_only(found), todo=health.todo(found))
 
 
 def data_health(home, only=None, days=7, now=None, shared=True):

@@ -128,6 +128,7 @@ def test_out_atomic_and_refuse_overwrite(tmp_path, capsys):
 
 
 def test_missing_ledger_and_bad_format(tmp_path, capsys):
+    (tmp_path / 'empty').mkdir()
     code, out, _ = run(capsys, tmp_path / 'empty', '--format', 'csv')
     assert code == 0 and out.strip() == ','.join(export.COLUMNS)
     with pytest.raises(SystemExit) as exc:

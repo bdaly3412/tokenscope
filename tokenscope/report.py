@@ -280,7 +280,7 @@ def _recommendations(home, only, days, now, multipliers):
 def _data_health(found):
     """Whether the figures below can be trusted, said above them."""
     why = ''.join(f'<li>{e(r)}</li>' for r in found['reasons'])
-    return (f'<h2>Data</h2><p><strong>{e(health.HEADLINES.get(found["state"], found["state"]))}.</strong> '
+    return (f'<h2>Data</h2><p><strong>{e(health.headline(found))}.</strong> '
             'This is about what was recorded; run <code>tokenscope health</code> for each ledger.</p>'
             + (f'<ul>{why}</ul>' if why else ''))
 

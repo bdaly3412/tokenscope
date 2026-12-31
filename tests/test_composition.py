@@ -447,6 +447,7 @@ def test_transcripts_are_read_only_for_sessions_this_home_recorded(claude, tmp_p
 
 
 def test_command_line(claude, tmp_path, capsys):
+    (tmp_path / 'none').mkdir()
     assert main(['composition', '--home', str(tmp_path / 'none')]) == 3 and 'no ledger' in capsys.readouterr().err
     claude.file([call(0, 1, 0, 9_000)]).file([call(0, 2, 0, 5_000, sid='two')], name='two').report()
     base = ['composition', '--home', str(claude.home), '--claude-dir', str(claude.dir), '--json']
