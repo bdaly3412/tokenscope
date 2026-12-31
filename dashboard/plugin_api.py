@@ -384,6 +384,11 @@ def _resolve_scope(sources, root, profile, scope):
     return [active], {"mode": "profile", "profile": active, "combined_available": avail}
 
 
+def _hermes(only):
+    """The scope's Hermes profiles: these tabs' context meter is Hermes' own (the active profile is always among them)."""
+    return [n for n in only if not n.startswith("agent:")]
+
+
 def _v2(refresh, name, profile, scope, days, build, fresh=None):
     """Scope: the host's active profile by default; ``profile=`` may name another only if the host authorized it;
     ``scope=combined`` is an explicit opt-in the host must have authorized. The scope actually used is returned as
@@ -471,7 +476,7 @@ def get_anomalies(profile: str | None = None, all_profiles: AllProfiles = False,
 
 @router.get("/context")
 def get_context(profile: str | None = None, all_profiles: AllProfiles = False, scope: str | None = None, refresh: bool = False):
-    return _v2(refresh, "context", profile, scope, 1, lambda d, h, o, n: d.context(h, o))
+    return _v2(refresh, "context", profile, scope, 1, lambda d, h, o, n: d.context(h, _hermes(o)))
 
 
 @router.get("/windows")
@@ -487,4 +492,4 @@ def get_optimise(profile: str | None = None, all_profiles: AllProfiles = False, 
 @router.get("/recommendations")
 def get_recommendations(profile: str | None = None, all_profiles: AllProfiles = False, days: int = 7, scope: str | None = None, refresh: bool = False):
     return _v2(refresh, "recommendations", profile, scope, days, lambda d, h, o, n: d.recommendations(h, o, n, context=False),
-               fresh=lambda d, h, o, out: d.with_context(out, h, o))  # the context rec depends on chat age: never cached
+               fresh=lambda d, h, o, out: d.with_context(out, h, _hermes(o)))  # the context rec depends on chat age: never cached

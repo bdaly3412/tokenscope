@@ -379,9 +379,55 @@ def session_meta(codex_dir, wanted):
                 if obj.get('type') == 'session_meta' and type(p) is dict:
                     sid = _s(p.get('id')) or _s(p.get('session_id'))
                     if sid in wanted:
-                        out.setdefault(sid, _header(p))
+                        source = p.get('source')
+                        out.setdefault(sid, dict(_header(p), child=type(source) is dict and 'subagent' in source))
                     break  # the first is the file's own; later ones are a fork's copy of its parent
         except Exception:  # noqa: BLE001 - a corrupt .zst stream: this session stays unattributed
+            pass
+    return out
+
+
+_CHILD = {}  # (directory, thread id) -> is a subagent's: a header never changes
+
+
+def main_calls(codex_dir, sid):
+    """Whether this thread is a chat and not a subagent's, by its own header; None when that header is not there. A
+    Codex subagent is a thread of its own."""
+    key = (str(codex_dir), sid)
+    if key not in _CHILD:
+        meta = session_meta(codex_dir, {sid}).get(sid)
+        if meta is None:
+            return None
+        _CHILD[key] = meta['child']
+    return not _CHILD[key]
+
+
+_WINDOWS = {}  # rollout path -> ((size, mtime), {model: context window})
+
+
+def context_windows(codex_dir, sid):
+    """{model: context window} as Codex's own token_count lines of this thread recorded it."""
+    out = {}
+    for path in _rollouts(codex_dir, {sid}):
+        try:
+            st = path.stat()
+            stamp, found = _WINDOWS.get(path, (None, None))
+            if stamp != (st.st_size, st.st_mtime_ns):
+                found, model = {}, None
+                for obj in _lines(path, Counter(), ('"turn_context"', '"model_context_window"'), _opener(path)):
+                    p = obj.get('payload')
+                    if type(p) is not dict:
+                        continue
+                    info = p.get('info')
+                    if obj.get('type') == 'turn_context':
+                        model = _s(p.get('model')) or model
+                    elif model and p.get('type') == 'token_count' and type(info) is dict and _int(info.get('model_context_window')):
+                        found[model] = info['model_context_window']
+                if len(_WINDOWS) >= 64:
+                    _WINDOWS.clear()
+                _WINDOWS[path] = ((st.st_size, st.st_mtime_ns), found)
+            out.update(found)
+        except Exception:  # noqa: BLE001 - a corrupt .zst stream: this thread's window stays unknown
             pass
     return out
 

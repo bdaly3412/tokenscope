@@ -144,28 +144,31 @@ function meters(ctx, chats = ctx.chats) {
     const mt = el('div', 'mt');
     mt.setAttribute('role', 'meter'); mt.setAttribute('aria-valuemin', '0'); mt.setAttribute('aria-valuemax', String(c.cap)); mt.setAttribute('aria-valuenow', String(c.context_tokens));
     mt.setAttribute('aria-label', `${label(c.profile)} context`);
-    mt.setAttribute('aria-valuetext', `${exact(c.context_tokens)} of ${exact(c.cap)} tokens, ${c.status}, measured ${ago(c.age_s) || 'at an unknown time'}`);
-    const fill = el('span', c.status === 'idle' ? 'old' : c.context_tokens >= ctx.handoff_soon ? 'hot' : '');
+    mt.setAttribute('aria-valuetext', `${exact(c.context_tokens)} of ${exact(c.cap)} tokens${c.cap_source === 'default' ? ' (default size)' : ''}, ${c.status}, measured ${ago(c.age_s) || 'at an unknown time'}`);
+    const fill = el('span', c.status === 'idle' ? 'old' : c.context_tokens >= (c.handoff_soon ?? ctx.handoff_soon) ? 'hot' : '');
     fill.style.width = Math.min(100, (100 * c.context_tokens) / c.cap) + '%';
     mt.append(fill);
-    for (const t of [ctx.handoff_soon, ctx.handoff_now]) { const i = el('i'); i.style.left = (100 * t) / c.cap + '%'; i.setAttribute('aria-hidden', 'true'); mt.append(i); }
+    for (const t of [c.handoff_soon ?? ctx.handoff_soon, c.handoff_now ?? ctx.handoff_now]) { const i = el('i'); i.style.left = (100 * t) / c.cap + '%'; i.setAttribute('aria-hidden', 'true'); mt.append(i); }
     const when = c.age_s == null ? 'time unknown' : ago(c.age_s);
     return el('div', 'meter' + (c.status === 'idle' ? ' idle' : ''), el('span', 'nm', label(c.profile) + (c.main ? ' (main)' : '')), mt,
-      el('span', 'num', `${compact(c.context_tokens)} / ${compact(c.cap)} \u00b7 ${c.status === 'idle' ? 'idle, old reading' : c.status} \u00b7 ${when}`));
+      el('span', 'num', `${compact(c.context_tokens)} / ${compact(c.cap)}${c.cap_source === 'default' ? ' (default)' : ''} \u00b7 ${c.status === 'idle' ? 'idle, old reading' : c.status} \u00b7 ${when} \u00b7 session ${c.session}`));
   }));
 }
+// What the section shows: it changes when a reading does, or when its age reads differently.
+const ctxKey = (ctx) => JSON.stringify(ctx, (k, v) => (k === 'age_s' ? ago(v) : v));
+let ctxShown = null;
 function renderCtx(ctx) {
   const sec = SECTIONS.ctx;
   const chats = ctx.chats || [];
   const nodes = [];
-  if (ctx.attention) {
-    const alert = document.getElementById('urgent');
-    alert.textContent = label(ctx.attention.profile) + ' · ' + ctx.attention.status + ' · Review context ↓';
-    alert.hidden = false;
-  }
+  ctxShown = ctxKey(ctx);
+  const alert = document.getElementById('urgent');
+  alert.hidden = !ctx.attention;
+  if (ctx.attention) alert.textContent = label(ctx.attention.profile) + ' · ' + ctx.attention.status + ' · Review context ↓';
+  const unread = (ctx.unread || []).map((u) => el('p', 'hint', `${label(u.profile)}: no context reading. ${u.reason}. Last call ${ago(u.age_s)}.`));
   if (!chats.length) {
     nodes.push(el('p', 'lead quiet', 'No context reading for this scope'),
-      el('p', 'hint', 'Context size is read from Hermes chats only. Claude Code and Codex ledgers do not record a live context size.'));
+      ...(unread.length ? unread : [el('p', 'hint', 'No main chat call has been recorded yet.')]));
     return settle(sec, ...nodes);
   }
   const a = ctx.attention;
@@ -188,10 +191,34 @@ function renderCtx(ctx) {
   const focus = a || (live.length ? live.reduce((m, c) => (c.context_tokens > m.context_tokens ? c : m)) : null);
   if (focus) nodes.push(meters(ctx, [focus]));
   if (a) nodes.push(el('p', 'do', el('b', '', 'Suggestion'), 'Start a fresh chat with a short hand-off note before the context fills up.'));
+  const same = chats.every((c) => c.cap === chats[0].cap);
   nodes.push(disclose(`Per-agent context and thresholds (${chats.length})`, meters(ctx),
-    el('p', 'hint', `Hand-off soon at ${compact(ctx.handoff_soon)} tokens, hand off now at ${compact(ctx.handoff_now)}, of a ${compact(ctx.cap)} context (the ticks on each bar). ` +
-      `A chat whose last call is over ${Math.round(ctx.stale_s / 3600)} h old is idle: its reading is shown but never raised as a warning. Measured from the ledger, not live from the agent.`)));
+    el('p', 'hint', (same ? `Hand-off soon at ${compact(ctx.handoff_soon)} tokens, hand off now at ${compact(ctx.handoff_now)}, of a ${compact(ctx.cap)} context (the ticks on each bar). `
+      : 'The ticks on each bar mark hand off soon and hand off now for its context size. ') +
+      (chats.some((c) => c.cap_source === 'default') ? "\"default\" means the model's context size is not known. " : '') +
+      `A chat whose last call is over ${Math.round(ctx.stale_s / 3600)} h old is idle: its reading is shown but never raised as a warning. Measured from the ledger, not live from the agent.`)), ...unread);
   settle(sec, ...nodes);
+}
+
+// An open page asks for the context status again while it is visible. Only this section is repainted, and only when what
+// it shows has changed; an opened disclosure, keyboard focus and the reader's place on the page are kept.
+const POLL_MS = 10000;
+async function pollContext() {
+  const sec = SECTIONS.ctx, ctl = state.ctl;
+  if (document.hidden || sec.hasAttribute('aria-busy')) return;
+  const res = await api('context', {}, ctl.signal).catch(() => null);
+  if (ctl.signal.aborted || !res || res.status !== 'ok' || ctxKey(res) === ctxShown) return;
+  const sel = window.getSelection();
+  if (sel && !sel.isCollapsed && sec.contains(sel.anchorNode)) return;  // being copied: repaint on a later poll
+  const open = sec.querySelector('details')?.open, focused = sec.contains(document.activeElement);
+  // the first block in view outside this section: whatever moves it is scrolled back
+  const anchor = Array.from(document.querySelectorAll('main .panel, main h2.sh')).find((n) => n !== sec && n.getBoundingClientRect().top >= 0 && n.getBoundingClientRect().top < window.innerHeight);
+  const top = anchor?.getBoundingClientRect().top;
+  renderCtx(res);
+  const details = sec.querySelector('details');
+  if (details && open) details.open = true;
+  if (focused) sec.querySelector('summary')?.focus({ preventScroll: true });
+  if (anchor) window.scrollBy(0, anchor.getBoundingClientRect().top - top);
 }
 
 // ---- attention: findings ----
@@ -760,6 +787,7 @@ function refreshAll(hard = false) {
   document.getElementById('lead-line').textContent = '';  // never leave the previous scope's leader visible
   syncUrl();
   drawControls();
+  ctxShown = null;
   for (const k of Object.keys(SECTIONS)) { busy(SECTIONS[k]); skeleton(SECTIONS[k], k === 'head' ? 0 : 3); }
   const memo = new Map();  // one request per route+range per refresh, however many sections use it
   const get = (route, extra = {}) => {
@@ -820,5 +848,7 @@ async function start() {
   if (!res || res.status !== 'ok') return onboarding(res ? (res.issues || ['the server refused the request']).join('; ') : 'The local server did not answer');
   if (!res.sources.length) { drawControls(); return onboarding('No ledgers found yet'); }
   refreshAll();
+  setInterval(pollContext, POLL_MS);
+  document.addEventListener('visibilitychange', pollContext);
 }
 start();
