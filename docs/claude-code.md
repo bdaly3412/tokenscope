@@ -16,7 +16,7 @@ tokenscope tools|waste --source hermes|claude-code|all [--claude-dir DIR]
 Transcripts: `--claude-dir`, else `$CLAUDE_CONFIG_DIR/projects`, else `~/.claude/projects` (a Claude config dir that
 contains `projects/` is accepted too). Every `*.jsonl` below it is read: `<project>/<session>.jsonl` and subagent files
 `<project>/<session>/subagents/agent-*.jsonl`. Default `--since`: everything still on disk (Claude Code prunes old
-transcripts itself). Output: files scanned, calls (unique API responses), written, duplicates (already recorded),
+transcripts itself). Calls are kept for [90 days, counted from the call](sdk.md#calls-read-from-an-agents-own-files), so running it again changes no total. Output: files scanned, calls (unique API responses), written, duplicates (already recorded),
 skipped by reason (counts only), and `merged_lines` (repeated lines of one response, see below).
 
 ## Mapping (`tokenscope.usage.v1`)

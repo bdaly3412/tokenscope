@@ -1,6 +1,6 @@
 """Read-only Claude Code transcript source (docs/claude-code.md).
 
-Usage rows: one ``tokenscope.usage.v1`` event per API response, written through ``sdk.record_many`` as agent
+Usage rows: one ``tokenscope.usage.v1`` event per API response, written through ``sdk.record_files`` as agent
 ``claude-code`` (idempotent on ``event_id``). Tool results: ``load_tool_results`` has the shape of
 ``sources.load_tool_results`` and is computed at report time, never stored. Invariants: transcripts are only read;
 no prompt, reply, tool content, path, command line or file name is written anywhere (a Read path and Bash family
@@ -255,22 +255,17 @@ def ingest(claude_dir, home=None, since_days=None, dry_run=False, now=None):
             events.append(e)
         except ValueError:
             skipped['rejected_invalid'] += 1
-    calls, written, rejected, upgraded, issues = len(events), 0, 0, 0, []
-    if events and not dry_run:
-        written, bad = sdk.record_many(events, home)
-        rejected = len(bad)
-        skipped['rejected_invalid'] += rejected
-        if calls - written - rejected > 0:  # some were already stored: complete any that were stored mid-stream
-            rejected_at = {i for i, _ in bad}
-            try:
-                upgraded = _upgrade([e for i, e in enumerate(events) if i not in rejected_at], home)
-            except (OSError, sqlite3.Error) as exc:  # the new rows are committed; report, don't fail
-                upgraded = None
-                issues.append(f'upgrade skipped: {type(exc).__name__}')
+    out, upgraded, issues = {}, 0, []
+    stored = sdk.ingest_files(AGENT, events, home, out, skipped, full=since is None, dry_run=dry_run, now=now)
+    if stored:  # some were already stored: complete any that were stored mid-stream
+        try:
+            upgraded = _upgrade(stored, home)
+        except (OSError, sqlite3.Error) as exc:  # the new rows are committed; report, don't fail
+            upgraded = None
+            issues.append(f'upgrade skipped: {type(exc).__name__}')
     merged = skipped.pop('merged_repeat_lines', 0)  # repeated lines of one response: informational, not skipped calls
     skipped = {k: v for k, v in sorted(skipped.items()) if v}
-    return {'files': len(files), 'calls': calls, 'merged_lines': merged, 'written': written,
-            'duplicates': 0 if dry_run else calls - written - rejected, 'upgraded': upgraded, 'skipped': skipped,
+    return {'files': len(files), 'merged_lines': merged, **out, 'upgraded': upgraded, 'skipped': skipped,
             'dry_run': dry_run, **({'issues': issues} if issues else {})}
 
 
@@ -484,7 +479,7 @@ def run(args):
     else:
         skips = ', '.join(f'{k} {v}' for k, v in out['skipped'].items()) or 'none'
         print(f"files {out['files']}, calls {out['calls']}, written {out['written']}, "
-              f"duplicates {out['duplicates']}, skipped: {skips}" + (' (dry run: nothing written)' if args.dry_run else ''))
+              f"duplicates {out['duplicates']}, skipped: {skips}" + (' (dry run: nothing written)' if args.dry_run else '') + sdk.full_text(out))
     return 0
 
 

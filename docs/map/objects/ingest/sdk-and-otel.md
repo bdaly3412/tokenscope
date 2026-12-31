@@ -22,6 +22,7 @@ Every non-Hermes source is validated by the same rules and lands in the same `re
 - `tokenscope/sdk.py:validate`: unknown keys are rejected (`tokenscope/sdk.py:FIELDS`), identifiers only, token and split consistency in `tokenscope/sdk.py:_check_consistent`; errors never echo values.
 - `tokenscope/sdk.py:_row` must build the same tuple as `tokenscope/core.py:project`.
 - `tokenscope/sdk.py:record_many`: one transaction per agent, so a later failure keeps earlier agents; then best-effort pruning.
+- `tokenscope/sdk.py:record_files` is the way in for calls read from an agent's files: kept by call time (`tokenscope/sdk.py:FILE_DAYS`), older ones never stored, deleted only after `tokenscope/history.py:roll`, the oldest evicted when the ledger is full. Its notes are the `files` entry of `ledger_meta` (`tokenscope/sdk.py:file_meta`). `tokenscope/sdk.py:FILE_IDS` tells these rows from live ones by event id prefix.
 - An answered request that a transcript, OTLP or an SDK event already recorded for the agent is not stored again: `tokenscope/sdk.py:_drop_twins`.
 - `tokenscope/sdk.py:track` wraps a caller's code: it re-raises the caller's exception and only logs recording failures.
 - An event's `task_id` goes in the `hermes_task_id` column plus a `task_bindings` row, so the ledger's view reads it as explicit. `tokenscope/sdk.py:define_task` and `tokenscope/sdk.py:bind_task` call [tasks](../reports/tasks.md).
@@ -39,7 +40,7 @@ Every non-Hermes source is validated by the same rules and lands in the same `re
 
 ## If you change this
 
-- **Hits:** `validate`/`record_many` changes reach the three transcript adapters, OTLP and `tokenscope/cli.py:_record`. The event schema is a public contract (`docs/sdk.md:tokenscope.usage.v1`). Span attribute names are shared with `tokenscope/export.py`, whose output `tokenscope/otel.py:map_span` reads back. ID and number validators are shared with Hermes rows (`tokenscope/core.py:identifier`, `tokenscope/core.py:model_id`).
+- **Hits:** `validate` changes reach the three transcript adapters (through `record_files`), OTLP and `tokenscope/cli.py:_record`. The event schema is a public contract (`docs/sdk.md:tokenscope.usage.v1`). Span attribute names are shared with `tokenscope/export.py`, whose output `tokenscope/otel.py:map_span` reads back. ID and number validators are shared with Hermes rows (`tokenscope/core.py:identifier`, `tokenscope/core.py:model_id`).
 - **Does not hit:** `tokenscope/core.py:project` does not call `validate`, so a new rule here does not apply to Hermes rows. `tokenscope/export.py` does not change by editing the mapping in `otel.py`.
 
 ## Surfaces
