@@ -23,6 +23,7 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 - `compress-experiment plan` says how many different tasks a quality claim needs, has the power figures in `--json`, and no longer understates the runs per arm. `eval` manifests and the report also record models, prompt sizes, compressions and check time ([protocols](docs/experiment-protocols.md) for #144, #145, #146).
 
 ### Fixed
+- `health --profile` and the dashboard with one agent selected counted the possibly duplicated rows of other agents too. They now count only the selected agent's rows that match another row, wherever that row is.
 - The dashboard no longer fails on a call whose start time is infinite.
 - `statusline` no longer counts a call with an infinite start time in its 24 h sum.
 - `check --max-context-pct` reads every agent, as `context` does, and no longer only Hermes (#206). It judges the fullest fresh main chat and names it, is not `ok` while a recently active ledger has no reading, and `--context-max-age-hours` now defaults to 6, not 24.
