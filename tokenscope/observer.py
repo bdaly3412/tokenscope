@@ -66,6 +66,7 @@ class Observer:
         self._purge_queued = False
         self._purge_failures = 0
         self._purge_retry_at = 0.0
+        self._log_pinned_until = 0.0  # writer thread only: a reader kept the write-ahead log from being emptied
         self._swept = True  # set False on each new writer connection; the timing sweep then runs once
         self._history_at = 0.0  # writer thread only: when the history is next brought up to date
         self._history_warned = False
@@ -231,7 +232,12 @@ class Observer:
             return True  # connect_writer refused (and warned once); nothing can be recorded or counted
         for attempt in range(attempts):
             try:
-                self._write(row)
+                try:
+                    self._write(row)
+                except LedgerFull:
+                    if tag or not self._empty_log():
+                        raise
+                    self._write(row)
                 return True
             except LedgerTooNew:
                 self._too_new = True  # the ledger changes only when tokenscope is upgraded, which restarts Hermes
@@ -274,6 +280,23 @@ class Observer:
                                    'disk budget exhausted' if disk else 'busy' if busy else 'unavailable')
                 self._warned = True
                 return True
+
+    def _empty_log(self):
+        """Give back what the write-ahead log takes of the disk budget; False when that is nothing. A burst fills it before
+        housekeeping comes round. While a reader pins the log this costs one busy wait a second, not one for each row, and none
+        once ``close`` has no time left."""
+        now = time.monotonic()
+        if self._db is None or now < self._log_pinned_until or self._flush_deadline is not None and now >= self._flush_deadline:
+            return False
+        try:
+            if not Path(f'{self.db_path}-wal').stat().st_size:
+                return False
+            if not self._db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()[0]:
+                return True
+        except (OSError, sqlite3.Error):
+            pass
+        self._log_pinned_until = time.monotonic() + MAINTAIN_BUSY_S
+        return False
 
     def _roll_history(self):
         """Add the ledger's rows to the daily history before they expire. On the writer thread, never a hook's; a failure costs
