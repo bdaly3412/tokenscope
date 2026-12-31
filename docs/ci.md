@@ -8,7 +8,7 @@ The rules are code: [`.github/ci_proof.py`](../.github/ci_proof.py). This page s
 |---|---|---|
 | `docs` | a pull request to `main` that only adds or edits documentation files | `check`, `ci-ok` |
 | `code` | a pull request to `main` that also changes known code folders | `check`; tests on Linux 3.11 and Windows 3.14 (two shards); package on Linux 3.14; `ci-ok` |
-| `full` | every push to `main`, every Monday, a manual run, a pull request to another branch, and any pull request that touches CI, dependencies, packaging, version files or a path nobody has classified | `check`; tests on Linux 3.11 to 3.14 and Windows 3.11, 3.13 and 3.14; package on both systems with 3.11 and 3.14; `ci-ok` |
+| `full` | every push to `main`, every Monday, a manual run, a pull request to another branch, and any pull request that touches CI, dependencies, packaging, version files or a path nobody has classified | `check`; tests on Linux 3.11 to 3.14 and Windows 3.11, 3.13 and 3.14 (two shards each); package on both systems with 3.11 and 3.14; `ci-ok` |
 | release | a `v*` tag | the `full` cells on the tagged commit, the built files installed on both systems, then signing and publishing |
 
 `check` decides the plan, lints, checks the workflows and runs the tests that read documentation. Nothing else starts until it passes.
@@ -59,7 +59,7 @@ Not adopted:
 
 - *Path filters*: they leave required checks pending.
 - *A merge queue*: only for repositories owned by an organisation.
-- *Reusing test results from `main` in a release*: it would save seven jobs per release, and make the release depend on another run's records.
+- *Reusing test results from `main` in a release*: it would save ten jobs per release, and make the release depend on another run's records.
 - *Reusing the pull request's package in a release*: files must not cross from code anyone can propose into a signed release.
 - *Caching bootstrap results between tests*: most of the test time is repeated resampling with identical input. The repetition is in the product, so that is where to fix it.
 - *A macOS job, even an optional one*: 74 jobs in 36 runs never got a macOS runner. macOS is untested; do not claim otherwise.
