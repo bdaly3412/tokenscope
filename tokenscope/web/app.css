@@ -77,6 +77,18 @@ details > summary::marker { color: var(--ink-3); }
 .seg button:hover { color: var(--ink); }
 .seg [aria-pressed=true] { background: var(--sheet); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgb(0 0 0 / .12); }
 .fresh { display: flex; align-items: center; gap: 2px; color: var(--ink-2); font-size: 12.5px; white-space: nowrap; }
+.upd { position: relative; }
+.upd > summary { font-size: 12.5px; font-weight: 400; padding: 6px 8px; border-radius: 8px; list-style: none; }
+.upd > summary::-webkit-details-marker { display: none; }
+.upd > summary:empty { display: none; }
+.upd > summary:hover, .upd[open] > summary { background: var(--well); }
+.upd.late > summary { color: var(--ink); font-weight: 600; }
+.upd svg { display: inline-block; color: var(--warn); margin-right: 6px; position: relative; top: 2px; }
+.upd .pop { white-space: normal; font-size: 13px; }
+.upd ul { display: grid; gap: 10px; margin-top: 8px; }
+.upd li { display: grid; grid-template-columns: 9px minmax(0, 1fr) auto; gap: 2px 9px; align-items: baseline; }
+.upd li b { color: var(--ink); font-weight: 550; overflow-wrap: anywhere; }
+.upd li p { grid-column: 2 / -1; }
 .pop { position: absolute; right: 0; top: calc(100% + 8px); width: min(340px, calc(100vw - 32px)); background: var(--sheet); border: 1px solid var(--line-2); border-radius: 12px; box-shadow: var(--float); padding: 14px; z-index: 8; }
 .pl { display: block; font-size: 12.5px; color: var(--ink-2); margin-bottom: 4px; }
 .pop input[type=search] { width: 100%; height: 34px; border: 1px solid var(--line-2); border-radius: 8px; background: var(--ground); padding: 0 10px; }
@@ -328,6 +340,9 @@ footer p:first-child { max-width: 96ch; }
   .fresh { order: 1; } .picker { order: 2; flex: 1 1 100%; } .seg { order: 2; } .rail { order: 4; }
   #agent-btn { width: 100%; max-width: none; justify-content: space-between; }
   .pop { width: 100%; right: auto; left: 0; }
+  .top .in { position: relative; } .upd { position: static; }
+  .upd .pop { width: auto; left: 16px; right: 16px; top: auto; margin-top: 4px; }
+  .upd > summary { padding: 11px 8px; }
   .btn, select, .call select { height: 40px; }
   .btn.step { width: 40px; }
   .seg { flex: 1 1 100%; } .seg button { flex: 1; height: 34px; }

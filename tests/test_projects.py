@@ -10,11 +10,13 @@ import subprocess
 import sys
 import time
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 import test_findings
 import test_history as th
+from synthetic_homes import Home, scenario
 from test_json_schemas import SCHEMAS, check
 from test_measurement_integrity import Ledger, usage
 
@@ -447,3 +449,15 @@ def test_sessions_of_an_agent_stored_by_name_are_looked_up_again(tmp_path, monke
     th.sql(path, "UPDATE session SET project = 'abc'"), th.sql(path, 'UPDATE day SET sig = NULL')
     history.roll(ledger, now=NOW)
     assert th.sql(path, 'SELECT project FROM session') == [(new,)]
+
+
+def test_a_session_id_in_two_profiles_is_a_session_of_each_ones_project(tmp_path):
+    """`optimise --project` left both out: the id alone names no project when the profiles worked in different folders."""
+    home = Home(tmp_path / 'root')
+    for name, calls in (('alpha', 4), ('beta', 6)):
+        home.add('hermes', [replace(c, session='same', cwd=f'/work/{name}') for c in scenario(1, sessions=1, calls=calls, days=1)],
+                 profile='default' if name == 'alpha' else 'second')
+    for name, calls in (('alpha', 4), ('beta', 6)):
+        d = home.json('optimise', '--home', home.home, '--source', 'hermes', '--project', name, '--json')
+        assert {p['project']: p['calls'] for p in d['project']['projects']} == dict(alpha=4, beta=6)
+        assert (d['project']['status'], d['coverage']['calls']) == ('ok', calls)

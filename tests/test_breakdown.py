@@ -303,7 +303,7 @@ def test_trend_detail_splits_a_day_by_agent_and_cache():
                               'two': dict(calls=2, weighted=100, weighted_unknown_rows=1)}
     assert sum(a['weighted'] for a in busy['agents'].values()) == busy['weighted']
     # the call without a prompt size is counted as unknown, not added as if it were complete
-    assert busy['cache'] == dict(read_units=6100, rebuilds=1, rebuilt_tokens=40_000, rebuilt_units=50_000, unknown_calls=1)
+    assert busy['cache'] == dict(read_units=6100, rebuilds=1, rebuilt_tokens=40_000, rebuilt_units=50_000, unknown_calls=1, rebuild_unknown_calls=1)
     assert quiet['agents'] == {} and quiet['cache']['rebuilds'] == 0
     doubled = breakdown.trend_report(rows, {}, 1, T0, {'m': 2.0}, covered_from=0, detail=True)['buckets'][0]
     assert doubled['cache']['read_units'] == (6100 if rows[0].get('model') is None else 12_200)

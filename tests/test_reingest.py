@@ -10,6 +10,7 @@ import pytest
 from test_json_schemas import SCHEMAS, check
 from tokenscope import claudecode, codex, core, dashboard_data, health, history, hookrun, opencode, sdk
 from tokenscope.cli import main
+from tokenscope.observer import Observer
 
 DAY = 86400
 AGENTS = ('claude-code', 'codex', 'opencode')
@@ -149,7 +150,7 @@ def test_calls_the_history_never_saw_are_a_gap_as_far_as_calls_were_deleted(tmp_
         live()
     if case == 'cut when full':
         files('codex', root, {'big': [START + 29 * DAY + i for i in range(2000)]})
-        monkeypatch.setenv('TOKENSCOPE_MAX_BYTES', str(440 * 1024))
+        monkeypatch.setenv('TOKENSCOPE_MAX_BYTES', str(core.MIN_LEDGER_BYTES))
     ingest(capsys, 'codex', root, home)
     monkeypatch.delenv('TOKENSCOPE_HISTORY')
     assert history.update(home) == [('agent:codex', 'updated')]
@@ -218,6 +219,71 @@ def test_a_ledger_of_0_10_0_gets_its_calls_back_once(tmp_path, capsys, clock, ag
         assert ingest(capsys, agent, root, home)['written'] == 0
     clock[0] = START + 60 * DAY
     assert ingest(capsys, agent, root, home)['written'] == 0 and calls(capsys, home, 90) == 60
+
+
+def test_a_row_without_a_start_time_does_not_stop_the_first_ingest_after_the_upgrade(tmp_path, capsys, clock):
+    root, home = files('claude-code', tmp_path / 'files', {'s': spread(3)}), tmp_path / 'home'
+    ingest(capsys, 'claude-code', root, home)
+    with closing(sqlite3.connect(sdk.ledger_path(home, 'claude-code'))) as db, db:
+        db.execute("DELETE FROM ledger_meta WHERE name = 'files'")
+        db.execute('UPDATE requests SET started_at = NULL WHERE rowid = 1')
+    assert ingest(capsys, 'claude-code', root, home)['duplicates'] == 30
+
+
+def back_to_schema_4(home, agent):
+    """The ledger as a version before schema 5 leaves it: that schema, and notes that do not name one."""
+    with closing(sqlite3.connect(sdk.ledger_path(home, agent))) as db, db:
+        notes = json.loads(db.execute("SELECT value FROM ledger_meta WHERE name = 'files'").fetchone()[0])
+        notes.pop('schema', None)
+        db.execute("UPDATE ledger_meta SET value = ? WHERE name = 'files'", (json.dumps(notes),))
+        db.execute('PRAGMA user_version = 4')
+
+
+@pytest.mark.parametrize('live', [False, True], ids=['', 'a live call first'])
+@pytest.mark.parametrize('pruned', [False, True], ids=['kept', 'pruned'])
+@pytest.mark.parametrize('agent', AGENTS)
+def test_calls_that_0_10_0_added_after_a_newer_version_get_their_90_days(tmp_path, capsys, clock, agent, pruned, live):
+    """#229: only the first ingest over a ledger of 0.10.0 corrected its 7 days. A checkpoint names the files as read."""
+    root, home = files(agent, tmp_path / 'files', {'old': spread(20)}), tmp_path / 'home'
+    ingest(capsys, agent, root, home)
+    before = {e for e, _ in stored(home, agent)}
+    files(agent, root, {'between': spread(0)})
+    ingest(capsys, agent, root, home)
+    with closing(sqlite3.connect(sdk.ledger_path(home, agent))) as db, db:
+        between = [(e,) for e, _ in stored(home, agent) if e not in before]
+        db.executemany('UPDATE request_receipts SET retain_until = ? WHERE event_id = ?', [(START + 7 * DAY, e) for e, in between])
+        if pruned:
+            core.prune(db, between)
+    back_to_schema_4(home, agent)
+    if live:  # it brings the ledger to the schema of now, and knows nothing of the files
+        sdk.record(dict(agent=agent, event_id='otel-1', outcome='success', started_at=clock[0]), home)
+    assert not sdk.file_state(home, agent)[1]  # so a plugin that asks for recent days gets a full read
+    clock[0] = START + DAY
+    assert ingest(capsys, agent, root, home)['written'] == 30 * pruned
+    assert sdk.file_state(home, agent)[1]
+    for passed in (2, 9, 60):
+        clock[0] = START + passed * DAY
+        assert ingest(capsys, agent, root, home)['written'] == 0
+        assert len([e for e, _ in stored(home, agent) if e != 'otel-1']) == 60
+    assert core.LEDGER_SCHEMA_VERSION >= sdk.FILE_SCHEMA > 4  # 0.10.0 refuses the ledger from here on: test_upgrade.py
+
+
+@pytest.mark.parametrize('ingested', [False, True])
+def test_what_an_earlier_version_deleted_since_is_a_gap_in_the_history(tmp_path, capsys, clock, monkeypatch, ingested):
+    monkeypatch.setenv('TOKENSCOPE_HISTORY', '0')
+    root, home = files('codex', tmp_path / 'files', {'old': spread(20)}), tmp_path / 'home'
+    ingest(capsys, 'codex', root, home)
+    path = sdk.ledger_path(home, 'codex')
+    with closing(sqlite3.connect(path)) as db, db:
+        core.prune(db, db.execute('SELECT event_id FROM requests LIMIT 9').fetchall())
+    back_to_schema_4(home, 'codex')
+    if ingested:
+        (root / 'sessions' / 'rollout-old.jsonl').unlink()
+        ingest(capsys, 'codex', root, home)
+    monkeypatch.delenv('TOKENSCOPE_HISTORY')
+    assert history.update(home) == [('agent:codex', 'updated')]
+    with closing(sqlite3.connect(history.path_of(path))) as db:
+        assert db.execute("SELECT last FROM gap WHERE why = 'pruned'").fetchall() == [(history.day_of(START - 7 * DAY),)]
 
 
 @pytest.mark.parametrize('agent', AGENTS)
@@ -291,11 +357,11 @@ def test_a_lower_limit_shrinks_the_ledger_to_its_newest_calls(tmp_path, capsys, 
     root, home = files('codex', tmp_path / 'files', {'old': spread(20, 2000)}), tmp_path / 'home'
     ingest(capsys, 'codex', root, home)
     files('codex', root, {'new': spread(0)})
-    monkeypatch.setenv('TOKENSCOPE_MAX_BYTES', str(440 * 1024))
+    monkeypatch.setenv('TOKENSCOPE_MAX_BYTES', str(core.MIN_LEDGER_BYTES))
     assert ingest(capsys, 'codex', root, home)['written'] == 30
     kept = [t for _, t in stored(home, 'codex')]
     assert 50 < len(kept) < 2000 and kept == pytest.approx((spread(20, 2000) + spread(0))[-len(kept):], abs=0.002)
-    assert core.ledger_bytes(sdk.ledger_path(home, 'codex')) <= 440 * 1024
+    assert core.ledger_bytes(sdk.ledger_path(home, 'codex')) <= core.MIN_LEDGER_BYTES
 
 
 def test_a_full_ledger_loses_nothing_when_that_would_not_be_right(tmp_path, capsys, clock, monkeypatch):
@@ -334,6 +400,44 @@ def test_live_events_keep_their_seven_days_and_a_twin_stays_with_its_call(tmp_pa
         assert len(stored(home, 'claude-code')) == count, passed
 
 
+@pytest.mark.parametrize('way', ['hook', 'observer', 'sdk', *AGENTS])
+def test_the_smallest_ledger_limit_has_room_for_the_first_calls(tmp_path, capsys, monkeypatch, way):
+    """256 KiB was accepted, and a new ledger refused its first call below 400."""
+    monkeypatch.setenv('TOKENSCOPE_MAX_BYTES', str(core.MIN_LEDGER_BYTES))
+    home, path = tmp_path / 'home', tmp_path / 'home' / 'tokenscope' / 'ledger.sqlite3'
+    if way == 'hook':
+        assert all(core.record(path, 'post_api_request', {'api_request_id': f'r{i}'}) for i in range(100))
+    elif way == 'observer':
+        observer = Observer(path)
+        for i in range(3):  # at once: it empties the write-ahead log, which counts too, about once a second
+            observer.callback('post_api_request')(api_request_id=f'r{i}')
+        assert observer.close(timeout=15)
+    elif way == 'sdk':
+        assert all(sdk.record(dict(agent='bot', event_id=f'e{i}', outcome='success', started_at=START), home) for i in range(100))
+    else:
+        assert ingest(capsys, way, files(way, tmp_path / 'files', {'s': spread(1, 100)}), home)['written'] == 100
+    if way == 'observer':
+        assert core.summary(path)['requests'] == 3
+
+
+def test_a_limit_too_small_for_a_ledger_is_named_and_nothing_is_lost_quietly(tmp_path, capsys, monkeypatch, caplog):
+    root, home, value = files('codex', tmp_path / 'files', {'s': spread(0, 3)}), tmp_path / 'home', str(core.MIN_LEDGER_BYTES - 1)
+    monkeypatch.setenv('TOKENSCOPE_MAX_BYTES', value)
+    text = f'TOKENSCOPE_MAX_BYTES must be an integer between {core.MIN_LEDGER_BYTES} and '
+    event = tmp_path / 'event.json'
+    event.write_text(json.dumps(dict(agent='bot', event_id='e', outcome='success', started_at=START)), encoding='utf-8')
+    nowhere = [x for a in ('claude-code', 'opencode') for x in (FLAG[a], str(tmp_path / 'none'))]
+    for code, args in ((3, ['ingest', 'codex', '--codex-dir', str(root)]), (3, ['record', str(event)]),
+                       (0, ['init', '--codex-dir', str(root), *nowhere])):
+        assert main([*args, '--home', str(home)]) == code
+        err = capsys.readouterr().err
+        assert text in err and value not in err
+    observer = Observer(tmp_path / 'ledger.sqlite3')
+    assert observer.close() and text in caplog.text
+    main(['--db', str(tmp_path / 'ledger.sqlite3'), 'doctor'])
+    assert text in json.loads(capsys.readouterr().out)['warnings'][0]
+
+
 WINDOWED = [('models',), ('sessions',), ('trend',), ('projects',), ('waste',), ('tools',), ('whatif',), ('compress-audit',), ('latency',),
             ('anomalies',), ('profile',), ('composition',), ('optimise',)]
 
@@ -354,6 +458,18 @@ def test_a_window_longer_than_the_record_is_said_first(tmp_path, capsys, clock, 
     if command[0] == 'optimise':
         assert not check(SCHEMAS / 'recommendations.json', data)
     assert report(capsys, home, *command, '--days', '15')['data_trust']['stored_from'] == {}
+
+
+def test_an_experiment_whose_earlier_period_is_not_all_stored_says_so(tmp_path, capsys, clock):
+    root, home, store = files('codex', tmp_path / 'files', {'s': spread(20)}), tmp_path / 'home', ['--store', str(tmp_path / 'e.json')]
+    ingest(capsys, 'codex', root, home)
+    for name, days in (('long', 15), ('short', 9)):  # its two periods reach back 30 and 18 days
+        at = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(START - days * DAY))
+        assert main(['experiment', *store, '--home', str(home), 'start', name, '--lever', 'x', '--profile', 'agent:codex', '--from', at]) == 0
+        capsys.readouterr()
+        assert main(['experiment', *store, '--home', str(home), 'report', name, '--json']) == 0
+        found = json.loads(capsys.readouterr().out)['data_trust']
+        assert (list(found['stored_from']), found['state']) == ((['agent:codex'], 'partial') if name == 'long' else ([], 'no_known_gaps'))
 
 
 def test_the_dashboard_is_told_too(tmp_path, capsys, clock):

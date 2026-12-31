@@ -6,7 +6,8 @@ from pathlib import Path
 from . import projects
 from .diagnose import DEFAULT_WEIGHTS, LABEL, _bucket, _multiplier, usage_known
 from .diagnose import weighted as _weighted
-from .measure import add, bounds, claim_bounds, model_of, public, session_key, session_meta, shared_ids, tally
+from .measure import (add, bounds, cache_write, claim_bounds, model_of, public, session_key, session_meta, shared_ids,
+                      silent_writers, tally)
 from .sources import READ_TOOLS, sid8, split_answered
 
 TOOL_NOTE = ('result tokens = chars/4 (estimate); re-read = result tokens x later assistant turns, counted only up to '
@@ -159,12 +160,31 @@ HEURISTIC_NOTE = ('unreferenced large results are a heuristic: no later assistan
 
 
 # the only ledger columns waste_report reads: callers can load just these (sources.load_attempts(columns=...))
-WASTE_COLUMNS = ('kind', 'outcome', 'session_id', 'cache_write_tokens', 'started_at', 'ended_at')
+WASTE_COLUMNS = ('kind', 'outcome', 'session_id', 'provider', 'model', 'cached_input_tokens', 'cache_write_tokens', 'started_at',
+                 'ended_at')
 
 
-def waste_report(rows, results, threshold_tokens=20_000, rebuild_min=30_000):
-    """A report about answered calls: pass every attempt and the others are counted as left out."""
+def after_idle(rows, silent):
+    """(gap bucket, cache write) of each main call that may have come more than 5 minutes after the one before it in its session.
+    Calls after a short gap are left out: they are no idle rebuild whatever they wrote, and no evidence about the others."""
+    sessions = defaultdict(list)
+    for r in rows:
+        if r['kind'] == 'main' and r['session_id']:
+            sessions[session_key(r)].append(r)
+    for calls in sessions.values():
+        for a, b in zip(calls, calls[1:]):
+            gap = _bucket(b['started_at'] - a['ended_at']) if a['ended_at'] and b['started_at'] else 'unknown'
+            if gap == 'unknown' and a['started_at'] and b['started_at'] and 0 <= b['started_at'] - a['started_at'] <= 300:
+                gap = '<=5min'  # Codex records no end: the gap is no longer than from one start to the next
+            if gap != '<=5min':
+                yield gap, cache_write(b, silent)
+
+
+def waste_report(rows, results, threshold_tokens=20_000, rebuild_min=30_000, silent=None):
+    """A report about answered calls: pass every attempt and the others are counted as left out. `silent`: measure.silent_writers
+    of a longer record, if the caller has one."""
     rows, failed, other = split_answered(rows)
+    silent = silent_writers(rows) if silent is None else silent
     findings = []
     reads = defaultdict(list)
     for r in results:
@@ -192,22 +212,21 @@ def waste_report(rows, results, threshold_tokens=20_000, rebuild_min=30_000):
                              worst=max(by, key=by.get), heuristic=True,
                              fix='do not fetch whole large outputs speculatively; narrow the query first'))
     idle = defaultdict(lambda: [0, 0])
-    rebuilt = []  # per call after a session's first: an idle-gap rebuild, not one, or None = it does not say
+    rebuilt = []  # per call that may have come after an idle gap: a rebuild, not one, or None = it does not say
     sessions = defaultdict(list)
     for r in rows:
         if r['kind'] == 'main' and r['session_id']:
             sessions[session_key(r)].append(r)
     unknown_writes = 0  # a missing cache-write count could be a rebuild: counted, never read as "no rebuild"
     for calls in sessions.values():
-        for a, b in zip(calls, calls[1:]):
-            write = b['cache_write_tokens']
-            unknown_writes += write is None
-            gap = _bucket(b['started_at'] - a['ended_at']) if a['ended_at'] and b['started_at'] else 'unknown'
-            flag = None if write is None else False if write < rebuild_min or gap == '<=5min' else None if gap == 'unknown' else True
-            rebuilt.append(flag)
-            if flag:
-                idle[gap][0] += 1
-                idle[gap][1] += write
+        for b in calls[1:]:
+            unknown_writes += cache_write(b, silent) is None
+    for gap, write in after_idle(rows, silent):
+        flag = None if write is None else False if write < rebuild_min else None if gap == 'unknown' else True
+        rebuilt.append(flag)
+        if flag:
+            idle[gap][0] += 1
+            idle[gap][1] += write
     if idle:
         findings.append(dict(kind='idle_gap_cache_rebuilds', count=sum(v[0] for v in idle.values()),
                              tokens=sum(v[1] for v in idle.values()), worst=max(idle, key=lambda k: idle[k][1]),

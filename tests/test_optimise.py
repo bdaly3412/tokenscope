@@ -987,7 +987,7 @@ def test_pressure_breakdown_is_the_findings_own_scope_and_unknown_is_not_zero():
 
 
 def test_concentration_gives_no_share_of_a_total_with_calls_left_out(monkeypatch):
-    monkeypatch.setattr(op.Snapshot, 'project_of', lambda self, sid: (sid.split('~')[-1], 'recorded'))
+    monkeypatch.setattr(op.Snapshot, 'project_of', lambda self, sid, profile=None: (sid.split('~')[-1], 'recorded'))
     rows = [row(sid, 0, T0 + i, 1_000) for i, sid in enumerate(('hot', 'b', 'c'))]
     keys = ('top_session_share_of_weighted', 'top_project', 'top_project_share_of_weighted', 'attributed_share_of_weighted')
     k = doc_of(snap(rows=rows))['usage_context']['concentration']

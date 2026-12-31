@@ -79,6 +79,7 @@ def _no_own_settings(monkeypatch):
     """How long rows are kept, study mode and the like decide what counts as missing. A test sets its own."""
     for k in [k for k in os.environ if k.upper().startswith('TOKENSCOPE_')]:
         monkeypatch.delenv(k)
+    monkeypatch.setenv('TOKENSCOPE_AUTO_INGEST', '0')  # no report reads agent files first; tests/test_refresh.py turns it on
 
 
 @pytest.fixture(autouse=True)

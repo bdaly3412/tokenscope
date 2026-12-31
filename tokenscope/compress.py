@@ -11,7 +11,7 @@ from collections import defaultdict
 from itertools import accumulate
 from statistics import median
 
-from .measure import answered, session_key
+from .measure import answered, cache_write, session_key, silent_writers
 
 REBUILD_READ_SHARE = 0.10  # next call reads < 10% of its prompt from cache => prefix lost, a full rebuild
 
@@ -25,7 +25,7 @@ def _low(c):
 def events(rows):
     """[{profile, session, ts, before, after, cw_after, rebuild, unreported}]; before/after = prompt tokens of the last
     answered main call before / the first after (None if absent or unreported); cw_after = cache_write tokens summed over the
-    next two (None if either is unreported). rebuild is inferred: True if that first call, or an attempt before it that got no
+    next two (None if either is unreported, also by a provider that never reports a write). rebuild is inferred: True if that first call, or an attempt before it that got no
     answer (the retry then reads the cache it rebuilt), read almost nothing from cache; None if one of them does not say.
     unreported = there was a later answer, or a call that may have been one (no recorded outcome, or no session id and the same
     profile), but rebuild is None; or the row does not name its session. A call without a session id that may have come first
@@ -51,7 +51,7 @@ def events(rows):
             for k, v in failures.items()}
     anyone = {p: ([start(c) for c in v], *(list(accumulate((_low(c) is x for c in v), initial=0)) for x in (True, False, None)))
               for p, v in nobody.items()}
-    out = []
+    out, mute = [], silent_writers(rows)
     for r in rows:
         if r['kind'] != 'auxiliary' or r.get('aux_task') != 'compression' or r.get('outcome') == 'failed':
             continue
@@ -60,7 +60,7 @@ def events(rows):
         i = bisect_left(times.get(key, []), t)
         nxt = calls[i:i + 2]
         a = nxt[0] if nxt else None
-        written = [c.get('cache_write_tokens') for c in nxt]
+        written = [cache_write(c, mute) for c in nxt]
         unsure = low = silent = 0  # over the unanswered attempts between the compression and the next answer
         if key in lost:
             when, maybe, yes, none = lost[key]

@@ -78,7 +78,7 @@ Nothing is smaller than 11.5px. Sentence case everywhere, no uppercase labels. `
 
 ## Page order
 
-1. **Bar.** Mark, section links, agent menu, date range, time of the last update. Sticky on wide screens.
+1. **Bar.** Mark, section links, agent menu, date range, time of the last update with, on request, when each agent was last brought up to date. Sticky on wide screens.
 2. **Lead.** Total tokens as the one large figure, four supporting figures, and context now: one row per agent with its size, limit marks and the age of the reading. A chat near its limit replaces the heading of that group and moves it to the front. Under both stands one line on whether the data can be trusted, with its reasons behind it.
 3. **Timeline.** Three lanes on one axis, and the day panel. Exact values, unusual activity and what a weighted unit is open below the lanes.
 4. **What to look at first.** Findings as rows, then which agents were checked and which were not.
@@ -144,7 +144,7 @@ Headings made from numbers follow the same limits. "used 67% of the units" becom
 - **Failed.** Only that section says so, with Retry. The rest of the page stays.
 - **Partial.** Totals say "at least". The data line under the lead takes its words from the server (`/api/trust`). It is plain when there are no known gaps, has the warning icon and colour when the data is partial, and stands open in a frame when a ledger could not be read. When nothing at all can be read, that line is the page.
 - **Not checked.** Listed by agent beside the findings with the reason. Never folded into "nothing found".
-- **Self-updating.** The bar shows the age of the data. An update never moves the page, the selection or focus, and only changed values change.
+- **Self-updating.** The bar shows the age of the data and opens a list with one row per agent. It is quiet when that went well. An agent that could not be brought up to date is named in the bar instead of the age, with the warning icon and the reason in the list. Refresh reads new agent files first and says so. An update never moves the page, the selection or focus, and only changed values change.
 
 ## Small screens and settings
 

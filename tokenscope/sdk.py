@@ -13,15 +13,17 @@ import logging
 import os
 import re
 import sqlite3
+import tempfile
 import time
 import uuid
 from contextlib import closing, contextmanager, suppress
+from pathlib import Path
 
 from . import sources
 from .core import measurement_health as measurement_health
-from .core import (HEALTH_RESERVE, SETUP_COUNTS, SETUP_FIELDS, SETUP_WORDS, SPLIT_COLUMNS, TOKEN_FIELDS, LedgerFull, LedgerTooNew,
-                   Request, _has_table, _integer, _timestamp, admit, connect_writer, identifier, insert, insert_setup, maintain,
-                   max_ledger_bytes, model_id, prune, reader, retention_window, set_meta, study_mode, task_name, writer_transaction)
+from .core import (DATED, HEALTH_RESERVE, SETUP_COUNTS, SETUP_FIELDS, SETUP_WORDS, SPLIT_COLUMNS, TOKEN_FIELDS, LedgerFull, LedgerTooNew,
+                   Request, _has_table, _integer, _ledger_version, _timestamp, admit, connect_writer, identifier, insert, insert_setup,
+                   maintain, max_ledger_bytes, model_id, prune, reader, retention_window, set_meta, study_mode, task_name, writer_transaction)
 
 SCHEMA = 'tokenscope.usage.v1'
 IDENTIFIERS = ('event_id', 'request_id', 'provider', 'model', 'api_mode', 'session_id', 'turn_id', 'error_type',
@@ -270,14 +272,18 @@ FILE_DAYS = 90       # the longest range the dashboard offers
 FILE_IDS = {'claude-code': 'cc-', 'codex': 'cx-', 'opencode': 'oc-'}  # how the event ids of these calls begin
 FILE_BATCH = 5000    # rows per transaction
 FILE_META = 'files'  # the ledger_meta entry, JSON: see file_meta
+FILE_SCHEMA = 5      # an earlier version, which gives these calls 7 days from the ingest, refuses a ledger of this schema
 LIVE_AT = 'live_at'  # the ledger_meta entry for when a call from another source was last recorded beside them
 
 
 def file_meta(db):
-    """What the last ingests of an agent's files noted in its ledger. ``full``: the settings under which every file was read;
+    """What the last ingests of an agent's files noted in its ledger. ``schema``: that of the ledger then. Below FILE_SCHEMA an
+    earlier version may have added and deleted calls since, so ``full`` and ``keep`` are left out.
+    ``full``: the settings under which every file was read;
     ``keep``: the seconds its rows are kept; ``from``: older calls existed and are not stored; ``floor``: [the same, because the
     ledger was full; the byte limit then]; ``filled``: calls older than that were given to the daily history; ``gone``: the time
-    before which calls were, or may have been, deleted under other settings, by an earlier version or for a full ledger."""
+    before which calls were, or may have been, deleted under other settings, by an earlier version or for a full ledger;
+    ``read``: {folder_id of each folder the calls came from: when an ingest last took in all it held, None when none has}."""
     if not _has_table(db, 'ledger_meta'):
         return {}
     row = db.execute('SELECT value FROM ledger_meta WHERE name = ?', (FILE_META,)).fetchone()
@@ -285,7 +291,9 @@ def file_meta(db):
         data = json.loads(row[0]) if row else {}
     except (TypeError, ValueError):
         return {}
-    return data if type(data) is dict else {}
+    if type(data) is not dict:
+        return {}
+    return data if data.get('schema', 0) >= FILE_SCHEMA else {k: v for k, v in data.items() if k not in ('full', 'keep')}
 
 
 def _file_window(now):
@@ -316,6 +324,80 @@ def file_state(home, agent, now=None):
     return _raised(meta, low), meta.get('full') == _file_settings(keep)
 
 
+def folder_id(home, agent, folder, create=False):
+    """Names a folder of agent files inside one ledger, so that a later ingest can tell whether it is the same: a hash of both
+    paths, never a path. A home that was copied or moved, or came from somebody else, does not match. It is made with the
+    home's project.key, so the ledger alone does not confirm a guessed path. None without a key; ``create`` makes one."""
+    from . import projects  # local: only an ingest from files and what looks at one need it
+
+    home = sources.hermes_home(home)
+    if create:
+        projects.make_key(home)
+    folders = projects.Folders(home)
+    names = [os.path.normcase(os.path.realpath(p)) for p in (ledger_path(home, agent), folder)]
+    return folders.stamp(folders.named('\0'.join(['files', *names]))) if folders.stable else None
+
+
+def last_read(home, agent, folder, now=None):
+    """When an ingest last took in all that ``folder`` held; None when that is not known, or was for calls kept for another time."""
+    if not file_state(home, agent, now)[1]:
+        return None
+    with suppress(OSError, sqlite3.Error), reader(ledger_path(sources.hermes_home(home), agent)) as db:
+        return (file_meta(db).get('read') or {}).get(folder_id(home, agent, folder))
+    return None
+
+
+# The checkpoint beside an agent's ledger: {hash of a file's path: its size and mtime when all of it was last stored}. A file
+# that still matches holds nothing new. It counts only while file_state says that every file was read.
+
+def checkpoint_path(home, agent):
+    return ledger_path(sources.hermes_home(home), agent).parent / f'{agent}-checkpoint.json'
+
+
+def file_key(path, root):
+    """Hash of the path relative to the agent's folder (posix form), so no absolute path or user name is derivable."""
+    base = os.path.join(root, '')
+    if str(path).startswith(base):  # the usual case, without pathlib: a report does this for every file
+        rel = str(path)[len(base):].replace(os.sep, '/')
+    else:
+        try:
+            rel = Path(path).resolve().relative_to(Path(root).resolve()).as_posix()
+        except (OSError, ValueError):
+            rel = Path(path).name  # never the absolute path: the name holds only the thread id and a timestamp
+    return hashlib.sha256(rel.encode('utf-8', 'replace')).hexdigest()
+
+
+def file_mark(path):
+    st = os.stat(path)
+    return {'size': st.st_size, 'mtime_ns': st.st_mtime_ns}
+
+
+def load_checkpoint(home, agent, now=None):
+    """The checkpoint, {} while the ledger does not hold what it stands for: one that was deleted, or that keeps calls for
+    another time than it did."""
+    if not file_state(home, agent, now)[1]:
+        return {}
+    try:
+        data = json.loads(checkpoint_path(home, agent).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+    return {k: v for k, v in data.items() if type(v) is dict} if type(data) is dict else {}  # an old/foreign one: read all again
+
+
+def save_checkpoint(home, agent, data):
+    path = checkpoint_path(home, agent)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + '.', suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as fh:
+            json.dump(data, fh, sort_keys=True)
+        os.replace(tmp, path)
+    except BaseException:
+        with suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
 def _to_history(path, now):
     """Add the ledger to the daily history, before calls that may not be in it yet are deleted. False: not now, try later."""
     if os.environ.get('TOKENSCOPE_HISTORY') == '0':
@@ -340,7 +422,7 @@ class _Files:
         self.range, self.deleted = (prefix, prefix[:-1] + '.'), 0  # '.' follows '-'
         self.keep, self.low = _file_window(now)
         self.retain = self.keep + DAY  # an ingest deletes these rows, after adding them to the history; core.maintain only if none runs
-        self.meta = file_meta(db)
+        self.meta = {**file_meta(db), 'schema': _ledger_version(db)}
         if self.meta.get('floor') and _raised(self.meta, self.low) == self.low:
             del self.meta['floor']  # the clock has overtaken the cut, or a higher limit lifts it
         self.low = _raised(self.meta, self.low)
@@ -355,7 +437,7 @@ class _Files:
                 before = retention_window() if used else None
             with writer_transaction(db):
                 db.execute('INSERT OR REPLACE INTO request_receipts SELECT event_id, started_at + ? FROM requests '
-                           'WHERE event_id >= ? AND event_id < ?', (self.retain, *self.range))
+                           f'WHERE event_id >= ? AND event_id < ? AND {DATED}', (self.retain, *self.range))
                 if others:
                     set_meta(db, {LIVE_AT: repr(time.time())})
             self.meta.update(keep=self.keep, gone=max(self.meta.get('gone', 0), 0 if before is None else now - before))
@@ -428,9 +510,13 @@ class _Files:
             set_meta(self.db, {FILE_META: json.dumps(self.meta), **more})
 
 
-def record_files(agent, events, home=None, *, old=(), full=False, now=None):
+UNREAD = ('unreadable_file', 'unreadable_dir', 'unreadable_db')  # what an adapter counts when it could not read everything
+
+
+def record_files(agent, events, home=None, *, old=(), full=False, now=None, folder=None, since=None, unread=False):
     """Write the calls read from an agent's own files. ``events`` are those since ``file_state``'s time, ``old`` the earlier
-    ones, ``full`` whether every file was read. Returns {written, rejected: as record_many, unstored: events left out because
+    ones, ``full`` whether every file was read, ``folder`` where they are, ``since`` the
+    time a shorter read began at and ``unread`` whether some could not be read. Returns {written, rejected: as record_many, unstored: events left out because
     the ledger is full, full_from: the time a full ledger was cut to, or None}. Reading the same files again changes nothing.
 
     ``old`` calls are stored in no ledger. The first full read of a new ledger passes them through it to the daily history,
@@ -482,6 +568,13 @@ def record_files(agent, events, home=None, *, old=(), full=False, now=None):
             run.meta['from'] = run.low
         if full:
             run.meta['full'] = _file_settings(run.keep)
+        if folder is not None:
+            name = folder_id(home, agent, folder, create=True)
+            key = name and name.split(':')[0]  # what another key named can never be matched again
+            read = {k: t for k, t in (run.meta.get('read') or {}).items() if k.split(':')[0] == key}
+            last = read.get(name)  # a shorter read brings the ledger up to date only when it leaves no gap after the last one
+            whole = not unread and (full or since is not None and last is not None and since <= last)
+            run.meta['read'] = {**read, name: now if whole else last} if name else {}
         run.save(last_ingest_at=repr(time.time()))
         with suppress(OSError, sqlite3.Error):  # housekeeping only, as in record_many
             maintain(db, run.path, run.max_bytes)
@@ -490,16 +583,17 @@ def record_files(agent, events, home=None, *, old=(), full=False, now=None):
     return out
 
 
-def ingest_files(agent, events, home, out, skipped, *, full, dry_run, now):
+def ingest_files(agent, events, home, out, skipped, *, folder, since, dry_run, now):
     """Record what an adapter read: ``events`` are valid. Puts calls, written, duplicates and what was left out into ``out`` and
-    ``skipped``; returns the events that were already stored or are now, for the adapter to complete."""
+    ``skipped``. ``since`` is None when every file of ``folder`` was read. Returns the events that were already stored or are now, for the adapter to complete."""
     low, _ = file_state(home, agent, now)
     old, events = [e for e in events if e['started_at'] < low], [e for e in events if e['started_at'] >= low]
     skipped['older_than_kept'] = len(old)
     out.update(calls=len(events), written=0, duplicates=0)
     if dry_run:
         return []
-    done = record_files(agent, events, home, old=old, full=full, now=now)
+    done = record_files(agent, events, home, old=old, full=since is None, now=now, folder=folder, since=since,
+                        unread=any(skipped.get(k) for k in UNREAD))
     bad = {i for i, _ in done['rejected']}
     skipped['rejected_invalid'] += len(bad)
     skipped['ledger_full'] = done['unstored']

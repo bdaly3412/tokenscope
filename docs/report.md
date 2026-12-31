@@ -1,7 +1,7 @@
 # Report
 
 `tokenscope report` writes one self-contained HTML file from your ledger. It is offline (no network, no model calls) and
-read-only over the ledgers.
+read-only over the ledgers and session files.
 
 ```text
 tokenscope report (--out PATH | --stdout) [--force] [--days N] [--profile P ...] [--home H]
@@ -25,6 +25,9 @@ tokenscope report (--out PATH | --stdout) [--force] [--days N] [--profile P ...]
   usage shows "?". Non-zero days keep a 2 px minimum bar; exact values are in the table.
 - Models, top sessions (up to 10) and a projects summary. The numbers come from the same code as `models`, `sessions`
   and `trend`. Anything the ledger did not record is shown as `unknown`, with the count of rows left out.
+- The top findings of [`optimise`](recommendations.md). As there, the tool output of every agent is read from its own files,
+  and Claude Code transcripts only when the home has ingested Claude Code. The section names the agents whose tool output
+  could not be read.
 
 ## Offline guarantee
 

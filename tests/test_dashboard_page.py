@@ -113,7 +113,7 @@ def test_slow_answers_are_asked_for_only_when_somebody_looks(demo_home):
     assert not {'tools', 'health', 'composition', 'waste', 'windows'} & set(out['askedAtStart'])
     assert len(out['askedAtStart']) == len(set(out['askedAtStart']))  # and each of the others once
     assert {'tools', 'health', 'composition'} <= {a['route'] for a in out['asked']}
-    assert {a['route'] for a in out['asked']} <= {'sources', *webdash.ROUTES}
+    assert {a['route'] for a in out['asked']} <= {'sources', 'update', *webdash.ROUTES}
     assert 'Which agents recorded calls lately' in out['texts']['open']['sec-data']
     assert 'The largest prompt, opened' in out['texts']['scroll']['sec-context']
 
@@ -150,6 +150,11 @@ def test_one_agent_that_records_no_session_files(tmp_path):
     texts = complete(show(home_of(tmp_path, [event('bot', n, 60 + n) for n in range(3)]), 1))
     assert 'SDK agents: not checked' in texts['sec-context'] and 'No context reading' in texts['sec-ctx']
     assert 'at least four full days' in texts['sec-change']
+
+
+def test_calls_that_name_no_session_are_counted_beside_the_sessions(tmp_path):
+    texts = complete(show(home_of(tmp_path, [event('bot', n, 60 + n, None if n < 2 else 's') for n in range(5)]), 7))
+    assert '2 calls name no session and are not shown here' in texts['sec-sessions']
 
 
 def test_an_empty_home_says_how_to_begin(tmp_path):
@@ -200,6 +205,51 @@ def test_a_range_without_calls_names_the_last_one(tmp_path):
     assert texts['sec-head'].startswith('No calls') and 'The last recorded call was on' in texts['sec-head']
 
 
+def updates(*said, only=False):
+    """The answer of /api/sources with these (agent id, state, seconds since the last read or None, note)."""
+    def change(payloads):
+        have = payloads['sources']
+        labels = {s['id']: s['label'] for s in have['sources']}
+        have['updates'] = [dict(agent=a, label=labels[a], state=state, note=note, updated_at=None if age is None else time.strftime(
+            '%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - age))) for a, state, age, note in said]
+        if only:  # no agent that is recorded as it happens
+            have['sources'] = [s for s in have['sources'] if s['id'] in {u['agent'] for u in have['updates']}]
+    return change
+
+
+def test_the_page_asks_for_an_update_when_it_opens_and_on_refresh(demo_home):
+    out = show(demo_home, 7, steps=['refresh'])
+    asked = [(a['route'], a['method'], a['force']) for a in out['asked']]
+    assert asked[0] == ('update', 'POST', None) and asked[1][0] == 'sources'  # the ledgers first, then what is in them
+    again = asked.index(('update', 'POST', '1'))
+    assert again > 1 and asked[again + 1][0] == 'sources' and 'models' in {a[0] for a in asked[again + 2:]}
+    assert [a for a in asked if a[1] != 'GET'] == [asked[0], asked[again]]  # nothing else writes
+
+
+def test_the_bar_is_quiet_when_the_agents_were_brought_up_to_date(tmp_path):
+    home = home_of(tmp_path, [event(a, n, 60 + n) for a in ('bot', 'other') for n in range(3)])
+    texts = complete(show(home, 7, change=updates(('agent:bot', 'updated', 5, None), ('agent:other', 'current', 1800, None))))
+    assert texts['age'] == 'Updated just now' and 'just now' in texts['updates'] and '30 min ago' in texts['updates']
+    off = updates(('agent:bot', 'off', 3 * DAY, 'automatic update is off'), ('agent:other', 'off', 9 * DAY, None), only=True)
+    assert complete(show(home, 7, change=off))['age'] == 'Updated 3 days ago'  # not the age of the answer
+    texts = complete(show(home, 7, change=updates(('agent:bot', 'missing', 9 * DAY, 'its folder was not found'))))
+    assert texts['age'] == 'Updated just now' and 'Its folder was not found.' in texts['updates']  # the other is recorded as it happens
+    texts = complete(show(home, 7))
+    assert texts['age'] == 'Updated just now' and 'recorded as they happen' in texts['updates']
+
+
+def test_an_agent_that_could_not_be_brought_up_to_date_is_named(tmp_path):
+    home = home_of(tmp_path, [event(a, n, 60 + n) for a in ('bot', 'other') for n in range(3)])
+    fine, late = ('agent:other', 'current', 5, None), ('agent:bot', 'unlinked', None, 'run `tokenscope ingest bot` once')
+    texts = complete(show(home, 7, change=updates(fine, late)))
+    assert texts['age'].endswith('bot not up to date') and 'Updated' not in texts['age']
+    assert 'time unknown' in texts['updates'] and 'Run tokenscope ingest bot once.' in texts['updates']
+    texts = complete(show(home, 7, change=updates(('agent:other', 'busy', 5, 'x'), late)))
+    assert texts['age'] == '2 agents not up to date'
+    assert complete(show(home, 7, change=updates(fine, ('agent:bot', 'running', 90, 'x'))))['age'] == 'Still reading new files'
+    assert complete(show(home, 7, query='&source=agent:other', change=updates(fine, late)))['age'] == 'Updated just now'  # not in scope
+
+
 @pytest.mark.docs
 def test_the_colours_of_the_page_are_the_ones_in_the_standard():
     m = runpy.run_path(str(ROOT / 'scripts' / 'design_tokens.py'))
@@ -208,3 +258,19 @@ def test_the_colours_of_the_page_are_the_ones_in_the_standard():
     for theme, block in enumerate((light, dark)):
         have = dict(re.findall(r'(--[\w-]+): (#[0-9a-f]{6})', block))
         assert {k: v[theme].lower() for k, v in table.items()} == {k: have.get(k) for k in table}
+
+
+def test_rebuilds_of_an_agent_that_never_reports_writes_are_not_drawn_as_none(tmp_path):
+    """Codex sends 0 cache writes with every answer (#213): the page may not show that as "no rebuild"."""
+    silent = [event('codex', n, d * DAY + 90 * n + 60, f's{d}', 90_000, cache_write_tokens=0) for d in range(4) for n in range(3)]
+    texts = complete(show(home_of(tmp_path / 'one', silent), 7))
+    trend = texts['sec-trend']
+    assert 'Rebuilds are unknown: no call here reported what it wrote' in trend and 'below the cache line: rebuilds not reported' in trend
+    assert re.search(r'rebuilt\s*not reported', trend) and re.search(r'Rebuilds\s*not reported', trend), trend
+    assert re.search(r'Rebuilds\s*not reported', texts['sec-sessions']) and 'writes not reported' in texts['sec-sessions']
+    assert not re.search(r'Rebuilds\s*(none|0)', trend + texts['sec-sessions']) and '0 written to it' not in texts['sec-sessions']
+    # beside an agent that reports them, the count is a lower bound and says whose calls are missing from it
+    mixed = silent + [event('bot', n, 90 * n + 60, 'b', 90_000, cached_input_tokens=0, cache_write_tokens=40_000) for n in range(2)]
+    trend = complete(show(home_of(tmp_path / 'two', mixed), 7))['sec-trend']
+    assert '12 calls did not report what they wrote, so rebuilds may be missing' in trend and 'at least 2 (80K tokens)' in trend
+    assert 'Rebuilds are unknown' not in trend

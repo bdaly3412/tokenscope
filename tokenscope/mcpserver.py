@@ -1,6 +1,7 @@
-"""`tokenscope mcp`: a read-only MCP server (JSON-RPC 2.0 over stdio, newline-delimited, spec 2025-06-18) that exposes
-TokenScope's existing reports as tools. Stdlib only. It reads the local ledgers and nothing else: no network, no
-model calls, no writes. Results carry aggregates and identifiers already in the ledgers (model names, 8-hex session
+"""`tokenscope mcp`: an MCP server (JSON-RPC 2.0 over stdio, newline-delimited, spec 2025-06-18) that exposes
+TokenScope's existing reports as tools. Stdlib only: no network, no model calls. Before a tool
+answers, the ledgers of agents this home already records are brought up to date (refresh.py): that writes TokenScope's own
+files, never the agent's, and `--no-ingest` leaves it out. Results carry aggregates and identifiers already in the ledgers (model names, 8-hex session
 ids, tool names); never prompts, replies, file paths, command lines or money. stdout carries only JSON-RPC; logs go to
 stderr. Weighted units are a proxy, not billing.
 """
@@ -12,7 +13,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import breakdown, dashboard_data as dd, health, sources
+from . import breakdown, dashboard_data as dd, health, refresh, sources
 from .measure import answered, figure, incomplete, public, span_text
 from .optimise import clean
 
@@ -163,9 +164,13 @@ def expensive_sessions(home, a, now):
     keep = ('session', 'model', 'calls', 'weighted', 'weighted_bounds', 'weighted_unknown_rows', 'peak_prompt_tokens', 'cache_rebuilds',
             'duration_s', 'first_call', 'last_call', 'delegated')
     sessions = [dict({k: s[k] for k in keep}, agent=_label(s['profile'])) for s in d['sessions']]
-    out = dict(days=a['days'], agent=a['agent'], note=NOTE, total_sessions=d['total_sessions'], sessions=sessions)
+    out = dict(days=a['days'], agent=a['agent'], note=NOTE, total_sessions=d['total_sessions'], sessions=sessions,
+               unattributed=d['unattributed'])
+    loose = d['unattributed']['calls']
     text = (f"Top {len(sessions)} of {d['total_sessions']} sessions, last {a['days']} days: " +
-            '; '.join(f"{s['session']} ({s['agent']}) {_units(s)} units, {s['calls']} calls" for s in sessions[:5]) + f'. {NOTE}')
+            '; '.join(f"{s['session']} ({s['agent']}) {_units(s)} units, {s['calls']} calls" for s in sessions[:5]) +
+            (f". {loose:,} {'call names' if loose == 1 else 'calls name'} no session and {'is' if loose == 1 else 'are'} in none of these ({_units(d['unattributed'])} units)"
+             if loose else '') + f'. {NOTE}')
     return text, out
 
 
@@ -222,15 +227,17 @@ def cache_efficiency(home, a, now):
     models = [{k: m[k] for k in ('model', 'calls', 'cache_read_share', 'cached_input_tokens', 'cache_write_tokens')}
               for m in dd.models(home, only, a['days'], now)['models'][:10]]
     byday = [{k: b[k] for k in ('day', 'covered', 'cache_read_share')} for b in dd.trend(home, only, a['days'], now)['buckets']]
-    _, found = _waste(home, only, a['days'], now)
+    waste, found = _waste(home, only, a['days'], now)
+    # calls without a count, or, when more, the calls that could be a rebuild: those with a 0 that says nothing are in it too
+    dark = max(total['unknown_rows']['cache_write_tokens'], waste['unknown_cache_write_calls'])
     rebuilds = next((f for f in found if f['kind'] == 'idle_gap_cache_rebuilds'), None)
     out = dict(days=a['days'], agent=a['agent'], note=NOTE, totals=total, by_model=models, by_day=byday, idle_rebuilds=rebuilds)
     text = (f"Cache-read share {_pct(total['cache_read_share'])}{' of calls that reported it' if total['unknown_rows']['cached_input_tokens'] else ''}, "
             f"cache-write tokens {figure(total['cache_write_tokens'], total['unknown_rows']['cache_write_tokens'])} "
             f"(last {a['days']} days, {a['agent']}). " + (f"{rebuilds['count']} idle-gap rebuilds, ~{_num(rebuilds['tokens'])} tokens."
-                                                          if rebuilds else 'No idle-gap rebuilds found.')
-            + (f" {total['unknown_rows']['cache_write_tokens']} calls did not report cache writes, so rebuilds may be missing."
-               if total['unknown_rows']['cache_write_tokens'] else ''))
+                                                          if rebuilds else 'Idle-gap rebuilds: unknown.' if waste['idle_gap_rebuilds'] is None
+                                                          else 'No idle-gap rebuilds found.')
+            + (f" {dark} calls did not report cache writes, so rebuilds may be missing." if dark else ''))
     return text, out
 
 
@@ -329,7 +336,8 @@ def _trusted(home, args, now, text, data, told):
     found['reasons'] = [re.sub(r'^(the ledger of )(.*)( could not be read| was written by a newer tokenscope)$',
                                lambda m: m[1] + ', '.join(_agents(m[2].split(', '))) + m[3], r) for r in found['reasons']]
     for name in found['stored_from']:
-        found['reasons'] = [r.replace(f' ({name}', f' ({_label(name)}') for r in found['reasons']]
+        # the whole name: `work` is also how the profile `work-client` begins
+        found['reasons'] = [re.sub(rf'(?<= \(){re.escape(name)}(?=[,)])', _label(name), r) for r in found['reasons']]
     found['stored_from'] = {_label(n): t for n, t in sorted(found['stored_from'].items(), key=lambda x: x[1])[::-1]}
     states = {}
     for name, state in found['capture'].items():
@@ -341,7 +349,7 @@ def _trusted(home, args, now, text, data, told):
     return f'{warn} {text}' if warn else text, dict(data, data_trust=found)
 
 
-def call_tool(home, name, arguments, now=None):
+def call_tool(home, name, arguments, now=None, ingest=None):
     """A tools/call result dict. Fixed error texts only; details go to stderr."""
     def fail(text):
         return {'content': [{'type': 'text', 'text': text}], 'isError': True}
@@ -350,6 +358,7 @@ def call_tool(home, name, arguments, now=None):
     if err:
         return fail(f'Invalid arguments: {err}.')
     now = now or time.time()
+    told = refresh.update(home, _only(home, args.get('agent', 'all')), on=ingest)
     key = (name, tuple(sorted(args.items())), _stamp(home), int(now // 60))
     if key not in _memo:
         saved, sources.SCAN_TTL = sources.SCAN_TTL, 30  # the loads inside one call share a ledger scan
@@ -374,6 +383,9 @@ def call_tool(home, name, arguments, now=None):
     text, data, blob = _memo[key]
     if len(blob) > MAX_TEXT:
         return fail(ERR_BIG)
+    if told:  # not part of the memo: it changes when the ledgers do not
+        data = dict(data, updates=[dict(agent=e['agent'], state=e['state'], updated_at=e['updated_at']) for e in told])
+        text = f'{text} {refresh.line(told)}.'
     return {'content': [{'type': 'text', 'text': clean(_text(text), 4000)}], 'structuredContent': data, 'isError': False}
 
 
@@ -381,7 +393,7 @@ def _err(rid, code, message):
     return {'jsonrpc': '2.0', 'id': rid, 'error': {'code': code, 'message': message}}
 
 
-def handle(msg, home, now=None):
+def handle(msg, home, now=None, ingest=None):
     """The JSON-RPC response for one decoded message, or None for a notification."""
     if not isinstance(msg, dict) or msg.get('jsonrpc') != '2.0' or not isinstance(msg.get('method'), str):
         return _err(msg.get('id') if isinstance(msg, dict) and type(msg.get('id')) in (int, str) else None, -32600, 'Invalid Request')
@@ -399,12 +411,13 @@ def handle(msg, home, now=None):
     elif method == 'ping':
         result = {}
     elif method == 'tools/list':
-        result = {'tools': TOOLS}
+        reads = not (refresh.enabled() if ingest is None else ingest)  # bringing the ledgers up to date is a write
+        result = {'tools': [dict(t, annotations={**t['annotations'], 'readOnlyHint': reads}) for t in TOOLS]}
     elif method == 'tools/call':
         name = params.get('name')
         if not isinstance(name, str) or name not in BY_NAME:
             return _err(rid, -32602, 'Unknown tool')
-        result = call_tool(home, name, params.get('arguments'), now)
+        result = call_tool(home, name, params.get('arguments'), now, ingest)
     else:
         return _err(rid, -32601, 'Method not found')
     return {'jsonrpc': '2.0', 'id': rid, 'result': result}
@@ -415,7 +428,7 @@ def _send(out, obj):
     out.flush()
 
 
-def serve(stdin, stdout, home, now=None):
+def serve(stdin, stdout, home, now=None, ingest=None):
     """Read newline-delimited JSON-RPC from binary `stdin` until EOF; write responses to binary `stdout`."""
     while True:
         line = stdin.readline(MAX_LINE + 1)
@@ -434,7 +447,7 @@ def serve(stdin, stdout, home, now=None):
             _send(stdout, _err(None, -32700, 'Parse error'))
             continue
         try:
-            reply = handle(msg, home, now)
+            reply = handle(msg, home, now, ingest)
         except Exception as e:  # noqa: BLE001 - never let one request end the session
             print(f'tokenscope mcp: internal error: {type(e).__name__}', file=sys.stderr)
             reply = _err(msg.get('id') if isinstance(msg, dict) and type(msg.get('id')) in (int, str) else None, -32603, 'Internal error')
@@ -447,7 +460,7 @@ def run(args):
     out = sys.stdout.buffer
     sys.stdout = sys.stderr  # a stray print() in any imported module goes to stderr, never into the protocol stream
     try:
-        return serve(sys.stdin.buffer, out, home)
+        return serve(sys.stdin.buffer, out, home, **({'ingest': False} if getattr(args, 'no_ingest', False) else {}))
     except KeyboardInterrupt:
         return 0
     except OSError as e:  # a closed pipe is BrokenPipeError, or EINVAL on Windows: a clean exit, but say what it was

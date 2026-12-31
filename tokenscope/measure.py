@@ -39,6 +39,29 @@ def cache_read_share(rows):
     return round(sum(r for r, _ in both) / size, 3) if size else None
 
 
+def writer(row):
+    """Who counted the call: whether cache writes are reported at all depends on this."""
+    return row.get('profile'), row.get('provider'), row.get('model')
+
+
+def silent_writers(rows):
+    """The (profile, provider, model) groups that read from cache and never reported a cache write. Something was written,
+    so a 0 from them means "not reported": Codex sends 0 with every answer. Where nothing was read either, no cache is
+    seen and 0 stands. Pass every row at hand, not one session: a single write anywhere shows that the group reports."""
+    read, wrote = set(), set()
+    for r in rows:
+        if r.get('cache_write_tokens'):
+            wrote.add(writer(r))
+        elif r.get('cached_input_tokens'):
+            read.add(writer(r))
+    return read - wrote
+
+
+def cache_write(row, silent):
+    """What the call wrote to cache, None when it did not report it or belongs to a group that never does (`silent`)."""
+    return None if silent and writer(row) in silent else row['cache_write_tokens']
+
+
 def answered(row):
     """The attempt returned a response that was observed: not a failure, nor a stream handed off before it finished."""
     return row.get('outcome', 'success') == 'success'
