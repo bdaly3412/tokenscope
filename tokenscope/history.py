@@ -967,9 +967,9 @@ def _compare(home, records, wanted, live, mult, first, middle, last, now, short)
               for n, rebuild, silent in ((d['rebuilt'], True, False), (d['kept'], False, False), (d['silent'], None, True),
                                          (d['compressions'] - d['rebuilt'] - d['kept'] - d['silent'], None, False)) for _ in range(n)]
     held = outcomes.kept_from(home, now)
-    lost = outcomes.may_have_run(outcomes.lost_calls(rows, meta, now=now, named=wanted, kept=held), rows, meta)
+    lost, vague = ex._missed(rows, meta, now, wanted, held)
     absent = {**outcomes.may_have_run(outcomes.without_rows(rows, meta, now=now, named=wanted, kept=held), rows, meta), **lost}
-    before, after, _ = ex._compare_profiles(rows, meta, mult, wanted, windows, modelcaps.load(home), lost, events, short)
+    before, after, _ = ex._compare_profiles(rows, meta, mult, wanted, windows, modelcaps.load(home), lost, events, short, vague=vague)
     cost = ex.compare(before, after)
     quality = ex.quality(tasks, rows, meta, mult, wanted, windows, why or (None if tasks else 'no outcomes recorded'), absent, short)
     # what was stored, if it was under the key of now; else what the session's own record still says

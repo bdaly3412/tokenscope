@@ -210,7 +210,7 @@ def test_compressions_without_a_later_call_do_not_show_that_the_cache_survived(t
     compressed(lab, 'b', 30, 1000), compressed(lab, 'a', 30, 100, later=None)
     r = lab.report(capsys)
     assert verdict(r) == 'improved (rebuild not assessed)' and '30 compressions' in r['vs_same_length']['note']
-    assert r['verdict'] == 'improved per call (rebuild not assessed; quality not checked)'
+    assert r['verdict'] == 'improved per recorded call (rebuild not assessed; quality not checked)'
     assert r['after']['compression_unobserved'] == 30 and r['before']['compression_unobserved'] == 0
 
 
@@ -325,7 +325,7 @@ def test_tasks_without_calls_block_the_claim_and_are_named(tmp_path, capsys):
     the five would have to have used less than (30,000 - 12,500) / 5 = 3,500 each."""
     r = with_tasks(tmp_path, capsys, unlink=[f'a{i}' for i in range(5)])
     cost = r['quality']['cost_per_accepted']
-    assert r['verdict'].startswith('improved per call') and cost['result'] == 'unclear'
+    assert r['verdict'].startswith('improved per recorded call') and cost['result'] == 'unclear'
     assert cost['tasks_without_calls'] == 5 and cost['break_even_per_unjoined_task'] == 3500
     assert '5 tasks' in cost['reason'] and '3,500' in cost['reason'] and cost['reason'] in ex.render(r)
 
@@ -391,7 +391,7 @@ def strength(v):
     """(how strongly it says better, how strongly it says worse). 'rejected' says both: cheaper calls, a worse result."""
     if v.startswith('rejected'):
         return 1, 1
-    better = 3 if v == 'improved' else 1 if v.startswith('improved per call') else 2 if v.startswith('improved') else 0
+    better = 3 if v == 'improved' else 1 if v.startswith('improved per recorded call') else 2 if v.startswith('improved') else 0
     return better, int(v.startswith('worse') or '(quality regressed)' in v)
 
 
