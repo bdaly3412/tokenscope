@@ -919,7 +919,7 @@ def _exposure_summary(expect, observations):
     elif expect == 'present':
         ok = hit / n >= MIN_EXPOSED
     else:
-        ok = covered / n >= MIN_EXPOSED and hit / n <= 1 - MIN_EXPOSED
+        ok = covered / n >= MIN_EXPOSED and (n - hit) / n >= MIN_EXPOSED  # not 1 - MIN_EXPOSED, which is 0.19999999999999996
     return dict(expect=expect, attempts=n, with_marker=hit, covered=covered,
                 share=round(hit / n, 4) if n else None, ok=ok)
 

@@ -193,6 +193,8 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 - The dashboard no longer jumps while it loads, and no longer logs a `ResizeObserver` error and a missing icon in the browser console.
 - A screen reader meets each dashboard chart as one named picture, not as up to a hundred loose shapes, and the headings of the chosen day no longer belong to the chart before them.
 - In forced colours the dashboard still shows which day, range and session are chosen. Buttons and links on phones are at least 40px high.
+- `eval compare` counts a change of exactly the threshold. A pass-rate drop of exactly 10 points with an interval below 0 read `no detectable change` and exit 0.
+- `compress-experiment report` passes an `absent` exposure check when exactly 20% of attempts show the marker, as documented.
 - The dashboard no longer shows figures from before an update after it. An answer that was still being computed when new usage was read in was kept for 30 seconds and shown, even when you had pressed Refresh.
 - The dashboard's usage sections no longer wait for the transcripts of another range. An answer that was being computed when you chose a longer range held the others up until all files of that range were read, although its own were read already.
 - The dashboard keeps the folder of each session from its first request on. It looked it up in the transcripts again for every section until a section that reads tool output had run.
