@@ -85,6 +85,14 @@ def test_every_tool_runs_and_is_private(home, name):
     assert '$' not in text and 'usd' not in blob.lower()
 
 
+def test_calls_that_name_no_session_are_said_beside_the_sessions(home, tmp_path):
+    at = time.time() - 600
+    sdk.record_many([dict(agent='bot', event_id=f'e{n}', session_id=None if n < 2 else 's', model='m', outcome='success', started_at=at + n,
+                          ended_at=at + n + 1, input_tokens=100, output_tokens=5, cached_input_tokens=0, cache_write_tokens=0) for n in range(3)], tmp_path)
+    assert '1 calls. 2 calls name no session and are in none of these (' in call(tmp_path, 'expensive_sessions', days=3)['content'][0]['text']
+    assert 'no session' not in call(home, 'expensive_sessions', days=3)['content'][0]['text']
+
+
 def test_agent_scoping_and_unknowns(home):
     cc = call(home, 'usage_summary', days=3, agent='claude-code')['structuredContent']
     assert cc['totals']['calls'] == 4 and cc['by_model'][0]['model'] == 'claude-x'

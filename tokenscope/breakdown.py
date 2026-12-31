@@ -160,6 +160,11 @@ def sessions_report(rows, meta, multipliers=None, top=10, tree=False, home_dir=N
     found = {key: folders.project(session_meta(meta, key, shared), home_dir) for key in by}
     shown = projects.labels(found.values())
     of = {key: (shown.get(p.id, p.name), folders.public(p)) for key, p in found.items()}
+    # calls that name no session belong to none of the rows below; they are part of the total all the same
+    loose = [r for r in rows if not r['session_id']]
+    w, w_unknown = _wsum(loose, meta, multipliers) if loose else (0, 0)
+    unattributed = dict(calls=len(loose), weighted=None if w is None else round(w), weighted_unknown_rows=w_unknown,
+                        weighted_bounds=public(_span(loose, meta, multipliers)))
     if tree:
         groups = defaultdict(list)
         for key, root in tree_ids(by, meta).items():
@@ -178,16 +183,12 @@ def sessions_report(rows, meta, multipliers=None, top=10, tree=False, home_dir=N
         ranked = [(_session(key, rs, meta, multipliers, of[key], shared), rs) for key, rs in by.items()]
         ranked.sort(key=lambda pair: heaviest(pair[0]))
         out = [dict(summary, **_profile_calls(rs)) for summary, rs in ranked[:top]]
-        return {'label': LABEL, 'tree': False, 'total_sessions': len(ranked), 'sessions': out, 'sizes': _sizes([s for s, _ in ranked])}
+        return {'label': LABEL, 'tree': False, 'total_sessions': len(ranked), 'sessions': out, 'sizes': _sizes([s for s, _ in ranked]),
+                'unattributed': unattributed}
     else:
         out = [_session(key, rs, meta, multipliers, of[key], shared) for key, rs in by.items()]
     out.sort(key=heaviest)
-    loose = [r for r in rows if not r['session_id']]
-    w, w_unknown = _wsum(loose, meta, multipliers) if loose else (0, 0)
-    return {'label': LABEL, 'tree': tree, 'total_sessions': len(out), 'sessions': out[:top],
-            # calls that name no session belong to none of the rows above; they are part of the total all the same
-            'unattributed': dict(calls=len(loose), weighted=None if w is None else round(w), weighted_unknown_rows=w_unknown,
-                                 weighted_bounds=public(_span(loose, meta, multipliers)))}
+    return {'label': LABEL, 'tree': tree, 'total_sessions': len(out), 'sessions': out[:top], 'unattributed': unattributed}
 
 
 def _day(t, local):

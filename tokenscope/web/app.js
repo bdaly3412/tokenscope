@@ -843,10 +843,12 @@ function openSession(s, stay) {
 }
 function renderSessions(d, ctx) {
   const n = d.sessions.length;
-  if (!n) return settle(SECTIONS.sessions, stateBox('No sessions in this range', 'No call in this range names a session. Choose a longer range, or import usage:', GET_DATA));
+  const loose = d.unattributed?.calls || 0;
+  const apart = loose ? `${exact(loose)} ${loose === 1 ? 'call names' : 'calls name'} no session and ${loose === 1 ? 'is' : 'are'} not shown here. ` : '';
+  if (!n) return settle(SECTIONS.sessions, stateBox('No sessions in this range', apart + 'No call in this range names a session. Choose a longer range, or import usage:', GET_DATA));
   Object.assign(ss, { d, ctx, list: el('div', 'sl'), pane: el('div', 'sheet sd') });
   settle(SECTIONS.sessions, el('div', '', el('h2', '', n === 1 ? 'One session, and where it grew' : d.sessions.every((s) => s.weighted == null) ? `${n < d.total_sessions ? `${n} of ${exact(d.total_sessions)}` : n} sessions, none with known usage` : `The ${n === 10 ? 'ten' : n} heaviest sessions, and where they grew`),
-    el('p', 'sub', `${n < d.total_sessions ? `Of ${exact(d.total_sessions)}. ` : ''}${n > 1 ? 'All curves share one scale. ' : ''}An orange mark is a call that wrote 30K tokens or more to the cache, most often after a pause.`)), el('div', 'ss', ss.list, ss.pane));
+    el('p', 'sub', `${n < d.total_sessions ? `Of ${exact(d.total_sessions)}. ` : ''}${n > 1 ? 'All curves share one scale. ' : ''}${apart}An orange mark is a call that wrote 30K tokens or more to the cache, most often after a pause.`)), el('div', 'ss', ss.list, ss.pane));
   drawSessions();
 }
 

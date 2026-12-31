@@ -111,7 +111,8 @@ COUNT = {
     'cli sessions': _sessions, 'dashboard sessions': _sessions, 'mcp expensive_sessions': _sessions,
     'cli trend': lambda d: sum(b['calls'] or 0 for b in d['buckets']),
     'dashboard trend': lambda d: sum(b['calls'] or 0 for b in d['buckets']),
-    'cli latency': lambda d: d['total']['calls'] + d['total']['other_attempts'] + d['total']['failed_attempts']['attempts'],
+    'cli latency': lambda d: d['total']['calls'] + d['total']['other_attempts'] + d['total']['failed_attempts']['attempts'] + (
+        d.get('auxiliary_calls_left_out') or 0),
     'cli profile': lambda d: _with_left_out(d, d['calls']),
     'cli optimise': lambda d: _with_left_out(d['coverage'], d['coverage']['calls']),
     'cli history': lambda d: sum(x['calls'] or 0 for x in d['daily']),
@@ -133,7 +134,8 @@ NO_COUNT = {
     'dashboard optimise': 'lists findings', 'dashboard recommendations': 'lists findings', 'mcp recommendations': 'lists findings',
     'cli windows': 'weighted units per window', 'dashboard windows': 'weighted units per window', 'cli check': 'limits on weighted units',
     'cli budgets': 'limits on weighted units', 'cli whatif': 'simulated units', 'cli cache-sim': 'simulated questions',
-    'cli compress-audit': 'compressions', 'cli composition': 'parts of the prompt', 'cli diagnose': 'units and context sizes',
+    'cli compress-audit': 'compressions', 'cli diagnose': 'units and context sizes',
+    'cli composition': 'parts of the prompt; `support` says how many calls it could not place', 'dashboard composition': 'as `cli composition`',
     'cli anomalies': 'scores days', 'dashboard anomalies': 'scores days',
 }
 ONE_CALL = {
@@ -290,6 +292,10 @@ def _days(d):
     return [(x['day'], x['metrics']['calls']['value']) for x in d['days']]
 
 
+def _parts(d):
+    return [(s['source'], s['sessions'], s['components'], s['unexplained'], s['largest_request']) for s in d['sources']]
+
+
 # fact -> surface -> how to read it there. Every surface that shows the fact must show the same one.
 FACTS = {
     'calls': {
@@ -329,6 +335,7 @@ FACTS = {
     'size of the newest chat': {
         'cli context': lambda d: d['context_tokens'], 'dashboard context': lambda d: d['context_tokens'],
         'mcp context_waste': lambda d: (d['context'] or dict(context_tokens=None))['context_tokens']},
+    'parts of the prompt': {'cli composition': _parts, 'dashboard composition': _parts},
     'unusual days': {'cli anomalies': _days, 'dashboard anomalies': _days},
 }
 # Shown in one place only, so there is nothing to compare. A surface in neither table fails the test below.
@@ -336,7 +343,7 @@ ONLY_HERE = {
     **dict.fromkeys(('cli stats', 'cli status', 'cli doctor', 'cli diagnose', 'cli cachebust'), 'one ledger, over all time'),
     'cli health': 'every ledger, over all time', 'dashboard health': 'the lines of `cli health`',
     'cli history': 'whole days, today left out', 'cli compress-audit': 'compressions',
-    'cli whatif': 'a simulation', 'cli cache-sim': 'a simulation', 'cli composition': 'parts of the prompt', 'cli budgets': 'limits to copy',
+    'cli whatif': 'a simulation', 'cli cache-sim': 'a simulation', 'cli budgets': 'limits to copy',
     'cli share': 'the counts of `optimise` without names',
 }
 
