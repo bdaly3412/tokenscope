@@ -92,9 +92,10 @@ def test_windows_all_unknown_is_unknown_and_mixed_is_a_lower_bound(tmp_path, cap
     assert main(['windows', '--home', str(home), '--limit-5h', '1000', '--json']) == 0
     w = json.loads(capsys.readouterr().out)['routes']['p']['5h']
     assert w['used'] > 0 and w['lower_bound'] is True and w['pct_of_limit'] != 'unknown'
-    assert w['peak_in_data'] > 0
+    assert w['peak_in_data'] > 0 and w['peak_lower_bound'] is True
     assert main(['windows', '--home', str(home), '--limit-5h', '1000']) == 0
     out = capsys.readouterr().out
+    assert out.count('peak at least ') == 2 == out.count(' peak ')  # the 5h and the weekly one hold the same unknown calls
     assert 'used at least' in out and 'pct at least' in out  # the percentage is a lower bound too
 
 
