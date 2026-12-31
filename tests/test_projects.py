@@ -510,7 +510,7 @@ def test_a_project_that_an_sdk_event_names_is_in_every_report(tmp_path, capsys, 
     assert not any(x in shared for x in ('shop', 'docs', 'acme', shop, docs))
 
 
-@pytest.mark.parametrize('later, verdict', [('shop', 'improved per call'), ('docs', ex.SHIFTED), (None, 'improved per call (projects not known')])
+@pytest.mark.parametrize('later, verdict', [('shop', 'improved per recorded call'), ('docs', ex.SHIFTED), (None, 'improved per recorded call (projects not known')])
 def test_an_experiment_on_an_sdk_agent_knows_the_projects_its_events_name(tmp_path, later, verdict):
     start = NOW - 86400
     home = bot(tmp_path / 'h', {f'b{i}': 'shop' for i in range(30)}, at=start - 40_000)

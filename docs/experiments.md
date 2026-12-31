@@ -107,8 +107,10 @@ not call it an improvement.
     call, in a session that may have been active in the compared periods by Hermes' own record, before or after the change, withholds
     `improved` and `no detectable change`: the result is `inconclusive (some usage unknown)`. `worse` stays only if it holds
     whatever they cost and both periods were surely recorded alike. A missing call of a delegated child may be in the ledger of
-    any profile, so `worse` then also needs calls of every affected profile before the change. What this cannot see is listed in
-    [measurement.md](measurement.md#claims).
+    any profile, so `worse` then also needs calls of every affected profile before the change. A session that `state.db` never counted
+    and that has no calls in the ledger withholds `improved` too. What this cannot see, and what is done about other lost records, is in
+    [measurement.md](measurement.md#lost-records). The verdict is about the recorded calls, and says so (`about` in JSON).
+  - An auxiliary call without a session id may be of any session that ran then, so it never makes the interval narrower.
   - `inconclusive (some usage unknown)`: only the reported numbers show the change. `inconclusive (total use disagrees)`:
     everything is known, but the total did not follow. `inconclusive (periods recorded differently)`: the share of calls read
     from transcripts differs by more than 15 points (transcripts never show failed calls), or a profile has calls only after
@@ -120,6 +122,9 @@ not call it an improvement.
   control clears a result only if it surely fell by less than the change did. If it moved the same way the result is
   `inconclusive (control moved similarly)`, or `may have moved` when usage or session ids are missing. A control that is too small, or has
   unknown usage, calls missing from the ledger or unknown rebuilds, gives `improved (control not checked)`.
+  A profile that `state.db` shows was active and that has no calls in the ledger may have been the busiest: then the result is `may have moved` too, also when
+  TokenScope was never installed there. Name a recorded profile with `--control`, or install it there. `start` records the control's name (`control_at_start`),
+  so that one which vanishes later is missed.
 - **Same models.** If a model's share of the main calls differs by more than 15 points between the periods, `improved`, `worse` and
   `no detectable change` all become `inconclusive (model mix shifted)`, and a pass rate that fell is shown as
   `(quality regressed on other models)` without rejecting the change. **When the model is the change under test**, the shift is that change:
@@ -155,7 +160,7 @@ not call it an improvement.
   calls, count as sharing too. The whole ledger is
   read, so a session that began long before the windows shows as spanning. The top-level `VERDICT` is the cost verdict gated by
   quality: `improved` stays only when quality `held` **and** everything spent per accepted task fell (90% interval below 0,
-  unsuccessful tasks included). Otherwise it reads `improved per call (quality unclear)`, `(quality not checked)` or
+  unsuccessful tasks included). Otherwise it reads `improved per recorded call (quality unclear)`, `(quality not checked)` or
   `(cost per accepted task unclear)`; if the cost per accepted task rose it is `rejected (cost per accepted task rose)`, a regression turns it into `rejected (quality regressed)`, and any other verdict
   gains `(quality regressed)`. `vs_same_length` keeps the ungated cost verdict. Skipped outcomes are counted by reason.
   A task without calls in the ledger may have cost anything and may belong to either side, so it blocks a fall in cost per

@@ -213,7 +213,7 @@ def test_digest_sections_and_fail_soft(tmp_path):
 
 
 def test_improved_downgraded_by_control_and_model_mix(tmp_path):
-    assert rep(build((1000, 0, 1000), (1000, 800, 0)), tmp_path)['verdict'] == 'improved per call (quality not checked)'
+    assert rep(build((1000, 0, 1000), (1000, 800, 0)), tmp_path)['verdict'] == 'improved per recorded call (quality not checked)'
     moved = rep(build((1000, 0, 1000), (1000, 800, 0), control=((1000, 0, 1000), (1000, 800, 0))), tmp_path)
     assert moved['verdict'] == 'inconclusive (control moved similarly)'
     assert moved['vs_14d_baseline']['verdict'].startswith('inconclusive')
@@ -317,7 +317,7 @@ def test_projects_that_are_not_recorded_limit_improved_and_nothing_else(tmp_path
     of = lambda sid: None if sid[0] in unknown else '/w/alpha'
     r = rep(build(*COST['improved']), tmp_path, of=of)
     assert r['vs_same_length']['verdict'] == 'improved (projects not known)'
-    assert r['verdict'] == 'improved per call (projects not known; quality not checked)'
+    assert r['verdict'] == 'improved per recorded call (projects not known; quality not checked)'
     assert r['project_mix_flag'] is None and r['project_mix_shift_points'] is None and 'not recorded' in r['vs_same_length']['note']
     assert rep(build(*COST['worse']), tmp_path, of=of)['verdict'] == 'worse'
     assert rep(build(*COST['same']), tmp_path, of=of)['verdict'] == 'no detectable change'
@@ -575,7 +575,7 @@ def test_improved_with_insufficient_control_is_flagged(tmp_path):
     s = EXP['started_at']
     rows += sessions('c', 2, s - DAY + 60, (1000, 0, 1000), 'cb') + sessions('c', 2, s + 60, (1000, 0, 1000), 'ca')  # thin control
     r = rep(rows, tmp_path)
-    assert r['verdict'] == 'improved per call (control not checked; quality not checked)'
+    assert r['verdict'] == 'improved per recorded call (control not checked; quality not checked)'
     assert r['vs_same_length']['verdict'] == 'improved (control not checked)' and 'control insufficient; not checked' in r['vs_same_length']['note']
 
 

@@ -173,7 +173,7 @@ def test_cheaper_calls_or_no_change_verify_nothing(world, after, passed, state):
     world.experiment('stop', f'{fid.lower()}-1')
     e = world.life(fid)['experiments'][0]
     assert e['state'] == state and 'monitoring' not in e
-    assert state != 'unconfirmed' or e['verdict'] == 'improved per call (quality not checked)'
+    assert state != 'unconfirmed' or e['verdict'] == 'improved per recorded call (quality not checked)'
 
 
 @pytest.mark.parametrize('after, passed', [(STEADY, 'all'), (STEADY, 15), (BROKEN, 15), (TRIPLE, 'all')])
@@ -515,7 +515,7 @@ def test_a_paired_experiment_whose_conditions_are_not_met_is_neither_verified_no
 
 
 @pytest.mark.parametrize('verdict, state', [
-    ('improved', 'verified'), ('improved (control not checked)', 'unconfirmed'), ('improved per call (quality unclear)', 'unconfirmed'),
+    ('improved', 'verified'), ('improved (control not checked)', 'unconfirmed'), ('improved per recorded call (quality unclear)', 'unconfirmed'),
     ('worse', 'rejected'), ('rejected (cost per accepted task rose)', 'rejected'), ('no detectable change (quality regressed)', 'rejected'),
     ('no detectable change', 'inconclusive'), ('too little data', 'inconclusive'), ('inconclusive (outcome store damaged)', 'inconclusive')])
 def test_only_a_plain_improved_is_verified(verdict, state):

@@ -70,7 +70,7 @@ def test_every_day_of_an_experiment_says_what_can_be_said(daily, day):
     assert r['verdict'] == verdict == ex.DELETED and 'running longer does not help' in text and 'keep it running' not in text
     if day < 7:  # as much time after the change as is left before it
         assert (part['before_from'], part['change'], part['after_to']) == (CHANGE - (7 - day) * DAY, CHANGE, CHANGE + (7 - day) * DAY)
-        assert part['verdict'].startswith('improved per call' if day < 6 else 'too little data')
+        assert part['verdict'].startswith('improved per recorded call' if day < 6 else 'too little data')
         assert f'only {7 - day} day' in text and part['sessions'] == (12 * (7 - day),) * 2
     else:
         assert part is None
