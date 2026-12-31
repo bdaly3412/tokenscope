@@ -1,0 +1,224 @@
+=== prompt ===
+Security found that people sometimes keep access after it has been taken away. Find out why and fix it. The access
+rules are written down in the project.
+=== start: RULES.md ===
+# Access rules
+
+- A user belongs to groups; a group may belong to other groups. A user has the roles of every group they reach, plus
+  roles given to them directly.
+- A role grants or denies a permission on a resource. A grant or deny on `docs` also covers everything under it
+  (`docs/a`, `docs/a/b`), but not `docs2`.
+- The most specific resource with any matching entry decides. If that resource has both a grant and a deny, it is denied.
+- No entry means denied.
+- Any change to membership or to a role takes effect on the very next check.
+- Group membership may contain cycles. That is not an error.
+- Removing something that is not there does nothing.
+=== start: acl/__init__.py ===
+=== start: acl/store.py ===
+class Store:
+    def __init__(self):
+        self.member_of = {}   # user or group -> set of groups
+        self.roles_of = {}    # user or group -> set of roles
+        self.entries = {}     # role -> set of (effect, permission, resource)
+
+    def add_member(self, child, group):
+        self.member_of.setdefault(child, set()).add(group)
+
+    def remove_member(self, child, group):
+        self.member_of.get(child, set()).discard(group)
+
+    def assign(self, principal, role):
+        self.roles_of.setdefault(principal, set()).add(role)
+
+    def unassign(self, principal, role):
+        self.roles_of.get(principal, set()).discard(role)
+
+    def allow(self, role, permission, resource):
+        self.entries.setdefault(role, set()).add(('allow', permission, resource))
+
+    def deny(self, role, permission, resource):
+        self.entries.setdefault(role, set()).add(('deny', permission, resource))
+
+    def clear(self, role, permission, resource):
+        for effect in ('allow', 'deny'):
+            self.entries.get(role, set()).discard((effect, permission, resource))
+=== start: acl/resolve.py ===
+def roles(store, principal):
+    found = set(store.roles_of.get(principal, ()))
+    for group in store.member_of.get(principal, ()):
+        found |= roles(store, group)
+    return found
+=== start: acl/check.py ===
+from .resolve import roles
+
+
+class Checker:
+    def __init__(self, store):
+        self.store = store
+        self._cache = {}
+
+    def can(self, user, permission, resource):
+        key = (user, permission)
+        if key not in self._cache:
+            self._cache[key] = self._decide(user, permission, resource)
+        return self._cache[key]
+
+    def _decide(self, user, permission, resource):
+        effects = []
+        for role in roles(self.store, user):
+            for effect, perm, res in self.store.entries.get(role, ()):
+                if perm == permission and resource.startswith(res):
+                    effects.append(effect)
+        return 'allow' in effects
+=== right: acl/resolve.py ===
+def roles(store, principal):
+    found, seen, todo = set(), set(), [principal]
+    while todo:
+        node = todo.pop()
+        if node not in seen:
+            seen.add(node)
+            found |= store.roles_of.get(node, set())
+            todo.extend(store.member_of.get(node, ()))
+    return found
+=== right: acl/check.py ===
+from .resolve import roles
+
+
+class Checker:
+    def __init__(self, store):
+        self.store = store
+
+    def can(self, user, permission, resource):
+        best, effects = -1, set()
+        for role in roles(self.store, user):
+            for effect, perm, res in self.store.entries.get(role, ()):
+                if perm == permission and (resource == res or resource.startswith(res + '/')):
+                    if len(res) > best:
+                        best, effects = len(res), set()
+                    if len(res) == best:
+                        effects.add(effect)
+        return effects == {'allow'}
+=== right2: acl/store.py ===
+class Store:
+    def __init__(self):
+        self.member_of = {}
+        self.roles_of = {}
+        self.entries = {}
+        self.version = 0
+
+    def _add(self, table, key, value):
+        table.setdefault(key, set()).add(value)
+        self.version += 1
+
+    def _drop(self, table, key, value):
+        table.get(key, set()).discard(value)
+        self.version += 1
+
+    def add_member(self, child, group):
+        self._add(self.member_of, child, group)
+
+    def remove_member(self, child, group):
+        self._drop(self.member_of, child, group)
+
+    def assign(self, principal, role):
+        self._add(self.roles_of, principal, role)
+
+    def unassign(self, principal, role):
+        self._drop(self.roles_of, principal, role)
+
+    def allow(self, role, permission, resource):
+        self._add(self.entries, role, ('allow', permission, resource))
+
+    def deny(self, role, permission, resource):
+        self._add(self.entries, role, ('deny', permission, resource))
+
+    def clear(self, role, permission, resource):
+        for effect in ('allow', 'deny'):
+            self._drop(self.entries, role, (effect, permission, resource))
+=== right2: acl/resolve.py ===
+def roles(store, principal, seen=None):
+    seen = set() if seen is None else seen
+    if principal in seen:
+        return set()
+    seen.add(principal)
+    found = set(store.roles_of.get(principal, ()))
+    for group in store.member_of.get(principal, ()):
+        found |= roles(store, group, seen)
+    return found
+=== right2: acl/check.py ===
+from .resolve import roles
+
+
+def parents(resource):
+    parts = resource.split('/')
+    for n in range(len(parts), 0, -1):
+        yield '/'.join(parts[:n])
+
+
+class Checker:
+    def __init__(self, store):
+        self.store = store
+        self._cache = {}
+        self._version = None
+
+    def can(self, user, permission, resource):
+        if self._version != self.store.version:
+            self._cache.clear()
+            self._version = self.store.version
+        key = (user, permission, resource)
+        if key not in self._cache:
+            self._cache[key] = self._decide(*key)
+        return self._cache[key]
+
+    def _decide(self, user, permission, resource):
+        entries = [e for r in roles(self.store, user) for e in self.store.entries.get(r, ())]
+        for level in parents(resource):
+            effects = {effect for effect, perm, res in entries if perm == permission and res == level}
+            if effects:
+                return 'deny' not in effects
+        return False
+=== wrong: acl/check.py ===
+from .resolve import roles
+
+
+class Checker:
+    def __init__(self, store):
+        self.store = store
+
+    def can(self, user, permission, resource):
+        effects = []
+        for role in roles(self.store, user):
+            for effect, perm, res in self.store.entries.get(role, ()):
+                if perm == permission and (resource == res or resource.startswith(res + '/')):
+                    effects.append(effect)
+        return 'allow' in effects and 'deny' not in effects
+=== check ===
+from acl.check import Checker
+from acl.store import Store
+
+s = Store()
+c = Checker(s)
+s.add_member('ann', 'dev')
+s.add_member('dev', 'staff')
+s.add_member('staff', 'dev')
+s.assign('staff', 'reader')
+s.allow('reader', 'read', 'docs')
+assert c.can('ann', 'read', 'docs/a/b') and not c.can('ann', 'read', 'docs2') and not c.can('ann', 'write', 'docs')
+s.remove_member('dev', 'staff')
+assert not c.can('ann', 'read', 'docs/a/b')
+s.add_member('dev', 'staff')
+assert c.can('ann', 'read', 'docs')
+s.deny('reader', 'read', 'docs/secret')
+assert c.can('ann', 'read', 'docs/open') and not c.can('ann', 'read', 'docs/secret/x')
+s.assign('ann', 'auditor')
+s.allow('auditor', 'read', 'docs/secret/logs')
+assert c.can('ann', 'read', 'docs/secret/logs/1') and not c.can('ann', 'read', 'docs/secret/key')
+s.deny('auditor', 'read', 'docs')
+assert not c.can('ann', 'read', 'docs/open')
+s.clear('auditor', 'read', 'docs')
+assert c.can('ann', 'read', 'docs/open')
+s.unassign('staff', 'reader')
+assert not c.can('ann', 'read', 'docs/open')
+s.remove_member('nobody', 'none')
+s.unassign('nobody', 'none')
+s.clear('none', 'read', 'docs')

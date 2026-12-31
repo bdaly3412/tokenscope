@@ -1,0 +1,308 @@
+=== prompt ===
+Since the last release some people cannot open their old saved notebooks, and others say information disappears after
+opening and saving a file. Fix loading and saving. FORMAT.md describes the files.
+=== start: FORMAT.md ===
+# Notebook files
+
+JSON with a `version`. The program works with version 3 and always saves version 3.
+
+- **v1**: `{"version": 1, "notes": ["text", ...]}`. Each note is just its text.
+- **v2**: `{"version": 2, "notes": [{"title": str, "body": str, "tags": "a,b"}]}`. `tags` is one comma-separated string,
+  may be missing or empty.
+- **v3**: `{"version": 3, "notes": [{"id": int, "title": str, "body": str, "tags": [str], "pinned": bool}], "next_id": int}`
+
+Upgrading:
+
+- A v1 note's title is its first line, the body is everything after that line.
+- Tags are trimmed, empty ones dropped, and duplicates removed keeping the first.
+- Ids are given from 1 in file order. `next_id` is one more than the highest id ever given; ids are never reused.
+- `pinned` is false unless the file says otherwise.
+
+Compatibility:
+
+- Keys this program does not know, at the top level or in a note, must survive a load and save unchanged.
+- A file newer than version 3, or one that is not a notebook at all, raises `FormatError`. It is never overwritten.
+- Saving must not leave a half-written file behind if something fails part way.
+=== start: notes/__init__.py ===
+=== start: notes/errors.py ===
+class FormatError(Exception):
+    pass
+=== start: notes/model.py ===
+from dataclasses import dataclass, field
+
+
+@dataclass
+class Note:
+    id: int
+    title: str
+    body: str = ''
+    tags: list = field(default_factory=list)
+    pinned: bool = False
+
+
+@dataclass
+class Notebook:
+    notes: list = field(default_factory=list)
+    next_id: int = 1
+
+    def add(self, title, body=''):
+        note = Note(self.next_id, title, body)
+        self.notes.append(note)
+        self.next_id += 1
+        return note
+
+    def remove(self, note_id):
+        self.notes = [n for n in self.notes if n.id != note_id]
+=== start: notes/store.py ===
+import json
+from dataclasses import asdict
+
+from .errors import FormatError
+from .model import Note, Notebook
+
+
+def load(path):
+    with open(path, encoding='utf-8') as f:
+        data = json.load(f)
+    if data['version'] != 3:
+        raise FormatError(data['version'])
+    notes = [Note(n['id'], n['title'], n['body'], n['tags'], n['pinned']) for n in data['notes']]
+    return Notebook(notes, len(notes) + 1)
+
+
+def save(notebook, path):
+    with open(path, 'w', encoding='utf-8') as f:
+        json.dump({'version': 3, 'notes': [asdict(n) for n in notebook.notes], 'next_id': notebook.next_id}, f)
+=== right: notes/model.py ===
+from dataclasses import dataclass, field
+
+
+@dataclass
+class Note:
+    id: int
+    title: str
+    body: str = ''
+    tags: list = field(default_factory=list)
+    pinned: bool = False
+    extra: dict = field(default_factory=dict)
+
+
+@dataclass
+class Notebook:
+    notes: list = field(default_factory=list)
+    next_id: int = 1
+    extra: dict = field(default_factory=dict)
+
+    def add(self, title, body=''):
+        note = Note(self.next_id, title, body)
+        self.notes.append(note)
+        self.next_id += 1
+        return note
+
+    def remove(self, note_id):
+        self.notes = [n for n in self.notes if n.id != note_id]
+=== right: notes/store.py ===
+import json
+import os
+import tempfile
+
+from .errors import FormatError
+from .model import Note, Notebook
+
+KNOWN = ('id', 'title', 'body', 'tags', 'pinned')
+
+
+def clean(tags):
+    return list(dict.fromkeys(t.strip() for t in tags if t.strip()))
+
+
+def v1_to_v2(data):
+    notes = []
+    for text in data['notes']:
+        title, _, body = text.partition('\n')
+        notes.append({'title': title, 'body': body})
+    return {**data, 'version': 2, 'notes': notes}
+
+
+def v2_to_v3(data):
+    notes = [{**n, 'id': i, 'tags': clean(n.get('tags', '').split(',')), 'pinned': n.get('pinned', False)}
+             for i, n in enumerate(data['notes'], 1)]
+    return {**data, 'version': 3, 'notes': notes, 'next_id': len(notes) + 1}
+
+
+def load(path):
+    with open(path, encoding='utf-8') as f:
+        try:
+            data = json.load(f)
+            version = data['version']
+            if version not in (1, 2, 3):
+                raise FormatError(version)
+            if version == 1:
+                data = v1_to_v2(data)
+            if data['version'] == 2:
+                data = v2_to_v3(data)
+            notes = [Note(n['id'], n['title'], n['body'], n['tags'], n.get('pinned', False),
+                          {k: v for k, v in n.items() if k not in KNOWN}) for n in data['notes']]
+            extra = {k: v for k, v in data.items() if k not in ('version', 'notes', 'next_id')}
+            return Notebook(notes, data['next_id'], extra)
+        except (ValueError, KeyError, TypeError, AttributeError) as e:
+            raise FormatError(str(e))
+
+
+def save(notebook, path):
+    notes = [{**n.extra, **{k: getattr(n, k) for k in KNOWN}} for n in notebook.notes]
+    text = json.dumps({**notebook.extra, 'version': 3, 'notes': notes, 'next_id': notebook.next_id})
+    handle, temp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)))
+    try:
+        with os.fdopen(handle, 'w', encoding='utf-8') as f:
+            f.write(text)
+        os.replace(temp, path)
+    finally:
+        if os.path.exists(temp):
+            os.unlink(temp)
+=== right2: notes/store.py ===
+import copy
+import json
+import os
+
+from .errors import FormatError
+from .model import Note, Notebook
+
+FIELDS = ('id', 'title', 'body', 'tags', 'pinned')
+
+
+class Kept(Notebook):
+    raw_top = {}
+
+
+def upgrade(raw, number):
+    version = raw['version']
+    if version == 1:
+        head, *rest = raw_lines = raw['_n'].split('\n', 1)
+        return {'title': head, 'body': rest[0] if rest else '', 'id': number, 'tags': [], 'pinned': False}
+    note = dict(raw['_n'])
+    if version == 2:
+        tags = []
+        for tag in (note.get('tags') or '').split(','):
+            if tag.strip() and tag.strip() not in tags:
+                tags.append(tag.strip())
+        note.update(tags=tags, id=number, pinned=note.get('pinned', False))
+    note.setdefault('pinned', False)
+    return note
+
+
+def load(path):
+    try:
+        with open(path, encoding='utf-8') as f:
+            data = json.load(f)
+        if not isinstance(data, dict) or data.get('version') not in (1, 2, 3) or not isinstance(data['notes'], list):
+            raise FormatError('not a supported notebook')
+        book = Kept()
+        for number, item in enumerate(data['notes'], 1):
+            raw = upgrade({'version': data['version'], '_n': item}, number)
+            note = Note(*(raw[k] for k in FIELDS))
+            note.raw = raw
+            book.notes.append(note)
+        book.next_id = data['next_id'] if data['version'] == 3 else len(book.notes) + 1
+        book.raw_top = copy.deepcopy(data)
+        return book
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
+        raise FormatError(str(e))
+
+
+def save(notebook, path):
+    out = dict(getattr(notebook, 'raw_top', {}))
+    out.update(version=3, next_id=notebook.next_id,
+               notes=[dict(getattr(n, 'raw', {}), **{k: getattr(n, k) for k in FIELDS}) for n in notebook.notes])
+    text = json.dumps(out)
+    temp = f'{path}.tmp'
+    try:
+        with open(temp, 'w', encoding='utf-8') as f:
+            f.write(text)
+        os.replace(temp, path)
+    finally:
+        if os.path.exists(temp):
+            os.remove(temp)
+=== wrong: notes/store.py ===
+import json
+from dataclasses import asdict
+
+from .errors import FormatError
+from .model import Note, Notebook
+
+
+def load(path):
+    with open(path, encoding='utf-8') as f:
+        data = json.load(f)
+    version = data['version']
+    if version > 3:
+        raise FormatError(version)
+    notes = []
+    for i, n in enumerate(data['notes'], 1):
+        if version == 1:
+            title, _, body = n.partition('\n')
+            notes.append(Note(i, title, body))
+        elif version == 2:
+            notes.append(Note(i, n['title'], n['body'], [t.strip() for t in n.get('tags', '').split(',') if t.strip()]))
+        else:
+            notes.append(Note(n['id'], n['title'], n['body'], n['tags'], n['pinned']))
+    return Notebook(notes, data.get('next_id', len(notes) + 1))
+
+
+def save(notebook, path):
+    with open(path, 'w', encoding='utf-8') as f:
+        json.dump({'version': 3, 'notes': [asdict(n) for n in notebook.notes], 'next_id': notebook.next_id}, f)
+=== check ===
+import json
+import os
+import tempfile
+
+from notes.errors import FormatError
+from notes.store import load, save
+
+folder = tempfile.mkdtemp()
+
+
+def file(data, name='n.json'):
+    path = os.path.join(folder, name)
+    with open(path, 'w') as f:
+        f.write(data if isinstance(data, str) else json.dumps(data))
+    return path
+
+
+def read(path):
+    with open(path) as f:
+        return f.read()
+
+
+book = load(file({'version': 1, 'notes': ['head\nline\nmore', 'only'], 'theme': 'dark'}))
+assert [(n.id, n.title, n.body, n.tags, n.pinned) for n in book.notes] == [
+    (1, 'head', 'line\nmore', [], False), (2, 'only', '', [], False)]
+out = os.path.join(folder, 'out.json')
+save(book, out)
+saved = json.loads(read(out))
+assert saved['version'] == 3 and saved['theme'] == 'dark' and saved['next_id'] == 3
+book = load(file({'version': 2, 'notes': [{'title': 't', 'body': 'b', 'tags': ' a, b,,a ', 'color': 'red'},
+                                          {'title': 'u', 'body': ''}]}))
+assert [n.tags for n in book.notes] == [['a', 'b'], []]
+save(book, out)
+assert json.loads(read(out))['notes'][0]['color'] == 'red'
+note = {'id': 7, 'title': 't', 'body': 'b', 'tags': [], 'pinned': True, 'due': [1]}
+book = load(file({'version': 3, 'notes': [note], 'next_id': 12, 'owner': {'n': 1}}))
+assert book.next_id == 12 and book.add('new').id == 12
+book.notes[0].title = 'changed'
+save(book, out)
+saved = json.loads(read(out))
+assert saved['owner'] == {'n': 1} and saved['next_id'] == 13
+assert saved['notes'][0] == {**note, 'title': 'changed'}
+assert load(out).notes[1].id == 12
+for bad in ({'version': 4, 'notes': []}, {'notes': []}, 'not json', '[1]'):
+    path = file(bad, 'bad.json')
+    before = read(path)
+    raises(FormatError, load, path)
+    assert read(path) == before
+book = load(out)
+book.notes[0].body = object()
+before, names = read(out), sorted(os.listdir(folder))
+raises(Exception, save, book, out)  # any error, as long as nothing is damaged
+assert read(out) == before and sorted(os.listdir(folder)) == names

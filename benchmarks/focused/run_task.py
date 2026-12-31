@@ -19,7 +19,7 @@ from tokenscope import claudecode  # noqa: E402
 
 MODEL = 'claude-sonnet-5-6'
 ARMS = {'broad': [], 'focused': ['--tools', 'Read,Edit,Write,Bash,Glob,Grep', '--strict-mcp-config', '--disable-slash-commands']}
-PREFIX = 'The task is in this folder. Edit solution.py there; do not look for tests or answers elsewhere.\n\n'
+PREFIX = 'The task is in this folder. Change the files there; do not look for tests or answers elsewhere.\n\n'
 
 
 def claude_dir():
@@ -59,7 +59,7 @@ def main(name):
     work = state / 'work' / f'{name}-{uuid.uuid4().hex[:8]}'  # a new folder each time: nothing carries over
     work.mkdir(parents=True)
     task = tasks.load(name)
-    (work / 'solution.py').write_text(task['start'], encoding='utf-8')
+    tasks.write(task['start'], work)
     (state / 'last').mkdir(exist_ok=True)
     (state / 'last' / name).write_text(str(work), encoding='utf-8')
     session = str(uuid.uuid4())

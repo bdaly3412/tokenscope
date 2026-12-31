@@ -1,0 +1,219 @@
+=== prompt ===
+Finance reports that after refunding every line of some orders one at a time, the books are a cent or two off. Fix it.
+The project's money rules are in its docs; follow them.
+=== start: docs/money.md ===
+# Money rules
+
+- Amounts are integer cents. No floats, anywhere.
+- A discount is on the whole order and is spread over the lines in proportion to their gross amount. Each line gets the
+  rounded-down share; the cents left over go one each to the lines with the largest remainder, ties to the line that comes
+  first in the order.
+- Tax is charged per order, not per line: the rate applies to the order's discounted total, rounded half to even, and is
+  then spread over the lines in proportion to their discounted amount, by the same leftover rule.
+- A refund returns exactly what was charged for the units refunded. Within one line, the line's net and tax are split over
+  its units; the earlier units carry the leftover cents. Units are refunded in order, so refunding a line in any number of
+  steps adds up to what the line was charged.
+- A line cannot be refunded past its quantity.
+=== start: shop/__init__.py ===
+=== start: shop/money.py ===
+def spread(total, weights):
+    """Split `total` cents in proportion to `weights`."""
+    if not weights:
+        return []
+    whole = sum(weights)
+    if whole == 0:
+        return [0] * len(weights)
+    return [round(total * w / whole) for w in weights]
+=== start: shop/order.py ===
+from dataclasses import dataclass, field
+
+
+@dataclass
+class Line:
+    sku: str
+    unit_price: int
+    quantity: int
+    refunded: int = 0
+
+
+@dataclass
+class Order:
+    lines: list
+    discount: int = 0
+    tax_bps: int = 0  # tax rate in hundredths of a percent
+    refunds: list = field(default_factory=list)
+=== start: shop/pricing.py ===
+from .money import spread
+
+
+def charges(order):
+    """(net, tax) charged for each line."""
+    gross = [line.unit_price * line.quantity for line in order.lines]
+    off = spread(order.discount, gross)
+    nets = [g - o for g, o in zip(gross, off)]
+    return [(net, round(net * order.tax_bps / 10000)) for net in nets]
+
+
+def total(order):
+    return sum(net + tax for net, tax in charges(order))
+=== start: shop/refunds.py ===
+from .pricing import charges
+
+
+def refund(order, sku, units):
+    """Refund `units` of a line and return the cents paid back."""
+    for i, line in enumerate(order.lines):
+        if line.sku == sku:
+            net, tax = charges(order)[i]
+            amount = round((net + tax) * units / line.quantity)
+            line.refunded += units
+            order.refunds.append((sku, units, amount))
+            return amount
+    raise KeyError(sku)
+=== right: shop/money.py ===
+def spread(total, weights):
+    """Split `total` cents in proportion to `weights`, leftover cents to the largest remainders, then to the first."""
+    if not weights:
+        return []
+    whole = sum(weights)
+    if whole == 0:
+        return [0] * len(weights)
+    shares = [total * w // whole for w in weights]
+    order = sorted(range(len(weights)), key=lambda i: (-(total * weights[i] % whole), i))
+    for i in order[:total - sum(shares)]:
+        shares[i] += 1
+    return shares
+=== right: shop/pricing.py ===
+from .money import spread
+
+
+def half_even(n, d):
+    q, r = divmod(n, d)
+    return q + (2 * r > d or (2 * r == d and q % 2))
+
+
+def charges(order):
+    """(net, tax) charged for each line."""
+    gross = [line.unit_price * line.quantity for line in order.lines]
+    off = spread(order.discount, gross)
+    nets = [g - o for g, o in zip(gross, off)]
+    taxes = spread(half_even(sum(nets) * order.tax_bps, 10000), nets)
+    return list(zip(nets, taxes))
+
+
+def total(order):
+    return sum(net + tax for net, tax in charges(order))
+=== right: shop/refunds.py ===
+from .pricing import charges
+
+
+def upto(amount, quantity, units):
+    each, extra = divmod(amount, quantity)
+    return each * units + min(units, extra)
+
+
+def refund(order, sku, units):
+    """Refund `units` of a line and return the cents paid back."""
+    for i, line in enumerate(order.lines):
+        if line.sku == sku:
+            if units < 1 or line.refunded + units > line.quantity:
+                raise ValueError(units)
+            done, after = line.refunded, line.refunded + units
+            amount = sum(upto(a, line.quantity, after) - upto(a, line.quantity, done) for a in charges(order)[i])
+            line.refunded = after
+            order.refunds.append((sku, units, amount))
+            return amount
+    raise KeyError(sku)
+=== right2: shop/money.py ===
+from fractions import Fraction
+
+
+def spread(total, weights):
+    """Split `total` cents in proportion to `weights`."""
+    whole = sum(weights)
+    if not whole:
+        return [0] * len(weights)
+    exact = [Fraction(total * w, whole) for w in weights]
+    out = [int(x) for x in exact]
+    left = total - sum(out)
+    while left:
+        i = max(range(len(out)), key=lambda j: (exact[j] - out[j], -j))
+        out[i] += 1
+        left -= 1
+    return out
+=== right2: shop/pricing.py ===
+from fractions import Fraction
+
+from .money import spread
+
+
+def charges(order):
+    """(net, tax) charged for each line."""
+    gross = [line.unit_price * line.quantity for line in order.lines]
+    nets = [g - o for g, o in zip(gross, spread(order.discount, gross))]
+    return list(zip(nets, spread(round(Fraction(sum(nets) * order.tax_bps, 10000)), nets)))
+
+
+def total(order):
+    return sum(map(sum, charges(order)))
+=== right2: shop/refunds.py ===
+from .pricing import charges
+
+
+def refund(order, sku, units):
+    """Refund `units` of a line and return the cents paid back."""
+    for line, parts in zip(order.lines, charges(order)):
+        if line.sku != sku:
+            continue
+        if not 0 < units <= line.quantity - line.refunded:
+            raise ValueError('cannot refund that many')
+        amount = 0
+        for part in parts:
+            per_unit = [part // line.quantity + (n < part % line.quantity) for n in range(line.quantity)]
+            amount += sum(per_unit[line.refunded:line.refunded + units])
+        line.refunded += units
+        order.refunds.append((sku, units, amount))
+        return amount
+    raise KeyError(sku)
+=== wrong: shop/refunds.py ===
+from .pricing import charges
+
+
+def refund(order, sku, units):
+    """Refund `units` of a line and return the cents paid back."""
+    for i, line in enumerate(order.lines):
+        if line.sku == sku:
+            if line.refunded + units > line.quantity:
+                raise ValueError(units)
+            whole = sum(charges(order)[i])
+            done = line.refunded
+            line.refunded += units
+            amount = whole * line.refunded // line.quantity - whole * done // line.quantity
+            order.refunds.append((sku, units, amount))
+            return amount
+    raise KeyError(sku)
+=== check ===
+from shop.order import Line, Order
+from shop.pricing import charges, total
+from shop.refunds import refund
+
+
+def make():
+    return Order([Line('a', 333, 3), Line('b', 333, 3), Line('c', 334, 3)], discount=100, tax_bps=825)
+
+
+o = make()
+assert [n for n, _ in charges(o)] == [966, 966, 968]
+assert sum(t for _, t in charges(o)) == 239 and total(o) == 3139
+assert total(Order([Line('x', 50, 1)], tax_bps=500)) == 52  # 2.5 goes to the even cent
+assert total(Order([Line('x', 70, 1)], tax_bps=500)) == 74
+assert [n for n, _ in charges(Order([Line('a', 1, 1), Line('b', 1, 1), Line('c', 1, 1)], discount=1))] == [0, 1, 1]
+paid = [sum(refund(o, sku, 1) for _ in range(3)) for sku in 'abc']
+assert paid == [sum(c) for c in charges(make())]
+raises(Exception, refund, o, 'a', 1)
+o = Order([Line('a', 100, 3)], tax_bps=700)  # net 300, tax 21
+assert [refund(o, 'a', 1) for _ in range(3)] == [107, 107, 107]
+o = Order([Line('a', 1, 3)], tax_bps=10000)  # net 3, tax 3
+assert refund(o, 'a', 2) == 4
+o = Order([Line('a', 100, 3)], discount=1, tax_bps=700)  # net 299, tax 21: the earlier units carry the leftovers
+assert [refund(o, 'a', 1) for _ in range(3)] == [107, 107, 106]

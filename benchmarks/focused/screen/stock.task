@@ -1,0 +1,210 @@
+=== prompt ===
+The warehouse counts drift from reality, mostly on days when the message queue redelivers or delivers late. Fix the
+stock projection so that it follows docs/events.md.
+=== start: docs/events.md ===
+# Stock events
+
+Each event is a dict with `id` (unique per real event), `at` (seconds, when it happened), `type`, `sku` and `qty` > 0.
+
+| type | effect |
+|---|---|
+| `receive` | on hand goes up |
+| `reserve` | holds stock for `order`; lasts `ttl` seconds |
+| `ship` | ships `qty` for `order`: on hand goes down, and that order's hold shrinks by the same amount |
+| `cancel` | releases the whole hold of `order` for `sku` (`qty` is ignored) |
+
+- The queue may deliver an event more than once, and in any order. The result depends only on the set of events, applied
+  in the order they happened (`at`, then `id`).
+- A reservation is refused if the free stock (on hand minus live holds) is less than `qty`. A refused reservation holds
+  nothing.
+- A hold is live while now < its `at` + `ttl`. It does not exist at or after that moment.
+- Several reservations of one order for one sku are separate holds with their own expiry. Shipping uses the one that
+  expires soonest first.
+- Shipping more than is on hand is refused as a whole. Shipping without a hold is allowed if there is enough free stock;
+  what the order's own holds do not cover must come from free stock.
+- `available(sku, now)` is the free stock at `now`, counting only events with `at` <= `now`.
+=== start: stock/__init__.py ===
+=== start: stock/log.py ===
+class Log:
+    def __init__(self):
+        self.events = []
+
+    def append(self, event):
+        self.events.append(dict(event))
+=== start: stock/projection.py ===
+from .log import Log
+
+
+class Stock:
+    def __init__(self):
+        self.log = Log()
+
+    def handle(self, event):
+        self.log.append(event)
+
+    def available(self, sku, now):
+        on_hand, holds = 0, {}
+        for e in self.log.events:
+            if e['sku'] != sku:
+                continue
+            if e['type'] == 'receive':
+                on_hand += e['qty']
+            elif e['type'] == 'reserve':
+                if now <= e['at'] + e['ttl']:
+                    holds[e['order']] = e['qty']
+            elif e['type'] == 'ship':
+                on_hand -= e['qty']
+                holds.pop(e['order'], None)
+            elif e['type'] == 'cancel':
+                holds.pop(e['order'], None)
+        return on_hand - sum(holds.values())
+=== right: stock/projection.py ===
+from .log import Log
+
+
+class Stock:
+    def __init__(self):
+        self.log = Log()
+
+    def handle(self, event):
+        self.log.append(event)
+
+    def available(self, sku, now):
+        unique = {e['id']: e for e in self.log.events if e['sku'] == sku and e['at'] <= now}
+        on_hand, holds = 0, []  # [expiry, order, qty]
+        for e in sorted(unique.values(), key=lambda e: (e['at'], e['id'])):
+            holds = [h for h in holds if h[0] > e['at'] and h[2]]
+            kind, qty = e['type'], e['qty']
+            free = on_hand - sum(h[2] for h in holds)
+            if kind == 'receive':
+                on_hand += qty
+            elif kind == 'reserve':
+                if qty <= free:
+                    holds.append([e['at'] + e['ttl'], e['order'], qty])
+            elif kind == 'cancel':
+                holds = [h for h in holds if h[1] != e['order']]
+            elif kind == 'ship':
+                mine = sorted((h for h in holds if h[1] == e['order']), key=lambda h: h[0])
+                covered = min(qty, sum(h[2] for h in mine))
+                if qty <= on_hand and qty - covered <= free:
+                    on_hand -= qty
+                    for h in mine:
+                        used = min(h[2], covered)
+                        h[2] -= used
+                        covered -= used
+        return on_hand - sum(h[2] for h in holds if h[0] > now)
+=== right2: stock/log.py ===
+import bisect
+
+
+class Log:
+    def __init__(self):
+        self.events = []
+        self._seen = set()
+
+    def append(self, event):
+        if event['id'] in self._seen:
+            return
+        self._seen.add(event['id'])
+        bisect.insort(self.events, dict(event), key=lambda e: (e['at'], e['id']))
+=== right2: stock/projection.py ===
+from .log import Log
+
+
+class Stock:
+    def __init__(self):
+        self.log = Log()
+
+    def handle(self, event):
+        self.log.append(event)
+
+    def available(self, sku, now):
+        on_hand, holds = 0, {}
+
+        def held(t):
+            return sum(q for batch in holds.values() for end, q in batch if end > t)
+
+        for e in self.log.events:
+            if e['at'] > now:
+                break
+            if e['sku'] != sku:
+                continue
+            t, n = e['at'], e['qty']
+            if e['type'] == 'receive':
+                on_hand += n
+            elif e['type'] == 'reserve' and n <= on_hand - held(t):
+                holds.setdefault(e['order'], []).append((t + e['ttl'], n))
+            elif e['type'] == 'cancel':
+                holds.pop(e['order'], None)
+            elif e['type'] == 'ship':
+                live = sorted(h for h in holds.get(e['order'], []) if h[0] > t)
+                own = sum(q for _, q in live)
+                if n <= on_hand and n - min(n, own) <= on_hand - held(t):
+                    on_hand -= n
+                    left = []
+                    for end, q in live:
+                        take = min(q, n)
+                        n -= take
+                        if q - take:
+                            left.append((end, q - take))
+                    holds[e['order']] = left
+        return on_hand - held(now)
+=== wrong: stock/projection.py ===
+from .log import Log
+
+
+class Stock:
+    def __init__(self):
+        self.log = Log()
+
+    def handle(self, event):
+        self.log.append(event)
+
+    def available(self, sku, now):
+        unique = {e['id']: e for e in self.log.events if e['sku'] == sku and e['at'] <= now}
+        on_hand, holds = 0, []
+        for e in sorted(unique.values(), key=lambda e: (e['at'], e['id'])):
+            holds = [h for h in holds if h[0] > e['at']]
+            if e['type'] == 'receive':
+                on_hand += e['qty']
+            elif e['type'] == 'reserve':
+                if e['qty'] <= on_hand - sum(h[2] for h in holds):
+                    holds.append([e['at'] + e['ttl'], e['order'], e['qty']])
+            elif e['type'] == 'ship':
+                on_hand -= e['qty']
+                holds = [h for h in holds if h[1] != e['order']]
+            else:
+                holds = [h for h in holds if h[1] != e['order']]
+        return on_hand - sum(h[2] for h in holds if h[0] > now)
+=== check ===
+import itertools
+
+from stock.projection import Stock
+
+
+def ev(i, at, kind, qty=1, order=None, ttl=100, sku='x'):
+    return dict(id=i, at=at, type=kind, sku=sku, qty=qty, order=order, ttl=ttl)
+
+
+def run(events, now, sku='x'):
+    s = Stock()
+    for e in events:
+        s.handle(e)
+    return s.available(sku, now)
+
+
+base = [ev('1', 0, 'receive', 10), ev('2', 1, 'reserve', 4, 'a', ttl=10), ev('3', 2, 'reserve', 3, 'a', ttl=100),
+        ev('4', 3, 'ship', 5, 'a')]
+for order in itertools.permutations(base):
+    assert run(list(order) * 2, 5) == 3
+assert run(base, 10) == 3 and run(base, 11) == 3 and run(base, 102) == 5
+assert run(base, 0) == 10 and run(base, 2) == 3
+hold = [ev('1', 0, 'receive', 5), ev('2', 1, 'reserve', 5, 'a', ttl=10)]
+assert run(hold, 10) == 0 and run(hold, 11) == 5
+assert run(hold + [ev('3', 2, 'reserve', 1, 'b'), ev('4', 3, 'cancel', 1, 'a')], 4) == 5
+assert run(hold + [ev('3', 2, 'ship', 1, 'b')], 20) == 5
+assert run(hold + [ev('3', 11, 'ship', 1, 'b')], 20) == 4
+assert run(hold + [ev('3', 2, 'ship', 6, 'a')], 3) == 0 and run(hold + [ev('3', 2, 'ship', 6, 'a')], 20) == 5
+partial = hold + [ev('3', 2, 'ship', 2, 'a')]
+assert run(partial, 3) == 0 and run(partial, 11) == 3
+assert run([ev('1', 0, 'receive', 2), ev('2', 0, 'receive', 9, sku='y')], 1) == 2

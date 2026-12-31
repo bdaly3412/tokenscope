@@ -21,6 +21,20 @@ tokens smaller than the broad one.
 | `run_task.py` | one attempt: a fresh folder, `claude -p`, then ingest of that session only |
 | `calibrate.py` | grader checks, probe, the 40 runs, summary |
 
+## Harder tasks: screening
+
+The model passed all 40 calibration runs on 2026-12-31, so by the protocol the 20 tasks in `tasks/` are too easy to show
+harm and are to be replaced. `screen/` holds the first six candidates: small projects of several files, a bug report that
+gives only the symptom, and the rules written in the project's own documents.
+
+```bash
+python3 benchmarks/focused/calibrate.py --screen                  # checks their graders, calls no model
+python3 benchmarks/focused/calibrate.py --screen --confirm-spend  # 12 runs on your quota
+```
+
+The summary (`screen-1-summary.json`) lists failures per task. The screen only decides what kind of task to write next;
+its runs are part of no comparison. Calibration starts again, under a new `--run-id`, once 20 new tasks are written.
+
 Results stay in `~/.local/share/tokenscope-focused/` (`FOCUSED_STATE` moves it): a TokenScope home of its own, so
 `tokenscope eval list --home ~/.local/share/tokenscope-focused/home` shows the runs.
 
@@ -28,7 +42,6 @@ The agent keeps your normal settings, with edits limited to the task folder, com
 
 ## Limits
 
-- All 20 tasks are one-file Python fixes. They may be too easy for the model to show harm: the protocol says to replace
-  them if more than 95% of runs pass.
+- All 20 tasks in `tasks/` are one-file Python fixes, and too easy (see screening above).
 - The full experiment needs at least 36 more tasks (56 in all, 86 planned). They are not written.
 - Claude Code transcripts record no failed API calls, so those are not in the cost.

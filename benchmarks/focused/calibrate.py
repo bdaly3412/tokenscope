@@ -69,25 +69,44 @@ def probe(state, stamp):
     return out
 
 
+def screen(state, run_id):
+    """Difficulty screen for new tasks: each one in screen/, twice, broad arm. These runs are part of nothing else."""
+    path = state / 'home' / 'tokenscope' / 'eval' / f'{run_id}.json'
+    if path.exists():
+        m = evalharness.load_manifest(state / 'home', run_id)
+    else:
+        m = run(state, tasks.ids('screen'), 'broad', REPEATS, 'broad', run_id)
+    out = summarise(m['attempts'])
+    out.pop('tasks_for_full_run')
+    out['failed_by_task'] = {n: sum(not a['passed'] for a in m['attempts'] if a['task'] == n) for n in tasks.ids('screen')}
+    (state / f'{run_id}-summary.json').write_text(json.dumps(out, indent=2) + '\n', encoding='utf-8')
+    print(json.dumps(out, indent=2))
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--confirm-spend', action='store_true', help='run the probe and the 40 calibration runs on your quota')
     ap.add_argument('--run-id', default='calibration', help='use a new one to start over after an interrupted run')
     ap.add_argument('--anyway', action='store_true', help='calibrate even if the two arms load nearly the same')
+    ap.add_argument('--screen', action='store_true', help='run only the new tasks in screen/, twice each, to see how hard they are')
     a = ap.parse_args(argv)
-    names = tasks.ids()
+    names = tasks.ids('screen' if a.screen else 'tasks')
     bad = {n: v for n in names if (v := tasks.validate(n))}
     print(f'graders: {len(names) - len(bad)} of {len(names)} tasks behave' + (f'; wrong: {bad}' if bad else ''))
     if bad:
         return 1
     if not a.confirm_spend:
-        print('nothing was run. Add --confirm-spend to spend quota: 2 probe runs, then 40 calibration runs.')
+        print(f'nothing was run. Add --confirm-spend to spend quota: {len(names) * REPEATS} screening runs.' if a.screen else
+              'nothing was run. Add --confirm-spend to spend quota: 2 probe runs, then 40 calibration runs.')
         return 0
     if not shutil.which('claude'):
         print('claude is not on PATH')
         return 1
     state = tasks.state_dir()
     state.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if a.screen:
+        return screen(state, 'screen-1' if a.run_id == 'calibration' else a.run_id)
     version = subprocess.run(['claude', '--version'], capture_output=True, text=True, check=True).stdout.strip()
     pinned = state / 'agent-version'
     if pinned.exists() and pinned.read_text(encoding='utf-8') != version:
