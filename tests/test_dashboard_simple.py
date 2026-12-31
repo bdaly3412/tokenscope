@@ -170,3 +170,19 @@ def test_page_line_without_assessment_field_derives_it_like_the_server():
     old = dict(summary=dict(days_flagged=0, sessions_flagged=0, metrics_scored=0, sessions_considered=3, sessions_unscored=3))
     lead, assessed, _ = _node_eval('anomalyLine', ['anomalyLine'], f'anomalyLine({json.dumps(old)})')
     assert not assessed and '0' not in lead
+
+
+@pytest.mark.parametrize('name', ['dashboard/dist/index.js', 'desktop/plugin.js'])
+def test_the_hermes_tabs_do_not_call_an_estimated_size_measured(name):
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('node not installed')
+    js = (WEB.parents[1] / name).read_text(encoding='utf-8')
+    parts = [re.search(rf'^ *const {const} = .*$', js, re.M).group(0) for const in ('OPT_LEVEL', 'sizeMeasured', 'optLevel')]
+    given = [dict(evidence_level='observed', plain=dict(measured=False)), dict(evidence_level='observed', plain=dict(measured=True)),
+             dict(evidence_level='inferred', plain=dict(measured=False)), dict(evidence_level='observed')]
+    prog = '\n'.join(parts) + f'\nprocess.stdout.write(JSON.stringify({json.dumps(given)}.map((f) => [sizeMeasured(f), optLevel(f)])));'
+    run = subprocess.run([node, '-e', prog], capture_output=True, encoding='utf-8', check=True, timeout=30)
+    assert json.loads(run.stdout) == [[False, 'Observed, its size is estimated'], [True, 'Observed'],
+                                      [False, 'Inferred, cause not verified'], [True, 'Observed']]
+    assert 'sizeMeasured(f) ? "measured"' in js
