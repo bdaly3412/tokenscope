@@ -106,7 +106,7 @@ What a real test would take, and why these tasks cannot show a 20% saving: [expe
 
 ## Limits
 
-- Tool results exist for Hermes and Claude Code only. Codex, OpenCode and OTLP calls appear in no tool figure.
+- Tool results are read for Hermes, Claude Code, Codex and OpenCode. SDK and OTLP calls appear in no tool figure.
 - chars/4 is rough for code and non-English text.
 - System instructions, skill text and tool definitions are not separated from the rest of the prompt.
 - Delegated child sessions are measured as their own sessions; exposure is not carried across the parent boundary.

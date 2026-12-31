@@ -82,7 +82,7 @@ unchanged. The CLI loads `--days + 58` days of history.
 ## Per project (`--by-project`)
 
 Daily weighted units per project, each project against its own baseline (rolling or seasonal). A call's project is its
-session's project, [found](projects.md) exactly as in `projects`. Calls whose session is not in any `state.db` are
+session's project, [found](projects.md) exactly as in `projects`. Calls without a recorded project are
 **unmatched**: counted (`unmatched: {rows, sessions}`), never scored. A project's days before its first call are not
 covered for it, and its first day is partial and not scored. JSON `projects: [{project, threshold, min_baseline,
 active_baseline_days, idle_days, days_scored, unknown_usage_days, days: [flagged days only]}]`. Project names are shown as
@@ -95,9 +95,9 @@ against the project's *active* (non-zero) baseline days, and only when there are
 (`active_baseline_days`, as of the last scored day); otherwise it is `not enough active history` and never flagged. A
 weekly project therefore needs `--min-baseline` of 4 or less with the 28-day rolling baseline.
 
-**Hashed names are pseudonymous, not anonymous.** The 8 hex characters are an unsalted hash, the same in every report:
-a low-entropy repo name (`app`, `backend`) can be guessed and checked against it, and two reports can be linked by it.
-Do not publish hashed output where that matters.
+**Hashed names are pseudonymous, not anonymous.** The 8 hex characters come from a hash made with this home's
+[key](projects.md#the-key) and are the same in every report of that home: two reports can be linked by them, and someone who has
+the key can check a guess. Do not publish hashed output where that matters.
 
 Optional read-only `<home>/tokenscope/anomalies.json`:
 
@@ -204,7 +204,7 @@ Dashboard: read-only `GET /anomalies?days` (see [dashboard-v2-api.md](dashboard-
 - A usage change you made on purpose (a bigger project, a new model) is flagged like any other; the score has no notion of cause.
 - Cache-read share covers only calls that reported cache fields.
 - Seasonal needs about 8 weeks of history; with less, most days say `not enough history`.
-- Project resolution needs `state.db`; without it every call is unmatched and `--by-project` scores nothing.
+- `--by-project` needs a [recorded project](projects.md): calls without one are unmatched and not scored.
 - Quality joins use the loaded history window; a session whose calls are all older is unjoined. Tasks join by their
   known-usage calls only.
 - Sessions that began before the window are scored on the part inside it.

@@ -50,7 +50,7 @@ supported writer path records the same request in both; the reason is given. Tes
 
 **TokenScope's own OTLP export**, re-imported into the home that still holds the source rows, is deduplicated by both
 span IDs ([otel.md](otel.md#idempotency)). The export hashes session IDs, so an export imported into *another* home that
-records the same calls through a different writer is not matched unless it was made with `--include-ids`.
+records the same calls through a different writer is not matched unless it was made with `--include-session-ids`.
 
 ## What `doctor` reports
 

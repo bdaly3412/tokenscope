@@ -1,7 +1,7 @@
 # Budget gate and outcome join
 
-Two read-only commands. They never call a model or a network, never change Hermes, and all cost numbers are
-**weighted proxy units, not money** (see `diagnose.DEFAULT_WEIGHTS`).
+`check` and `outcomes` only read. `budgets suggest --write` writes `budgets.json`, and `outcome` writes the outcome store. None of
+them calls a model or a network or changes Hermes, and all cost numbers are **weighted proxy units, not money** (see `diagnose.DEFAULT_WEIGHTS`).
 
 ## `tokenscope check`: budget gate for CI and cron
 
@@ -175,7 +175,7 @@ These are the only commands that write, and only to `<hermes home>/tokenscope/ou
 the store exits 2 unless `--replace` (rewrites the store through a temp file and `os.replace`, keeping mode 0600). `outcome run` also takes `--replace` and checks the id **before** launching the command. Check and write happen under an advisory lock on `outcomes.jsonl.lock` (`msvcrt.locking` / `fcntl.flock`); after ~10 s without the lock the command exits 3 with the reason. A torn last line gets a newline before the next append; the reader skips lines that are not JSON at all and counts them as `unreadable_lines`, and `--replace` drops them. Each write re-reads the store under the lock, so it costs O(store size). If the store directory path is a file, that is exit 3 (not 'already recorded'). The reader keeps the **last** line per id and reports `duplicates_ignored` (a crash or an older tool may leave duplicates). The store and `--results` files are limited to 64 MiB and deeply nested JSON is an input error (exit 3).
 
 `outcome run` runs CMD (argv list, **no shell**; CMD is resolved with `shutil.which` first; on Windows batch files (`.bat`/`.cmd`) would be parsed by cmd.exe, so they are refused with exit 3: use `outcome run -- cmd /c script.bat` explicitly), records passed = exit code 0 and the wall-clock window around
-it, and returns the command's own exit code **verbatim**: 127 if not found on PATH, including an existing file that is not executable (recorded as failed), 126 if it cannot be started, 130 on Ctrl-C (recorded as failed), 128+N when a POSIX signal N kills it. Because of that, the child's own 2 or 3 cannot be told apart from tokenscope's; tokenscope's own pre-launch errors (exit 2 id exists, 3 invalid) print `tokenscope outcome:` on stderr. The default
+it, and returns the command's own exit code **verbatim**: 127 if not found on PATH, including an existing file that is not executable (recorded as failed), 126 if it cannot be started, 130 on Ctrl-C (recorded as failed), 128+N when a POSIX signal N kills it. Because of that, the child's own 2 or 3 cannot be told apart from tokenscope's; tokenscope's own pre-launch errors (exit 2 id exists, 3 invalid) print `tokenscope outcome:` on stderr.
 When it has recorded, it says so on stderr: `tokenscope outcome: recorded <id>: passed (exit 0)`. The default
 id is `run-<UTC time>-<8 hex>`. A time-window join counts every ledger call that started in the window, **including unrelated
 concurrent work**; pass `--session` when you know it. If the store write fails the command's exit code is still returned and a warning is printed.
