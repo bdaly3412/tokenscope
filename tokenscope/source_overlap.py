@@ -46,7 +46,7 @@ def _sample(db, source):
         where, args = inside, [prefix, prefix[:-1] + '.']
     selected = f"FROM requests WHERE {where} AND outcome = 'success' AND kind = 'main'"
     rows = list(db.execute(
-        f"SELECT {', '.join(COLUMNS)} {selected} ORDER BY started_at DESC, event_id DESC LIMIT ?",
+        f"SELECT event_id, {', '.join(COLUMNS)} {selected} ORDER BY started_at DESC, event_id DESC LIMIT ?",
         (*args, ROW_LIMIT + 1)))
     if len(rows) <= ROW_LIMIT:
         return rows, 0
@@ -116,10 +116,12 @@ def _index(rows, source):
     return indexed, unavailable
 
 
-def possible_overlap(db):
-    """Count left-hand rows with at least one plausible match in each selected format pair.
+def possible_overlap(db, matched=None):
+    """Count left-hand rows with at least one plausible match in each selected format pair (``pairs``), and the distinct
+    rows on either side of any match (``matched_rows``).
 
-    The bounded sample considers recent successful main rows only. No IDs or values leave this function.
+    The bounded sample considers recent successful main rows only. No values leave this function; the event ids of the
+    matched rows are added to ``matched`` when given, so a caller can count rows once across checks.
     """
     pairs = {left + '/' + right: 0 for left, right in PAIRS}
     inspected, uncomparable, comparisons = {}, {}, 0
@@ -130,35 +132,58 @@ def possible_overlap(db):
             older[source] = skipped
         inspected[source] = len(samples[source])
         indices[source], uncomparable[source] = _index(samples[source], source)
+    either = set()  # event ids on either side of a match
+
+    def partner(pair, row, source, indexed, first=0, last=None, swapped=False):
+        """The first compatible row in ``indexed`` near ``row``, or None; ``swapped``: ``row`` is the right-hand one."""
+        nonlocal comparisons
+        key, end = _key(row), _completion_time(row, source)
+        if key not in indexed or end is None:
+            return None
+        times, candidates = indexed[key]
+        lo, hi = bisect_left(times, end - TIME_TOLERANCE), bisect_right(times, end + TIME_TOLERANCE)
+        for i in range(max(lo, first), hi if last is None else min(hi, last)):
+            if comparisons >= COMPARISON_LIMIT:
+                unfinished[pair] = unfinished.get(pair, 0) + 1
+                break
+            comparisons += 1
+            other = candidates[i]
+            if _compatible(other, row, pair.split('/')[0]) if swapped else _compatible(row, other, source):
+                return other
+        return None
+
+    def ordered(source):
+        return ((i, row) for _, group in indices[source].values() for i, row in enumerate(group))
+
     for left, right in PAIRS:
-        indexed = indices[right]
         # A format paired with itself compares each row with later ones only: never with itself, and N copies count N-1.
-        rows = ([(row, i + 1) for _, group in indexed.values() for i, row in enumerate(group)] if left == right
-                else [(row, 0) for row in samples[left]])
-        for row, first in rows:
-            key, end = _key(row), _completion_time(row, left)
-            if key not in indexed or end is None:
-                continue
-            times, candidates = indexed[key]
-            lo, hi = bisect_left(times, end - TIME_TOLERANCE), bisect_right(times, end + TIME_TOLERANCE)
-            for i in range(max(lo, first), hi):
-                if comparisons >= COMPARISON_LIMIT:
-                    unfinished[left + '/' + right] = unfinished.get(left + '/' + right, 0) + 1
-                    break
-                comparisons += 1
-                if _compatible(row, candidates[i], left):
-                    pairs[left + '/' + right] += 1
-                    break
+        for i, row in ordered(left) if left == right else ((-1, row) for row in samples[left]):
+            other = partner(left + '/' + right, row, left, indices[right], i + 1)
+            if other is not None:
+                pairs[left + '/' + right] += 1
+                either.update((row['event_id'], other['event_id']))
+    # A left-hand row stops at its first partner, so other right-hand rows may match too. Looked for only now, so that
+    # these comparisons cannot lower the pair counts above.
+    for left, right in PAIRS:
+        if not pairs[left + '/' + right]:
+            continue
+        for i, row in ordered(right) if left == right else ((None, row) for row in samples[right]):
+            if row['event_id'] not in either and partner(left + '/' + right, row, right, indices[left], last=i,
+                                                         swapped=True) is not None:
+                either.add(row['event_id'])
+    if matched is not None:
+        matched.update(either)
     hits = []
     if older:
         hits.append(_hit('rows_per_format', ROW_LIMIT, sum(older.values()), by_format=older))
     if unfinished:
         hits.append(_hit('comparisons', COMPARISON_LIMIT, sum(unfinished.values()), by_pair=unfinished))
     state = 'possible_overlap' if any(pairs.values()) else ('incomplete' if hits else 'none_detected')
-    return {'state': state, 'pairs': pairs, 'rows_sampled': inspected, 'uncomparable_rows': uncomparable,
+    return {'state': state, 'pairs': pairs, 'matched_rows': len(either), 'rows_sampled': inspected,
+            'uncomparable_rows': uncomparable,
             'truncated': bool(hits), 'limits_hit': hits, 'time_tolerance_seconds': TIME_TOLERANCE,
-            'note': 'This ledger only. Possible matching metadata only; counts are left-hand rows with a possible match, not proven duplicates '
-                    'or additive across pairs. ID formats are not authenticated sources; other-id has unknown producer. '
+            'note': 'This ledger only. Possible matching metadata only; pair counts are left-hand rows with a possible match, not proven duplicates '
+                    'or additive across pairs; matched_rows counts each row on either side of a match once. ID formats are not authenticated sources; other-id has unknown producer. '
                     'No rows removed. A negative result cannot rule out uncomparable rows or other source pairs.'}
 
 
@@ -209,14 +234,15 @@ def _no_contradiction(left, right):
     return all(left[k] is None or right[k] is None or left[k] == right[k] for k in (*COLUMNS[1:5], *OPTIONAL_COUNTS))
 
 
-def cross_ledger_overlap(db_path):
+def cross_ledger_overlap(db_path, matched_into=None):
     """Count rows that another ledger of the same home may also hold, by format pair. Reports sum ledgers, so such a
     request would be counted twice. Two rows may match by a shared provider request id, or by the same metadata as
     the one-ledger check. Nothing is removed: across ledgers no id is proven to be provider-issued in both.
 
     Bounded: at most ``LEDGER_LIMIT`` ledgers, ``CROSS_ROW_LIMIT`` successful rows over all of them,
     ``COMPARISON_LIMIT`` candidate comparisons; ``limits_hit`` says which were reached and what was skipped.
-    Only counts leave this function."""
+    Only counts leave this function; (ledger path, event id) of every row on either side of a match is added to
+    ``matched_into`` when given, so a caller can count rows once across checks."""
     home = home_of(db_path)
     if home is None:
         return {'state': 'not_checked', 'note': 'The ledger is not inside a TokenScope home, so the other ledgers '
@@ -261,12 +287,14 @@ def cross_ledger_overlap(db_path):
 
     order = {family: i for i, family in enumerate(FAMILIES)}
     matched = defaultdict(set)  # pair -> rows of its first family (of the earlier ledger, for a family with itself)
-    comparisons, unfinished = 0, set()
+    comparisons, unfinished, either = 0, set(), set()
 
     def count(left, right):
         a, b = order[left[2]], order[right[2]]
-        if a < b or (a == b and left[1] < right[1]):
+        if a < b or (a == b and left[1] < right[1]):  # every match is seen from both sides; this is one of them
             matched[left[2] + '/' + right[2]].add(left[0])
+            either.add(left[0])
+            either.add(right[0])
 
     for group, timed in [(g, False) for g in by_request.values()] + [(g, True) for g in by_key.values()]:
         if len({e[1] for e in group}) < 2:
@@ -299,12 +327,14 @@ def cross_ledger_overlap(db_path):
         hits.append(_hit('rows', CROSS_ROW_LIMIT, older, ledgers_cut=older_ledgers))
     if unfinished:
         hits.append(_hit('comparisons', COMPARISON_LIMIT, len(unfinished)))
+    if matched_into is not None:
+        matched_into.update((os.path.abspath(readable[rows[i][1] - 1][1]), rows[i][3]['event_id']) for i in either)
     pairs = {a + '/' + b: len(matched[a + '/' + b]) for a, b in CROSS_PAIRS}
     state = 'possible_overlap' if any(pairs.values()) else (
         'incomplete' if hits or unreadable else 'none_detected')
-    return {'state': state, 'pairs': pairs, 'ledgers_checked': ledgers, 'unreadable_ledgers': unreadable,
+    return {'state': state, 'pairs': pairs, 'matched_rows': len(either), 'ledgers_checked': ledgers, 'unreadable_ledgers': unreadable,
             'rows_sampled': len(rows), 'uncomparable_rows': uncomparable, 'truncated': bool(hits), 'limits_hit': hits,
             'time_tolerance_seconds': TIME_TOLERANCE,
             'note': 'Rows in different ledgers that may be the same request, which reports would count twice. Not proven '
-                    'duplicates, not additive across pairs, no rows removed. A negative result cannot rule out '
+                    'duplicates, pairs not additive (matched_rows counts each matched row once), no rows removed. A negative result cannot rule out '
                     'uncomparable rows, failed calls or rows outside the bounded sample.'}

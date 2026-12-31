@@ -33,10 +33,18 @@ An agent carries its context into every model call. An oversized tool result, a 
 
 TokenScope is a local-first, open-source profiler for token usage, context waste and prompt-cache behaviour. It reads the records your agents already keep, shows where the context went and ranks what to change. Then it helps you test the change under one rule: **a cheaper run that fails the task is not an improvement.**
 
+It answers questions such as:
+
+- Which tool results are large, and how often are they sent again?
+- Which sessions, models and projects used the most, and did the prompt cache hold?
+- After you changed one thing, did the cost per passed task† move, or is it too early to say?
+
+It does not give a bill or your plan's quota, and no finding has yet been shown to lower cost per success. [What is established and what is not](#evidence).
+
 <p align="center">
   <a href="docs/img/dashboard-overview.png"><img src="docs/img/dashboard-overview.png" alt="TokenScope dashboard: a context hand-off warning, three ranked findings marked as observed, each with a suggested change, then totals for calls, tokens, cache reads and weighted units" width="900"></a>
   <br>
-  <sub><code>tokenscope dashboard</code> on the built-in synthetic demo. No real usage data.</sub>
+  <sub><code>tokenscope dashboard</code> on the built-in synthetic demo, in an earlier layout. No real usage data.</sub>
 </p>
 
 ## Quick start
@@ -47,13 +55,13 @@ With [uv](https://docs.astral.sh/uv/) there is nothing to install and no account
 # Record usage from your agents' history
 uvx --from tokenscope-ai tokenscope init
 
-# See what to change first, and how to check it
+# Your first findings: what to change, and how to check it
 uvx --from tokenscope-ai tokenscope optimise --source all
 ```
 
-Without uv, start with `pipx run --spec tokenscope-ai tokenscope init`.
+Without uv, write `pipx run --spec tokenscope-ai` in place of `uvx --from tokenscope-ai`. If the report lists no findings, that is a result: there was too little recorded to support one.
 
-- `init` reads Claude Code and Codex history without modifying it and finds any Hermes ledgers. It copies usage metadata (model, token counts, timestamps, ids), never prompts or replies. `init --dry-run` writes nothing.
+- `init` reads Claude Code and Codex history (and OpenCode†) without modifying it, finds any Hermes ledgers and, on `main`†, ends with the finding to look at first. It copies usage metadata (model, token counts, timestamps, ids), never prompts or replies. `init --dry-run` writes nothing.
 - The ledger is stored under `~/.hermes/tokenscope/` by default, even if you do not use Hermes; there, set `TOKENSCOPE_HOME` to move it (the Hermes plugin always records in the Hermes home). Rows expire seven days after they are recorded ([settings](docs/ledger-pilot.md)).
 
 **No agent history to hand?** Explore a synthetic one:
@@ -66,7 +74,7 @@ uvx --from tokenscope-ai tokenscope dashboard --home ts-demo
 
 To keep the command, run `uv tool install tokenscope-ai`, then type just `tokenscope`. The package is `tokenscope-ai`; `tokenscope` on PyPI is an unrelated project.
 
-Codex and OpenCode histories carry no per-tool output, so on their own they give usage figures and evidence to collect, not tool-output findings.
+On `main`†, Codex and OpenCode tool results are read from their own files when a report runs, so those agents get tool-output findings too. In the latest release Codex gives usage figures only, and OpenCode is not read at all. [What each source supports](#supported-agents).
 
 > **†** On `main`, not yet released. To use it, replace `--from tokenscope-ai` with `--from git+https://github.com/bdaly3412/tokenscope`, or run `uv tool install git+https://github.com/bdaly3412/tokenscope`.
 
@@ -153,22 +161,24 @@ Both execute commands you supply, which can call models and spend quota. `compre
 
 - That acting on a TokenScope finding lowers cost per success. The powered experiments are open: [tool batching](https://github.com/bdaly3412/tokenscope/issues/144), [context compression](https://github.com/bdaly3412/tokenscope/issues/145) and [focused versus broad agents](https://github.com/bdaly3412/tokenscope/issues/146).
 - Agreement with provider billing or account quota, or capture of calls an agent does not record.
-- Live behaviour beyond Windows. CI tests Linux and Windows; macOS is untested.
+- Live behaviour of the Hermes plugin beyond Windows. The Codex and OpenCode readers† were checked on real sessions from one Linux machine, by structure and counts ([Codex](docs/codex.md#what-reports-read-at-report-time), [OpenCode](docs/opencode.md#what-reports-read-at-report-time)). CI tests Linux and Windows; macOS is untested.
 
 TokenScope is pre-1.0. Known measurement gaps are tracked in the [1.0 issue](https://github.com/bdaly3412/tokenscope/issues/147).
 
 ## Supported agents
 
+<!-- sources:start (written by scripts/readme_sync.py) -->
 | Source | How usage arrives | Tool-output analysis (CLI) | Worth knowing |
 |---|---|---|---|
 | [Claude Code](docs/claude-code.md) | `init`, or the plugin | Yes | Transcripts hold no request timing or failed calls |
-| [Codex](docs/codex.md) | `init`, or the plugin | No | Some builds do not report cache writes |
-| [OpenCode](docs/opencode.md)† | `init`, or `ingest opencode` | No | OpenCode v2 |
+| [Codex](docs/codex.md) | `init`, or the plugin | Yes† | Some builds do not report cache writes. No repeated-read finding |
+| [OpenCode](docs/opencode.md)† | `init`, or `ingest opencode` | Yes† | OpenCode v2. Usage is a lower bound |
 | [Hermes Agent](#hermes-agent) | Recorded live by the plugin | Yes | Adds a context alert and cache-bust diagnosis |
 | [OpenTelemetry GenAI](docs/otel.md) | `ingest otlp`, or a loopback receiver | No | OTLP/JSON only |
 | [Your own agent](docs/sdk.md) | Python SDK, or `tokenscope record` | No | Usage events, no content |
+<!-- sources:end -->
 
-The dashboard's tool-output findings cover Hermes only.
+This is the most each source can provide. What your own data supports is reported per window in `optimise --json` under `capabilities` ([detail](docs/recommendations.md#source-capabilities)). The dashboard's tool-output findings cover Hermes only.
 
 Missing yours? [Request an integration](https://github.com/bdaly3412/tokenscope/issues/new?template=integration_request.yml).
 
@@ -178,19 +188,19 @@ Missing yours? [Request an integration](https://github.com/bdaly3412/tokenscope/
 |---|---|
 | `optimise` | What should I change first? |
 | `profile` | Where did the context go, and which sessions were inefficient? |
-| `composition` | What is the context made of, and which parts repeat, break the cache or show no use? |
+| `composition`† | What is the context made of, and which parts repeat, break the cache or show no use? |
 | `today`, `week`, `trend`, `anomalies` | What changed, and what is unusual? |
-| `history` | Is my agent more efficient than last month? |
+| `history`† | Is my agent more efficient than last month? |
 | `sessions`, `models`, `projects` | Which work used the most? |
 | `tools`, `waste` | Which results are large, re-sent or read repeatedly? |
 | `context` | How full is the latest Hermes chat? |
 | `outcomes`, `experiment`, `eval` | Did it get cheaper per success? |
 | `check` | Is usage within budget? (exit codes for CI and cron) |
 | `dashboard`, `report`, `export` | A local web page, offline HTML, or CSV, JSONL and OTLP/JSON |
-| `hermes tokenscope status`, `doctor` | Is the ledger healthy, and were any rows dropped? (without Hermes, `doctor` finds the default home; `status` needs `--db <ledger file>`) |
-| `hermes tokenscope health` | Can this data be trusted? Facts and reasons for every ledger |
+| `hermes tokenscope status`, `doctor` | Is the ledger healthy, and were any rows dropped? (without Hermes, `doctor` finds the default home†; `status` needs `--db <ledger file>`) |
+| `health`† | Can this data be trusted? Facts and reasons for every ledger (in Hermes, `hermes tokenscope health`) |
 
-`profile`, `tools`, `waste` and, until the next release, `optimise` read tool output from Hermes unless you add `--source claude-code` or `--source all`. Most reports take `--json`. See the [full command reference](docs/commands.md).
+`profile`, `tools`, `waste` and, in the latest release, `optimise` read tool output from Hermes unless you add `--source claude-code` or `--source all`. Codex and OpenCode results need `--source all`†, the default for `optimise` on `main`. Most reports take `--json`. See the [full command reference](docs/commands.md).
 
 ## Install
 
@@ -251,7 +261,7 @@ Treat ledgers and exports as private: model names and timings still show how you
 
 ## Where this is going
 
-The aim is performance engineering for agents: profile, change, verify and keep what works, with task success in every efficiency measure. Some of that loop exists today. Attribution of tasks across all agents, equal recommendations for each of them and a closed feedback loop are not built yet. See the [roadmap](ROADMAP.md) and the [1.0 issue](https://github.com/bdaly3412/tokenscope/issues/147).
+The aim is performance engineering for agents: profile, change, verify and keep what works, with task success in every efficiency measure. `main`† adds [one task measured across agents](docs/v2-attribution.md#tasks-across-agents), tool-output findings for Codex and OpenCode, and [following a finding](docs/recommendations.md#following-a-finding) to a verified or rejected result. TokenScope changes nothing itself: you make the change and you revert it. Sources still differ in what they support. See the [roadmap](ROADMAP.md) and the [1.0 issue](https://github.com/bdaly3412/tokenscope/issues/147).
 
 ## Contributing
 

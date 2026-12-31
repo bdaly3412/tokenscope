@@ -411,6 +411,40 @@ def _complete(path, events):
 
 # --- session metadata (report time, in memory only) -----------------------------------------------------------
 
+_MAIN = {}  # (directory, session id) -> (transcript path, (size, mtime), ids): a poll re-reads only a file that changed
+
+
+def main_calls(claude_dir, sid):
+    """Event ids and request hashes of the responses in the session's own transcript, not in its subagents' files, or
+    None when that transcript is not there."""
+    key = (str(claude_dir), sid)
+    path, stamp, ids = _MAIN.get(key, (None, None, None))
+    if path is None:
+        path = next((p for p in transcripts(claude_dir) if p.stem == sid and p.parent.name != 'subagents'), None)
+        if path is None:
+            return None
+    try:
+        st = path.stat()
+    except OSError:
+        _MAIN.pop(key, None)
+        return None
+    if stamp != (st.st_size, st.st_mtime_ns):
+        stats, ids = Counter(), set()
+        for obj in _lines(path, stats, ('"assistant"',)):
+            msg = obj.get('message')
+            if obj.get('type') == 'assistant' and type(msg) is dict and obj.get('isSidechain') is not True:  # older builds
+                rid, mid = _s(obj.get('requestId')), _s(msg.get('id'))
+                ids.add(_event_id(rid, mid))
+                if rid:
+                    ids.add(sdk.request_hash(rid))
+        if stats['unreadable_file']:
+            return None
+        if len(_MAIN) >= 64:
+            _MAIN.clear()
+        _MAIN[key] = (path, (st.st_size, st.st_mtime_ns), ids)
+    return ids
+
+
 def session_meta(claude_dir, wanted):
     """{session id: dict(cwd, parent, parent_known)} from the main transcript of each wanted session. A subagent's calls
     carry its parent's session id, so there is no child session to name."""

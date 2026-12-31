@@ -38,7 +38,7 @@ Data is loaded once, each rule reads that snapshot, and impacts are never summed
 ## If you change this
 
 - **Hits:** finding fields, `build`'s document or the `_LEVEL_TEXT`/`_TIER_TEXT` names: [export-share](export-share.md) (`share`), `report`'s HTML section, `init`, the dashboard, `schemas/recommendations.json`. `clean` also: MCP. `scripts/bench_optimise.py` times it.
-- **Does not hit:** `today`/`week` advice (`first_action`), `waste` findings (`tokenscope/attrib.py:waste_report`). `hermesconfig` is not what `experiment` uses to read config (`tokenscope/experiment.py:config_snapshot`); `modelcaps` does not set the context meter's cap (`tokenscope/summary.py:limits`).
+- **Does not hit:** `today`/`week` advice (`first_action`), `waste` findings (`tokenscope/attrib.py:waste_report`). `hermesconfig` is not what `experiment` uses to read config (`tokenscope/experiment.py:config_snapshot`); `modelcaps` explicit `context_windows` also set the meter's cap for agents other than Hermes (`tokenscope/summary.py:context_chats`).
 
 ## Surfaces
 

@@ -128,14 +128,18 @@ def waste(home, only=None, days=7, now=None):
 
 
 def context(home, only=None, now=None):
-    """Latest chat of each profile (fresh first, `default` = the hub chat pinned first; idle chats last; top 3).
-    Top-level fields mirror chats[0]; an idle chat reports status 'idle'. The cap, hand-off thresholds and idle limit
-    come from summary, so the page never hard-codes them. Not cached by the route: age moves with the clock."""
-    chats = [dict(c, measured_at=_iso(c['started_at'])) for c in summary.context_chats(home, _only(only), now)]
-    first = chats[0] if chats else dict(status='unknown', context_tokens=None, pct=None, session=None, profile=None)
+    """Latest main chat of each ledger (fresh first, `default` = the hub chat pinned first; idle chats last) and, in
+    `unread`, the ledgers that have calls but no reading. Top-level fields mirror chats[0]; an idle chat reports status
+    'idle'. Caps, hand-off thresholds and the idle limit come from summary, so the page never hard-codes them. Not cached
+    by the route: age moves with the clock."""
+    unread = []
+    chats = [dict(c, measured_at=_iso(c['started_at'])) for c in summary.context_chats(home, _only(only), now, unread=unread)]
     lim = summary.limits(home)
-    return dict(cap=lim['cap'], handoff_soon=lim['soon'], handoff_now=lim['now'], stale_s=summary.STALE_S, chats=chats,
-                attention=attention(chats), **{k: first[k] for k in ('status', 'context_tokens', 'pct', 'session', 'profile')})
+    first = chats[0] if chats else dict(status='unknown', context_tokens=None, pct=None, session=None, profile=None,
+                                        cap=lim['cap'], handoff_soon=lim['soon'], handoff_now=lim['now'])
+    return dict(stale_s=summary.STALE_S, chats=chats, unread=[dict(u, measured_at=_iso(u['started_at'])) for u in unread],
+                attention=attention(chats), **{k: first[k] for k in ('status', 'context_tokens', 'pct', 'session', 'profile',
+                                                                     'cap', 'handoff_soon', 'handoff_now')})
 
 
 ATTENTION = ('handoff now', 'handoff soon')
@@ -172,7 +176,7 @@ PRIORITY = ('context', 'home_folder', 'idle_rebuilds', 'tool_reread', 'repeated_
 def context_rec(home, only=None, now=None):
     """The context recommendation, always computed from the live chat (its age moves with the clock), or None."""
     chat = (summary.context_chats(home, _only(only), now) or [None])[0]  # the chat the meter leads with
-    if chat and chat['status'] != 'idle' and chat['context_tokens'] >= summary.limits(home)['soon']:  # an idle chat never drives it
+    if chat and chat['status'] in ATTENTION:  # an idle chat never drives it
         return dict(kind='context', title='Your main chat has a very large context' if chat['main'] else 'A chat has a very large context',
                     evidence={'context_tokens': chat['context_tokens'], 'cap': chat['cap'], 'pct': chat['pct'], 'status': chat['status'],
                               'profile': chat['profile']},

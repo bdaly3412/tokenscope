@@ -632,6 +632,12 @@ def bind_task(db_path, hermes_task_id, task_id):
         admit(db, path, max_bytes, reserve=HEALTH_RESERVE)
 
 
+# A usable start time, as `_timestamp` accepts it: a number in range. SQLite orders text and blobs after every number, so
+# the upper bound leaves them out too. UNDATED is every other row; both can use the started_at index.
+DATED = 'started_at >= 0 AND started_at < 100000000000'
+UNDATED = 'started_at IS NULL OR started_at < 0 OR started_at >= 100000000000'
+
+
 @contextmanager
 def reader(db_path):
     path = Path(db_path).resolve()
