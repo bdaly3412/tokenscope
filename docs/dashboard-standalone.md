@@ -60,4 +60,4 @@ Payloads are cached 30 s per route, source and range (bounded, single-flight, `t
 
 ## Limits
 
-The context meter reads Hermes chats only (Claude Code and Codex ledgers carry no live context size). A ledger keeps 7 days by default (`TOKENSCOPE_RETENTION_SECONDS`), so ranges beyond that show only what is retained. The page needs a current evergreen browser (ES modules, `fetch`, CSS grid).
+The context status shows each agent's latest main chat as of the last ingest ([rules](context-alert.md#context-status)); an open, visible page asks for it again every 10 seconds. A ledger keeps 7 days by default (`TOKENSCOPE_RETENTION_SECONDS`), so ranges beyond that show only what is retained. The page needs a current evergreen browser (ES modules, `fetch`, CSS grid).

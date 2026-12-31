@@ -19,8 +19,8 @@ from .optimise import clean
 SUPPORTED = ('2025-06-18', '2024-11-05')  # 2025-03-26 allowed JSON-RPC batches, which this server does not answer
 MAX_LINE = 1 << 20  # one request line
 MAX_TEXT = 64 * 1024  # one tool result (text and structuredContent each)
-AGENTS = ('all', 'hermes', 'claude-code', 'codex')
-COMPARED = ('hermes', 'claude-code', 'codex')
+AGENTS = ('all', 'hermes', 'claude-code', 'codex', 'opencode')
+COMPARED = AGENTS[1:]
 ANNOTATIONS = {'readOnlyHint': True, 'destructiveHint': False, 'openWorldHint': False, 'idempotentHint': True}
 ERR_READ = 'TokenScope could not read the ledgers. Run `tokenscope doctor` for details.'
 ERR_BIG = 'The result was too large. Use a smaller days value, or pick one agent.'
@@ -31,13 +31,14 @@ CAVEATS = {
     'hermes': 'Hermes ledgers record request timing, so latency is available where the route reports it.',
     'claude-code': 'Read from Claude Code transcripts: no request timing, so no latency; some token fields can be unknown.',
     'codex': 'Read from Codex session files: no request timing, so no latency; cache writes are unknown on some builds.',
+    'opencode': 'Read from the OpenCode database: token totals are a lower bound.',
 }
 
 _DAYS = {'type': 'integer', 'minimum': 1, 'maximum': 90, 'default': 7, 'description': 'How many days back to look (1-90).'}
 # Tools that also read transcripts / tool results (the slow scan) look back at most 30 days.
 _DAYS30 = dict(_DAYS, maximum=30, description='How many days back to look (1-30).')
 _AGENT = {'type': 'string', 'enum': list(AGENTS), 'default': 'all',
-          'description': "Which agent's ledgers: 'all', 'hermes', 'claude-code' or 'codex'."}
+          'description': "Which agent's ledgers: 'all', 'hermes', 'claude-code', 'codex' or 'opencode'."}
 _LIMIT = {'type': 'integer', 'minimum': 1, 'maximum': 50, 'default': 10, 'description': 'How many rows to return (1-50).'}
 
 
@@ -66,7 +67,7 @@ TOOLS = [
           'Use when the user asks about prompt caching: cache-read share of input, cache-write tokens, per day and per '
           'model, and idle-gap cache rebuilds.', {'days': _DAYS30, 'agent': _AGENT}),
     _tool('compare_agents', 'Compare agents',
-          'Use when the user asks how Hermes, Claude Code and Codex compare: calls, weighted tokens, cache share, '
+          'Use when the user asks how Hermes, Claude Code, Codex and OpenCode compare: calls, weighted tokens, cache share, '
           'unknown counts and what each source can and cannot measure (for example no latency from transcripts).',
           {'days': _DAYS}),
 ]
@@ -132,6 +133,11 @@ def _new(d):
     return f" ({', '.join(names)} not recorded for all of this period)" if names else ''
 
 
+def _unread(cov):
+    """A coverage dict with agent names, never a Hermes profile name."""
+    return dict(cov, not_checked=_agents(cov['not_checked']))
+
+
 def usage_summary(home, a, now):
     only = _only(home, a['agent'])
     total = _agg(home, only, a['days'], now)
@@ -175,16 +181,25 @@ def _waste(home, only, days, now):
 def context_waste(home, a, now):
     only = _only(home, a['agent'])
     d, found = _waste(home, only, a['days'], now)
-    ctx = None
-    if a['agent'] in ('all', 'hermes'):
-        c = dd.context(home, only if a['agent'] == 'hermes' else None, now)
-        ctx = {k: c[k] for k in ('status', 'context_tokens', 'cap', 'pct', 'handoff_soon', 'handoff_now')}
+    c = dd.context(home, only, now)
+    ctx = {k: c[k] for k in ('status', 'context_tokens', 'cap', 'pct', 'handoff_soon', 'handoff_now')}
+    ctx['chats'] = [dict({k: x[k] for k in ('session', 'status', 'context_tokens', 'cap', 'pct', 'cap_source', 'measured_at')},
+                         agent=_label(x['profile'])) for x in c['chats']]
+    ctx['unread'] = [dict({k: x[k] for k in ('reason', 'measured_at')}, agent=_label(x['profile'])) for x in c['unread']]
     out = dict(days=a['days'], agent=a['agent'], note=d['estimate_note'], heuristic_note=d['heuristic_note'],
-               unknown_cache_write_calls=d['unknown_cache_write_calls'], findings=found, context=ctx)
+               unknown_cache_write_calls=d['unknown_cache_write_calls'], findings=found, context=ctx,
+               tool_output=_unread(d['tool_output']))
+    none = {'no_calls': 'no calls recorded, so nothing was checked', 'checked': 'no waste findings'}.get(
+        d['tool_output']['status'], 'no idle-gap rebuilds found; tool results were not all checked')
+    unread = sources.not_checked_text(out['tool_output'])
     text = (f"Last {a['days']} days ({a['agent']}): " + ('; '.join(f"{f['what']}: {f['count']} (~{_num(f['tokens'])} tokens)" for f in found)
-                                                           or 'no waste findings')
+                                                           or none)
+            + (f'. {unread.rstrip(".")}' if unread else '')
             + (f". {d['unknown_cache_write_calls']} calls did not report cache writes, so rebuilds may be missing" if d['unknown_cache_write_calls'] else '')
-            + '. Token figures are estimates.')
+            + '. Token figures are estimates.'
+            + ''.join(f" Context of the latest {x['agent']} chat: {x['context_tokens']:,} of {x['cap']:,} tokens ({x['status']}, "
+                      f"measured {x['measured_at']}{', default size' if x['cap_source'] == 'default' else ''})." for x in ctx['chats'])
+            + ''.join(f" No context reading for {x['agent']}: {x['reason']}." for x in ctx['unread']))
     return text, out
 
 
@@ -193,9 +208,10 @@ def recommendations(home, a, now):
     keep = ('priority', 'id', 'rule', 'status', 'evidence_level', 'title', 'scope', 'impact', 'action', 'risk', 'verify',
             'limitations', 'overlaps_with')
     out = dict(days=a['days'], agent=a['agent'], note=d['note'], conclusion=d['conclusion'], coverage=d['coverage'],
-               total=d['total'], findings=[{k: f[k] for k in keep} for f in d['findings']])
+               total=d['total'], findings=[{k: f[k] for k in keep} for f in d['findings']], tool_output=_unread(d['tool_output']))
     text = (f"{d['conclusion']}: {d['total']} finding(s), last {a['days']} days. " +
-            ' '.join(f"{f['priority']}. {_scrub(f['title'], 'title')} [{f['evidence_level']}]." for f in out['findings']) + f" {d['note']}.")
+            ' '.join(f"{f['priority']}. {_scrub(f['title'], 'title')} [{f['evidence_level']}]." for f in out['findings']) + f" {d['note']}."
+            + (f" {sources.not_checked_text(out['tool_output'])}" if out['tool_output']['not_checked'] else ''))
     return text, out
 
 

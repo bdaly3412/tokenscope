@@ -10,6 +10,7 @@ Checks, in a scratch directory outside the repository (so nothing is imported fr
   `tokenscope` from PyPI, which is an unrelated project);
 * `import tokenscope` resolves inside the new environment, and `tokenscope --version` reports the version;
 * the synthetic demo, `profile`, `waste`, `today` and `doctor` run against that demo;
+* the README's Quick start commands run (scripts/quickstart_check.py);
 * uninstall removes the package and the command and leaves the demo data alone.
 Exits non-zero with a message on the first failure.
 """
@@ -128,6 +129,8 @@ def main(argv=None):
         if health.get('integrity') != 'ok':
             fail(f'doctor reports {health}')
         print('ok   demo, profile, waste, today and doctor ran on the synthetic demo')
+        quickstart = run([sys.executable, str(ROOT / 'scripts' / 'quickstart_check.py'), str(exe)], work, env)
+        print(f'ok   README Quick start: {len(quickstart.splitlines())} commands')
 
         run([str(py), '-m', 'pip', 'uninstall', '-y', '-q', DIST], work, env)
         if exe.exists() or (env_dir / 'Lib' / 'site-packages' / 'tokenscope').exists() or list(env_dir.glob('lib/python*/site-packages/tokenscope')):

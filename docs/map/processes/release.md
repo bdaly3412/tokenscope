@@ -29,6 +29,7 @@ Published bytes are never replaced, so checksums users recorded stay true; a sho
 6. `.github/workflows/release.yml:test` runs every cell of `.github/ci_proof.py:FULL`; `build` makes sdist, wheel, plugin zip and `SHA256SUMS`; `package` installs them.
 7. `.github/workflows/release.yml:attest` signs what `build` reported; `publish` creates or completes the release and fails on a partial one.
 8. `.github/workflows/release.yml:pypi` uploads only files matching the release checksums, then re-reads the index. Re-run a failed upload job, not the whole workflow (`.github/workflows/release.yml:--failed`).
+9. After PyPI has the version, `scripts/readme_sync.py:record` and new demo screenshots go in a follow-up pull request ([CONTRIBUTING](../../../CONTRIBUTING.md)).
 
 ## If you change this
 

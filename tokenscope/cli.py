@@ -221,16 +221,35 @@ def _scope_to_db(args):
     return False
 
 
-def _tool_results(args, home, only, since, big=20_000):
-    """Tool results from the chosen --source (Hermes state.db, Claude Code transcripts, or both)."""
-    from . import claudecode, sources
+def _tool_results(args, home, only, since, rows, big=20_000):
+    """(tool results from the chosen --source, whether the output behind `rows` was read)."""
+    from . import sources
 
-    out = sources.load_tool_results(home, only, since, big) if args.source in ('hermes', 'all') else []
-    if args.source in ('claude-code', 'all'):
-        out += claudecode.load_tool_results(claudecode.default_dir(args.claude_dir), since, big)
-    if args.source == 'all':  # Codex and OpenCode, for the sessions their ledgers hold
-        out += sources.load_agent_tool_results(home, only, since, big)
-    return out
+    out, read = sources.load_outputs(home, only, since, big, args.source, args.claude_dir)
+    if args.source == 'claude-code':
+        rows = [r for r in rows if r['profile'] == 'agent:claude-code']
+    return out, sources.output_coverage(rows, read)
+
+
+def _ago(seconds):
+    return (f'{seconds // 60} min ago' if seconds < 5400 else
+            f'{round(seconds / 3600)} h ago' if seconds < 172800 else f'{round(seconds / 86400)} days ago')
+
+
+def _context_text(data):
+    """One line per chat, the newest first, then the ledgers without a reading."""
+    from .sources import NO_SIZE
+
+    why = (NO_SIZE if any(u['reason'] == NO_SIZE for u in data['unread']) else
+           'no main chat call to read' if data['unread'] else 'no main call recorded')
+    lines = [] if data['pct'] is not None else [f'context: unknown ({why})']
+    for c in sorted(data['chats'], key=lambda c: -c['started_at']):
+        old = 'idle, old reading' if c['status'] == 'idle' else c['status']
+        note = "; default size, the model's is not known" if c['cap_source'] == 'default' else ''
+        lines.append(f"context {c['context_tokens']:,} / {c['cap']:,} ({c['pct']}%) {old} (profile {c['profile']}, "
+                     f"session {c['session']}, {_ago(c['age_s'])}{note})")
+    lines += [f"context: {u['profile']} unknown, last call {_ago(u['age_s'])}: {u['reason']}" for u in data['unread']]
+    return '\n'.join(lines)
 
 
 def _v2(args):
@@ -256,15 +275,11 @@ def _v2(args):
                              multipliers=getattr(args, 'multipliers', None) or None)
         text = summary.render(data, args.command)
     elif args.command == 'context':
-        data = summary.context_meter(home, only)
-        why = data['pct'] is None and ('no main call recorded' if summary.latest_main(home, only) is None
-                                       else 'latest main call reported no prompt size')
-        text = (f'context: unknown ({why})' if why else
-                f"context {data['context_tokens']:,} / {data['cap']:,} ({data['pct']}%) {data['status']} "
-                f"(profile {data['profile']}, session {data['session']})")
+        data = summary.context_meter(home, only, now)
+        text = _context_text(data)
     elif args.command == 'tools':
-        results = _tool_results(args, home, only, since)
-        data = attrib.tools_report(results)
+        results, cov = _tool_results(args, home, only, since, sources.load_attempts(home, only, since))
+        data = dict(attrib.tools_report(results), tool_output=cov)
         text = '\n'.join([f"tool results: {data['tool_results']:,}; upper bound for "
                           f"{data['tool_results'] - data['bounded_results']:,}/{data['tool_results']:,} results; {data['note']}"] +
                          [f"cce calls: {data['cce_calls']:,} (terminal {data['cce_calls_terminal']:,}, mcp {data['cce_calls_mcp']:,})"] +
@@ -272,7 +287,8 @@ def _v2(args):
                           f"reread~{t['reread_tokens']:>13,}  max~{t['max_result_tokens']:,}" for t in data['tools']] +
                          ([data['terminal_note']] + [f"terminal:{t['family']:<19} calls {t['calls']:>6,}  result~{t['result_tokens']:>10,}  "
                                                       f"reread~{t['reread_tokens']:>13,}" for t in data['terminal_families']]
-                          if args.terminal else []))
+                          if args.terminal else [])
+                         + [x for x in [sources.not_checked_text(cov)] if x])
         if args.round_trips:
             from . import roundtrip
 
@@ -361,12 +377,13 @@ def _v2(args):
         rows = sources.load_attempts(home, only, since, columns=attrib.WASTE_COLUMNS)
         if args.source == 'claude-code':  # request findings must describe the same source as the tool findings
             rows = [r for r in rows if r['profile'] == 'agent:claude-code']
-        data = attrib.waste_report(rows, _tool_results(args, home, only, since, args.threshold),
-                                   args.threshold)
+        results, cov = _tool_results(args, home, only, since, rows, args.threshold)
+        data = dict(attrib.waste_report(rows, results, args.threshold), tool_output=cov)
         text = '\n'.join([f"{w['kind']}: {w['count']} x, {w['tokens']:,} tokens (est.), worst {w['worst']} -> {w['fix']}"
                           for w in data['findings']]
                          + ([f"{data['unknown_cache_write_calls']:,} calls did not report cache writes, so rebuilds may be missing here"]
                             if data['unknown_cache_write_calls'] else [])
+                         + [x for x in [sources.not_checked_text(cov)] if x]
                          + [sources.left_out_text(data['failed_calls_left_out'], data['other_attempts_left_out']),
                             data['heuristic_note']])
     else:
@@ -997,8 +1014,8 @@ def build_parser():
     ck.add_argument('--json', action='store_true')
     ck.add_argument('--strict', action='store_true',
                     help='exit 4 when nothing breached but a rule is unknown (too little history, or something could not be measured)')
-    ck.add_argument('--context-max-age-hours', type=_positive, default=24,
-                    help='context rule is unknown when the latest main call is older than this (default 24)')
+    ck.add_argument('--context-max-age-hours', type=_positive, default=6,
+                    help='context rule is unknown when the latest main call is older than this (default 6, when `context` calls it idle)')
     ck.add_argument('--profile', action='append', help='only these profiles (default: all)')
     ck.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
     for flag, what in (('max-5h', 'weighted units per rolling 5h'), ('max-day', 'weighted units per rolling day'),
