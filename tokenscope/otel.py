@@ -262,13 +262,14 @@ def _existing_export_rows(home, candidates):
     return found
 
 
-def ingest(docs, agent=None, home=None, dry_run=False, signal=None):
+def ingest(docs, agent=None, home=None, dry_run=False, signal=None, most_agents=None):
     """Map, validate and record OTLP/JSON documents; return the counts (never any content).
 
     ``signal`` limits the work to 'traces' or 'logs' (the receiver's path); None reads both and needs each document to
-    be an OTLP export request. ``skipped`` holds benign skips (other event names) and the two reasons that count as
-    ``rejected``: 'missing required field' and 'rejected by validate'."""
+    be an OTLP export request. ``most_agents``: an agent beyond so many gets no ledger. ``skipped`` holds benign skips (other
+    event names) and the reasons that count as ``rejected``: 'missing required field', 'rejected by validate' and 'too many agents'."""
     events, seen, skipped = [], 0, Counter()
+    agents = {n[6:] for n, _ in sources.profile_dirs(sources.hermes_home(home)) if n.startswith('agent:')} if most_agents else set()
     candidates = defaultdict(lambda: defaultdict(list))
     for doc in docs:
         if signal is None and not any(k in doc for k in ('resourceSpans', 'resourceLogs', 'resourceMetrics')):
@@ -278,6 +279,11 @@ def ingest(docs, agent=None, home=None, dry_run=False, signal=None):
             for rec, service, scope in _records(doc, sig):
                 seen += 1
                 event, reason = (map_span(rec, agent or service) if sig == 'traces' else map_log(rec, agent))
+                if event and most_agents and event['agent'] not in agents:
+                    if len(agents) >= most_agents:
+                        skipped['too many agents'] += 1
+                        continue
+                    agents.add(event['agent'])
                 if event:
                     if sig == 'traces' and scope == 'tokenscope.export' and not dry_run:
                         profile = _attrs(rec.get('attributes'), {'tokenscope.profile'}).get('tokenscope.profile')
@@ -306,7 +312,7 @@ def ingest(docs, agent=None, home=None, dry_run=False, signal=None):
     skipped['rejected by validate'] += len(bad)
     return {'documents': len(docs), 'records': seen, 'mapped': len(events), 'valid': len(events) - len(bad),
             'written': written, 'duplicates': 0 if dry_run else len(events) - len(bad) - written,
-            'rejected': skipped['missing required field'] + len(bad),
+            'rejected': skipped['missing required field'] + skipped['too many agents'] + len(bad),
             'skipped': {k: v for k, v in skipped.items() if v}, 'details': [r for _, r in bad[:5]],
             'dry_run': dry_run}
 
@@ -366,6 +372,7 @@ REJECTED = {'traces': 'rejectedSpans', 'logs': 'rejectedLogRecords'}
 DEFAULT_MAX_BYTES = 4 * 1024 * 1024
 READ_DEADLINE = 30.0  # seconds for the whole request body
 MAX_HANDLERS = 8
+MAX_AGENTS = 100  # ledgers that names sent to the receiver can make: each may grow to TOKENSCOPE_MAX_BYTES
 ERRORS = {400: 'bad request', 404: 'not found', 405: 'method not allowed', 408: 'request timeout'}
 
 
@@ -486,23 +493,26 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return self._refuse(413, 'body too large')
         try:
             body = self._read_body(int(length))
-            doc = json.loads(body) if len(body) == int(length) else None
         except OSError:
             self.close_connection = True
             return None
-        except (ValueError, RecursionError):
-            doc = None
-        if type(doc) is not dict:
-            return self._send(400, {'error': 'body is not an OTLP/JSON object'})
         try:
-            with self.server.write_lock:  # one writer at a time: no 'database is locked' or first-write races
-                result = ingest([doc], self.server.agent, self.server.home, signal=signal)
+            # one at a time: a decoded body takes many times its size, and one writer has no 'database is locked' or first-write races
+            with self.server.write_lock:
+                try:
+                    doc = json.loads(body) if len(body) == int(length) else None
+                except (ValueError, RecursionError):
+                    doc = None
+                result = ingest([doc], self.server.agent, self.server.home, signal=signal, most_agents=MAX_AGENTS) if type(doc) is dict else None
         except (OSError, sqlite3.Error):
             return self._send(503, {'error': 'ledger not writable'})
         except ValueError:
             return self._send(500, {'error': 'ledger settings invalid'})
+        if result is None:
+            return self._send(400, {'error': 'body is not an OTLP/JSON object'})
         self.server.log(f"tokenscope otlp-receiver: {signal} records {result['records']} mapped {result['mapped']} "
-                        f"written {result['written']} duplicates {result['duplicates']} rejected {result['rejected']}")
+                        f"written {result['written']} duplicates {result['duplicates']} rejected {result['rejected']}"
+                        + (f" (at most {MAX_AGENTS} agents get a ledger here; --agent NAME puts all calls in one)" if 'too many agents' in result['skipped'] else ''))
         return self._send(200, {'partialSuccess': {REJECTED[signal]: result['rejected']}} if result['rejected'] else None)
 
 

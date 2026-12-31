@@ -140,7 +140,8 @@ Off by default: nothing listens until you run `tokenscope otlp-receiver`, in the
   (`rejectedSpans` for traces). A ledger that cannot be written is 503.
 - Hardening: a request with an `Origin` header is refused (403; exporters never send one, browsers always do). A
   `Content-Length` over 15 digits is 413 before it is parsed. The whole body must arrive within 30 s, at most 8 requests
-  are handled at once (more get 503), and ledger writes are serialised by a lock. On Windows the port is bound with
+  are handled at once (more get 503), and bodies are decoded and written one at a time. A home gets ledgers for at most 100
+  agents this way; spans of any further `service.name` are rejected (`--agent` puts all calls in one). On Windows the port is bound with
   `SO_EXCLUSIVEADDRUSE` (no `SO_REUSEADDR`), so no other process can share it. Every error is a JSON `{"error": ...}`
   that never repeats the method, request line or body; an unexpected failure is `500 {"error": "internal error"}`.
   Numbers outside int64 / 2^53 in timestamps and durations are treated as absent, never an exception.
