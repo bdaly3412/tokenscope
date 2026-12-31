@@ -6,7 +6,7 @@ verified: 2026-12-26 514bcda
 title: opencode
 description: Ingest the OpenCode SQLite session database
 files: [tokenscope/opencode.py]
-tests: [tests/test_opencode.py, tests/test_model_id.py, tests/test_agent_profiling.py]
+tests: [tests/test_opencode.py, tests/test_model_id.py, tests/test_agent_profiling.py, tests/test_composition_sources.py]
 ---
 
 # opencode
@@ -26,7 +26,7 @@ Message JSON holds prompts and tool output, so SQL extracts only the mapped fiel
 - Successful rows without a completion time are skipped as `in_progress`; errored rows are recorded as failures.
 - No checkpoint: every run reads every row; stored rows are only completed (`tokenscope/claudecode.py:complete`).
 - The session totals are compared with the calls (`tokenscope/opencode.py:_totals`, `tokenscope/opencode.py:_captured`); the difference is kept by `tokenscope/capture.py:save`.
-- Report time, nothing stored: `tokenscope/opencode.py:load_tool_results` and `tokenscope/opencode.py:session_meta` read tool and text parts, `directory` and `parent_id`. `tokenscope/opencode.py:_uncovered` counts sessions with usage and no assistant message.
+- Report time, nothing stored: `tokenscope/opencode.py:load_tool_results` and `tokenscope/opencode.py:session_meta` read tool and text parts, `directory` and `parent_id`; `tokenscope/opencode.py:load_contexts` sizes the recorded instruction blocks for [composition](../reports/composition.md). `tokenscope/opencode.py:_uncovered` counts sessions with usage and no assistant message.
 
 ## Connected to
 

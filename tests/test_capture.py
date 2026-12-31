@@ -15,7 +15,7 @@ from test_json_schemas import SCHEMAS, check
 from test_measurement_integrity import DAY, Ledger, cli
 from test_measurement_integrity import experiment as plain_experiment
 
-from tokenscope import capture, codex, compressexp, core, evalharness, health, history, opencode, sdk
+from tokenscope import capture, codex, compressexp, core, evalharness, health, history, mcpserver, opencode, sdk, webdash
 from tokenscope import experiment as ex
 from tokenscope.cli import main
 
@@ -86,6 +86,38 @@ def test_all_counters_filled_is_not_all_calls_recorded(tmp_path, capsys):
     first = capsys.readouterr().out.split('\n', 1)[0]
     assert first.startswith('DATA PARTIAL: ')
     assert 'agent:opencode: its own totals count more than its recorded calls in 1 of 1 sessions, by 40 input' in first
+
+
+def test_every_surface_with_a_data_line_says_what_was_not_recorded(tmp_path, capsys, monkeypatch):
+    home = tmp_path / 'h'
+    ingest(home, tmp_path, [('a', NOW - 60, 100, 40)])
+    private = home / 'profiles' / 'private-name' / 'tokenscope'
+    private.mkdir(parents=True)
+    core.connect_writer(private / 'ledger.sqlite3').close()
+    out = mcpserver.call_tool(home, 'usage_summary', {})
+    found, text = out['structuredContent']['data_trust'], out['content'][0]['text']
+    assert found['capture'] == {'hermes': 'not_checked', 'opencode': 'known_gap'}
+    assert '; opencode: its own totals count more than' in text and 'private-name' not in json.dumps(found) + text
+    d = cli(capsys, 'share', '--home', home, '--claude-dir', tmp_path / 'none')
+    assert check(SCHEMAS / 'share.json', d) == [] and d['data_trust']['capture'] == {'known_gap': 1, 'not_checked': 1}
+    ledger = sdk.ledger_path(home, 'opencode')  # one ledger by its path has no profile name
+    assert cli(capsys, '--db', ledger, 'stats')['data_trust']['capture'] == {'default': 'known_gap'}
+    service = webdash.Service(home)
+    try:
+        got = service.handle('trust', {})[1]
+        assert got['data_trust']['capture'][NAME] == 'known_gap' and any('did not store cannot be recovered' in x for x in got['todo'])
+        assert 'every call recorded: no, 1 of 1 sessions' in json.dumps(service.handle('health', {})[1]['sections'])
+    finally:
+        service.close()
+
+
+def test_the_view_of_one_profile_opens_no_other_ledger(tmp_path, monkeypatch):
+    home, opened, reader = tmp_path / 'h', [], core.reader
+    ingest(home, tmp_path, [('a', NOW - 60, 100, 40)])
+    Ledger(home).write()
+    monkeypatch.setattr(core, 'reader', lambda path, *a, **kw: opened.append(str(path)) or reader(path, *a, **kw))
+    d = health.view(home, ['default'], shared=False)
+    assert opened and not [p for p in opened if 'opencode' in p] and d['data_trust']['capture'] == {'default': 'not_checked'}
 
 
 @pytest.mark.parametrize('sessions, expected', [

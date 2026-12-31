@@ -7,7 +7,8 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-from .attrib import project_key, tree_ids, weighted_bounds, weighted_or_none
+from . import projects
+from .attrib import tree_ids, weighted_bounds, weighted_or_none
 from .diagnose import DEFAULT_WEIGHTS, LABEL
 from .measure import cache_read_share as _cache_share  # over the calls that reported both; used by mcpserver too
 from .measure import (UNBOUNDED, add, answered, figure, model_of, pct_range, pct_range_text, public, session_key,
@@ -96,7 +97,7 @@ def _iso(t):
     return datetime.datetime.fromtimestamp(t, UTC).strftime('%Y-%m-%dT%H:%M:%SZ')
 
 
-def _session(key, rs, meta, mult, home_dir, shared):
+def _session(key, rs, meta, mult, project, shared):
     sid, m = key[1], session_meta(meta, key, shared)
     last = max(r['ended_at'] or r['started_at'] for r in rs)
     first = min(r['started_at'] for r in rs)
@@ -105,7 +106,7 @@ def _session(key, rs, meta, mult, home_dir, shared):
     writes = [r['cache_write_tokens'] for r in rs if r['cache_write_tokens'] is not None]
     return dict(session=sid8(sid), profile=rs[0]['profile'], model=next((r['model'] for r in rs if r['model']), None)
                 or (m or {}).get('model') or 'unknown',
-                project=project_key(m, home_dir) if m else 'unmatched', calls=len(rs), failed_calls=_failed(rs),
+                project=project[0] if m else 'unmatched', project_id=project[1], calls=len(rs), failed_calls=_failed(rs),
                 weighted_bounds=public(span),
                 weighted=None if w is None else round(w), weighted_unknown_rows=w_unknown,
                 peak_prompt_tokens=max(peaks, default=None),
@@ -138,7 +139,10 @@ def sessions_report(rows, meta, multipliers=None, top=10, tree=False, home_dir=N
     for r in rows:
         if r['session_id']:
             by[session_key(r)].append(r)
-    shared = shared_ids(by)
+    shared, folders = shared_ids(by), projects.of(meta)
+    found = {key: folders.project(session_meta(meta, key, shared), home_dir) for key in by}
+    shown = projects.labels(found.values())
+    of = {key: (shown.get(p.id, p.name), folders.public(p)) for key, p in found.items()}
     if tree:
         groups = defaultdict(list)
         for key, root in tree_ids(by, meta).items():
@@ -149,17 +153,17 @@ def sessions_report(rows, meta, multipliers=None, top=10, tree=False, home_dir=N
             own = [s for s in sids if root in (s, s[1])]  # the root session itself, when the ledger has rows for it
             lead = own[0] if own else max(sids, key=lambda s: _span(by[s], meta, multipliers)[0])
             root = lead[1] if own else root
-            e = _session(lead, rs, meta, multipliers, home_dir, shared)  # root's attributes, summed over the whole tree
+            e = _session(lead, rs, meta, multipliers, of[lead], shared)  # root's attributes, summed over the whole tree
             e.update(session=sid8(root), delegated=False, sessions=len(sids), children=len(sids) - bool(own),
                      profile=by[lead][0]['profile'])
             out.append(e)
     elif profile_calls:
-        ranked = [(_session(key, rs, meta, multipliers, home_dir, shared), rs) for key, rs in by.items()]
+        ranked = [(_session(key, rs, meta, multipliers, of[key], shared), rs) for key, rs in by.items()]
         ranked.sort(key=lambda pair: heaviest(pair[0]))
         out = [dict(summary, **_profile_calls(rs)) for summary, rs in ranked[:top]]
         return {'label': LABEL, 'tree': False, 'total_sessions': len(ranked), 'sessions': out}
     else:
-        out = [_session(key, rs, meta, multipliers, home_dir, shared) for key, rs in by.items()]
+        out = [_session(key, rs, meta, multipliers, of[key], shared) for key, rs in by.items()]
     out.sort(key=heaviest)
     loose = [r for r in rows if not r['session_id']]
     w, w_unknown = _wsum(loose, meta, multipliers) if loose else (0, 0)

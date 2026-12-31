@@ -14,7 +14,7 @@ Each profile's record starts at its own first row ([who is counted](measurement.
 | `hermes tokenscope context` | How full is the latest chat, and is it time to hand off? |
 | `hermes tokenscope tools` | Which tools and MCP servers return the biggest results, and how much they are re-read |
 | `hermes tokenscope composition` | What is the context made of, and which parts repeat, break the cache, grow or show no use? Measured and estimated figures are kept apart ([docs/composition.md](composition.md)) |
-| `hermes tokenscope projects` | Usage per project folder and per delegated child agent |
+| `hermes tokenscope projects` | Usage per [project](projects.md) and per delegated child agent |
 | `hermes tokenscope waste` | Repeated file reads, oversized results, caches rebuilt after idle gaps |
 | `hermes tokenscope models` | Per-model calls, tokens, cache-read share, weighted share and latency |
 | `hermes tokenscope sessions` | Top sessions by weighted units (`--top`, `--tree` for delegation trees) |

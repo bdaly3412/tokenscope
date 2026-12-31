@@ -71,12 +71,13 @@
       }
     },
     "project": {
-      "description": "Present only with `--project`. Additive within v1. How the window's calls were attributed to projects; work with no recorded project is `unallocated` and never assigned. Labels are directory base names, never paths.",
+      "description": "Present only with `--project`. Additive within v1. How the window's calls were attributed to projects; work with no recorded project is `unallocated` and never assigned. Labels are directory base names, never paths, with `~` and the start of the identifier when several projects have the name.",
       "type": "object",
       "required": ["requested", "status", "attribution_sessions", "unallocated", "projects"],
       "properties": {
         "requested": { "type": "string" },
-        "status": { "enum": ["ok", "not_found", "attribution_unavailable"] },
+        "status": { "enum": ["ok", "not_found", "ambiguous", "attribution_unavailable"] },
+        "matches": { "description": "The projects that the requested name stands for. More than one: `ambiguous`, and no rule ran.", "type": "array", "items": { "type": "string" } },
         "attribution_sessions": {
           "type": "object",
           "required": ["explicit", "inferred", "unavailable"],
@@ -93,7 +94,7 @@
           "items": {
             "type": "object",
             "required": ["project", "attribution", "sessions", "calls"],
-            "properties": { "project": { "type": "string" }, "attribution": { "enum": ["explicit", "inferred"] }, "sessions": { "type": "integer" }, "calls": { "type": "integer" } }
+            "properties": { "project": { "type": "string" }, "project_id": { "type": ["string", "null"] }, "attribution": { "enum": ["explicit", "inferred"] }, "sessions": { "type": "integer" }, "calls": { "type": "integer" } }
           }
         }
       }

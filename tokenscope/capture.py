@@ -94,7 +94,7 @@ def _stored(db):
 def check(db, name, since=None):
     """Capture state of one ledger, for the sessions with calls from `since` on and those that may have lost some since:
     known_gap | reconciled (every session was compared and nothing is missing) | not_checked (anything else)."""
-    if name not in OWN_TOTALS:
+    if name not in OWN_TOTALS and not core._has_table(db, 'session_capture'):  # `--db` reads any ledger as `default`
         return dict(state='not_checked', sessions=None, sessions_with_gap=None, sessions_not_checked=None, missing_tokens=None)
     where, args = (' WHERE started_at >= ?', (since,)) if since is not None else ('', ())
     seen = {r[0] and digest(r[0]) for r in db.execute(f'SELECT DISTINCT session_id FROM requests{where}', args)}

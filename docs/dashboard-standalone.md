@@ -40,11 +40,13 @@ See [design standards](../DESIGN.md) and [validation](dashboard-redesign.md).
 
 Every disclosure is a native `<details>` element, so it opens with Enter or Space and is announced as expanded or collapsed.
 
+Above all figures, **Can you trust these figures?** says the data state for the chosen agent and period, with its reasons, what to do, and everything `tokenscope health` shows ([rules](measurement.md#data-health)).
+
 ## API
 
 Standalone `sessions` groups by profile and session ID. Summaries add `tokens` (null per incomplete field), `cache_share` (paired reporting rows), and up to 48 `points` with ordinal, start UTC, model, input, output, cache read and write. Longer sessions retain 47 evenly spaced call indices plus the largest reported prompt, deduplicated. Other clients keep the original response.
 
-All routes are `GET /api/<route>?days=&source=` with the token header. Payloads are the ones in [dashboard-v2-api.md](dashboard-v2-api.md) (`overview models sessions trend anomalies tools waste optimise recommendations context windows`), plus `status` and `scope: {source, label}`. `models` additionally carries `totals` (the headline sums) and `weights` (the default weighting, for the formula). Additive fields for the page: `anomalies.assessment` (`days` and `sessions`: `assessed`, `insufficient_history` or `nothing_to_assess`), `context.attention` (the chat a hand-off warning is about, or null) and `context.chats[].measured_at` (UTC), and per finding in `optimise` a `plain` card (`headline`, `observation`, `evidence`, `measured`) plus `reason`, `tradeoffs`, `cause` and `alternatives`; `optimise.order` says how cards are ordered. `refresh=1` bypasses the cache.
+All routes are `GET /api/<route>?days=&source=` with the token header. Payloads are the ones in [dashboard-v2-api.md](dashboard-v2-api.md) (`trust health overview models sessions trend anomalies tools waste optimise recommendations context windows`), plus `status` and `scope: {source, label}`. `models` additionally carries `totals` (the headline sums) and `weights` (the default weighting, for the formula). Additive fields for the page: `anomalies.assessment` (`days` and `sessions`: `assessed`, `insufficient_history` or `nothing_to_assess`), `context.attention` (the chat a hand-off warning is about, or null) and `context.chats[].measured_at` (UTC), and per finding in `optimise` a `plain` card (`headline`, `observation`, `evidence`, `measured`) plus `reason`, `tradeoffs`, `cause` and `alternatives`; `optimise.order` says how cards are ordered. `refresh=1` bypasses the cache.
 
 `/api/sources` returns `{status, sources: [{id, kind: "hermes-profile"|"agent", label, calls, first_call, last_call}]}`: counts and UTC times only.
 

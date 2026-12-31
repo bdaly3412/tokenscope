@@ -12,7 +12,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import breakdown, dashboard_data as dd, sources
+from . import breakdown, dashboard_data as dd, health, sources
 from .measure import answered, figure, incomplete, public, span_text
 from .optimise import clean
 
@@ -25,7 +25,7 @@ ANNOTATIONS = {'readOnlyHint': True, 'destructiveHint': False, 'openWorldHint': 
 ERR_READ = 'TokenScope could not read the ledgers. Run `tokenscope doctor` for details.'
 ERR_BIG = 'The result was too large. Use a smaller days value, or pick one agent.'
 WORST_KINDS = re.compile(r'idle_gap_cache_rebuilds|results_over_\d+k_tokens|unreferenced_large_results_heuristic')
-PROSE = frozenset({'action', 'fix', 'verify', 'limitations', 'risk', 'note', 'heuristic_note', 'caveat', 'conclusion', 'text', 'title'})
+PROSE = frozenset({'reasons', 'action', 'fix', 'verify', 'limitations', 'risk', 'note', 'heuristic_note', 'caveat', 'conclusion', 'text', 'title'})
 NOTE = 'Weighted units are a proxy for token load, not billing. Unknown usage is counted, never treated as zero.'
 CAVEATS = {
     'hermes': 'Hermes ledgers record request timing, so latency is available where the route reports it.',
@@ -323,6 +323,24 @@ def _stamp(home):
     return tuple(out)
 
 
+def _trusted(home, args, now, text, data, told):
+    """(text, data) with the data line, the same for every tool. A Hermes profile name is not sent here either."""
+    found = health.trust(home, _only(home, args.get('agent', 'all')), now - args['days'] * 86400)
+    found['reasons'] = [re.sub(r'^(the ledger of )(.*)( could not be read| was written by a newer tokenscope)$',
+                               lambda m: m[1] + ', '.join(_agents(m[2].split(', '))) + m[3], r) for r in found['reasons']]
+    for name in found['stored_from']:
+        found['reasons'] = [r.replace(f' ({name}', f' ({_label(name)}') for r in found['reasons']]
+    found['stored_from'] = {_label(n): t for n, t in sorted(found['stored_from'].items(), key=lambda x: x[1])[::-1]}
+    states = {}
+    for name, state in found['capture'].items():
+        found['reasons'] = [_label(name) + r[len(name):] if r.startswith(f'{name}: its own') else r for r in found['reasons']]
+        states.setdefault(_label(name), set()).add(state)
+    found['capture'] = {k: next(s for s in ('known_gap', 'not_checked', 'reconciled') if s in v) for k, v in sorted(states.items())}
+    found['unreadable_ledgers'] = _agents(found['unreadable_ledgers'])
+    warn = health.line(found, told)
+    return f'{warn} {text}' if warn else text, dict(data, data_trust=found)
+
+
 def call_tool(home, name, arguments, now=None):
     """A tools/call result dict. Fixed error texts only; details go to stderr."""
     def fail(text):
@@ -338,6 +356,7 @@ def call_tool(home, name, arguments, now=None):
         try:
             text, data = RUN[name](home, args, now)
             lost = sources.unreadable(home, _only(home, args.get('agent', 'all')))
+            text, data = _trusted(home, args, now, text, data, bool(lost))
             if lost:  # here, so that no tool can leave it out
                 text = f"INCOMPLETE: the ledger of {', '.join(map(_label, lost))} could not be read; totals are lower bounds. {text}"
                 data = incomplete(data, [_label(x) for x in lost])

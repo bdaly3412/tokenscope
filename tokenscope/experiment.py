@@ -19,8 +19,8 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from statistics import mean, median
 
-from . import capture, claims, compress, modelcaps, outcomes, sources
-from .attrib import NO_PROJECT, _weighted, project_key
+from . import capture, claims, compress, modelcaps, outcomes, projects, sources
+from .attrib import _weighted
 from .diagnose import DEFAULT_WEIGHTS, _multiplier, usage_known
 from .measure import UNBOUNDED, answered, bounds, claim_bounds, figure, from_transcript, model_of, session_key, tally
 
@@ -1063,14 +1063,28 @@ def thaw(d):
 
 
 def project_mix(rows, meta, profiles, a, b):
-    """{hash of a project's name: percent of the main calls in a <= t < b}. '' stands for calls without a recorded project."""
-    n = Counter()
+    """{projects.Folders.stamp: percent of the main calls in a <= t < b}. '' stands for calls without a recorded project."""
+    n, folders = Counter(), projects.of(meta)
     for r in rows:
         if r['kind'] == 'main' and r['profile'] in profiles and a <= r['started_at'] < b:
-            m = meta.get(r['session_id']) if r['session_id'] else None
-            name = project_key(m, Path.home()) if m else NO_PROJECT
-            n['' if name == NO_PROJECT else hashlib.sha256(name.encode()).hexdigest()[:12]] += 1
+            n[folders.stamp(folders.project(meta.get(r['session_id']) if r['session_id'] else None)) or ''] += 1
     return {k: round(100 * v / sum(n.values()), 1) for k, v in sorted(n.items())}
+
+
+def _apart(a, b):
+    return max((abs(a.get(k, 0) - b.get(k, 0)) for k in {*a, *b}), default=0)
+
+
+def work_doubt(earlier, later, folders):
+    """Why the project mixes in `earlier` and `later` do not show the same work, or None. A project stored by a version before
+    projects.py, or under another key, is not known: it can neither match one of now nor differ from it."""
+    unknown = lambda m: sum(v for k, v in m.items() if not folders.current(k))  # noqa: E731
+    worst = max((*earlier, later), key=unknown)
+    if unknown(worst) > MIX_FLAG:
+        return ('the project of these calls is not recorded' if worst.get('', 0) * 2 >= unknown(worst) else
+                'the projects of these calls were recorded by an older version or under another key') + ', so a change of work cannot be told apart'
+    if max(_apart(m, later) for m in earlier) > MIX_FLAG:
+        return 'the project mix shifted: other work, or a removed worktree that is known by its path alone'
 
 
 def _less(side, share):
@@ -1128,15 +1142,11 @@ def monitor(exp, kept, rows, meta, mult, home, now=None, tasks=None, outcomes_re
               and (not missing or _surely_alike(before, later)) and lapsed(before, later))
     fell = q['status'] == 'regressed'
 
-    apart = lambda a, b: max((abs(a.get(k, 0) - b.get(k, 0)) for k in {*a, *b}), default=0)
-    mix = project_mix(rows, meta, ps, start, now)
     doubts = []
-    if max(mix_shift(before, later), apart(kept['after_model_mix'], later['model_mix'])) > MIX_FLAG:
+    if max(mix_shift(before, later), _apart(kept['after_model_mix'], later['model_mix'])) > MIX_FLAG:
         doubts.append('the model mix shifted')
-    if any(m.get('', 0) > MIX_FLAG for m in (*kept['projects'], mix)):
-        doubts.append('the project of these calls is not recorded, so a change of work cannot be told apart')
-    elif max(apart(m, mix) for m in kept['projects']) > MIX_FLAG:
-        doubts.append('the project mix shifted')
+    if work := work_doubt(kept['projects'], project_mix(rows, meta, ps, start, now), projects.of(meta)):
+        doubts.append(work)
     if others:
         doubts.append(f"another change was recorded on these profiles ({', '.join(others)})")
     if rose == 'may have risen too' and dearer:

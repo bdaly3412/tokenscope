@@ -69,7 +69,7 @@ def path_of(ledger):
 
 
 def digest(text, chars=16):
-    """How a session id or a project name is stored: enough to recognise it, not the name itself."""
+    """How a session id is stored: enough to recognise it, not the id itself. A project: projects.Folders.stamp."""
     return hashlib.sha256(str(text).encode('utf-8', 'surrogatepass')).hexdigest()[:chars]
 
 
@@ -292,17 +292,21 @@ def _roll_sessions(db, ledger, rows, live):
             last[r['session_id']] = max(r['started_at'], last.get(r['session_id'], 0))
     if not last:
         return
-    from .attrib import NO_PROJECT, project_key
+    from . import projects
     home, name, agent = _agent_of(ledger)
+    stored = dict(db.execute('SELECT id, project FROM session'))  # without a colon: a hash of its name, from before projects.py
     if live:
         name, meta = live
     else:  # an agent's own files are many, and say nothing new about a session already described
-        stored = {r[0] for r in db.execute('SELECT id FROM session')} if agent else ()
-        meta = {} if agent and all(digest(sid) in stored for sid in last) else sources.load_sessions(home, [name])
+        meta = {} if agent and all(d in stored and ':' in (stored[d] or ':') for d in map(digest, last)) else sources.load_sessions(home, [name])
+    folders = projects.of(meta)
     for sid, seen in last.items():
         m = meta.get((name, sid)) or meta.get(sid) or {}
-        project = project_key(m, Path.home()) if m.get('cwd') or m.get('root') else NO_PROJECT
-        new = (None if project == NO_PROJECT else digest(project, 12), digest(m['parent']) if m.get('parent') else None,
+        p = folders.project(m or None)
+        # a removed worktree is known by its path alone: what was found while it was there stays. And nothing is stored under a
+        # key that is not: such an identifier would match none
+        keep = p.gone and folders.current(stored.get(digest(sid))) or not (live or folders.stable)
+        new = (None if keep else folders.stamp(p), digest(m['parent']) if m.get('parent') else None,
                m.get('started'), m.get('last'), m.get('calls'), m.get('messages'))
         fill = ', '.join(f'{k} = coalesce(excluded.{k}, {k})' for k in ('project', 'parent', 'started', 'last', 'calls', 'messages'))
         db.execute(f'''INSERT INTO session VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -438,10 +442,12 @@ def _trim(db, now, max_bytes=None):
 def roll(ledger, *, max_age=0, now=None, timeout=1.0):
     """Bring the history beside `ledger` up to date. False when there is nothing to do: no ledger, or a roll younger than
     `max_age` seconds, or automatic updates (`max_age` above 0) switched off with TOKENSCOPE_HISTORY=0. Raises HistoryError, sqlite3.Error or OSError; the store is then as it was. Not for a request path."""
-    if max_age and os.environ.get('TOKENSCOPE_HISTORY') == '0':  # the user keeps none; asking for an update by hand still works
-        return False
     ledger = Path(ledger).resolve()
     if not ledger.is_file():
+        return False
+    from .projects import make_key
+    make_key(_agent_of(ledger)[0])
+    if max_age and os.environ.get('TOKENSCOPE_HISTORY') == '0':  # the user keeps none; asking for an update by hand still works
         return False
     now = time.time() if now is None else now
     with _writer(path_of(ledger), timeout) as db:
@@ -683,10 +689,11 @@ def _span(days):
 
 def _compare(home, records, wanted, live, mult, first, middle, last, now, short):
     """experiment.report's comparison, over the two periods: same thresholds, same tests. (cost, quality, verdict, doubts)"""
-    from . import experiment as ex, modelcaps, outcomes
+    from . import experiment as ex, modelcaps, outcomes, projects
     tasks, why = ex.load_outcomes(home, window_start=first * DAY)
     tasks = tasks and _tasks(tasks)
-    rows, meta = _rows(records, _hashed(live, records), tasks, first, last)
+    known, folders = _hashed(live, records), projects.of(live)
+    rows, meta = _rows(records, known, tasks, first, last)
     if rows is None:
         return None, None, None, [f'there are more than {MAX_CALLS:,} calls to compare: use a smaller --days, or --profile']
     windows = first * DAY, middle * DAY, last * DAY
@@ -699,15 +706,16 @@ def _compare(home, records, wanted, live, mult, first, middle, last, now, short)
     before, after, _ = ex._compare_profiles(rows, meta, mult, wanted, windows, modelcaps.load(home), lost, events, short)
     cost = ex.compare(before, after)
     quality = ex.quality(tasks, rows, meta, mult, wanted, windows, why or (None if tasks else 'no outcomes recorded'), absent, short)
-    projects = {(rec.name, sid): s['project'] for rec in records for sid, s in rec.sessions.items()}
-    mix = [_projects([r for r in rows if r['profile'] in wanted], projects, a, b) for a, b in (windows[:2], windows[1:])]
+    # what was stored, if it was under the key of now; else what the session's own record still says
+    of = {(rec.name, sid): s['project'] if folders.current(s['project']) else
+          folders.stamp(folders.project(known.get((rec.name, sid)) or known.get(sid))) or s['project']
+          for rec in records for sid, s in rec.sessions.items()}
+    mix = [_projects([r for r in rows if r['profile'] in wanted], of, a, b) for a, b in (windows[:2], windows[1:])]
     doubts = []
     if ex.mix_shift(before, after) > ex.MIX_FLAG:
         doubts.append('the model mix shifted')
-    if any(m.get('', 0) > ex.MIX_FLAG for m in mix):
-        doubts.append('the project of many calls is not recorded, so different work cannot be told apart')
-    elif max((abs(mix[0].get(k, 0) - mix[1].get(k, 0)) for k in {*mix[0], *mix[1]}), default=0) > ex.MIX_FLAG:
-        doubts.append('the project mix shifted: this is different work')
+    if work := ex.work_doubt(mix[:1], mix[1], folders):
+        doubts.append(work)
     for m, side in ((before, 'before'), (after, 'after')):
         cost[side] = dict(main_calls=m['calls'], sessions=m['sessions'], weighted_per_main_call=m['wu_per_call'],
                           all_use_per_answered_call_at_least=m['consumed_per_answered_call_at_least'], model_mix=m['model_mix'],
@@ -916,5 +924,10 @@ def run(args):
               '\n'.join(f'{name}: {what}' for name, what in results) or f'no ledger under {home}')
         return 2 if failed(results) else 0
     data = build(home, args.profile, args.days, store=args.store)
-    print(json.dumps(data, indent=2) if args.json else render(data, args.daily))
+    from . import health
+
+    data, text = health.stamp(data, None if args.json else render(data, args.daily), home, args.profile,
+                              time.time() - 2 * args.days * 86400,  # both periods it compares
+                              window=time.time())  # its daily totals outlive the rows, so no `stored_from`
+    print(json.dumps(data, indent=2) if args.json else text)
     return 0
