@@ -34,7 +34,7 @@ First thing to look at  [INVESTIGATE]  R01-8b4e2a
   Large results from Bash
   estimated context exposure tokens: up to 2.4M (77.8% of window)
   Evidence: observed
-  Action: Narrow or paginate this tool's output (offsets, filters, result limits, targeted queries) before it enters context.
+  Action: Narrow or paginate the tool's output (offsets, filters, result limits, targeted queries) before it enters context.
   Details and how to verify a change: tokenscope optimise --home home2 (4 more finding(s))
 
 Next

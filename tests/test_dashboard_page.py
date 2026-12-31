@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from tokenscope import demo, sdk, webdash
+from tokenscope import dashboard_data, demo, sdk, webdash
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / 'tokenscope' / 'web'
@@ -125,7 +125,7 @@ def test_eight_agents_with_long_names(tmp_path):
     texts = complete(out)
     for agent in agents:
         assert agent in texts['sec-trend'] and any(agent in line for line in out['agents'])
-    assert '2 more agents' in texts['sec-trend'] and '8 agents not recorded' in texts['sec-head']
+    assert '2 more agents' in texts['sec-trend'] and 'the 7 days before are not all recorded' in texts['sec-head']
 
 
 def test_usage_that_nobody_reported_is_never_a_zero(tmp_path):
@@ -149,7 +149,7 @@ def test_partial_days_and_a_day_of_zero_usage(tmp_path):
 def test_one_agent_that_records_no_session_files(tmp_path):
     texts = complete(show(home_of(tmp_path, [event('bot', n, 60 + n) for n in range(3)]), 1))
     assert 'SDK agents: not checked' in texts['sec-context'] and 'No context reading' in texts['sec-ctx']
-    assert 'at least four full days' in texts['sec-change']
+    assert 'at least four full days on record' in texts['sec-change'] and 'Choose one agent' not in texts['sec-change']  # there is only one
 
 
 def test_calls_that_name_no_session_are_counted_beside_the_sessions(tmp_path):
@@ -187,6 +187,73 @@ def test_a_chat_near_its_limit_is_announced(demo_home):
         payloads['context']['attention'] = chat
     texts = complete(show(demo_home, 14, change=fill))
     assert 'needs a hand-off now' in texts['sec-ctx'] and 'fresh chat' in texts['sec-ctx']
+
+
+def test_the_heading_counts_every_chat_near_its_limit(demo_home):
+    def fill(statuses):
+        def change(payloads):
+            ctx = payloads['context']
+            ctx['chats'] = [dict(ctx['chats'][0], profile=f'chat-{i}', age_s=60, status=status) for i, status in enumerate(statuses)]
+            ctx['attention'] = ctx['chats'][0]
+        return complete(show(demo_home, 14, change=change))['sec-ctx']
+    now, soon = 'handoff now', 'handoff soon'
+    assert 'chat-0 is close to a hand-off' in fill([soon, 'ok'])
+    assert 'chat-0 and chat-1 are close to a hand-off' in fill([soon, soon])
+    assert '4 chats are close to a hand-off' in fill([soon] * 4)
+    assert 'chat-0 needs a hand-off now, and 2 more are close' in fill([now, soon, soon])
+    assert '3 chats need a hand-off now, and 1 more is close' in fill([now] * 3 + [soon])
+
+
+def finding(rule, scope, size, level='observed', qualifier='upper_bound', action='Ask for less.', metric='estimated_context_exposure_tokens'):
+    f = dict(rule=rule, scope=scope, status='recommended', evidence_level=level, title=f'{rule} title',
+             impact=dict(metric=metric, value=size, qualifier=qualifier, share_of_window_input=size / 1e6))
+    return dict(rule=rule, title=f['title'], action=action, evidence_level=level, plain=dashboard_data.plain(f, 14))
+
+
+def test_findings_with_one_advice_are_one_row_that_names_each(demo_home):
+    """Two rows said "A tool's output takes up a lot of context" with two sizes, and nothing said which tool."""
+    def two(payloads):
+        payloads['optimise']['findings'] = [finding('R01', dict(tool='read_file'), 49_000), finding('R05', dict(model='model-a'), 501_000),
+                                            finding('R01', dict(tool='mcp:docs'), 472_000, 'inferred')]
+    text = complete(show(demo_home, 14, change=two))['sec-look']
+    assert text.count('takes up a lot of context') == text.count('Output of mcp:docs and read_file') == 1 and text.count('Ask for less.') == 2
+    first, second = text.index('mcp:docs: up to 472K'), text.index('read_file: up to 49K')
+    assert first < text.index('Inferred') < second < text.index('Seen in your data')  # the larger first, each with its own evidence
+    assert text.index('Output of') < text.index('model-a carries')  # rows stay in the order of the engine
+
+    def more(payloads):
+        payloads['optimise']['findings'] = [finding('R01', dict(tool=f'$&{n}'), 9000 - n) for n in range(5)]  # a name is not a pattern
+    assert 'Output of $&0, $&1 and 3 more takes up' in complete(show(demo_home, 14, change=more))['sec-look']
+
+    def apart(payloads):
+        payloads['optimise']['findings'] = [finding('R01', dict(tool='a'), 2), finding('R01', dict(tool='b'), 1, action='Something else.'),
+                                            finding('R03', dict(profiles=['x', 'o']), 5)]
+    text = complete(show(demo_home, 14, change=apart))['sec-look']
+    assert 'Output of a takes' in text and 'Output of b takes' in text and 'x, o: up to 5' in text
+
+
+def test_a_tie_has_no_winner(tmp_path):
+    """Four agents with a quarter each: the first of the list did not use most."""
+    def home(name, sizes):
+        return home_of(tmp_path / name, [event(a, n, d * DAY + 60 + n, f's{d}', size, model=f'm-{a}') for a, size in sizes.items() for d in range(4) for n in range(2)])
+    texts = complete(show(home('level', dict(a=50_000, b=50_000, c=49_000, d=50_000)), 7))
+    assert 'usage is split about evenly between 4 agents, and' in texts['sec-trend'] and 'evenly between 4 models' in texts['sec-usage']
+    texts = complete(show(home('two', dict(a=50_000, b=51_000)), 7))
+    assert 'usage is split about evenly between b and a' in texts['sec-trend'] and 'evenly between m-b and m-a' in texts['sec-usage']
+    texts = complete(show(home('one', dict(a=90_000, b=20_000)), 7))
+    assert re.search(r'a accounts for \d\d% of the known usage, and', texts['sec-trend']) and re.search(r'm-a accounts for \d\d% of the usage', texts['sec-usage'])
+
+
+def test_the_day_of_the_first_stored_call_is_said_once(demo_home):
+    ids, said = {}, {}
+    for case in ('one date', 'none'):
+        def change(payloads, case=case):
+            ids.update({s['id']: '2026-12-19' for s in payloads['sources']['sources']})
+            payloads['optimise']['coverage'].update(retention_limited=True, covered_days=11, requested_days=14)
+            payloads['overview']['stored_from'] = ids if case == 'one date' else {}
+        said[case] = complete(show(demo_home, 14, change=change))
+    assert 'Calls are stored only from 19 Dec, not for all of the last 14 days.' in said['one date']['sec-head']
+    assert 'could be looked at' not in said['one date']['sec-look'] and 'About 11 of 14 days could be looked at' in said['none']['sec-look']
 
 
 def test_names_from_the_data_stay_text(demo_home):

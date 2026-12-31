@@ -126,7 +126,7 @@ Weighted units are called that wherever they appear. They are a way to compare, 
 | Did something change after a date? | Equal numbers of days before and after, as relative change on one axis centred on "no change", with both values beside it. | Withheld when a day on either side is not fully recorded. It shows a difference, not a cause, and the page says so. |
 | Is a day unusual? | `anomalies` for the selected day, in words in the day panel. | "Not enough history to say" is an answer. |
 
-Headings made from numbers follow the same limits. "used 67% of the units" becomes "of the known units" when some usage is unknown. No heading claims a cause, a saving or an amount of work.
+Headings made from numbers follow the same limits. "67% of the usage" becomes "of the known usage" when some usage is unknown. The first of a list leads only when nobody else is within a tenth of it: otherwise the heading names those that lead together, or says that the usage is split about evenly. No heading claims a cause, a saving or an amount of work.
 
 ## Components and interaction
 

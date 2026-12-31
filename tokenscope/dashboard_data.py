@@ -255,16 +255,18 @@ def recommendations(home, only=None, days=7, now=None, context=True):
 
 
 ORDER_NOTE = ('Ordered by strength of evidence, then how directly you can act, then how many sessions are affected. '
-              'Sizes are not compared between cards: they measure different things.')
+              'The sizes measure different things and cannot be compared.')
 # Plain-English headlines, by rule (or rule:association / rule:status). The engine's own title stays in `title`.
+# {name} is what the finding is about, as its scope and `tokenscope optimise` name it.
 PLAIN = {
-    'R01': "A tool's output takes up a lot of context",
+    'R01': 'Output of {name} takes up a lot of context',
     'R02': 'The same file is read more than once in a session',
     'R03': 'Context is growing large in some chats',
     'R04:idle': 'Cache may be rebuilding after idle periods',
     'R04:context_rewrite': 'Cache may be rebuilding after the prompt shrank',
     'R04:unexplained': 'The cache is rebuilding without a clear trigger',
-    'R05': 'One model carries most of the usage',
+    'R05': '{name} carries most of the usage',
+    'R05:half': '{name} carries about half of the usage',
     'R06': 'Delegated subagents use a large share',
     'R07': 'Some model calls keep failing',
     'R08': 'Some days or sessions look unusual',
@@ -273,7 +275,7 @@ PLAIN = {
     'R10:collect_evidence': 'Too few recorded outcomes to compare efficiency yet',
     'R12': 'A compression experiment met its target',
     'R13': 'Some calls mostly wait for the first output',
-    'R14': 'One project stands out from comparable ones',
+    'R14': 'The project {name} stands out from comparable ones',
     'R15': 'A repeated tool pattern could be simplified',
     'R16': 'Usage per verified success changed over time',
     'R16:collect_evidence': 'Too few verified outcomes to compare efficiency yet',
@@ -287,7 +289,7 @@ OBSERVED = {
 }
 METRIC_WORDS = {
     'cache_write_tokens': '{v} cache-write tokens', 'weighted_units': '{v} weighted units',
-    'estimated_context_exposure_tokens': '{v} tokens of tool output re-sent as context', 'failed_calls': '{v} failed model calls',
+    'estimated_context_exposure_tokens': '{v} tokens of tool output sent again as context', 'failed_calls': '{v} failed model calls',
     'mean_result_est_tokens': '{v} tokens per tool result on average', 'pct_of_configured_limit': '{v}% of a configured budget',
     'alerts': 'Days or sessions flagged: {v}', 'joined_tasks': '{v} recorded outcomes', 'joined_outcomes_in_comparable_strata': '{v} comparable recorded outcomes',
 }
@@ -308,12 +310,21 @@ def _compact(v):
 
 
 def plain(f, days):
-    """A finding as {headline, observation, evidence, measured}: short, no cause or savings claimed beyond the engine's
-    evidence level. The observation restates the impact the engine measured (with its qualifier: 'up to', 'about') and
-    the share of the window it is, so a small share is not read as important."""
+    """A finding as {headline, pattern, about, observation, size, evidence, measured}: short, no cause or savings claimed
+    beyond the engine's evidence level. The observation restates the impact the engine measured (with its qualifier: 'up
+    to', 'about') and the share of the window it is, so a small share is not read as important. `about` holds the names in
+    the finding's scope (tool, model, project or ledger ids) and `size` its tokens or units (null for a count): a page
+    groups and sorts by them. `pattern` is a headline that names one of them, with {name} in its place."""
     key = f"{f['rule']}:{f['scope'].get('association') or f['status']}"
-    head = PLAIN.get(key) or PLAIN.get(f['rule']) or f['title']
     i = f['impact']
+    if f['rule'] == 'R05' and i.get('share_of_window_weighted') is not None and i['share_of_window_weighted'] < 0.55:
+        key = 'R05:half'
+    kind = next((k for k in ('tool', 'model', 'project', 'profiles', 'models', 'routes') if f['scope'].get(k)), None)
+    about = [f['scope'][kind]] if isinstance(f['scope'].get(kind), str) else list(f['scope'].get(kind) or [])
+    head = PLAIN.get(key) or PLAIN.get(f['rule']) or f['title']
+    pattern = head if '{name}' in head and about else None
+    if '{name}' in head:
+        head = head.replace('{name}', about[0]) if about else f['title']
     if i.get('value') is None:
         obs = None
     else:
@@ -330,7 +341,8 @@ def plain(f, days):
     sized = i.get('value') is None or i['qualifier'] == 'observed'
     if level == 'observed' and not sized:
         evidence = 'Seen in your data, its size is estimated'
-    return dict(headline=head, observation=obs, evidence=evidence, measured=sized and level in ('observed', 'experimentally_verified'))
+    return dict(headline=head, pattern=pattern, about=about, observation=obs, size=i.get('value') if i['metric'].endswith(('_tokens', '_units')) else None, evidence=evidence,
+                measured=sized and level in ('observed', 'experimentally_verified'))
 
 
 def optimise(home, only=None, days=7, now=None):

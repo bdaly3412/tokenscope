@@ -53,6 +53,50 @@ def _node_eval(fn_name, src_names, expr):
     return json.loads(run.stdout)
 
 
+def test_the_heading_of_the_timeline_names_a_leader_only_when_there_is_one():
+    def title(days, agents, **more):
+        buckets = [dict(day=f'd{i}', covered=True, calls=1 if w else 0, weighted=w, **more) for i, w in enumerate(days)]
+        return _node_eval('timelineTitle', ['upper', 'titleOf', 'leadClause', 'timelineTitle'],
+                          f'timelineTitle({json.dumps(buckets)}, {json.dumps(agents)}, (x) => x, (x) => x, false)')
+    days, unknown = [5, 9, 3, 1], dict(weighted_unknown_rows=1)
+    assert title(days, [['bot', 67], ['b', 33]]) == 'bot accounts for 67% of the usage, and d1 was the heaviest day'
+    assert title(days, [['bot', 67], ['b', 33]], **unknown) == 'bot accounts for 67% of the known usage, and the most was on d1'
+    assert title(days, [['a', 25]] * 4) == 'The usage is split about evenly between 4 agents, and d1 was the heaviest day'
+    assert title(days, [['a', 41], ['b', 39], ['c', 20]]) == 'a and b lead with about 40% of the usage each, and d1 was the heaviest day'
+    assert title(days, [['a', 50], ['b', 50], ['c', None]], **unknown).startswith('a and b lead with about 50% of the known usage each')
+    assert title(days, [['a', 9], ['b', 0]]).startswith('a accounts for nearly all of the usage')
+    assert title(days, [['bot', 9]]) == 'D1 was the heaviest day' and title(days, [['bot', 9]], **unknown) == 'The most known usage was on d1'
+    assert title([1, 9], [['bot', 9]]) == 'Today is the heaviest day' and title([0, 9, 0], [['bot', 9]]) == 'All usage was on d1'
+    # days within 2% of the top are as heavy as each other
+    assert title([100, 99, 5], [['bot', 9]]) == 'D0 and d1 were the heaviest days'
+    assert title([100, 99, 5], [['bot', 9]], **unknown) == 'The most known usage was on d0 and on d1'
+    assert title([100, 99, 99, 5], [['bot', 9]]) == 'The 3 heaviest days were about level'
+    assert title([100, 99, 99, 0], [['bot', 9]]) == 'The 3 days with calls were about level'
+
+
+def test_the_change_figure_names_agents_only_where_that_says_more():
+    def why(uncovered, agents, days=14):
+        got = _node_eval('changeFigure', ['changeFigure'], f'changeFigure({json.dumps(dict(uncovered_profiles=uncovered))}, null, {days}, (x) => x, {agents})')
+        assert (got['pct'], got['head']) == (None, 'Too early')
+        return got['why']
+    assert why(['a', 'b'], 2) == why(['a'], 1) == why([], 3) == 'to compare: the 14 days before are not all recorded'
+    assert why(['a', 'b'], 3).endswith('recorded for a, b') and why(list('abcd'), 5, 1).endswith('the 24 hours before are not all recorded for 4 of the agents')
+
+
+def test_half_of_an_axis_label_is_a_label_without_rounding():
+    top = lambda v: _node_eval('nice', ['nice'], f'nice({v})')  # noqa: E731
+    assert [top(v) for v in (2.4e6, 1.1e6, 90)] == [3e6, 2e6, 100]
+
+
+def test_a_model_with_half_of_the_usage_does_not_carry_most_of_it():
+    def head(share):
+        return dd.plain(_finding(rule='R05', scope=dict(model='model-a'), impact=dict(metric='weighted_units', value=9, qualifier='observed', share_of_window_weighted=share)), 7)['headline']
+    assert head(0.501) == 'model-a carries about half of the usage' and head(0.66) == 'model-a carries most of the usage'
+    assert dd.plain(_finding(scope=dict(profiles=['a', 'b'])), 7)['about'] == ['a', 'b']
+    counted = dd.plain(_finding(rule='R10', scope={}, impact=dict(metric='joined_tasks', value=0, qualifier='observed')), 7)
+    assert counted['size'] is None and counted['observation'].startswith('0 recorded outcomes')  # a count is not a size
+
+
 def test_page_line_never_says_zero_when_nothing_was_scored():
     unscored = dict(summary=dict(days_flagged=0, sessions_flagged=0), assessment=dict(days='insufficient_history', sessions='insufficient_history'))
     lead, assessed, _ = _node_eval('anomalyLine', ['anomalyLine'], f'anomalyLine({json.dumps(unscored)})')
@@ -112,6 +156,9 @@ def test_plain_finding_keeps_numbers_and_evidence_level():
 def test_an_estimated_size_never_carries_the_measured_mark(metric, qualifier):
     p = dd.plain(_finding(rule='R01', scope={}, impact=dict(metric=metric, value=44e6, qualifier=qualifier)), 14)
     assert not p['measured'] and p['evidence'] == 'Seen in your data, its size is estimated'
+    assert p['headline'] == 'Large cache writes follow idle gaps' and p['about'] == []  # no name in the scope: the title of the engine
+    named = dd.plain(_finding(rule='R01', scope=dict(source='combined', tool='mcp:docs'), impact=dict(metric=metric, value=44e6, qualifier=qualifier)), 14)
+    assert (named['headline'], named['about'], named['size']) == ('Output of mcp:docs takes up a lot of context', ['mcp:docs'], 44e6)
     assert dd.plain(_finding(rule='R12', evidence_level='experimentally_verified', impact=dict(metric='x', value=None, qualifier='experimental')), 7)['measured']
 
 
