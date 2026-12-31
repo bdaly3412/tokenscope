@@ -83,15 +83,20 @@ def _pct(vals, q):
     return outcomes._percentile(vals, q)
 
 
-def by_model(tasks, rows, meta, multipliers, window_profiles=None, gaps=None):
+def by_model(tasks, rows, meta, multipliers, window_profiles=None, gaps=None, deleted=None):
     """(joined tasks that have calls, each with its '_model'; the loose ones). A loose task's model is not established: it has
-    no calls in the ledger, is tied to them only by time, may have calls the record lacks, or which model dominates it depends on
+    no calls in the ledger, is tied to them only by time, may have calls the record lacks (`deleted`: outcomes.Deleted.load), or which model dominates it depends on
     calls without usage or without a model, or on use that its source counted and stored no call for (`gaps`: capture.load). It may
     have run on any model, so it counts against every claim about one."""
-    joined = outcomes.join(tasks, rows, meta, multipliers, window_profiles, gaps)
+    joined = outcomes.join(tasks, rows, meta, multipliers, window_profiles, gaps, deleted)
     for t in joined:
         t['_model'] = outcomes._dominant(t, 0, base_model)
     return [t for t in joined if t['link']], [t for t in joined if t['link'] != 'session' or t['_model'] in ('unknown', outcomes.UNDECIDED)]
+
+
+def lost_calls(joined, loose):
+    """How many of the tasks that by_model gave lost calls that were deleted, or may have."""
+    return sum(bool(t.get('deleted')) for t in joined) + sum(bool(t.get('deleted')) for t in loose if not t['link'])
 
 
 def rate_ends(tasks, loose):
@@ -210,6 +215,7 @@ def _target_block(key, joined, loose, by_key, meta, multipliers, base_key, band,
     assumed = sum(price_factor(model_of(by_key[k], meta), multipliers) is None for k in rows)
     actual = dict(total=rep['total_weighted'], per_task=rep['weighted_per_attempted_task'], successes=rep['accepted_with_calls'],
                   rows_with_assumed_multiplier=assumed, lower_bound=lower, tasks_with_capture_gap=rep['tasks_with_capture_gap'],
+                  tasks_with_deleted_calls=rep['tasks_with_deleted_calls'],
                   per_success=cps, per_success_ci95=rep['weighted_per_success_ci95'],
                   partially_unknown_tasks=rep['partially_unknown'] + rep['unknown_usage'], overlapping_tasks=rep['overlapping_tasks'])
     f = out['multiplier']
@@ -249,6 +255,8 @@ def _target_block(key, joined, loose, by_key, meta, multipliers, base_key, band,
     elif lower and rep['tasks_with_capture_gap']:
         out['verdict'] = (f"inconclusive: the source of {rep['tasks_with_capture_gap']} base tasks counted more use than their recorded calls hold, "
                           'so both costs are lower bounds')
+    elif lower and rep['tasks_with_deleted_calls']:
+        out['verdict'] = f"inconclusive: calls of {rep['tasks_with_deleted_calls']} base tasks {outcomes.GONE}, so both costs are lower bounds"
     elif lower:
         out['verdict'] = 'inconclusive: some recorded calls reported no usage or are not in the ledger, so both costs are lower bounds'
     elif rates is None:
@@ -270,9 +278,9 @@ def _target_block(key, joined, loose, by_key, meta, multipliers, base_key, band,
 
 
 def compare(tasks, rows, meta, multipliers, targets=None, base=None, band=DEFAULT_BAND, strata=None,
-            min_stratum=MIN_STRATUM, quality_target=None, seed=0, resamples=2000, window_profiles=None, damaged=None, gaps=None):
-    """tasks: parsed outcome tasks (outcomes.load_tasks / load_store). One block per target model. `gaps`: capture.load."""
-    joined, loose = by_model(tasks, rows, meta, multipliers, window_profiles, gaps)
+            min_stratum=MIN_STRATUM, quality_target=None, seed=0, resamples=2000, window_profiles=None, damaged=None, gaps=None, deleted=None):
+    """tasks: parsed outcome tasks (outcomes.load_tasks / load_store). One block per target model. `gaps`, `deleted`: as by_model."""
+    joined, loose = by_model(tasks, rows, meta, multipliers, window_profiles, gaps, deleted)
     by_key = {(r['profile'], r['event_id']): r for r in rows}
     seen = sorted({t['_model'] for t in joined} - set(MIXED))
     chosen, skipped = list(targets or ()), []
@@ -288,7 +296,8 @@ def compare(tasks, rows, meta, multipliers, targets=None, base=None, band=DEFAUL
     whole = not (loose or damaged) and not any(b['cost']['lower_bound'] for b in blocks if b.get('cost'))  # else a dropped target could be the cheapest
     best = min(meeting, key=lambda b: b['cost']['per_task'], default=None) if whole else None
     return dict(schema=SCHEMA, label=LABEL, **({'damaged': damaged} if damaged else {}), tasks=len(tasks), joined=len(joined), unjoined=len(tasks) - len(joined),
-                tasks_without_a_known_model=len(loose), tasks_with_capture_gap=sum(bool(t.get('gap')) for t in joined), base=base or 'every recorded task not dominated by the target', strata=strata, min_stratum=min_stratum,
+                tasks_without_a_known_model=len(loose), tasks_with_capture_gap=sum(bool(t.get('gap')) for t in joined),
+                tasks_with_deleted_calls=lost_calls(joined, loose), base=base or 'every recorded task not dominated by the target', strata=strata, min_stratum=min_stratum,
                 quality_target=quality_target, models_seen=seen, skipped_name_overlaps_base=skipped, mixed_tasks=sum(t['_model'] == 'mixed' for t in joined),
                 assumptions=[f'token volume band {band[0]:g}-{band[1]:g}x applied to every token part (a sensitivity range, not a measurement)',
                              'the target\'s multiplier is applied to the recorded tokens of each row; cache read/write shares are kept',
@@ -323,6 +332,8 @@ def render(d):
         lines.append(f"{d['tasks_without_a_known_model']} tasks count against every claim: no calls in the ledger, tied by time only, a record that may be incomplete, or a model that depends on calls without usage or without a record")
     if d['tasks_with_capture_gap']:
         lines.append(f"{d['tasks_with_capture_gap']} tasks have use that their source counted and stored no call for: their recorded cost is a lower bound")
+    if d['tasks_with_deleted_calls']:
+        lines.append(f"{d['tasks_with_deleted_calls']} tasks: {outcomes.LOST}: which model did them is not known, and what is left is a lower bound")
     if d['skipped_name_overlaps_base']:
         lines.append(f"skipped as default targets because the name overlaps the base (pass --to to force): {_s(', '.join(d['skipped_name_overlaps_base']))}")
     if d['strata']:
@@ -341,7 +352,8 @@ def render(d):
         if a['rows_with_assumed_multiplier']:
             lines.append(f"  WARNING: {a['rows_with_assumed_multiplier']:,} recorded calls ran on a model with no multiplier and count 1.0 in the actual cost; the change below inherits that")
         if c and c['lower_bound']:
-            lines.append('  cost on target is a lower bound: calls with unknown usage are left out' + (', and so are those that were never stored' if a['tasks_with_capture_gap'] else ''))
+            lines.append('  cost on target is a lower bound: calls with unknown usage are left out' + (', and so are those that were never stored' if a['tasks_with_capture_gap'] else '')
+                         + (', and those that were deleted' if a['tasks_with_deleted_calls'] else ''))
         if c:
             ch = c['change_vs_actual_pct']
             lines.append(f"  cost on target: {_n(c['per_task'])} units/task (band {_n(c['per_task_low'])}-{_n(c['per_task_high'])}); "
@@ -397,7 +409,7 @@ def run(args):
         mult = {**(sources.load_config(home).get('multipliers') or {}), **(args.multipliers or {})}
         sources.require_readable(home)
         rows, meta = sources.load_attempts(home), sources.load_sessions(home)
-        gaps = capture.load(home, rows, mult)
+        gaps, deleted = capture.load(home, rows, mult), outcomes.Deleted.load(home)
     except (InputError, outcomes.InputError) as e:
         print(f'tokenscope counterfactual: {e}', file=sys.stderr)
         return 3
@@ -406,7 +418,7 @@ def run(args):
         return 3
     try:
         d = compare(tasks, rows, meta, mult, args.to, args.from_, band, args.strata, args.min_stratum, args.quality_target,
-                    args.seed, args.resamples, args.profile, stats.get('damaged') or refresh.missing(refresh.behind(args)), gaps)
+                    args.seed, args.resamples, args.profile, stats.get('damaged') or refresh.missing(refresh.behind(args)), gaps, deleted)
     except InputError as e:
         print(f'tokenscope counterfactual: {e}', file=sys.stderr)
         return 3
