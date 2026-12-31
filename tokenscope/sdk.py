@@ -24,7 +24,7 @@ from pathlib import Path
 from . import sources
 from .core import measurement_health as measurement_health
 from .measure import from_transcript
-from .core import (DATED, HEALTH_RESERVE, RETENTION, SETUP_COUNTS, SETUP_FIELDS, SETUP_WORDS, SPLIT_COLUMNS, STUDY, TOKEN_FIELDS, LedgerFull, LedgerTooNew,
+from .core import (DATED, HEALTH_RESERVE, NOTE_SHARE, RETENTION, SETUP_COUNTS, SETUP_FIELDS, SETUP_WORDS, SPLIT_COLUMNS, STUDY, TOKEN_FIELDS, LedgerFull, LedgerTooNew,
                    Request, _busy_error, _has_table, _integer, _ledger_version, _stored_settings, _timestamp, admit, connect_writer, digest, disk_full, end_study, identifier, insert,
                    insert_setup, ledger_setting, maintain, max_ledger_bytes, model_id, note_deleted, prune, reader, retention_window, set_meta, study_mode,
                    task_name, writer_transaction)
@@ -516,7 +516,7 @@ class _Files:
         with writer_transaction(self.db):
             if study_mode(self.db):  # one that began in another process since the window was read
                 return 0
-            prune(self.db, ids)
+            prune(self.db, ids, self.max_bytes, NOTE_SHARE // 2)  # twice the notes: this can make room, and files give calls back
         self.checkpoint()
         self.deleted += len(ids)
         return len(ids)

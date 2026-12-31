@@ -186,6 +186,26 @@ def test_the_notes_are_bounded(tmp_path, clock, monkeypatch):  # noqa: F811
     assert 's4' not in kept  # a hash, not the id
 
 
+def test_the_notes_leave_room_for_calls_in_a_small_ledger(tmp_path, clock, monkeypatch):  # noqa: F811
+    """One session a call: the notes of the deleted ones once filled the ledger, and then nothing was recorded any more."""
+    monkeypatch.setenv(core.MAX_BYTES, str(core.MIN_LEDGER_BYTES))
+    keep(monkeypatch, 7)
+    record(clock, tmp_path, [(START + i * HOUR, f's{i}', 1) for i in range(1500)])  # raises LedgerFull when there is no room
+    with core.reader(sdk.ledger_path(tmp_path, 'bot')) as db:
+        noted, until = core.deleted_sessions(db)
+    assert 100 < len(noted) < 1000 and until > START  # what went without a note is still known
+
+
+def test_an_ingest_of_many_short_sessions_fits_a_small_ledger(tmp_path, capsys, clock, monkeypatch):  # noqa: F811
+    monkeypatch.setenv('TOKENSCOPE_HISTORY', '0')
+    monkeypatch.setenv(core.MAX_BYTES, str(core.MIN_LEDGER_BYTES))
+    root = files('codex', tmp_path / 'files', {f's{i}': [START - 1000 - i * 1200] for i in range(4000)})
+    assert ingest(capsys, 'codex', root, tmp_path / 'h')['ledger_full']
+    with core.reader(sdk.ledger_path(tmp_path / 'h', 'codex')) as db:
+        n, newest = db.execute('SELECT count(*), max(started_at) FROM requests').fetchone()
+    assert n > 100 and newest == START - 1000
+
+
 def test_a_deleted_call_without_a_session_may_have_been_any_tasks(tmp_path, capsys, clock, monkeypatch):  # noqa: F811
     keep(monkeypatch, 60)
     record(clock, tmp_path / 'h', LEFT)

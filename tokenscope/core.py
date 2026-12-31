@@ -720,6 +720,7 @@ DELETED_SESSIONS = '''CREATE TABLE IF NOT EXISTS deleted_sessions (
 ) WITHOUT ROWID'''
 TASK = 'task\0'  # before the id of a task that a deleted call was bound to; it is noted like a session
 MAX_DELETED_SESSIONS = 50_000  # about 3 MB; above it the oldest go, and count as deleted without a note
+NOTE_SHARE = 1024  # in a ledger that is nearly full, one for so many bytes of its limit: calls come before notes
 NOTED = 'deleted_sessions'  # the ledger_meta entry, JSON [the time up to which calls went without a note, how many were deleted by then]
 
 
@@ -767,12 +768,25 @@ def note_deleted(db, calls, pruned=0):
         db.executemany('''INSERT INTO deleted_sessions VALUES (?, ?, ?, ?) ON CONFLICT (session) DO UPDATE SET
             first_at = min(first_at, excluded.first_at), last_at = max(last_at, excluded.last_at), how = how | excluded.how''',
                        [(digest(sid) if sid else '', *x) for sid, x in seen.items()])
-        more = db.execute('SELECT count(*) FROM deleted_sessions').fetchone()[0] - MAX_DELETED_SESSIONS
-        if more > 0:
-            old = db.execute("SELECT session, last_at FROM deleted_sessions WHERE session <> '' ORDER BY last_at LIMIT ?", (more,)).fetchall()
-            db.executemany('DELETE FROM deleted_sessions WHERE session = ?', [(o[0],) for o in old])
-            until = max(until, old[-1][1])
     set_meta(db, {NOTED: json.dumps([until, _deleted_count(db) + pruned])})
+
+
+def bound_notes(db, max_bytes, share=NOTE_SHARE):
+    """Drop the oldest entries of deleted_sessions above what a ledger with this byte limit has room for. Call it after the calls went."""
+    if not _has_table(db, 'deleted_sessions'):
+        return
+    pages, free, size = (db.execute(f'PRAGMA {k}').fetchone()[0] for k in ('page_count', 'freelist_count', 'page_size'))
+    used = pages - free
+    full = _budget(used, size) + used * size + 2 * HEALTH_RESERVE > 0.9 * max_bytes  # as admit; twice, for the WAL index
+    most = min(MAX_DELETED_SESSIONS, max_bytes // share) if full else MAX_DELETED_SESSIONS
+    more = db.execute('SELECT count(*) FROM deleted_sessions').fetchone()[0] - most
+    if more <= 0:
+        return
+    old = db.execute("SELECT session, last_at FROM deleted_sessions WHERE session <> '' ORDER BY last_at LIMIT ?",
+                     (more + most // 50,)).fetchall()  # some at a time: finding the oldest sorts them all
+    if old:
+        db.executemany('DELETE FROM deleted_sessions WHERE session = ?', [(o[0],) for o in old])
+        set_meta(db, {NOTED: json.dumps([max(_not_noted(db), old[-1][1]), _deleted_count(db)])})
 
 
 def deleted_sessions(db):
@@ -783,9 +797,9 @@ def deleted_sessions(db):
     return noted, _not_noted(db)
 
 
-def prune(db, ids):
+def prune(db, ids, max_bytes=DEFAULT_LEDGER_BYTES, share=NOTE_SHARE):
     """Delete the rows of these ``(event_id,)`` with all that belongs to them, count them and note how late they began and of
-    which sessions they were."""
+    which sessions they were. ``max_bytes``: the limit of the ledger, ``share``: see NOTE_SHARE."""
     before = deleted_until(db)
     found = (db.execute(f'''SELECT session_id, started_at, event_id, kind, (SELECT b.hermes_task_id FROM task_bindings b
         WHERE b.hermes_task_id = requests.hermes_task_id) FROM requests WHERE event_id = ? AND {dated()}''', i).fetchone() for i in ids)
@@ -803,6 +817,7 @@ def prune(db, ids):
     add_health(db, {'pruned': len(ids)})
     count = db.execute("SELECT count FROM observer_health WHERE name = 'pruned'").fetchone()[0]
     set_meta(db, {DELETED: json.dumps([max(until, before[0] if before else 0.0), count])})
+    bound_notes(db, max_bytes, share)
 
 
 def maintain(db, path, max_bytes):
@@ -842,7 +857,7 @@ def maintain(db, path, max_bytes):
             stale = db.execute('''DELETE FROM cache_fingerprints WHERE rowid IN
                 (SELECT rowid FROM cache_fingerprints WHERE retain_until < ? LIMIT 64)''', (now,)).rowcount
         if ids:
-            prune(db, ids)
+            prune(db, ids, max_bytes)
             admit(db, path, max_bytes)
     if ids:
         blocked = wal_pressing(db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone())
