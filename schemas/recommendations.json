@@ -44,6 +44,7 @@
         "unknown_usage_calls": { "type": "integer", "minimum": 0 },
         "cache_unreported_calls": { "type": "integer", "minimum": 0 },
         "failed_calls_recorded": { "type": "integer", "minimum": 0 },
+        "tool_output": {"type": "object", "description": "Whether the tool output behind these calls was read. Where it was not, finding nothing about tool results does not mean there is nothing.", "required": ["status", "not_checked"], "properties": {"status": {"enum": ["checked", "partial", "not_checked", "no_calls"]}, "not_checked": {"type": "array", "items": {"type": "string"}}}},
         "tool_results": { "type": "integer", "minimum": 0 },
         "failed_calls_left_out": { "type": "integer", "minimum": 0 },
         "other_attempts_left_out": { "type": "integer", "minimum": 0 },

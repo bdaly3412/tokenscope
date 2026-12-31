@@ -111,7 +111,7 @@ def discover(home, want, days=7, project=None, profiles=None, claude_dir=None):
     from . import optimise as op
     links = _usable(home)
     views = [('all', None), ('all', profiles or None), ('hermes', None), ('hermes', profiles or None)]
-    if op._records_claude(Path(home)):
+    if op.profile.CLAUDE_AGENT in op.sources.recorded(home):
         views.append(('all', [op.profile.CLAUDE_AGENT]))
     for i, (source, only) in enumerate(views):
         if (source, only) in views[:i]:

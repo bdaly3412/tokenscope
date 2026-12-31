@@ -195,6 +195,12 @@ function renderCtx(ctx) {
 }
 
 // ---- attention: findings ----
+// What to say where tool results were not all read: '' when they were. Without it an empty list reads as good news.
+function unread(cov) {
+  const who = cov?.not_checked || [];
+  return who.length ? `Tool output ${cov.status === 'partial' ? 'partly checked' : 'not checked'} (${who.map(label).join(', ')}): repeated reads and large results may be missing.` : '';
+}
+
 function renderLook(opt, rec) {
   const sec = SECTIONS.look;
   const items = (opt.findings || []).map((f) => ({ ...f, p: f.plain || { headline: f.title, observation: f.impact, evidence: titled(f.evidence_level), measured: f.evidence_level === 'observed' } }));
@@ -205,7 +211,9 @@ function renderLook(opt, rec) {
   }
   const shown = items.slice(0, 3);
   document.getElementById('look-meta').textContent = items.length ? `${shown.length} of ${items.length} \u00b7 last ${state.days} days` : `last ${state.days} days`;
+  const gap = unread(opt.tool_output || rec.tool_output);
   if (!items.length) {
+    if (gap) return settle(sec, stateBox('Not fully checked', gap + ' No other rule found a pattern strong enough to act on in this window.'));
     return settle(sec, stateBox('Nothing stands out', opt.conclusion === 'abstain' || opt.status === 'ok'
       ? 'No rule found a pattern strong enough to act on in this window. That is not proof there is nothing to improve: short or sparse history cannot support a finding.'
       : 'No findings for this scope.'));
@@ -251,6 +259,7 @@ function renderLook(opt, rec) {
   });
   const nodes = [list, el('p', 'hint order', opt.order || 'Ordered by strength of evidence. Sizes are not compared between cards.')];
   if (opt.note) nodes.push(el('p', 'hint', opt.note));
+  if (gap) nodes.push(el('p', 'hint', gap));
   if (opt.coverage?.retention_limited) nodes.push(el('p', 'hint', 'Retention limits coverage to ' + opt.coverage.covered_days + ' days.'));
   if (items.length > 3) {
     nodes.push(disclose(`View ${items.length - 3} more finding${items.length - 3 === 1 ? '' : 's'}`, more));
@@ -621,13 +630,14 @@ function prepareTools(get, days, ctl) {
       return;
     }
     if (data.data_age_s != null) noteAge(data.data_age_s);
+    const gap = unread(data.tool_output);
     if (!data.tool_results) {
-      body.replaceChildren(el('p', 'hint', 'No tool results recorded for this scope.'));
+      body.replaceChildren(el('p', 'hint', gap || 'No tool results recorded for this scope.'));
       return;
     }
     const rows = data.tools.map(t => el('tr', '', el('td', 'l', t.tool), el('td', '', num(t.calls)),
       el('td', '', num(t.result_tokens)), el('td', '', t.upper_bound ? 'Up to ' : '', num(t.reread_tokens))));
-    body.replaceChildren(el('p', 'hint', 'Estimated re-reads multiply result size by later turns. Upper bounds can exceed total usage. Do not add them to measured tokens.'),
+    body.replaceChildren(...(gap ? [el('p', 'hint', gap)] : []), el('p', 'hint', 'Estimated re-reads multiply result size by later turns. Upper bounds can exceed total usage. Do not add them to measured tokens.'),
       el('div', 'tablewrap', el('table', 'tbl', el('thead', '', el('tr', '',
         ...['Tool', 'Calls', 'Result tokens (est.)', 'Re-reads (est.)'].map(t => el('th', '', t)))), el('tbody', '', ...rows))), ...roundTrips(data.round_trips));
   }

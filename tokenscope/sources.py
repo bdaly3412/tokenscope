@@ -357,6 +357,82 @@ def load_agent_tool_results(home, only=None, since=None, big_tokens=20_000, dirs
     return out
 
 
+def recorded(home):
+    """The profiles and agents of this home that have a ledger and are not excluded from reports."""
+    return {name for name, d in profile_dirs(Path(home)) if (d / 'tokenscope' / 'ledger.sqlite3').is_file()}
+
+
+def reads_claude(home, only=None, source='all', claude_dir=None):
+    """Whether a report may read Claude Code's transcripts. --home does not move them, so 'all' reads them only for a home
+    that records Claude Code (or for a folder that was named): a demo or other separate home would otherwise report this
+    person's own work, and tool results without their calls have the wrong input to be a share of."""
+    if only and 'agent:claude-code' not in only:
+        return source == 'claude-code'
+    return source == 'claude-code' or source == 'all' and bool(claude_dir or 'agent:claude-code' in recorded(home))
+
+
+def load_outputs(home, only=None, since=None, big_tokens=20_000, source='all', claude_dir=None, dirs=None):
+    """Every tool result a report about this home may use, and what was read to get them: ``(results, read)``.
+    Hermes results come first (``read['hermes_results']`` of them), from state.db; then Claude Code transcripts; then
+    Codex and OpenCode files. ``read`` also holds ``hermes`` (profiles whose state.db was read), ``claude`` (session ids
+    seen in transcripts) and ``agents`` (``load_agent_tool_results``' coverage). Shared like ``load_tool_results``."""
+    def load(floor):
+        read = dict(hermes=set(), claude=set(), agents={}, hermes_results=0)
+        out = []
+        if source in ('hermes', 'all'):
+            out = list(load_tool_results(home, only, floor, big_tokens, read=read['hermes']))
+            read['hermes_results'] = len(out)
+        if reads_claude(home, only, source, claude_dir):
+            from . import claudecode
+            out += claudecode.load_tool_results(claudecode.default_dir(claude_dir), floor, big_tokens, read=read['claude'])
+        if source == 'all':
+            out += load_agent_tool_results(home, only, floor, big_tokens, dirs=dirs, covered=read['agents'])
+        return out, read
+
+    if SCAN_TTL <= 0 or since is None:
+        return load(since)
+    floor = since - since % 60  # as _memo: concurrent callers share one scan and each takes its own window of it
+    _scans.ttl = SCAN_TTL
+    rows, read = _scans.get_or_compute(('outputs', str(Path(home)), tuple(only) if only is not None else None, floor,
+                                        big_tokens, source, str(claude_dir or None), str(dirs or None)), lambda: load(floor))
+    keep = [(i < read['hermes_results'], dict(r)) for i, r in enumerate(rows) if (r.get('ts') or 0) >= since]
+    return [r for _, r in keep], dict(read, hermes_results=sum(h for h, _ in keep))
+
+
+def output_coverage(rows, read):
+    """Whether the tool output behind these ledger calls was read: ``status`` 'checked', 'partial', 'not_checked' or
+    'no_calls', and ``not_checked``, the profiles and agents with a session whose output was not. Where it was not,
+    "no finding about tool results" means nothing."""
+    sessions = {}
+    for r in rows:
+        sessions.setdefault(r['profile'], set()).add(r['session_id'])
+    missing, some = [], False
+    for profile, wanted in sorted(sessions.items()):
+        kind = profile.removeprefix('agent:')
+        unreadable = 0
+        if kind == profile:  # Hermes: one state.db holds every session of the profile
+            seen = wanted if profile in read['hermes'] else set()
+        elif kind == 'claude-code':
+            seen = read['claude']
+        else:  # an agent with no reader (SDK, OTLP) has no entry
+            got = read['agents'].get(kind) or {}
+            seen, unreadable = got.get('read') or set(), got.get('unreadable') or 0
+        if wanted - seen or unreadable:
+            missing.append(profile)
+        some = some or bool(wanted & seen)
+    return dict(status='no_calls' if not sessions else 'checked' if not missing else 'partial' if some else 'not_checked',
+                not_checked=missing)
+
+
+def not_checked_text(cov):
+    """One sentence for a report whose tool findings may be missing, or ''."""
+    if not cov['not_checked']:
+        return ''
+    how = 'partly checked' if cov['status'] == 'partial' else 'not checked'
+    return (f"Tool output {how} ({', '.join(p.removeprefix('agent:') for p in cov['not_checked'])}): repeated reads and large "
+            'results may be missing.')
+
+
 def tool_name(v):
     """A tool name as recorded, or 'unknown' when it is not a plain identifier (file values are untrusted)."""
     return v if type(v) is str and _PLAIN_ID.fullmatch(v) else 'unknown'
@@ -809,7 +885,7 @@ SCAN_TTL = 0
 SCAN_MAX_ENTRIES = 8
 SCAN_MAX_CELLS = 2_000_000
 _scans = TTLCache(ttl=0, max_entries=SCAN_MAX_ENTRIES, max_weight=SCAN_MAX_CELLS,
-                  weigh=lambda rows: sum(len(r) for r in rows), name='scans')
+                  weigh=lambda v: sum(len(r) for r in (v[0] if type(v) is tuple else v)), name='scans')  # tuple: load_outputs
 
 
 def scan_cache_clear():

@@ -100,13 +100,14 @@ def tools(home, only=None, days=7, now=None, trips=False):
     """`trips` adds the round-trip report: one more ledger read, so only the page that shows it asks for it."""
     now = now or time.time()
     since = now - days * 86400
-    results = sources.load_tool_results(home, _only(only), since)
+    results, read = sources.load_outputs(home, _only(only), since)
+    cov = sources.output_coverage(sources.load_attempts(home, _only(only), since), read)
     d = attrib.tools_report(results, top=15)
     for t in d['tools'] + d['terminal_families']:
         t['upper_bound'] = t['upper_bound_calls'] > 0
     keys = ('note', 'terminal_note', 'tool_results', 'bounded_results', 'cce_calls', 'cce_calls_terminal',
             'cce_calls_mcp', 'tools', 'terminal_families')
-    out = dict({k: d[k] for k in keys}, days=days)
+    out = dict({k: d[k] for k in keys}, days=days, tool_output=cov)
     if trips:
         out['round_trips'] = roundtrip.public(roundtrip.analyse(
             sources.load_requests(home, _only(only), since, columns=roundtrip.COLUMNS), results,
@@ -117,9 +118,10 @@ def tools(home, only=None, days=7, now=None, trips=False):
 def waste(home, only=None, days=7, now=None):
     now = now or time.time()
     since = now - days * 86400
-    d = attrib.waste_report(sources.load_attempts(home, _only(only), since, columns=attrib.WASTE_COLUMNS),
-                            sources.load_tool_results(home, _only(only), since))
-    out = dict(days=days, heuristic_note=d['heuristic_note'], estimate_note='tokens are chars/4 or ledger counts: estimates',
+    rows = sources.load_attempts(home, _only(only), since, columns=attrib.WASTE_COLUMNS)
+    results, read = sources.load_outputs(home, _only(only), since)
+    d = attrib.waste_report(rows, results)
+    out = dict(days=days, tool_output=sources.output_coverage(rows, read), heuristic_note=d['heuristic_note'], estimate_note='tokens are chars/4 or ledger counts: estimates',
                **{k: d[k] for k in ('unknown_cache_write_calls', 'idle_gap_rebuilds', 'idle_gap_rebuilds_unknown',
                                     'failed_calls_left_out', 'other_attempts_left_out')},
                 findings=[dict(what=f['kind'].replace('_', ' '), kind=f['kind'], count=f['count'], tokens=f['tokens'],
@@ -195,8 +197,9 @@ def _ends(part):
 def recommendations(home, only=None, days=7, now=None, context=True):
     now = now or time.time()
     only, since = _only(only), now - days * 86400
-    rows, failed, other = sources.split_answered(sources.load_attempts(home, only, since))
-    results = sources.load_tool_results(home, only, since)
+    every = sources.load_attempts(home, only, since)
+    rows, failed, other = sources.split_answered(every)
+    results, read = sources.load_outputs(home, only, since)
     cfg = sources.load_config(home)
     recs = {}
 
@@ -239,7 +242,7 @@ def recommendations(home, only=None, days=7, now=None, context=True):
             'Ask this tool for narrower results, or move its output out of the chat.', 'estimate')
     ordered = [recs[k] for k in PRIORITY if k in recs]
     out = dict(days=days, label=LABEL, note='rule-based from measured data; no savings are promised',
-               failed_calls_left_out=failed, other_attempts_left_out=other,
+               failed_calls_left_out=failed, other_attempts_left_out=other, tool_output=sources.output_coverage(every, read),
                recommendations=[dict(rank=i, **r) for i, r in enumerate(ordered[:MAX_RECS], 1)])
     return with_context(out, home, only, now) if context else out
 
@@ -324,7 +327,7 @@ def optimise(home, only=None, days=7, now=None):
     page computes nothing. Scope values are names (tool, profile, model), never paths or session ids."""
     from . import optimise as op
     # Shared outcome and experiment stores have no trusted profile ownership, even for a combined scope.
-    doc = op.build(home, only, days, now, scope_sessions=True, include_shared_evidence=False)
+    doc = op.build(home, only, days, now, 'all', scope_sessions=True, include_shared_evidence=False)
     c = doc['coverage']
     keep = lambda f: dict(  # noqa: E731
         priority=f['priority'], id=f['id'], rule=f['rule'], status=f['status'], evidence_level=f['evidence_level'],
@@ -336,6 +339,7 @@ def optimise(home, only=None, days=7, now=None):
         plain=plain(f, days), reason=f['recommendation']['reason'], tradeoffs=f['recommendation']['tradeoffs'],
         cause=f['possible_cause'], alternatives=f['alternative_explanations'][:3])
     return dict(days=days, label=LABEL, schema=doc['schema'], conclusion=doc['conclusion'], order=ORDER_NOTE,
+                tool_output=c['tool_output'],
                 coverage=dict(covered_days=c['covered_days'], requested_days=c['requested_days'],
                               retention_limited=c['retention_limited'], outcomes_joined=c['outcomes']['joined'],
                               failed_calls_left_out=c['failed_calls_left_out']),

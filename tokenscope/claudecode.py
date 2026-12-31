@@ -463,15 +463,23 @@ def _dump(v):
         return ''
 
 
-def load_tool_results(claude_dir, since=None, big_tokens=20_000, stats=None):
+def load_tool_results(claude_dir, since=None, big_tokens=20_000, stats=None, read=None):
     """One dict per tool_result block, as ``sources.load_tool_results``: session, tool, chars, ts, later_calls
     (deduped assistant API calls after it in the same context, up to a compaction boundary), bounded (such a
     boundary exists), path (Read file_path, forward slashes), family (shell tools), unreferenced (results >=
     big_tokens: no later assistant text/tool input shares a distinctive identifier). A subagent is its own
-    context (session = '<sessionId>:<agentId>'). ``stats`` (a Counter) gets 'images', 'corrupt_line', 'oversize_line', 'link'."""
+    context (session = '<sessionId>:<agentId>'). ``stats`` (a Counter) gets 'images', 'corrupt_line', 'oversize_line', 'link'.
+    ``read``, a set, receives the session ids whose lines were read. A file last written over a day before ``since``
+    cannot hold a result of the window and is not opened."""
     stats = Counter() if stats is None else stats
     out = []
     for path in transcripts(claude_dir, stats):
+        if since is not None:
+            try:
+                if path.stat().st_mtime < since - 86400:
+                    continue
+            except OSError:
+                pass  # opening it says what is wrong
         ctx, uses, calls = {}, {}, set()  # ctx key -> [epoch, calls in epoch {epoch: n}]; tool_use id -> (name, path, family)
         agent = path.stem if path.parent.name == 'subagents' else ''
         pending, rows = {}, []  # ctx -> [(row, remaining ids, seen)]; (row, ctx, epoch, n_at_result)
@@ -479,6 +487,8 @@ def load_tool_results(claude_dir, since=None, big_tokens=20_000, stats=None):
             kind, msg = obj.get('type'), obj.get('message')
             key = (_s(obj.get('sessionId')) or 'unknown', agent)  # not obj['agentId']: some user lines of a subagent file lack it
             st = ctx.setdefault(key, [0, Counter()])
+            if read is not None:
+                read.add(key[0])
             if kind == 'system' and obj.get('subtype') == COMPACT or obj.get('isCompactSummary') is True:
                 st[0] += 1
             elif kind == 'assistant' and type(msg) is dict:
