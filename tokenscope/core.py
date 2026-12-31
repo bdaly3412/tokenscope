@@ -427,6 +427,16 @@ def _switch_to_wal(db):
             time.sleep(0.005)
 
 
+def _close_to_others(path):
+    """Only the owner may read a ledger: it says which models were used and when. SQLite gives its sidecars the same mode, but
+    those that are there already keep theirs."""
+    if os.name == 'posix':
+        for name in (path.name, f'{path.name}-wal', f'{path.name}-shm'):
+            with suppress(OSError):  # no such sidecar, or a filesystem without modes
+                file = path.with_name(name)
+                file.chmod(file.stat().st_mode & 0o700)
+
+
 def connect_writer(db_path, *, max_bytes=None, retention_seconds=None):
     """Open a ledger for writing, create or upgrade it, and store the settings this process was given (``ledger_setting``)."""
     given, max_bytes = max_bytes, max_ledger_bytes() if max_bytes is None else max_bytes
@@ -440,6 +450,8 @@ def connect_writer(db_path, *, max_bytes=None, retention_seconds=None):
         # First, before any pragma or write that could touch a ledger from a newer tokenscope.
         if (version := _ledger_version(db)) > LEDGER_SCHEMA_VERSION:
             _refuse_newer(path, version)
+        if version < LEDGER_SCHEMA_VERSION:  # new, or of an earlier version; not at every open, so that sharing it on purpose holds
+            _close_to_others(path)
         if given is None:
             max_bytes = _outgrown(db) or max_ledger_bytes(db)
         mode = db.execute('PRAGMA journal_mode').fetchone()[0]
