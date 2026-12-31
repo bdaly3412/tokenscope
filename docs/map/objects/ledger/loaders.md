@@ -21,7 +21,7 @@ Reports span profiles and SDK agents; one unreadable database must not break the
 
 - Home: argument, `TOKENSCOPE_HOME`, `HERMES_HOME` (a profile maps to its root), Windows `LOCALAPPDATA`, `~/.hermes`: `tokenscope/sources.py:hermes_home`.
 - `tokenscope/sources.py:profile_dirs` lists `default`, `profiles/*`, then `agent:<name>` from `tokenscope/agents/*`; a `tokenscope/exclude` file hides one (`tokenscope/sources.py:EXCLUDE_MARKER`).
-- `agents=False` for Hermes-only reads: `tokenscope/sources.py:latest_main_by_profile`, `tokenscope/sources.py:_each_state`. So agent ledgers have no session metadata or tool results here.
+- `agents=False` for Hermes-only reads: `tokenscope/sources.py:latest_main_by_profile`, `tokenscope/sources.py:_each_state`. `tokenscope/sources.py:latest_contexts` reads every ledger and passes over subagent calls (`tokenscope/sources.py:_main_chat`). So agent ledgers have no session metadata or tool results here.
 - `tokenscope/sources.py:_load_requests` returns successful rows only; `tokenscope/sources.py:load_latency_rows` returns main calls including failures. Unreadable ledgers are skipped silently; a missing requested column raises.
 - Days before `tokenscope/sources.py:ledger_start` are unknown, not zero.
 - `tokenscope/sources.py:_load_tool_results` reads Hermes `state.db` (`messages`). It returns sizes, read path and command family, never content. Its docstring says `path` is a basename; the code returns the whole path argument.

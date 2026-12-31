@@ -233,6 +233,27 @@ def _tool_results(args, home, only, since, big=20_000):
     return out
 
 
+def _ago(seconds):
+    return (f'{seconds // 60} min ago' if seconds < 5400 else
+            f'{round(seconds / 3600)} h ago' if seconds < 172800 else f'{round(seconds / 86400)} days ago')
+
+
+def _context_text(data):
+    """One line per chat, the newest first, then the ledgers without a reading."""
+    from .sources import NO_SIZE
+
+    why = (NO_SIZE if any(u['reason'] == NO_SIZE for u in data['unread']) else
+           'no main chat call to read' if data['unread'] else 'no main call recorded')
+    lines = [] if data['pct'] is not None else [f'context: unknown ({why})']
+    for c in sorted(data['chats'], key=lambda c: -c['started_at']):
+        old = 'idle, old reading' if c['status'] == 'idle' else c['status']
+        note = "; default size, the model's is not known" if c['cap_source'] == 'default' else ''
+        lines.append(f"context {c['context_tokens']:,} / {c['cap']:,} ({c['pct']}%) {old} (profile {c['profile']}, "
+                     f"session {c['session']}, {_ago(c['age_s'])}{note})")
+    lines += [f"context: {u['profile']} unknown, last call {_ago(u['age_s'])}: {u['reason']}" for u in data['unread']]
+    return '\n'.join(lines)
+
+
 def _v2(args):
     import time
 
@@ -256,12 +277,8 @@ def _v2(args):
                              multipliers=getattr(args, 'multipliers', None) or None)
         text = summary.render(data, args.command)
     elif args.command == 'context':
-        data = summary.context_meter(home, only)
-        why = data['pct'] is None and ('no main call recorded' if summary.latest_main(home, only) is None
-                                       else 'latest main call reported no prompt size')
-        text = (f'context: unknown ({why})' if why else
-                f"context {data['context_tokens']:,} / {data['cap']:,} ({data['pct']}%) {data['status']} "
-                f"(profile {data['profile']}, session {data['session']})")
+        data = summary.context_meter(home, only, now)
+        text = _context_text(data)
     elif args.command == 'tools':
         results = _tool_results(args, home, only, since)
         data = attrib.tools_report(results)

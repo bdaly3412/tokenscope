@@ -178,6 +178,12 @@ def _json(text):
         return None
 
 
+def main_calls(data_dir, sid):
+    """Whether this session is a chat and not a subagent's (the session table's parent_id); None when it does not say."""
+    meta = session_meta(data_dir, {sid}).get(sid)
+    return None if meta is None or not meta['parent_known'] else meta['parent'] is None
+
+
 def session_meta(data_dir, wanted):
     """{session id: dict(cwd, parent, parent_known)} from the session table (directory, parent_id)."""
     out = {}

@@ -164,7 +164,7 @@ def evaluate(home, only, budgets, now, multipliers=None, context_max_age_h=CONTE
         last = sources.latest_main(home, only)
         age = None if last is None else now - last['started_at']
         stale = age is not None and age > context_max_age_h * 3600
-        m = summary.context_meter(home, only)
+        m = dict(pct=None) if last is None or last['input_tokens'] is None else summary._chat(last, lim=summary.limits(home))
         why = ('latest main call reported no prompt size' if last is not None and last['input_tokens'] is None
                else f'latest main call is older than {context_max_age_h:g}h' if stale else 'no main call recorded')
         out.append(_rule('context_pct', budgets['max_context_pct'], None if stale else m['pct'], f'{why} (context unknown)'))

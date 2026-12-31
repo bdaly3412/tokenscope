@@ -175,16 +175,20 @@ def _waste(home, only, days, now):
 def context_waste(home, a, now):
     only = _only(home, a['agent'])
     d, found = _waste(home, only, a['days'], now)
-    ctx = None
-    if a['agent'] in ('all', 'hermes'):
-        c = dd.context(home, only if a['agent'] == 'hermes' else None, now)
-        ctx = {k: c[k] for k in ('status', 'context_tokens', 'cap', 'pct', 'handoff_soon', 'handoff_now')}
+    c = dd.context(home, only, now)
+    ctx = {k: c[k] for k in ('status', 'context_tokens', 'cap', 'pct', 'handoff_soon', 'handoff_now')}
+    ctx['chats'] = [dict({k: x[k] for k in ('session', 'status', 'context_tokens', 'cap', 'pct', 'cap_source', 'measured_at')},
+                         agent=_label(x['profile'])) for x in c['chats']]
+    ctx['unread'] = [dict({k: x[k] for k in ('reason', 'measured_at')}, agent=_label(x['profile'])) for x in c['unread']]
     out = dict(days=a['days'], agent=a['agent'], note=d['estimate_note'], heuristic_note=d['heuristic_note'],
                unknown_cache_write_calls=d['unknown_cache_write_calls'], findings=found, context=ctx)
     text = (f"Last {a['days']} days ({a['agent']}): " + ('; '.join(f"{f['what']}: {f['count']} (~{_num(f['tokens'])} tokens)" for f in found)
                                                            or 'no waste findings')
             + (f". {d['unknown_cache_write_calls']} calls did not report cache writes, so rebuilds may be missing" if d['unknown_cache_write_calls'] else '')
-            + '. Token figures are estimates.')
+            + '. Token figures are estimates.'
+            + ''.join(f" Context of the latest {x['agent']} chat: {x['context_tokens']:,} of {x['cap']:,} tokens ({x['status']}, "
+                      f"measured {x['measured_at']}{', default size' if x['cap_source'] == 'default' else ''})." for x in ctx['chats'])
+            + ''.join(f" No context reading for {x['agent']}: {x['reason']}." for x in ctx['unread']))
     return text, out
 
 
