@@ -1014,8 +1014,8 @@ def build_parser():
     ck.add_argument('--json', action='store_true')
     ck.add_argument('--strict', action='store_true',
                     help='exit 4 when nothing breached but a rule is unknown (too little history, or something could not be measured)')
-    ck.add_argument('--context-max-age-hours', type=_positive, default=24,
-                    help='context rule is unknown when the latest main call is older than this (default 24)')
+    ck.add_argument('--context-max-age-hours', type=_positive, default=6,
+                    help='context rule is unknown when the latest main call is older than this (default 6, when `context` calls it idle)')
     ck.add_argument('--profile', action='append', help='only these profiles (default: all)')
     ck.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
     for flag, what in (('max-5h', 'weighted units per rolling 5h'), ('max-day', 'weighted units per rolling day'),
