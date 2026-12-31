@@ -1,5 +1,6 @@
 """Speed guards without timing (#231): files are read in processes only where that pays and the caller is the command
 line, the result is the same as reading them one by one, and stored request bodies are never parsed."""
+import concurrent.futures
 import json
 import os
 import subprocess
@@ -50,7 +51,7 @@ def test_files_read_in_processes_give_the_same_answer(transcripts, monkeypatch):
     assert len(one_by_one[0]) == 5
     monkeypatch.setattr(fanout, 'WORKERS', 2)
     monkeypatch.setattr(fanout, 'MIN_BYTES', 0)
-    with mock.patch.object(fanout, 'ProcessPoolExecutor', wraps=fanout.ProcessPoolExecutor) as pool:
+    with mock.patch.object(concurrent.futures, 'ProcessPoolExecutor', wraps=concurrent.futures.ProcessPoolExecutor) as pool:
         together = everything(transcripts)
     assert pool.call_count == 2
     assert together == one_by_one
@@ -61,13 +62,13 @@ def test_without_processes_the_files_are_read_here(transcripts, monkeypatch):
     one_by_one = everything(transcripts)
     monkeypatch.setattr(fanout, 'WORKERS', 2)
     monkeypatch.setattr(fanout, 'MIN_BYTES', 0)
-    with mock.patch.object(fanout, 'ProcessPoolExecutor', side_effect=PermissionError):
+    with mock.patch.object(concurrent.futures, 'ProcessPoolExecutor', side_effect=PermissionError):
         assert everything(transcripts) == one_by_one
 
 
 def test_few_bytes_and_library_callers_start_no_process(transcripts, monkeypatch, tmp_path):
     monkeypatch.setattr(fanout, 'WORKERS', 1)
-    with mock.patch.object(fanout, 'ProcessPoolExecutor', side_effect=AssertionError('started a process')):
+    with mock.patch.object(concurrent.futures, 'ProcessPoolExecutor', side_effect=AssertionError('started a process')):
         cli.main(['today', '--home', str(tmp_path / 'none')])  # a test or a host passes its arguments
         assert fanout.WORKERS == 1
         with mock.patch.object(sys, 'argv', ['tokenscope', 'today', '--home', str(tmp_path / 'none')]):
@@ -134,3 +135,10 @@ def test_the_processes_end_when_the_command_is_killed(tmp_path):
     finally:
         p.kill()
     assert all(x.with_suffix('.on').exists() for x in paths)
+
+
+def test_a_hook_does_not_load_what_only_large_reports_need():
+    """A third of the start of every hook, ingest and statusline went into importing these."""
+    code = "import sys; from tokenscope import claudecode, cli, hookrun; print([m for m in ('logging', 'multiprocessing', 'concurrent.futures') if m in sys.modules])"
+    r = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, cwd=Path(__file__).resolve().parents[1])
+    assert r.stdout.strip() == '[]', r.stdout + r.stderr

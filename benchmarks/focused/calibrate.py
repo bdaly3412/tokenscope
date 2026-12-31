@@ -18,7 +18,7 @@ import time
 import tasks
 
 sys.path.insert(0, str(tasks.ROOT.parent.parent))
-from tokenscope import evalharness  # noqa: E402
+from tokenscope import compressexp, evalharness  # noqa: E402
 
 MIN_PREFIX_GAP = 7500
 SIZES = ((0.05, 56), (0.13, 86), (0.26, 130))  # share of tasks whose two runs disagree -> tasks for the full experiment
@@ -109,6 +109,16 @@ def main(argv=None):
         return 1
     state = tasks.state_dir()
     state.mkdir(parents=True, exist_ok=True, mode=0o700)
+    name = json.loads((tasks.ROOT / 'experiment.json').read_text(encoding='utf-8'))['experiment']
+    try:
+        with compressexp.only_copy(state / 'home', name, 'the calibration of ' + name):  # its attempts clear the same work folder
+            return measure(a, names, state)
+    except compressexp.ExpError as ex:
+        print(f'stopped: {ex}')
+        return 1
+
+
+def measure(a, names, state):
     if a.screen:
         return screen(state, 'screen-1' if a.run_id == 'calibration' else a.run_id)
     version = subprocess.run(['claude', '--version'], capture_output=True, text=True, check=True).stdout.strip()

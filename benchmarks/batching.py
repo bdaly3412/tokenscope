@@ -16,20 +16,17 @@ show: how often a real model batches, whether it stays correct, or what it saves
 Run: uv run python benchmarks/batching.py [--blocks 3] [--out benchmarks/reports/batching.json]
 """
 
-import argparse
 import json
 import math
 import os
 import sys
-import tempfile
 import time
 import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from tokenscope import compressexp, sdk  # noqa: E402
-from tokenscope.diagnose import DEFAULT_WEIGHTS as W  # noqa: E402
+# The agent and the check run once per attempt in a process of their own, so each imports only what it uses.
 
 PREFIX, RESULT, COMMAND, ANSWER = 20_000, 120, 60, 80  # tokens: starting context, one result, one command, final answer
 TASKS = 12
@@ -55,11 +52,13 @@ def calls_for(arm, kind, n, cache):
 
 
 def units(calls):
+    from tokenscope.diagnose import DEFAULT_WEIGHTS as W
     return sum((i - r - w) * W['uncached'] + r * W['cache_read'] + w * W['cache_write'] + o * W['output'] for i, r, w, o in calls)
 
 
 def agent(home, work, task, kind, n, cache):
     """The scripted agent: really reads the files, writes an answer, records one usage event per simulated call."""
+    from tokenscope import sdk
     arm = os.environ['TOKENSCOPE_ARM']
     d = Path(work) / task
     got, name = [], 'f0'
@@ -118,6 +117,10 @@ def expected(info, arm, kind, cache):
 
 
 def main():
+    import argparse
+    import tempfile
+    from tokenscope import compressexp
+    from tokenscope.diagnose import DEFAULT_WEIGHTS as W
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument('--blocks', type=int, default=3)
     ap.add_argument('--out', type=Path)

@@ -1,4 +1,5 @@
 """Exposure is evidence from a run, not a view of today's retained history."""
+import functools
 import json
 import sqlite3
 import sys
@@ -157,9 +158,11 @@ def test_real_corrupt_history_is_unknown_even_with_other_covered_profile(tmp_pat
     assert ev.exposure_evidence(tmp_path, attempt, declaration, ['good']) is None
 
 
-def test_real_exclusive_sqlite_lock_is_unknown(tmp_path):
+def test_real_exclusive_sqlite_lock_is_unknown(tmp_path, monkeypatch):
     from tokenscope import evalharness as ev
 
+    # The lock is real and is waited for; SQLite's own 5 s for each reader would add nothing but time.
+    monkeypatch.setattr(sqlite3, 'connect', functools.partial(sqlite3.connect, timeout=0.2))
     now = time.time()
     path = _state_fixture(tmp_path, 'locked', now)
     _state_fixture(tmp_path, 'good', now)
