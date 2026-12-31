@@ -7,7 +7,7 @@ from collections import defaultdict
 from contextlib import closing
 from pathlib import Path
 
-from .core import reader
+from .core import read_only, reader
 from .measure import (  # noqa: F401  (usage_known is re-exported: the one rule for known usage)
     add, bounds, cache_write, public, silent_writers, tally, tokens_known, usage_known)
 
@@ -30,7 +30,7 @@ def state_sessions(state_db):
         path = Path(state_db).resolve()
         if not path.exists():
             return models, parents, status
-        with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
+        with closing(sqlite3.connect(read_only(path), uri=True)) as db:
             db.execute('SELECT 1 FROM sessions LIMIT 1')
             status = 'ok'
             try:

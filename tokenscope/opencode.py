@@ -75,7 +75,7 @@ def databases(data_dir, skipped):
 def _ro(path):
     """Open the database strictly read-only: the database file is never modified. (SQLite may still create its ``-shm``
     sidecar when OpenCode keeps the database in WAL mode.)"""
-    db = sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True)  # as_uri escapes ? # % in the path
+    db = sqlite3.connect(core.read_only(Path(path).resolve()), uri=True)  # it escapes ? # % in the path
     db.text_factory = lambda raw: raw.decode('utf-8', 'replace')  # one text that is no UTF-8 must not cost the whole database
     return db
 

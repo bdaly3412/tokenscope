@@ -924,13 +924,21 @@ def undated():
     return f'started_at IS NULL OR started_at < 0 OR started_at > {time.time()!r}'
 
 
+def read_only(path):
+    """The SQLite address that opens an absolute path for reading only. ``Path.as_uri`` loads an HTTP client on Python 3.14,
+    a sixth of the time a status line takes."""
+    from urllib.parse import quote  # here: what opens no ledger, such as a hook, does not wait for it
+
+    return ('file://' + quote(os.fsencode(path)) if os.name == 'posix' else path.as_uri()) + '?mode=ro'
+
+
 @contextmanager
 def reader(db_path):
     path = Path(db_path).resolve()
     if not path.exists():
         yield None
         return
-    with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
+    with closing(sqlite3.connect(read_only(path), uri=True)) as db:
         db.row_factory = sqlite3.Row
         db.execute('BEGIN')
         yield db

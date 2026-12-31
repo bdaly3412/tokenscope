@@ -13,7 +13,7 @@ from collections import Counter
 from contextlib import closing
 from pathlib import Path
 
-from .core import dated, deleted_until, reader, undated
+from .core import dated, deleted_until, read_only, reader, undated
 from .measure import answered
 from .ttlcache import TTLCache
 
@@ -86,7 +86,7 @@ OK_ROWS = "outcome = 'success' AND "
 
 
 def _ro(path):
-    return sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True)
+    return sqlite3.connect(read_only(Path(path).resolve()), uri=True)
 
 
 def _require_columns(db, name, columns):

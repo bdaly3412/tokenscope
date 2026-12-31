@@ -1,4 +1,7 @@
 """What a daily command must not read or load. Counts of steps, reads and modules, never of seconds."""
+import os
+import subprocess
+import sys
 import time
 from contextlib import closing, contextmanager
 from pathlib import Path
@@ -58,3 +61,20 @@ def test_the_data_line_of_a_window_reads_that_window(home, monkeypatch):
     monkeypatch.setattr(core, 'reader', reader)
     assert health.trust(home, since=NOW - 86400)['calls'] == 10
     assert count[0] < OLD
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='Path.as_uri writes the address there')
+def test_the_address_of_a_ledger_is_that_of_the_path(tmp_path):
+    for name in ('plain', "a b?#%25&=~+,;@:!$'()*é", os.fsdecode(b'\xff')):
+        path = tmp_path / name / 'x.db'
+        assert core.read_only(path) == path.as_uri() + '?mode=ro'
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='Path.as_uri writes the address there')
+def test_a_status_line_loads_no_http_client(home):
+    code = ("import sys; from tokenscope import cli; cli.main(['statusline', '--home', sys.argv[1]]); "
+            "sys.exit(', '.join({'http.client', 'urllib.request'} & set(sys.modules)) or 0)")
+    done = subprocess.run([sys.executable, '-c', code, str(home)], input='{}', capture_output=True, text=True,
+                          cwd=Path(__file__).resolve().parents[1])
+    assert done.returncode == 0, done.stderr
+    assert '24h 1.1k tok' in done.stdout

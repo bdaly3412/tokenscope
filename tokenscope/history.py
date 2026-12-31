@@ -587,7 +587,7 @@ class Record:
             try:
                 if self.stored:
                     self.bytes = store.stat().st_size
-                    with closing(sqlite3.connect(store.resolve().as_uri() + '?mode=ro', uri=True, timeout=5, isolation_level=None)) as src:
+                    with closing(sqlite3.connect(core.read_only(store.resolve()), uri=True, timeout=5, isolation_level=None)) as src:
                         _check(src)
                         src.backup(db)
             except (HistoryError, OSError, sqlite3.Error) as error:
@@ -685,7 +685,7 @@ def past_days(home, only, rows, starts, first, now, meta=None, mult=None, *, gap
         if not store.is_file():
             continue
         if more := last >= first:
-            with suppress(OSError, sqlite3.Error), closing(sqlite3.connect(store.resolve().as_uri() + '?mode=ro', uri=True, timeout=5)) as db:
+            with suppress(OSError, sqlite3.Error), closing(sqlite3.connect(core.read_only(store.resolve()), uri=True, timeout=5)) as db:
                 more = _meta(db).get('start', 0) < last * DAY  # else it began with the ledger: nothing to gain from reading it
         found.append((name, folder, last, more))
     for name, folder, last, more in found:
