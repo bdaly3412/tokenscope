@@ -30,6 +30,7 @@ FACTS = {
     'data_trust.undated_calls': 'rows by whether they have a usable start time; no usage counter',
     'model_resolved_from_state_db': 'calls', 'fingerprint_rows': 'calls', 'offset_s': 'a time',
     'calls_without_a_session': 'calls by whether they have a session id',
+    'other_models': 'models by the names in the calls; no usage counter',
     'children': 'sessions in the tree', 'unjoined': 'tasks tied to no call', 'overlapping_tasks': 'tasks',
     'attribution_sessions.inferred': 'sessions by how their project is known', 'attribution_sessions.explicit': 'sessions',
     'attribution_sessions.unavailable': 'sessions',

@@ -99,6 +99,18 @@ def _iso(t):
     return datetime.datetime.fromtimestamp(t, UTC).strftime('%Y-%m-%dT%H:%M:%SZ')
 
 
+def _main_model(rs, meta, mult):
+    """(the model that used the most, how many others there were). A session can change model, so its first one says little."""
+    names = {m for r in rs if (m := model_of(r, meta))}
+    if len(names) < 2:
+        return next(iter(names), None), 0
+    used = dict.fromkeys(sorted(names), 0.0)
+    for r in rs:
+        if m := model_of(r, meta):
+            used[m] += weighted_bounds(r, DEFAULT_WEIGHTS, mult, meta)[0]
+    return max(used, key=used.get), len(names) - 1
+
+
 def _session(key, rs, meta, mult, project, shared, silent):
     sid, m = key[1], session_meta(meta, key, shared)
     last = max(r['ended_at'] or r['started_at'] for r in rs)
@@ -106,8 +118,8 @@ def _session(key, rs, meta, mult, project, shared, silent):
     w, w_unknown, span = _price(rs, meta, mult)
     peaks = [r['input_tokens'] for r in rs if r['input_tokens'] is not None]
     writes = [x for x in (cache_write(r, silent) for r in rs) if x is not None]
-    return dict(session=sid8(sid), profile=rs[0]['profile'], model=next((r['model'] for r in rs if r['model']), None)
-                or (m or {}).get('model') or 'unknown',
+    model, others = _main_model(rs, meta, mult)
+    return dict(session=sid8(sid), profile=rs[0]['profile'], model=model or (m or {}).get('model') or 'unknown', other_models=others,
                 project=project[0] if m else 'unmatched', project_id=project[1], calls=len(rs), failed_calls=_failed(rs),
                 weighted_bounds=public(span),
                 weighted=None if w is None else round(w), weighted_unknown_rows=w_unknown,
@@ -331,9 +343,10 @@ def render_models(d):
 
 def render_sessions(d):
     tree = d['tree']
+    more = lambda s: f" (+{s['other_models']} other)" if s['other_models'] else ''
     return '\n'.join([f"sessions ({d['label']}), top {len(d['sessions'])} of {d['total_sessions']}"
                       f"{' by delegation tree' if tree else ''}"] + [
-        f"{s['session']} {s['profile']}/{s['model']} {s['project']}  calls {s['calls']:,}  weighted {_wt(s)}  "
+        f"{s['session']} {s['profile']}/{s['model']}{more(s)} {s['project']}  calls {s['calls']:,}  weighted {_wt(s)}  "
         f"peak {_n(s['peak_prompt_tokens'])}  {s['first_call']}..{s['last_call']} ({s['duration_s']:g}s)  "
         f"rebuilds {figure(s['cache_rebuilds'], s['cache_write_unknown_calls'])}" + (f"  tree of {s['sessions']}" if tree else '  delegated' * s['delegated'])
         for s in d['sessions']] + ([f"no session id: {d['unattributed']['calls']:,} calls, weighted {_wt(d['unattributed'])}"]
