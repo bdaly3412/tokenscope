@@ -8,10 +8,26 @@ These keep TokenScope safe to install. Pull requests that break them will be ask
 
 1. **Standard library only** at runtime. Test-only dependencies (`pytest`, `fastapi`, `httpx`, `pytest-xdist`) are fine.
 2. **Observe only.** Never modify a Hermes request, response, route or config, and make no model or network calls.
-3. **Unknown is not zero.** A missing usage field stays `NULL` and is shown as unknown.
+3. **Unknown is not zero.** A missing usage field stays `NULL` and is shown as unknown. The [rules every report keeps](#rules-every-report-keeps) follow from it.
 4. **No money claims.** Numbers are a proxy, not billing; do not add dollar or savings figures.
 5. **Hooks must not block.** Anything on the request path returns immediately; slow work goes to a background thread.
 6. User-facing text addresses "you" or "the user", never a specific person.
+
+### Rules every report keeps
+
+`tests/test_invariants.py` checks these for every command, MCP tool and dashboard route. It finds them by itself, so a new one is tested from the start.
+
+1. **No call vanishes.** The recorded calls are the calls in the report plus the calls it says it left out, with the reason.
+2. **Reading again changes nothing.** The same files can be ingested any number of times, before and after rows expire, and the totals stay the same.
+3. **Every surface agrees.** The command line, dashboard, MCP server and HTML report give the same answer for the same agent and window.
+4. **Every agent is treated alike.** The same work gives the same result for Hermes, Claude Code, Codex and OpenCode, or the report says why not.
+5. **"Not checked" is never "none".** When a source is missing, cannot be read or was not asked for, no report looks as if there was nothing in it.
+6. **A count of rows is never more than the rows.**
+7. **Different things stay different.** Two folders with the same name, or two profiles with the same session id, are not added together.
+
+If a rule cannot hold for your report, add it to the table of that rule in the test, with the reason. A reason has to be one that you can also tell the user.
+
+The test writes one made-up workload as the data of all four agents (`tests/synthetic_homes.py`). A failure names the seed. `TOKENSCOPE_INVARIANT_SEEDS=5 python -m pytest -q -n auto tests/test_invariants.py` adds five larger random homes.
 
 ## Your first PR
 

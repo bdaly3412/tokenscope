@@ -6,7 +6,7 @@ verified: 2026-12-26 1aedf4e
 title: measurement
 description: What a missing number means - known usage, bounds, comparisons, session identity.
 files: [tokenscope/measure.py, tokenscope/claims.py]
-tests: [tests/test_measurement_integrity.py, tests/test_claims.py, tests/test_measure_inventory.py, tests/test_report_contract.py]
+tests: [tests/test_measurement_integrity.py, tests/test_claims.py, tests/test_measure_inventory.py, tests/test_report_contract.py, tests/test_invariants.py]
 ---
 
 # measurement
