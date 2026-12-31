@@ -89,6 +89,12 @@ def _ro(path):
     return sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True)
 
 
+def _require_columns(db, name, columns):
+    have = {r[1].lower() for r in db.execute('PRAGMA table_info(requests)')}
+    if have and not set(columns) <= have:  # no table at all: the caller's query fails and the ledger is skipped
+        raise ValueError(f"ledger of profile {name} lacks column(s): {', '.join(sorted(set(columns) - have))}")
+
+
 def _load_requests(home, only=None, since=None, columns=None, attempts=False):
     """Ledger rows from all profiles, each tagged with 'profile': successful responses only, or with `attempts` every
     attempt (also failed calls and stream handoffs, whose usage is usually unknown). `columns` (a tuple of requests-table column
@@ -107,10 +113,7 @@ def _load_requests(home, only=None, since=None, columns=None, attempts=False):
                 if db is None:
                     continue
                 if columns:
-                    have = {r[1] for r in db.execute('PRAGMA table_info(requests)')}
-                    have = {h.lower() for h in have}
-                    if have and not set(columns) <= have:  # no table at all: the query below fails and the ledger is skipped
-                        raise ValueError(f"ledger of profile {name} lacks column(s): {', '.join(sorted(set(columns) - have))}")
+                    _require_columns(db, name, columns)
                 # the unary + keeps SQLite from walking the index to read nearly every row
                 q = f"SELECT {sel} FROM requests WHERE {'' if attempts else OK_ROWS}{dated('+started_at')}" + (
                     ' AND started_at >= ?' if since is not None else '')
@@ -119,6 +122,38 @@ def _load_requests(home, only=None, since=None, columns=None, attempts=False):
             continue
     rows.sort(key=lambda r: r['started_at'] or 0)
     return rows
+
+
+def load_active_calls(home, only, since, columns):
+    """The answered main calls that began at or after ``since``, and every earlier one of a session that has such a call: what
+    ``load_attempts`` with these ``columns`` and no ``since`` holds of them, in its order. The rest of the history is passed over
+    inside SQLite, so what is held grows with the window and not with the ledger."""
+    rows, main = [], f"kind = 'main' AND {OK_ROWS}{dated('+started_at')}"
+    for name, d in profile_dirs(home, only):
+        try:
+            with reader(d / 'tokenscope' / 'ledger.sqlite3') as db:
+                if db is None:
+                    continue
+                _require_columns(db, name, columns)
+                rows += [dict(r, profile=name) for r in db.execute(
+                    f"""SELECT {', '.join(columns)} FROM requests WHERE {main} AND (+started_at >= ?1 OR session_id IN (
+                        SELECT session_id FROM requests WHERE kind = 'main' AND {OK_ROWS}{dated()} AND started_at >= ?1
+                        AND session_id <> '')) ORDER BY rowid""", (since,))]
+        except (OSError, sqlite3.Error):
+            continue
+    rows.sort(key=lambda r: r['started_at'] or 0)
+    return rows
+
+
+def each_ledger(home, only, read):
+    """``[read(profile name, db)]`` of the ledgers that can be read, for a report that counts rows while they are read instead of
+    holding them. As in the loaders, one that fails part way adds nothing."""
+    out = []
+    for name, d in profile_dirs(home, only):
+        with contextlib.suppress(OSError, sqlite3.Error), reader(d / 'tokenscope' / 'ledger.sqlite3') as db:
+            if db is not None:
+                out.append(read(name, db))
+    return out
 
 
 def session_index(home, only=None):
@@ -178,6 +213,20 @@ def load_undated(home, only=None):
     return rows
 
 
+def _latency_window(since):
+    return dated('+r.started_at') + (' AND r.started_at >= ?' if since is not None else '')
+
+
+def latency_rows(name, db, since=None):
+    """The rows of one ledger for ``load_latency_rows``, one at a time."""
+    timed = db.execute("SELECT 1 FROM sqlite_master WHERE name = 'request_timing'").fetchone()
+    q = ('SELECT r.*, t.event_id IS NOT NULL AS timed, t.first_chunk_at, t.finish_reason FROM requests r '
+         'LEFT JOIN request_timing t ON t.event_id = r.event_id' if timed else
+         'SELECT r.*, 0 AS timed, NULL AS first_chunk_at, NULL AS finish_reason FROM requests r')
+    return (dict(r, profile=name) for r in db.execute(f"{q} WHERE r.kind = 'main' AND {_latency_window(since)}",
+                                                      (since,) if since is not None else ()))
+
+
 def load_latency_rows(home, only=None, since=None, left_out=None):
     """Main-call ledger rows (success and failed) since `since`, each tagged with 'profile', 'timed' (a
     `request_timing` row exists), 'first_chunk_at' and 'finish_reason'. A ledger without the 0.6 timing table gives
@@ -189,14 +238,9 @@ def load_latency_rows(home, only=None, since=None, left_out=None):
             with reader(d / 'tokenscope' / 'ledger.sqlite3') as db:
                 if db is None:
                     continue
-                window = dated('+r.started_at') + (' AND r.started_at >= ?' if since is not None else '')
-                where = f" WHERE r.kind = 'main' AND {window}"
-                timed = db.execute("SELECT 1 FROM sqlite_master WHERE name = 'request_timing'").fetchone()
-                q = ('SELECT r.*, t.event_id IS NOT NULL AS timed, t.first_chunk_at, t.finish_reason FROM requests r '
-                     'LEFT JOIN request_timing t ON t.event_id = r.event_id' if timed else
-                     'SELECT r.*, 0 AS timed, NULL AS first_chunk_at, NULL AS finish_reason FROM requests r') + where
-                rows += [dict(r, profile=name) for r in db.execute(q, (since,) if since is not None else ())]
+                rows += latency_rows(name, db, since)
                 if left_out is not None:
+                    window = _latency_window(since)
                     left_out['auxiliary'] += db.execute(f"SELECT count(*) FROM requests r WHERE r.kind IS NOT 'main' AND {window}",
                                                         (since,) if since is not None else ()).fetchone()[0]
         except (OSError, sqlite3.Error):
