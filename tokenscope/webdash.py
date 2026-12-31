@@ -21,6 +21,7 @@ import http.server
 import json
 import os
 import secrets
+import select
 import shutil
 import socket
 import sqlite3
@@ -30,12 +31,13 @@ import threading
 import time
 import webbrowser
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from . import dashboard_data as dd
-from . import refresh, sources
+from . import claudecode, fanout, refresh, sources
 from .core import dated, reader
 from .ttlcache import TTLCache
 
@@ -70,6 +72,7 @@ ROUTES = {
     'context': (None, lambda h, o, d, n: dd.context(h, o, n), False),  # chat age moves with the clock: never cached
     'windows': (None, lambda h, o, d, n: dd.windows(h, o, n), True),
 }
+
 
 
 def _iso(epoch):
@@ -188,6 +191,7 @@ class Service:
         self.states = {}  # how the last update of each agent went
         self.cache = TTLCache(ttl=CACHE_TTL, max_entries=ROUTE_CACHE_MAX, name='web-routes', stale=CACHE_STALE)
         self.busy = _Busy()
+        self.turns = fanout.Turns()
         self.refresher = ThreadPoolExecutor(max_workers=1, thread_name_prefix='tokenscope-refresh')
         self._revalidated = float('-inf')
         self._closed = False
@@ -242,8 +246,9 @@ class Service:
     def update(self, force=False):
         return dict(status='ok', updates=self._updates(self.start(force)))
 
-    def handle(self, route, query):
-        """-> (HTTP status, payload). Input errors are 400; everything that fails inside a builder is 200 + status 'error'."""
+    def handle(self, route, query, gone=None):
+        """-> (HTTP status, payload). Input errors are 400; everything that fails inside a builder is 200 + status 'error'.
+        ``gone()``: whether the caller has left; what nobody waits for is not computed (raises ``fanout.Gone``)."""
         try:
             if route == 'sources':
                 return 200, self.sources(refresh=_flag(query, 'refresh'))
@@ -273,13 +278,27 @@ class Service:
             if not (known or route in ('trust', 'health')) or not any((d / 'tokenscope' / 'ledger.sqlite3').is_file()
                                                          for n, d in sources.profile_dirs(self.home, only)):
                 return 200, dict(status='missing', scope=scope, issues=['no ledger found for this scope'])
-            return 200, self._compute(route, only, days, scope, _flag(query, 'refresh'), build, cached)
+            return 200, self._compute(route, only, days, scope, _flag(query, 'refresh'), build, cached, gone)
         except Exception as exc:  # health: allow BLE001 -- the message may hold paths; class name only
             return 200, dict(status='error', issues=[f'{route} raised {type(exc).__name__}'])
 
-    def _compute(self, route, only, days, scope, refresh, build, cached):
+    def _read_ahead(self, only, days):
+        """Have the reader processes go through the transcripts before this route takes its turn: they work beside it."""
+        with suppress(Exception):  # the route reads them itself and says what went wrong
+            if fanout.WORKERS > 1 and sources.reads_claude(self.home, only):
+                claudecode.load_tool_results(claudecode.default_dir(None), self.now() - days * 86400)
+
+    def _compute(self, route, only, days, scope, refresh, build, cached, gone):
+        asker = threading.current_thread()
+
         def compute():
-            out = dict(build(self.home, only, days, self.now()), status='ok', scope=scope)
+            heavy = route in dd.HEAVY
+            # a stale answer is renewed for whoever asks next, also when the one who was given it has left
+            left = gone if threading.current_thread() is asker else None
+            if heavy and not (left and left()):
+                self._read_ahead(only, days)
+            with nullcontext() if route in dd.NO_TURN else self.turns.turn(heavy=heavy, gone=left):
+                out = dict(build(self.home, only, days, self.now()), status='ok', scope=scope)
             if route == 'models':
                 out['totals'] = headline(out)
             return out
@@ -403,6 +422,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             except OSError:
                 pass
 
+    def _gone(self):
+        """The page aborts what a new range or a reload made useless: it closes the connection."""
+        try:
+            return bool(select.select([self.connection], [], [], 0)[0]) and not self.connection.recv(1, socket.MSG_PEEK)
+        except OSError:
+            return True
+
     def _allowed_host(self):
         port = self.server.server_address[1]
         host = (self.headers.get('Host') or '').lower()
@@ -425,7 +451,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         if path.startswith('/api/'):
             if not hmac.compare_digest((self.headers.get(TOKEN_HEADER) or '').encode(), token.encode()):
                 return self._send(403, dict(status='error', issues=['token required']))
-            code, body = self.server.service.handle(path[5:], query)
+            try:
+                code, body = self.server.service.handle(path[5:], query, self._gone)
+            except fanout.Gone:
+                self.close_connection = True
+                return None
             return self._send(code, body)
         if path.startswith('/static/') and path[8:] in self.server.files and path[8:] != 'index.html':
             name = path[8:]  # a table lookup: the request never becomes a filesystem path
