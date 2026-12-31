@@ -661,7 +661,7 @@ def usage_context(s):
     cost = (tied['total_weighted'] / tied['accepted_with_calls']
             if len(s.tied) >= MIN_TASKS and tied['accepted_with_calls'] and tied['total_weighted'] is not None else None)
     why = ([f"{', '.join(clean(p) for p in uncovered)} not recorded for part of the earlier days"] if uncovered else []) + (
-        [f'no change is given because {missing} calls reported no usage'] if missing else [])
+        [f'no change is given because {missing} calls did not report all of their usage'] if missing else [])
     return dict(
         weighted_units=None if weighted is None else round(weighted), active_days=len(cur_days),
         weighted_per_active_day=None if per_day is None else round(per_day),

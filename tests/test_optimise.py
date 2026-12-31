@@ -1033,3 +1033,9 @@ def test_exposure_split_takes_only_the_later_calls_it_needs():
     r['later_calls'] = 9  # more later calls than the ledger has: the shortfall is unattributed, never guessed
     out = exposure_split(S(), [r])
     assert out['unattributed_tokens'] == 100 * (1 + 9 - 4) and out['cache_read_tokens'] == 150
+
+
+def test_a_call_that_lacks_one_counter_is_not_said_to_have_reported_no_usage():
+    rows = [dict(row(f'w{i}', 0, NOW - 3600 * (i + 1), 20_000, read=10_000), cache_write_tokens=None) for i in range(3)]
+    basis = doc_of(snap(rows=rows))['usage_context']['baseline']['basis']
+    assert '3 calls did not report all of their usage' in basis and 'reported no usage' not in basis
