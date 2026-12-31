@@ -73,7 +73,7 @@ arm-blocks, so each starts cold and is warm inside. One run at a time, each arm 
 
 1. *Quality*: per task, the arm's pass rate minus the baseline's. The `guarded` rule: the lower end of a Student-t interval over tasks
    with one added task in which the arm loses everything, and the exact binomial bound on the share of tasks lost, must both be within
-   the margin. The second was added on 2026-12-31, before any run. Computed by `quality_bound()` in `compressexp.py` and applied by the report's `non-inferior` verdict (`quality_bound` in JSON).
+   the margin. The second was added on 2026-12-31, before any comparison run. Computed by `quality_bound()` in `compressexp.py` and applied by the report's `non-inferior` verdict (`quality_bound` in JSON).
 2. *Cost*: `cost_ratio` and `cost_change` of `compress-experiment report`, weighted units per attempt, failed attempts included. Both must be
    below no change, and the ratio at every price corner.
 
