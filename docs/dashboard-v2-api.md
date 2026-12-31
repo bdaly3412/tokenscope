@@ -29,3 +29,16 @@ Tool results are read as the CLI reads them ([mcp.md](mcp.md)): Hermes `state.db
 Recommendation order is a **fixed priority**, not a score (evidence sizes mix weighted units, tokens and upper-bound re-reads and are never compared): 1 `context` (main chat >= 120K, always first), 2 `home_folder` (home-folder share of weighted units > 50%), 3 `idle_gap_cache_rebuilds`, 4 `tool_reread` (one tool > 40% of re-read tokens and >= 100K), 5 `repeated_file_reads`, 6 `results_over_20k_tokens` (cut when 5 are already shown). Measured findings precede estimates. `measured` = ledger counts; `estimate` = chars/4 results or upper-bound re-read. The page drops the `context` recommendation when its context card already leads with the same hand-off, and the Waste section omits kinds already listed as recommendations.
 
 CLI: `tokenscope tools --terminal` adds terminal families (JSON always includes them) and a `cce calls` line (terminal `cce` + `mcp:cce`).
+
+## Updates (standalone only)
+
+The standalone server adds `updates` to `/api/sources` and returns it from `POST /api/update` ([automatic update](commands.md#automatic-update)). The Hermes tabs stay read-only: they show the profile that Hermes records live, and have no such route.
+
+`updates: [{agent, label, state, updated_at, note}]`, one entry per ledger that was filled from an agent's own files, else `[]`:
+
+- `agent`: the source id, such as `agent:claude-code`. `label`: the name to show.
+- `updated_at`: UTC time of the last read that took in every new file, `null` when unknown. Show it as unknown, not as now.
+- `note`: text to show beside the time, or `null` when there is nothing to say.
+- `state`: `updated` (new files were read), `current` (nothing new, or looked at less than 60 s ago), `stored` (not looked at since the server started), `running` (still going on in the background), `busy`, `failed`, `unreadable`, `read_only`, `missing`, `other_folder`, `unlinked`, `off`.
+
+A page sends `POST /api/update` with the `X-TokenScope-Token` header and no body when it opens, and `POST /api/update?force=1` for Refresh, waits for the answer, then loads its data. It shows one line per entry.

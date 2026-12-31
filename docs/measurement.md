@@ -201,6 +201,7 @@ The interval formula follows from linearity, as described above; there is no mac
 |---|---|---|
 | calls in the last 24h, last recorded call | calls that *started* then are in the ledger | that the agent is running now (`agent_liveness` is always `unknown`) |
 | last successful ingestion | when the Hermes observer, an `ingest` run or the SDK last had a write accepted, new or already recorded | that everything was read. A Hermes or SDK run that found nothing to write is not recorded. Unknown for older ledgers and `demo` data |
+| last brought up to date | when an ingest last read every new file in the agent's folder | that the newest response is in: one that may still be streaming is left for later. A file that could not be read keeps the earlier time |
 | missing counters, contradictory cache rows | retained rows | anything about calls that never reached the ledger |
 | calls without a usable start time | retained rows whose start time is missing, not a number, negative or out of range | that they fall outside your window: they may belong to any period |
 | dropped, duplicates refused, pruned | counts the observer saved; `null` means no count was recorded | zero |

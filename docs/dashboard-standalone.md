@@ -6,18 +6,19 @@ A local web page over every ledger TokenScope can read: Hermes profiles and `age
 tokenscope dashboard [--home HOME] [--port N] [--no-open] [--days N]
 ```
 
-It prints a URL such as `http://127.0.0.1:53124/?token=...` and opens it in your browser (`--no-open` to only print). `--port 0` (default) picks a free port. `--days` is the range the page opens with (1-90, anything else is rejected; the page also clamps `?days=` to 1-90). Ctrl-C stops it. Import data first if the page is empty: `tokenscope ingest claude-code`, `tokenscope ingest codex`.
+It prints a URL such as `http://127.0.0.1:53124/?token=...` and opens it in your browser (`--no-open` to only print). `--port 0` (default) picks a free port. `--days` is the range the page opens with (1-90, anything else is rejected; the page also clamps `?days=` to 1-90). Ctrl-C stops it. Import data first if the page is empty: `tokenscope init`. After that the dashboard [brings those agents up to date](commands.md#automatic-update) when it starts, when the page opens and when you press Refresh; the page says when each was last brought up to date. `--no-ingest` switches this off.
 
 ## Security model
 
-The server is read-only and meant for one person on one machine.
+The server is meant for one person on one machine. It never changes an agent's files. Its one request that writes brings TokenScope's own ledgers up to date.
 
 | Control | What it does |
 |---|---|
 | Loopback only | Binds `127.0.0.1`; there is no option to bind anything else. |
 | Per-run token | `secrets.token_urlsafe(32)`, new on every start. The page needs `?token=` in its URL; every `/api/*` request needs it as the `X-TokenScope-Token` header (the page's script reads it from its own URL). Wrong or missing: HTTP 403. Compared in constant time. Static `app.js` and `app.css` hold no data and need no token. |
 | Host check | `Host` must be `127.0.0.1:<port>` or `localhost:<port>`, so a DNS-rebinding page cannot read it. A present `Origin` must be the same origin. |
-| Methods | GET and HEAD only; everything else is 405. No CORS headers are ever sent, so other sites cannot read responses. |
+| Methods | GET and HEAD, which never write, and `POST /api/update`; everything else is 405. No CORS headers are ever sent, so other sites cannot read responses. |
+| The write | `POST /api/update` needs the token header, an `Origin` header that is the dashboard's own (a missing one is refused, since browsers always send it with a POST), and no body. A `Sec-Fetch-Site` header must say `same-origin`. Another site does not know the token, and to send the header at all its browser must first ask with `OPTIONS`, which is refused. The request takes no path or agent name: the server reads only folders the home has already ingested. |
 | Browser policy | `Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; ...; frame-ancestors 'none'` (no inline script or style, no external fonts, CDNs or requests), `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store` on the API. |
 | Nothing from a request becomes a path | Static files are looked up by name in a table of the three shipped files (`/static/../x` is 404). `source=` is compared with the list of known ledgers and never used as a path; an unknown value is `400 {"status":"error","issues":["unknown source"]}`. |
 | Logging | The request line is never logged (the page URL carries the token). Only the start-up banner is printed. |
@@ -44,13 +45,13 @@ Every disclosure is a native `<details>` element, so it opens with Enter or Spac
 
 Standalone `sessions` groups by profile and session ID. Summaries add `tokens` (null per incomplete field), `cache_share` (paired reporting rows), and up to 48 `points` with ordinal, start UTC, model, input, output, cache read and write. Longer sessions retain 47 evenly spaced call indices plus the largest reported prompt, deduplicated. Other clients keep the original response.
 
-All routes are `GET /api/<route>?days=&source=` with the token header. Payloads are the ones in [dashboard-v2-api.md](dashboard-v2-api.md) (`overview models sessions trend anomalies tools waste optimise recommendations context windows`), plus `status` and `scope: {source, label}`. `models` additionally carries `totals` (the headline sums) and `weights` (the default weighting, for the formula). Additive fields for the page: `anomalies.assessment` (`days` and `sessions`: `assessed`, `insufficient_history` or `nothing_to_assess`), `context.attention` (the chat a hand-off warning is about, or null) and `context.chats[].measured_at` (UTC), and per finding in `optimise` a `plain` card (`headline`, `observation`, `evidence`, `measured`) plus `reason`, `tradeoffs`, `cause` and `alternatives`; `optimise.order` says how cards are ordered. `refresh=1` bypasses the cache.
+`POST /api/update` brings the ledgers up to date, waits 2 seconds at most and returns `{status, updates}`; `?force=1` (the Refresh button) also when that was done less than 60 seconds ago. All other routes are `GET /api/<route>?days=&source=` with the token header. Payloads are the ones in [dashboard-v2-api.md](dashboard-v2-api.md) (`overview models sessions trend anomalies tools waste optimise recommendations context windows`), plus `status` and `scope: {source, label}`. `models` additionally carries `totals` (the headline sums) and `weights` (the default weighting, for the formula). Additive fields for the page: `anomalies.assessment` (`days` and `sessions`: `assessed`, `insufficient_history` or `nothing_to_assess`), `context.attention` (the chat a hand-off warning is about, or null) and `context.chats[].measured_at` (UTC), and per finding in `optimise` a `plain` card (`headline`, `observation`, `evidence`, `measured`) plus `reason`, `tradeoffs`, `cause` and `alternatives`; `optimise.order` says how cards are ordered. `refresh=1` bypasses the cache.
 
-`/api/sources` returns `{status, sources: [{id, kind: "hermes-profile"|"agent", label, calls, first_call, last_call}]}`: counts and UTC times only.
+`/api/sources` returns `{status, sources: [{id, kind: "hermes-profile"|"agent", label, calls, first_call, last_call}], updates}`: counts, UTC times and the state of [each update](dashboard-v2-api.md#updates-standalone-only).
 
 `status`: `ok`; `missing` (no ledger for the scope: shown as how-to-get-data, never as zeros); `error` (+ `issues`). `unavailable`, `partial` and `empty` from the Hermes tab are not used here: the builders run in-process, and a window with no calls is an `ok` payload with `calls: 0` that the page words as "no calls in this window".
 
-Payloads are cached 30 s per route, source and range (bounded, single-flight, `tokenscope/ttlcache.py`); an older payload is served for up to 5 more minutes while one background refresh recomputes it, and the page then shows "cached Ns ago". The page's Refresh button asks for fresh data. Ledger scans are shared by the routes of one page load and dropped 5 s after the last one.
+Payloads are cached 30 s per route, source and range (bounded, single-flight, `tokenscope/ttlcache.py`); an older payload is served for up to 5 more minutes while one background refresh recomputes it, and the page then shows "cached Ns ago". The page's Refresh button brings the ledgers up to date, then asks for fresh data. Ledger scans are shared by the routes of one page load and dropped 5 s after the last one.
 
 ## What is measured and what is estimated
 
@@ -60,4 +61,4 @@ Payloads are cached 30 s per route, source and range (bounded, single-flight, `t
 
 ## Limits
 
-The context status shows each agent's latest main chat as of the last ingest ([rules](context-alert.md#context-status)); an open, visible page asks for it again every 10 seconds. A ledger keeps 7 days by default (`TOKENSCOPE_RETENTION_SECONDS`), or 90 for calls ingested from agent files. When a range is longer than what is stored, the line under the totals says from which day on calls are stored. The page needs a current evergreen browser (ES modules, `fetch`, CSS grid).
+The context status shows each agent's latest main chat as of the last update ([rules](context-alert.md#context-status)); an open, visible page asks for it again every 10 seconds. A ledger keeps 7 days by default (`TOKENSCOPE_RETENTION_SECONDS`), or 90 for calls ingested from agent files. When a range is longer than what is stored, the line under the totals says from which day on calls are stored. The page needs a current evergreen browser (ES modules, `fetch`, CSS grid).

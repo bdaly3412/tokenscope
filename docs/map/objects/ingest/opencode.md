@@ -24,7 +24,7 @@ Message JSON holds prompts and tool output, so SQL extracts only the mapped fiel
 - The allowlist of JSON paths is `tokenscope/opencode.py:_COLUMNS`; table `session_message`, else counted and skipped (`tokenscope/opencode.py:_rows`). v1 JSON files are not read.
 - `tokenscope/opencode.py:_event`: id `oc-` + hash of session and message; input = input + cache read + cache write; output = output + reasoning; any missing part leaves the total unknown.
 - Successful rows without a completion time are skipped as `in_progress`; errored rows are recorded as failures.
-- No checkpoint: every run reads every row; stored rows are only completed (`tokenscope/claudecode.py:complete`).
+- `tokenscope ingest` reads every row; stored rows are only completed (`tokenscope/claudecode.py:complete`). The automatic update (`changed=True`) reads rows made or updated since a day before the last read, and none when the database and its WAL match the checkpoint (`tokenscope/opencode.py:marks`).
 - Report time, nothing stored: `tokenscope/opencode.py:load_tool_results` and `tokenscope/opencode.py:session_meta` read tool and text parts, `directory` and `parent_id`. `tokenscope/opencode.py:_uncovered` counts sessions with usage and no assistant message.
 
 ## Connected to

@@ -102,12 +102,16 @@ def _uncovered(db):
                       "session_message m WHERE m.session_id = s.id AND m.type = 'assistant')").fetchone()[0]
 
 
-def _rows(db, skipped):
+def _rows(db, skipped, changed=None):
     """Assistant-message and compaction rows of one database, without any message content: the SELECT extracts only the
-    mapped fields, so prompt, reply, tool and error text never leaves the database file."""
+    mapped fields, so prompt, reply, tool and error text never leaves the database file. ``changed``: only those made or
+    updated since that time, where the table says so."""
     tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     if 'session_message' not in tables:  # an OpenCode v1.x install has no SQLite database at all; an older v2 schema differs
         skipped['no_session_message_table'] += 1
+        return
+    if changed is not None and {'time_created', 'time_updated'} <= _columns(db, 'session_message'):
+        yield from db.execute(f'{_COLUMNS} AND (time_updated >= ?1 OR time_created >= ?1) AND json_valid(data)', (changed * 1000,))
         return
     skipped['corrupt_json'] += db.execute(
         "SELECT count(*) FROM session_message WHERE type IN ('assistant', 'compaction') AND NOT json_valid(data)").fetchone()[0]
@@ -310,17 +314,36 @@ def load_tool_results(data_dir, wanted, since=None, big_tokens=20_000, stats=Non
     return out, read
 
 
-def ingest(data_dir, home=None, since_days=None, dry_run=False, now=None):
+def marks(data_dir, files):
+    """{key: size and mtime} of the databases and their write-ahead logs, where OpenCode's newest messages are."""
+    out = {}
+    for path in files:
+        for part in (path, Path(f'{path}-wal')):
+            try:
+                out[sdk.file_key(part, data_dir)] = sdk.file_mark(part)
+            except FileNotFoundError:
+                pass  # no log: the database holds everything
+    return out
+
+
+def ingest(data_dir, home=None, since_days=None, dry_run=False, now=None, changed=False):
     """Scan, map and (unless dry_run) record. Returns counts only. One response counts once even across per-channel
-    database copies; ``sdk.record_files`` deduplicates on re-runs."""
+    database copies; ``sdk.record_files`` deduplicates on re-runs. ``changed``: read only the messages made or updated since a
+    day before the last read, so one that was still being written then is read again whatever its update time says."""
     now = now or time.time()
     since = now - since_days * 86400 if since_days else None
     skipped, found = Counter(), {}
     files = databases(data_dir, skipped)
+    last = sdk.last_read(home, AGENT, data_dir, now) if changed else None
+    last = None if last is None else min(last, now) - 86400
+    try:
+        seen = marks(data_dir, files)  # before the read: what is written during it is read next time
+    except OSError:
+        seen = None
     for path in files:
         try:
             with closing(_ro(path)) as db:
-                for row in _rows(db, skipped):
+                for row in _rows(db, skipped, last):
                     e = _event(row, skipped)
                     if e is not None:  # another channel database's copy only fills what the first did not know
                         old = found.get(e['event_id'])
@@ -338,13 +361,15 @@ def ingest(data_dir, home=None, since_days=None, dry_run=False, now=None):
         except ValueError:
             skipped['rejected_invalid'] += 1
     out, upgraded, issues = {}, 0, []
-    stored = sdk.ingest_files(AGENT, events, home, out, skipped, full=since is None, dry_run=dry_run, now=now)
+    stored = sdk.ingest_files(AGENT, events, home, out, skipped, folder=data_dir, since=since, dry_run=dry_run, now=now)
     if stored:  # some were already stored: fill what this read knows and the row does not
         try:
             upgraded = complete(stored, home)
         except (OSError, sqlite3.Error) as exc:  # the new rows are committed; report, don't fail
             upgraded = None
             issues.append(f'upgrade skipped: {type(exc).__name__}')
+    if seen is not None and not dry_run and since is None and not issues and not skipped['unreadable_db']:
+        sdk.save_checkpoint(home, AGENT, seen)
     skipped = {k: v for k, v in sorted(skipped.items()) if v}
     return {'files': len(files), **out, 'upgraded': upgraded, 'skipped': skipped,
             'dry_run': dry_run, **({'issues': issues} if issues else {})}

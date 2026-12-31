@@ -20,7 +20,8 @@ It serves private usage data on a local port, so hardening is in the server, not
 ## Shape
 
 - Routes, default days and cacheability: `tokenscope/webdash.py:ROUTES`, plus `sources` in `tokenscope/webdash.py:Service.handle`.
-- Binds 127.0.0.1 (`tokenscope/webdash.py:Server`); Host, Origin, token and GET/HEAD checks are in `tokenscope/webdash.py:_Handler`. The API header is `tokenscope/webdash.py:TOKEN_HEADER`; the CSP is `tokenscope/webdash.py:CSP`.
+- Binds 127.0.0.1 (`tokenscope/webdash.py:Server`); Host, Origin, token and method checks are in `tokenscope/webdash.py:_Handler`. The API header is `tokenscope/webdash.py:TOKEN_HEADER`; the CSP is `tokenscope/webdash.py:CSP`.
+- The one write is `POST /api/update`: token, own `Origin`, no body, no path or agent (`tokenscope/webdash.py:Service.update`). It runs `tokenscope/refresh.py:update`. GET never writes.
 - Static files are read once at start into a name table: `tokenscope/webdash.py:Server.__init__`.
 - Caching is stale-while-revalidate (`tokenscope/webdash.py:CACHE_TTL`, `tokenscope/webdash.py:CACHE_STALE`); `context` is never cached.
 - `source=` must match a known ledger name; default is all of them.
@@ -44,5 +45,5 @@ It serves private usage data on a local port, so hardening is in the server, not
 | Surface | Role |
 |---|---|
 | Browser | reads |
-| Ledgers | read only |
+| Ledgers | read; written by the [automatic update](../ingest/hooks-and-init.md) |
 | Temp dir | writes a one-run launcher page holding the URL |

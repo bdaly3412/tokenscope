@@ -824,6 +824,9 @@ function refreshAll(hard = false) {
   prepareTools(get, d, ctl);
 }
 
+// The one request that writes: the server reads new agent files into its ledgers. force: also when it did so under a minute ago.
+const update = (force) => fetch(`/api/update${force ? '?force=1' : ''}`, { method: 'POST', headers: { 'X-TokenScope-Token': TOKEN } }).catch(() => null);
+
 // Fetch the ledger list (hard: bypass the server cache, so a ledger created while the page is open shows up).
 async function loadSources(hard) {
   const res = await api('sources', hard ? { refresh: '1' } : {}, state.ctl.signal).catch(() => null);
@@ -832,6 +835,8 @@ async function loadSources(hard) {
     labels.clear();
     for (const s of res.sources) labels.set(s.id, s.label);
     if (state.source && !labels.has(state.source)) state.source = '';
+    document.getElementById('updates').replaceChildren(...(res.updates || []).map((u) =>
+      el('div', '', `${u.label}: last brought up to date ${u.updated_at ? hhmm(u.updated_at) : 'at an unknown time'}${u.note ? ` (${u.note})` : ''}`)));
   }
   return res;
 }
@@ -854,8 +859,14 @@ async function start() {
   }
   window.addEventListener('scroll', markSection, { passive: true });
   markSection();
-  document.getElementById('refresh').addEventListener('click', async () => { await loadSources(true); refreshAll(true); });
+  document.getElementById('refresh').addEventListener('click', async () => {
+    document.getElementById('age').textContent = 'reading new agent files\u2026';
+    await update(true);
+    await loadSources(true);
+    refreshAll(true);
+  });
   seg(document.getElementById('days'), DAY_CHOICES.map((n) => [n, n === 1 ? '24h' : n + 'd']), state.days, () => {});
+  await update(false);
   const res = await loadSources(false);
   if (!res || res.status !== 'ok') return onboarding(res ? (res.issues || ['the server refused the request']).join('; ') : 'The local server did not answer');
   if (!res.sources.length) { drawControls(); return onboarding('No ledgers found yet'); }

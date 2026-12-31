@@ -187,7 +187,7 @@ def test_builder_failure_is_status_error_with_class_name_only(home, monkeypatch)
 def test_missing_home_reports_missing_not_zero(tmp_path):
     live = Live(tmp_path)
     try:
-        assert live.api('sources')[1] == dict(status='ok', sources=[])
+        assert live.api('sources')[1] == dict(status='ok', sources=[], updates=[])
         status, d = live.api('models')
         assert status == 200 and d['status'] == 'missing' and 'calls' not in d
     finally:

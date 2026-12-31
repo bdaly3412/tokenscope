@@ -103,6 +103,8 @@ Reports take a session's project from the `cwd` of its main transcript (base nam
 Only token counts, model, session id and timestamps are written, to `<home>/tokenscope/agents/claude-code/`. Prompts,
 replies, tool inputs/outputs, file paths, command lines, file names and project directory names are never written;
 `tools`/`waste` hold a Read path and Bash command in memory for one report and print basenames (waste) or families only.
+A checkpoint beside the ledger (`claude-code-checkpoint.json`) and the ledger itself hold hashes of file and folder paths, sizes and times, so that
+an [automatic update](commands.md#automatic-update) reads only what changed. `tokenscope ingest claude-code` always reads every file.
 Unreadable or corrupt lines are skipped and counted; error messages carry no transcript content.
 
 ## Auto-ingest at session end
