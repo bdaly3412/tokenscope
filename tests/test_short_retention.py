@@ -274,3 +274,16 @@ def test_the_cron_script_asks_for_the_exit_code():
         for block in re.findall(r'^```sh\n(.*?)^```', path.read_text(encoding='utf-8'), re.S | re.M):
             for line in block.splitlines():
                 assert 'tokenscope anomalies' not in line or not re.search(r'\|\||\$\?', block) or '--fail-on-anomaly' in line, (path.name, line)
+
+
+def test_an_agent_that_never_recorded_a_call_does_not_stop_the_report(tmp_path, clock, capsys):  # noqa: F811
+    """Its ledger is made when the agent is set up, and the hourly update then writes a history without a first day."""
+    for _ in write(clock, tmp_path, -20, 0, lambda d: 10000):
+        pass
+    before = unusual(tmp_path, capsys)
+    path = tmp_path / 'tokenscope' / 'agents' / 'idle' / 'tokenscope' / 'ledger.sqlite3'
+    path.parent.mkdir(parents=True)
+    core.connect_writer(path).close()
+    assert dict(history.update(tmp_path))['agent:idle'] == 'updated' and history.path_of(path).is_file()
+    code, d = unusual(tmp_path, capsys)
+    assert (code, d['window'], d['days']) == (before[0], before[1]['window'], before[1]['days'])
