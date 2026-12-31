@@ -317,10 +317,30 @@ def test_a_ledger_holds_what_the_files_and_the_clock_say(tmp_path, monkeypatch, 
             ingest(how)
         return want
 
+    def moving(how):
+        """Files are written, cut, copied and deleted, and the clock goes on, between two files of one ingest. It may hold any
+        moment of each file, but no call that was in none, and the next ingest makes it whole."""
+        owner, step = {'opencode': (opencode, '_event'), 'codex': (codex, '_file_events')}.get(name, (claudecode, '_file_events'))
+        real, before = getattr(owner, step), expect()
+
+        def between(*args, **kw):
+            out = real(*args, **kw)
+            for _ in range(rng.randint(0, 2)):
+                files.now += rng.choice((0, 0, 1, 130, 3600))
+                getattr(files, rng.choice(('start', 'write', 'grow', 'copy', 'fork', 'rewrite', 'delete', 'compress')))()
+            return out
+        with monkeypatch.context() as m:
+            m.setattr(owner, step, between)
+            ingest(how)
+        call = {files.calls[c]['t']: c for c in files.calls}
+        got = {call[t]: out for t, _, out, _ in rows()}
+        assert all(got.get(c, -1) >= n for c, n in stored.items() if c in before and c in expect()), log
+        return got
+
     try:
         for _ in range(STEPS):
             step = rng.choice(('start', 'write', 'write', 'grow', 'copy', 'fork', 'rewrite', 'delete', 'compress', 'wait', 'wait', 'back', 'keep',
-                               'full', 'changed', 'changed', 'changed', 'short', 'killed', 'overtaken', 'dry'))
+                               'full', 'changed', 'changed', 'changed', 'short', 'killed', 'overtaken', 'moving', 'dry'))
             log.append(step)
             if step == 'wait':
                 files.now += rng.choice((1, 119, 121, 3600, DAY, 3 * DAY, 30 * DAY))
@@ -329,7 +349,7 @@ def test_a_ledger_holds_what_the_files_and_the_clock_say(tmp_path, monkeypatch, 
             elif step == 'keep':
                 kept = rng.choice((None, 10 * DAY))
                 monkeypatch.setenv('TOKENSCOPE_RETENTION_SECONDS', str(kept or 'default'))
-            elif step in ('full', 'changed', 'short', 'killed', 'overtaken', 'dry'):
+            elif step in ('full', 'changed', 'short', 'killed', 'overtaken', 'moving', 'dry'):
                 if not root.is_dir():
                     continue
                 how = step if step in ('full', 'changed', 'short') else rng.choice(('full', 'changed'))
@@ -340,6 +360,9 @@ def test_a_ledger_holds_what_the_files_and_the_clock_say(tmp_path, monkeypatch, 
                     continue
                 if step == 'killed':
                     killed(how)
+                    how = 'changed'
+                if step == 'moving':
+                    stored = moving(how)
                     how = 'changed'
                 if step == 'overtaken':
                     stored = overtaken(how)
