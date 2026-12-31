@@ -7,10 +7,14 @@
 The page, its styles and its script are the shipped files; only `fetch` is replaced, by the payloads the server would
 have sent. Nothing is loaded from the network. Use a demo home: the file holds that home's numbers, project names
 included. `--run` adds a line of JavaScript after the page has settled, to look at an open menu or a selected mark;
-`--drop` answers a route with an error, to look at a failed section."""
+`--drop` answers a route with an error, to look at a failed section.
+
+Tool output and context parts come from the agents' own files. They are read only from folders that CLAUDE_CONFIG_DIR,
+CODEX_HOME and OPENCODE_DATA_DIR name: without these the folders on this machine would be read, and their names shown."""
 
 import argparse
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -86,6 +90,8 @@ def main():
     p.add_argument('--run', default='', help='JavaScript to run once the page has settled')
     p.add_argument('--drop', nargs='*', default=[], metavar='ROUTE', help='routes that answer with an error')
     a = p.parse_args()
+    for name in ('CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'OPENCODE_DATA_DIR'):
+        os.environ.setdefault(name, str(a.home / 'no-agent-files'))
     a.out.write_text(bundle(payloads(a.home, a.days, a.source, a.drop), a.days, a.source, a.run), encoding='utf-8')
     print(f'{a.out}: {a.out.stat().st_size:,} bytes')
 
