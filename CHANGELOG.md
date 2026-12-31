@@ -78,6 +78,7 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 - Dashboard profiler: section navigation, a session explorer that compares two sessions call by call, and on-demand tool exposure in the standalone dashboard; matching section navigation in the Hermes tab and desktop page. See [docs/dashboard-redesign.md](docs/dashboard-redesign.md).
 
 ### Fixed
+- `compress-experiment` does not recommend an arm, and `optimise` does not call it verified, when its attempts ran on other models than the baseline's: the saving may be the model's (`other_models`). An arm of kind `other` may still compare models.
 - `sessions` and the dashboard's session list name the model that used the most of a session, not the first one it called, and `sessions` says how many others there were (`other_models` in JSON).
 - An image in a tool result is no longer 0 tokens. `tools`, `profile`, `waste`, `today` and `week` say how many results held one and that its size is not recorded (`image_results` in JSON), and `check --max-waste-per-day` answers `unknown` instead of `ok` when a picture was read again.
 - `whatif`: the 1M-variant line counts only the calls that ran on the variant when a session changed model, says `unknown` for Claude Code transcripts, which do not name it (it read 0), and speaks of the period, not of the whole session.
