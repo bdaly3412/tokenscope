@@ -332,5 +332,17 @@ def test_a_window_longer_than_what_is_stored_is_said_on_these_surfaces_too(tmp_p
     assert json.loads(capsys.readouterr().out)['data_trust']['stored_from'] == {}
 
 
+def test_a_hermes_profile_whose_name_begins_like_another_is_not_named_over_mcp(tmp_path):
+    call = dict(agent='bot', event_id='a', session_id='s', model='m', outcome='success', started_at=time.time() - 3600,
+                input_tokens=1, output_tokens=1)
+    sdk.record_many([call], tmp_path)
+    for name in ('work', 'work-secretclient'):
+        (tmp_path / 'profiles' / name / 'tokenscope').mkdir(parents=True)
+        (tmp_path / 'profiles' / name / 'tokenscope' / 'ledger.sqlite3').write_bytes(sdk.ledger_path(tmp_path, 'bot').read_bytes())
+    out = mcpserver.call_tool(tmp_path, 'usage_summary', {})
+    assert out['content'][0]['text'].count('(hermes)') >= 2 and '(bot)' in out['content'][0]['text']
+    assert 'secretclient' not in json.dumps(out)
+
+
 def test_sdk_history_carries_it(world):
     assert sdk.history(world['home'])['data_trust']['unknown_usage_calls'] == 1

@@ -329,7 +329,8 @@ def _trusted(home, args, now, text, data, told):
     found['reasons'] = [re.sub(r'^(the ledger of )(.*)( could not be read| was written by a newer tokenscope)$',
                                lambda m: m[1] + ', '.join(_agents(m[2].split(', '))) + m[3], r) for r in found['reasons']]
     for name in found['stored_from']:
-        found['reasons'] = [r.replace(f' ({name}', f' ({_label(name)}') for r in found['reasons']]
+        # the whole name: `work` is also how the profile `work-client` begins
+        found['reasons'] = [re.sub(rf'(?<= \(){re.escape(name)}(?=[,)])', _label(name), r) for r in found['reasons']]
     found['stored_from'] = {_label(n): t for n, t in sorted(found['stored_from'].items(), key=lambda x: x[1])[::-1]}
     states = {}
     for name, state in found['capture'].items():
