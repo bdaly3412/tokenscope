@@ -9,9 +9,11 @@ intervals. Never stored: prompts, responses, env values (key + sha256 only, as e
 
 import contextlib
 import datetime
+import errno
 import hashlib
 import json
 import math
+import os
 import random
 import re
 import sys
@@ -277,6 +279,37 @@ def _save(home, m):
     write_atomic(p, json.dumps(m, indent=2) + '\n', force=True)
 
 
+@contextlib.contextmanager
+def only_copy(home, name, what=None):
+    """Hold the one place to run experiment `name` in, or ExpError with what holds it: two copies would each spend quota and spoil the
+    other's runs. The system frees the place when this process ends in any way, so nothing has to be cleaned up; the file stays, and
+    reports do not look at it. `what` is anything else that must not run beside the experiment (benchmarks/focused/calibrate.py)."""
+    what, path = what or f'experiment {name}', _path(home, name).with_suffix('.lock')
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0), 0o600)
+    except OSError as ex:
+        raise ExpError(f'cannot open {path} ({ex.strerror}). No attempt was started') from None
+    try:
+        try:
+            outcomes._try_lock(fd)
+        except OSError as ex:
+            if ex.errno not in (errno.EWOULDBLOCK, errno.EAGAIN, errno.EACCES, errno.EDEADLK):
+                raise ExpError(f'cannot lock {path} ({ex.strerror}), so another copy could run at the same time. No attempt was started') from None
+            os.lseek(fd, 1, os.SEEK_SET)  # Windows locks the first byte for reading too
+            who = os.read(fd, 500).decode('utf-8', 'replace').strip() or f'{what} is already running'
+            raise ExpError(f'{who}. Side by side they would spend quota and spoil each other\'s runs. No attempt was started') from None
+        try:
+            with contextlib.suppress(OSError):  # who it is only makes the message better
+                os.lseek(fd, 1, os.SEEK_SET)
+                os.write(fd, f'{what} is already running (process {os.getpid()}, since {ev._utc(time.time())})'.ljust(300).encode())
+            yield
+        finally:
+            outcomes._unlock(fd)
+    finally:
+        os.close(fd)
+
+
 def _used_run_ids(home):
     """Run ids that already own outcomes in the store (a run that crashed before its manifest)."""
     if not outcomes.store_path(home).is_file():
@@ -396,6 +429,11 @@ def run_experiment(home, path, confirm, restart, force, show, sleep=time.sleep, 
     _, llm = counts(e, suite)
     if llm and not confirm:
         raise ExpError(f'{llm} LLM attempts would spend model quota; re-run with --confirm-spend (see `plan`)')
+    with only_copy(home, e['experiment']):
+        return _run(home, e, suite, sp, warns, sha, llm, restart, force, show, sleep, log)
+
+
+def _run(home, e, suite, sp, warns, sha, llm, restart, force, show, sleep, log):
     ssha = ev.suite_hash(suite)
     gen, old = 0, None
     with contextlib.suppress(ExpError):

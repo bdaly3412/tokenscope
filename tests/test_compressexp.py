@@ -1,7 +1,9 @@
+import errno
 import hashlib
 import json
 import math
 import re
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -13,6 +15,7 @@ from tokenscope import outcomes
 from tokenscope.cli import main
 
 PY = sys.executable
+ROOT = Path(__file__).resolve().parent.parent
 SENTINEL = 'SENTINEL-c0mpress'
 # pass only under arm 'full'; the arm reaches the child via TOKENSCOPE_ARM
 BY_ARM = 'import os, sys; sys.exit(0 if os.environ["TOKENSCOPE_ARM"] == "full" else 1)'
@@ -1392,3 +1395,85 @@ def test_the_declarations_in_the_protocols_of_144_and_145_are_enforced(tmp_path,
     assert not recommended('failed', bad) and not recommended('unknown', dict.fromkeys(good)) and not recommended('version', good, agent_version='2')
     if arms[0] == 'off':  # a baseline that compressed was no baseline
         assert not recommended('baseline', good, dict(calls=10, compressions=1))
+
+
+# ---- one running copy ------------------------------------------------------------------------------------------------
+
+# an attempt that says it has begun and then lasts until the test lets it end
+HOLD = ('import pathlib, sys, time; d = pathlib.Path(sys.argv[1]); (d / "begun").open("a").write("x"); end = time.time() + 20\n'
+        'while not (d / "go").exists() and time.time() < end: time.sleep(0.02)')
+
+
+@pytest.fixture
+def running(tmp_path):
+    """The experiment e1 in a process of its own, in the middle of its first attempt: (process, home, experiment file)."""
+    p = setup(tmp_path, tasks=[{'id': 'a', 'cmd': [PY, '-c', HOLD, str(tmp_path)], 'llm': False}], blocks=1)
+    home = tmp_path / 'h'
+    first = subprocess.Popen([PY, '-m', 'tokenscope', 'compress-experiment', 'run', str(p), '--home', str(home)], cwd=ROOT,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        until(lambda: (tmp_path / 'begun').exists() or first.poll() is not None)
+        assert first.poll() is None, first.stdout.read()
+        yield first, home, p
+    finally:
+        (tmp_path / 'go').touch()  # an attempt outlives a runner that was killed
+        first.kill()
+        first.communicate()
+
+
+def until(true, seconds=30):
+    end = time.monotonic() + seconds
+    while not true():
+        assert time.monotonic() < end, 'waited too long'
+        time.sleep(0.02)
+
+
+def test_a_second_copy_of_a_running_experiment_is_refused_and_reports_go_on(tmp_path, capsys, running):
+    first, home, p = running
+    before = (home / 'tokenscope' / 'compress' / 'e1.json').read_bytes()
+    for flags in ([], ['--restart', '--force']):  # a new generation would run beside the old one too
+        code, out, err = cli(capsys, 'run', p, '--home', home, *flags)
+        assert code == 3 and 'experiment e1 is already running' in err and f'process {first.pid}' in err and 'No attempt was started' in err
+        assert out == ''
+    assert (tmp_path / 'begun').read_text() == 'x' and (home / 'tokenscope' / 'compress' / 'e1.json').read_bytes() == before
+    code, out, _ = cli(capsys, 'list', '--home', home, '--json')
+    assert code == 0 and [(e['experiment'], e['status'], e['runs_complete']) for e in json.loads(out)] == [('e1', 'incomplete', 0)]
+    code, out, _ = cli(capsys, 'report', 'e1', '--home', home, '--json')
+    assert code == 0 and len(json.loads(out)['missing_runs']) == 2
+    write(tmp_path / 'other.json', exp_data(experiment='e2', blocks=1))  # only the same experiment is held back
+    write(tmp_path / 'suite.json', {'suite': 's1', 'config': {'label': 'c'}, 'tasks': [{'id': 'a', 'cmd': [PY, '-c', 'pass'], 'llm': False}]})
+    assert cli(capsys, 'run', tmp_path / 'other.json', '--home', home)[0] == 0
+    (tmp_path / 'go').touch()
+    said = first.communicate(timeout=30)[0]
+    assert first.returncode == 0 and '2/2 arm-blocks complete' in said
+
+
+def test_an_experiment_whose_process_was_killed_can_be_started_again(tmp_path, capsys, running):
+    first, home, p = running
+    assert 'already running' in cli(capsys, 'run', p, '--home', home)[2]
+    first.kill()  # no handler and no cleanup runs
+    first.wait(30)
+    (tmp_path / 'go').touch()
+    code, _, err = cli(capsys, 'run', p, '--home', home)
+    assert code == 0, err
+
+
+def test_the_place_is_free_again_after_an_error_and_after_ctrl_c(tmp_path):
+    p, home = setup(tmp_path, tasks=[{'id': 'a', 'cmd': [PY, '-c', 'pass'], 'llm': False}], blocks=1, cooldown_s=600), tmp_path / 'h'
+
+    def stop(seconds):
+        with pytest.raises(cx.ExpError, match='already running'):  # also within one process
+            cx.run_experiment(home, p, False, False, False, False, sleep=lambda s: None, log=lambda x: None)
+        raise KeyboardInterrupt
+    with pytest.raises(KeyboardInterrupt):
+        cx.run_experiment(home, p, False, False, False, False, sleep=stop, log=lambda x: None)
+    cx.run_experiment(home, p, False, False, False, False, sleep=lambda s: None, log=lambda x: None)
+
+
+def test_a_place_that_cannot_be_locked_says_so_and_starts_nothing(tmp_path, capsys, monkeypatch):
+    """Not "already running": some network folders have no locks."""
+    def no_locks(fd):
+        raise OSError(errno.ENOLCK, 'No locks available')
+    monkeypatch.setattr(outcomes, '_try_lock', no_locks)
+    code, _, err = cli(capsys, 'run', setup(tmp_path), '--home', tmp_path / 'h')
+    assert code == 3 and 'No locks available' in err and 'already running' not in err and not (tmp_path / 'h' / 'tokenscope' / 'eval').exists()

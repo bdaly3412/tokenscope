@@ -308,3 +308,18 @@ def test_only_a_run_that_was_cut_off_is_told_to_restart(stand_in, tmp_path, monk
     claude_says(tmp_path, 'echo 1.0')
     assert stand_in() == (1, None)
     assert 'focused-146.broad.b0 was cut off' in capsys.readouterr().out
+
+
+def test_calibration_and_experiment_do_not_run_side_by_side(stand_in, monkeypatch, capsys):
+    """Every attempt clears the work folder that both use."""
+    made = fake_runs(monkeypatch)
+    with experiment.compressexp.only_copy(stand_in.home, 'focused-146'):
+        for flags in ([], ['--screen']):
+            assert calibrate.main(['--confirm-spend', *flags]) == 1
+            assert 'experiment focused-146 is already running' in capsys.readouterr().out
+        assert stand_in() == (1, None) and 'experiment focused-146 is already running' in capsys.readouterr().out
+    during = []
+    monkeypatch.setattr(calibrate, 'probe', lambda state, stamp: during.append(stand_in()) or dict(broad=None, focused=None))
+    assert calibrate.main(['--confirm-spend']) == 1 and during == [(1, None)] and not made
+    assert 'the calibration of focused-146 is already running' in capsys.readouterr().out
+    assert stand_in()[0] == 0 and len(made) == 4  # and it is free again

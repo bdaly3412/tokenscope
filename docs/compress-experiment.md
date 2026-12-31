@@ -135,6 +135,11 @@ recording outcomes but before its manifest is refused loudly (`already exists`),
 experiment file blocks a plain resume. `--restart` refuses when manifests exist unless `--force`; with `--force` it starts a
 new generation of run ids (skipping any id that already owns recorded outcomes) (`...b<n>.r<k>`), keeping the old eval runs.
 
+**One copy at a time:** while an experiment runs, a second `run` of it in the same home exits 3 before any attempt and names the process that
+runs it. The running process holds a lock on `<experiment>.lock` beside the manifest. The system drops it when that process ends, also when it
+is killed; the file stays and may be ignored. An attempt that was under way when the process was killed can go on for a while: let it end
+before you start again. `list` and `report` work while the experiment runs. Other experiments are not held back.
+
 ## Report
 
 `compress-experiment report ID [--resamples 2000] [--seed 0] [--json]`. Per arm and task type: attempts, pass rate
