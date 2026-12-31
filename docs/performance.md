@@ -42,6 +42,26 @@ latency, R15 tool candidates) and richer R01/R02/R03 evidence; the memory is the
 A default 7-day window is unaffected in practice (rules 20-40 ms; load dominates). No rule opens a database: the snapshot is
 the only read (enforced by a test). Full table, noise notes and raw samples: `docs/perf-results/rec-intel/`.
 
+## Memory of the parallel readers
+
+From the command line, a report with many megabytes of Claude Code transcripts to read uses up to 8 reader processes, at most one per CPU. These figures are the peak of the whole process tree (PSS, sampled every 5 ms), on one Linux machine (24 CPUs, Python 3.13), on synthetic transcripts: 383 files, 1,002 MB, one of them 200 MB, all written within the last day, so `today` reads them all. The machine was busy with other work (load average 8 to 11), so read the times as rough. The file cache was warm.
+
+| Command | 1 reader | 2 | 4 | 8 |
+| --- | --- | --- | --- | --- |
+| `today` after every file grew, including the automatic update | 94 MB, 4.9 s | 103 MB, 3.3 s | 131 MB, 2.7 s | 177 MB, 2.8 s |
+| `today`, nothing new | 93 MB, 3.0 s | 103 MB, 1.8 s | 131 MB, 1.2 s | 176 MB, 1.2 s |
+| `optimise --days 30` | 113 MB, 3.5 s | 118 MB, 2.3 s | 134 MB, 1.6 s | 185 MB, 1.5 s |
+| `composition` | 74 MB, 5.5 s | 106 MB, 3.0 s | 132 MB, 1.7 s | 180 MB, 1.6 s |
+| `waste` | 54 MB, 2.5 s | 89 MB, 1.4 s | 117 MB, 0.8 s | 164 MB, 0.7 s |
+
+A reader holds about 33 MB. It reads line by line and hands back only the figures, so a larger file costs time, not memory. The one thing that raises it is a very long line. With 16 files that each held two lines near the 16 MiB limit, `waste` peaked at 46, 105, 189 and 356 MB with 1, 2, 4 and 8 readers.
+
+- **Two CPUs** (the same machine, limited to two): `today` took 3.0 to 3.8 s at 98 MB with one reader and 2.3 to 2.7 s at 105 MB with two. Eight readers were no faster to speak of and used 177 MB. A machine with two CPUs starts two. A container limited to fewer CPUs than its host has still starts one per host CPU, up to 8.
+- **Dashboard**: all routes of a page asked for at once peaked at 401 MB with one reader and 479 MB with eight, and took 31 s and 15 s.
+- **Short memory**: a reader killed in mid-read, as the kernel does when memory runs out, leaves the report whole: the files are then read one by one. An actual shortage of RAM was not simulated. Under an artificial address-space limit (`ulimit -v`), `today` worked with 250 MB per process for one reader and eight, failed with eight and worked with one at 150 MB, and failed with both at 120 MB.
+
+No limit beyond the 8 was added: on this data the extra memory of parallel reading is under 110 MB, and about 310 MB in the long-line case.
+
 ## Where the time goes
 
 `tools`, `waste` and `profile` need the size of every tool result plus, for results over 20,000 tokens, a scan for identifiers that later turns mention (the "unreferenced" test). That scan reads the result text once and is bounded at 400,000 characters per result. It is now skipped for results outside the requested window, which is why a 7-day `profile` is much faster than a 365-day `waste`. Each distinct line is scanned once, so repeated lines cost nothing: the demo's tool output is highly repetitive, so expect the saving on real output to be smaller. `waste` also loads only the five ledger columns it reads, not every column of every call; `profile` loads the ten it reads (a memory saving only: the time gain of `profile` comes from the command cache). The family of each shell command is worked out once per distinct command text (an LRU of 2,048 texts up to 4,000 characters): a `cProfile` run of `waste` on a real home showed shell-command parsing (`shlex`) as about 80% of the run.
