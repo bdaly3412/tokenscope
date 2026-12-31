@@ -55,7 +55,8 @@ def run(calls=60, system_chars=120_000, tools=80, history=100, images=0):
             fp(**p)
             times.append(time.perf_counter_ns() - start)
         sizes['history_hashed'] = fingerprinter.row(payloads[-1])[6] is not None
-        obs.close()
+        if not obs.close(timeout=60):  # not part of the measurement; Windows cannot delete the folder while the writer has it open
+            raise RuntimeError('the observer did not finish writing within 60 s')
     ms = sorted(t / 1e6 for t in times)
     return {**sizes, 'calls': calls, 'median_ms': round(statistics.median(ms), 3),
             'p95_ms': round(ms[int(.95 * calls) - 1], 3), 'max_ms': round(ms[-1], 3)}
