@@ -13,6 +13,8 @@ import time
 from contextlib import closing
 from pathlib import Path
 
+import pytest
+
 from tokenscope import core
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -420,3 +422,21 @@ def test_session_allows_unknown_usage(tmp_path):
     session = report["session"]
     assert session["weighted"] is None and session["weighted_unknown_rows"] == session["calls"] == 1
     assert {c["tokens"] for c in session["counters"].values()} == {None}
+
+
+@pytest.mark.docs
+def test_the_dashboard_api_page_names_every_field_a_route_returns(tmp_path):
+    from tokenscope import dashboard_data, demo
+
+    demo.generate(tmp_path, days=1, end=time.time(), anchor="--anchor now")
+    page = (ROOT / "docs" / "dashboard-v2-api.md").read_text(encoding="utf-8")
+    routes = dict(trust=dashboard_data.data_trust, overview=dashboard_data.overview, tools=dashboard_data.tools,
+                  waste=dashboard_data.waste, context=dashboard_data.context, windows=dashboard_data.windows,
+                  models=dashboard_data.models, sessions=dashboard_data.sessions, trend=dashboard_data.trend,
+                  anomalies=dashboard_data.anomalies_report, optimise=dashboard_data.optimise,
+                  recommendations=dashboard_data.recommendations, health=dashboard_data.data_health)
+    common = page.split("| Route | Shape |")[0]  # status and scope are said once, for all routes
+    for route, build in routes.items():
+        row = next(line for line in page.splitlines() if line.startswith((f"| `/{route}`", f"| `/{route}?days`")))
+        missing = [key for key in build(tmp_path) if not re.search(rf"\b{key}\b", row + common)]
+        assert not missing, f"/{route}: {missing}"
