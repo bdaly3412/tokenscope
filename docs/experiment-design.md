@@ -138,14 +138,14 @@ cost noise in it is **measured** by the two pilots. Pass rates, and how often tw
 
 | Rule | Claim about these tasks only | Claim about tasks like these |
 |---|---|---|
-| `compress-experiment` verdict | holds: at most 3.5% in any cell (2,000 replicates) | **does not hold**: up to 8.4%, and far more with few tasks |
+| `interval95`, the verdict until this work | holds: at most 3.5% in any cell (2,000 replicates) | **does not hold**: up to 8.4%, and far more with few tasks |
 | Student-t over tasks | not tested | does not hold: up to 8.7% |
 | `guarded`: the same with one imaginary lost task added | not tested | holds: at most 2.6% in 324 cells (4,000 replicates) |
 
-The verdict counts *attempts*. If an arm breaks one task in twenty, a suite of 10 tasks misses it 60% of the time, and running those 10 tasks 8 times
+The old verdict counted *attempts*. If an arm breaks one task in twenty, a suite of 10 tasks misses it 60% of the time, and running those 10 tasks 8 times
 gives 80 clean pairs and a false "non-inferior within margin" at 5 points, 60% of the time (exact, no simulation). At 10 points, 10 tasks x 4 runs
 give 35%, 18 x 2 give 15% and 36 x 2 give 11%. No rule can keep this at 2.5% with fewer than 72 different tasks at 5 points, 36 at 10 or 23 at 15.
-Repeats are what breaks it: with one run per task and at least that many tasks the shipped rule stays at 3.2% or less, but then the arm order cannot be balanced.
+Repeats are what breaks it: with one run per task and at least that many tasks the old rule stayed at 3.2% or less, but then the arm order cannot be balanced.
 `guarded` is not perfect either: at some task counts its exact worst case is 4.6%, so sizes are planned only where it is at most 2.5%.
 
 **Tasks needed for quality**, `guarded`, 80% power, an arm that is truly no worse, 1 / 2 / 4 runs per arm and task:
@@ -173,8 +173,9 @@ This takes all of the CCE pilot's σ as between tasks; as run noise it changes t
 The exception is σ at its cautious end (0.58, the 80% upper limit from 4 tasks): then the total saving is only 5% and no size up to 120 tasks finds both more
 than 22% of the time. The simulation leaves out the price corners, which can only lower these figures. At 5 points, 120 tasks reach both at most 72% of the time, even with 5% disagreement.
 
-**The shipped rule cannot support "no worse on tasks like these" at a size people can afford**, because repeating the same
-tasks does not lower its error, and at 160 tasks it is still up to 5.5%. For "no worse on these tasks" it can: 60 tasks x 2 runs reach both conditions 81% of the time in the middle case. The
+**The old rule could not support "no worse on tasks like these" at a size people can afford**, because repeating the same
+tasks does not lower its error, and at 160 tasks it was still up to 5.5%. For "no worse on these tasks" it could: 60 tasks x 2 runs reached both conditions 81% of the time in the middle case.
+`compress-experiment report` now applies `guarded`, so its `non-inferior` verdict is the claim about tasks like these. The
 protocols built on this are in [experiment-protocols.md](experiment-protocols.md).
 
 ## What the pilot says about CCE (reanalysis, `benchmarks/cce_pilot_reanalysis.py`)
@@ -197,7 +198,8 @@ says the same.
 - **σ = 0.32 comes from 4 tasks on one machine and model.** Replace `sigma_prior` with your own A/A or pilot σ.
 - **Weighted units are a proxy.** They are not provider billing or subscription quota. Price corners bound the proxy;
   they do not turn it into a bill.
-- **The quality verdict is about the tasks you ran**, not about tasks like them (part 4). Changing it is an open decision.
+- **The quality verdict speaks for tasks like the ones run** (part 4) only as far as they are a fair sample of such tasks. Tasks
+  that share one idea count as one.
 - **Pass/fail is binary.** Partial credit (for example, 1 of 10 fail-to-pass tests) is not used yet.
 
 ## Reproduce

@@ -20,17 +20,23 @@ def attempt(passed):
     return dict(passed=passed, cost=dict(status='known', weighted=1.0, weighted_bounds=[1.0, 1.0]))
 
 
-def test_code_rule_is_the_shipped_verdict():
+def test_guarded_rule_is_the_shipped_verdict():
+    """The sizes are planned with `guarded`; the report must apply the same rule. `code` is the rule it replaced, still
+    simulated for comparison: it is the lower end of the report's `interval95`."""
     rng, seen = random.Random(1), set()
     for i in range(60):
         tasks, runs, margin = rng.choice((9, 12, 40)), rng.choice((1, 2, 4)), rng.choice((0.1, 0.15, 0.3))
         cells = ni.draw(rng, tasks, runs, 0.95, 0.8, rng.choice(('same', 'broken')), margin)
         pairs = {t: [p for n, p in zip(c, ((True, True), (False, True), (True, False), (False, False))) for p in [p] * n] for t, c in enumerate(cells)}
         got = compressexp._compare({t: [(attempt(b), attempt(a)) for b, a in v] for t, v in pairs.items()}, margin, i, 200, 'x')
-        want = got['verdict'] == 'non-inferior within margin'
-        assert ni.code_rule(cells, margin, f'{i}:x:q', 200) is want
+        d = [(c[1] - c[2]) / runs for c in cells]
+        if got['verdict'] not in ('quality cost detected', 'too little data'):
+            want = ni.guarded(d, margin)
+            assert (got['verdict'] == 'non-inferior within margin') is want
+            seen.add(want)
+        assert got['quality_bound'] == pytest.approx(ni.bound_t([*d, -1.0]), abs=1e-4)
+        assert got['tasks_for_quality'] == ni.least_tasks(margin)
         assert ni.code_bound(cells, f'{i}:x:q', 200) == pytest.approx(got['interval95'][0], abs=1e-4)
-        seen.add(want)
     assert seen == {True, False}
 
 

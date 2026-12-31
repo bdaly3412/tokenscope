@@ -20,11 +20,12 @@ SIMULATED
   Cost of a run: exp(task + ln(ratio) + task-by-arm + run noise), as in paired_intervals.py.
 
 RULES for "no worse within the margin", all at 2.5% one-sided (a 95% interval)
-  code     what compress-experiment applies: the lower of its task bootstrap and its attempt-level Newcombe interval,
-           with at least 10 tasks and 30 pairs. Calls the shipped functions
+  code     what compress-experiment applied before it took `guarded`: the lower of its task bootstrap and its attempt-level
+           Newcombe interval, with at least 10 tasks and 30 pairs. Still the report's `interval95`; calls those functions
   plain_t  Student-t interval on the per-task difference in pass rate
   guarded  the same interval with one imaginary task added in which the arm loses everything, and at least
-           ln(0.025) / ln(1 - margin) tasks. Sizes are planned only where its exact false-claim rate is at most 2.5%
+           ln(0.025) / ln(1 - margin) tasks. compress-experiment applies this one. Sizes are planned only where its exact
+           false-claim rate is at most 2.5%
 RULE for "cheaper": the shipped one (paired t interval below 1 and additive bootstrap below 0), without price corners.
 "Saving" is the typical (geometric-mean) one. If the arm changes some tasks more than others, the total falls by less.
 
@@ -180,8 +181,8 @@ def guarded(d, margin, alpha=ALPHA):
 
 
 def code_rule(cells, margin, seed, boot):
-    """compressexp._compare's quality verdict on these counts (tested against it). The bootstrap runs only where the other
-    half of the hull passes: the hull is the lower of the two."""
+    """The `code` rule on these counts: compressexp._compare's hull, tested against its `interval95`. The bootstrap runs only
+    where the other half of the hull passes: the hull is the lower of the two."""
     n = sum(map(sum, cells))
     if len(cells) < compressexp.MIN_TASKS or n < compressexp.MIN_PAIRS:
         return False
@@ -191,7 +192,7 @@ def code_rule(cells, margin, seed, boot):
 
 
 def code_bound(cells, seed, boot):
-    """The lower end of the shipped quality interval."""
+    """The lower end of the report's `interval95`."""
     return min(compressexp._newcombe_paired(*map(sum, zip(*cells)))[0], compressexp._boot([(c[1] - c[2], sum(c)) for c in cells], seed, boot)[0])
 
 

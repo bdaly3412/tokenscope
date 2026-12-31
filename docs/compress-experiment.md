@@ -53,10 +53,10 @@ Optional, for cost power and treatment checks (see [experiment design](experimen
 
 `compress-experiment plan FILE` prints, per block, the arm order (block *b* rotates the arm list by *b*, so two arms
 alternate AB, BA, AB), the total attempts and how many are LLM attempts (tasks not declaring `"llm": false`). It runs
-nothing and states that running spends model quota. It also prints the fewest paired attempts per arm at which a result with
-zero discordance can show non-inferiority at the configured margin (73 at the default 0.05; the Newcombe half of the
-interval is the binding one), and any discordance needs more. Those attempts speak for the tasks you ran. `plan` also prints how many *different* tasks
-are needed to speak for tasks like them (72 at 0.05, 36 at 0.10): repeats cannot replace them.
+nothing and states that running spends model quota. It also prints how many *different* tasks each task type needs before
+a result can show non-inferiority at the configured margin (72 at the default 0.05, 36 at 0.10, 23 at 0.15) and the paired
+attempts per arm that go with them. That is the floor for a run with no lost pass; losses need more
+([sizes](experiment-design.md#4-quality-no-worse-and-both-at-once)). Repeats cannot replace tasks.
 
 It also prints **cost power**: the smallest cost saving the suite can detect with 80% power at `sigma_prior`, and how
 many tasks `target_saving` needs. When the suite has fewer tasks than that, `plan` warns that it is underpowered.
@@ -95,12 +95,15 @@ first and largest prompt and recorded compressions; `null` when an attempt did n
 range when a cost is not complete. For each non-baseline arm and task type:
 
 - Attempts are **paired** by (block, task, attempt). Discordant counts (arm-only pass, baseline-only pass) are shown.
-- Quality difference = arm pass rate - baseline pass rate over the pairs. Its 95% interval is the **hull** (the wider
-  of each end) of a seeded bootstrap that resamples *tasks* (all of a task's pairs together) and the Newcombe (1998,
-  method 10) interval for a paired difference of proportions computed from the discordant counts. The Newcombe part
-  treats attempts as independent, the bootstrap respects task clustering. A run with no discordance at all still has a wide
-  interval unless there are many attempts. **It is an interval for these tasks.** With few tasks and many repeats it is too narrow for tasks like them:
-  an arm that breaks one task in twenty gets `non-inferior` from 10 tasks x 8 runs 60% of the time ([why](experiment-design.md#4-quality-no-worse-and-both-at-once)).
+- Quality difference = arm pass rate - baseline pass rate over the pairs. Its 95% interval (`interval95`) is the **hull**
+  (the wider of each end) of a seeded bootstrap that resamples *tasks* (all of a task's pairs together) and the Newcombe
+  (1998, method 10) interval for a paired difference of proportions computed from the discordant counts. **It is an interval
+  for these tasks.** With few tasks and many repeats it is too narrow for tasks like them.
+- **Quality bound** (`quality_bound`), which decides "no worse". A Student-t 95% interval over the per-task differences in pass
+  rate, with one added task in which the arm loses everything; this is its lower end. It speaks for tasks like the ones run.
+  It also takes at least `tasks_for_quality` different tasks, ln(0.025) / ln(1 - margin), rounded up. Repeating the same
+  tasks does not help: an arm that breaks one task in twenty stayed inside a 5-point `interval95` on 10 tasks x 8 runs 60%
+  of the time ([why](experiment-design.md#4-quality-no-worse-and-both-at-once)).
 - Cost change = mean paired difference in weighted units over pairs where both attempts have known cost, with a seeded
   bootstrap over tasks. Unknown cost is never 0. The report shows known pairs/total pairs and known tasks/total tasks;
   with no known pair, cost change is absent.
@@ -141,8 +144,9 @@ manifest, are listed
   fills in runs that never started; runs that are invalid, or recorded outcomes and then lost their manifest, need
   `--restart --force`.
 
-**Verdicts** (from the quality interval): `quality cost detected` when the upper bound is below 0; `non-inferior within
-margin` when the lower bound is at least `-margin`; otherwise, or with a scheduled pair missing, `inconclusive`. Fewer than 10 paired tasks or fewer than 30 paired attempts: `too little
+**Verdicts:** `quality cost detected` when the upper end of `interval95` is below 0; otherwise `non-inferior within
+margin` when the type has at least `tasks_for_quality` tasks and `quality_bound` is at least `-margin`; otherwise, or with
+a scheduled pair missing, `inconclusive`. Fewer than 10 paired tasks or fewer than 30 paired attempts: `too little
 data`. **Recommendation, per task type only:** an arm is recommended for a type when it is non-inferior, the upper
 bound of its cost change is below 0, its cost ratio verdict is `saves` (the typical task is cheaper too, not only the
 total), the ratio also says `saves` at every price corner when the token split is known (`depends on price` and `unreliable` do
@@ -165,7 +169,8 @@ across types. With several eligible arms the one with the lowest cost ratio is n
   each arm its own Hermes profile and name it in the arm's `"profiles": ["cce-off"]`. On the 2026-12 CCE pilot,
   time-window attribution without that turned a 5% saving into a reported 35% increase.
 - **Model drift.** Pin the model version for the whole experiment.
-- **Causality, other task types, other models.** Few tasks give wide intervals; a non-inferior verdict at one margin
+- **Causality, other task types, other models.** A non-inferior verdict speaks for tasks like the ones run, only if they
+  are a fair sample of them; at one margin it
   is not proof of no quality loss.
 
 ## Worked example

@@ -257,17 +257,23 @@ def _eval_done(home, rid, sha, arm, env, profiles=None, exposure=None):
 # ---- plan / run ------------------------------------------------------------------------------------------------------
 
 def min_pairs(margin):
-    """Fewest paired attempts n for which an all-pass, zero-discordance result has Newcombe lower bound >= -margin."""
-    n = MIN_PAIRS
-    while 1 - outcomes.wilson(n, n)[0] > margin:
-        n += 1
-    return n
+    """Fewest paired attempts at which an all-pass result can show non-inferiority: one per task for `min_tasks`."""
+    return max(MIN_PAIRS, min_tasks(margin))
 
 
 def min_tasks(margin):
     """Fewest tasks n that can speak for tasks like them: a harm that breaks a share `margin` of such tasks stays out of a
     sample of n with a chance of at most 2.5%. Repeating the same tasks does not help."""
     return math.ceil(math.log(0.025) / math.log(1 - margin))
+
+
+def quality_bound(diffs):
+    """Lower end of the 95% Student-t interval over `diffs`, each task's pass rate under the arm minus the baseline's, with
+    one added task in which the arm loses everything. The added task keeps a few clean tasks from claiming too much: it
+    holds the false-claim rate at 2.5% where repeats of the same tasks do not (benchmarks/noninferiority_power.py)."""
+    d = [*diffs, -1.0]
+    n, m = len(d), sum(d) / len(d)
+    return m - paired.t_quantile(0.975, n - 1) * math.sqrt(sum((x - m) ** 2 for x in d) / (n - 1) / n)
 
 
 def _pct(x):
@@ -300,10 +306,9 @@ def plan_text(e, suite, warns):
         lines.append(f"block {b}: " + ' -> '.join(s['arm'] for s in schedule(e) if s['block'] == b))
     margin = e.get('margin', 0.05)
     n = min_pairs(margin)
-    lines.append(f"to show non-inferiority at margin {e.get('margin', 0.05)} with zero discordance, a task type needs about {n} paired attempts "
-                 f'per arm (at least {MIN_TASKS} tasks and {MIN_PAIRS} attempts); any discordance needs more')
-    lines.append(f'  that is about these tasks only: to speak for tasks like them, a type needs at least {min_tasks(margin)} different tasks '
-                 '(docs/experiment-design.md); repeats do not replace them')
+    lines.append(f"to show non-inferiority at margin {margin}, a task type needs at least {min_tasks(margin)} different tasks "
+                 f'and {n} paired attempts per arm; repeats do not replace tasks, and any lost pass needs more tasks '
+                 '(docs/experiment-design.md)')
     p = power(e, suite)
     lines.append(f"cost: {p['tasks']} tasks per arm comparison; at σ {p['sigma']} of ln(cost ratio) per task ({p['sigma_source']}) "
                  f"the smallest saving this detects with 80% power is {_pct(p['detectable_saving'])}; a {_pct(p['target_saving'])} "
@@ -487,7 +492,8 @@ def _compare(pairs, margin, seed, reps, tag, target=TARGET_SAVING, unpaired=0):
     arm_only = sum(a['passed'] and not b['passed'] for v in pairs.values() for b, a in v)
     base_only = sum(b['passed'] and not a['passed'] for v in pairs.values() for b, a in v)
     out = dict(paired_tasks=nt, paired_attempts=npair, both_pass=both, both_fail=neither, arm_only_pass=arm_only,
-               base_only_pass=base_only, quality_difference=None, interval95=None, cost_change=None, cost_ratio=None,
+               base_only_pass=base_only, quality_difference=None, interval95=None, quality_bound=None,
+               tasks_for_quality=min_tasks(margin), cost_change=None, cost_ratio=None,
                unpaired_attempts=unpaired, verdict='too little data')
     if not npair:  # no paired attempt at all (pairs only holds tasks with at least one pair)
         return out
@@ -496,7 +502,9 @@ def _compare(pairs, margin, seed, reps, tag, target=TARGET_SAVING, unpaired=0):
     blo, bhi = _boot(q, f'{seed}:{tag}:q', reps)
     nlo, nhi = _newcombe_paired(both, arm_only, base_only, neither)
     lo, hi = min(blo, nlo), max(bhi, nhi)  # hull: the wider of the task bootstrap and the paired Newcombe interval
-    out.update(quality_difference=round(d, 4), interval95=[round(lo, 4), round(hi, 4)])
+    # `interval95` describes these tasks; "no worse" is a claim about tasks like them, so it has its own bound and floor
+    bound = quality_bound([u[0] / u[1] for u in q])
+    out.update(quality_difference=round(d, 4), interval95=[round(lo, 4), round(hi, 4)], quality_bound=round(bound, 4))
     known = [[(b, a) for b, a in v if _exact(b, a)] for v in pairs.values()]
     cu = [(sum(a['cost']['weighted'] - b['cost']['weighted'] for b, a in kv), len(kv)) for kv in known if kv]
     if cu:
@@ -512,7 +520,7 @@ def _compare(pairs, margin, seed, reps, tag, target=TARGET_SAVING, unpaired=0):
     out['cost_ratio'] = _cost_ratio(pairs, target, unpaired)
     if nt >= MIN_TASKS and npair >= MIN_PAIRS:
         out['verdict'] = ('inconclusive' if unpaired else 'quality cost detected' if hi < 0
-                          else 'non-inferior within margin' if lo >= -margin else 'inconclusive')
+                          else 'non-inferior within margin' if nt >= min_tasks(margin) and bound >= -margin else 'inconclusive')
     return out
 
 
@@ -763,6 +771,10 @@ def render(r):
                          f"{_pct(cr['target_saving'])} needs ~{cr['tasks_needed'] or ('?' if cr['verdict'] == 'no variation' else '>10000')} tasks"
                          + (f"; across price corners: {pc['robust']}" if pc else '')
                          + (f"; {cr['unknown_pairs']} of {c['paired_attempts']} pairs have an unknown cost" if cr['unknown_pairs'] else ''))
+        if c['quality_bound'] is not None:
+            short = c['paired_tasks'] < c['tasks_for_quality']
+            lines.append(f"    quality on tasks like these: may be {c['quality_bound']:+.3f} or worse at 2.5%, margin -{r['margin']}"
+                         + (f"; needs at least {c['tasks_for_quality']} different tasks, has {c['paired_tasks']}" if short else ''))
         if c['unpaired_attempts']:
             lines.append(f"    {c['unpaired_attempts']} of {c['paired_attempts'] + c['unpaired_attempts']} scheduled pairs are missing "
                          'and may have gone the other way: no verdict, not recommended')
