@@ -228,7 +228,7 @@ def has_unknown_day(buckets):
 
 def legend(buckets, start=None, now=None):
     """Entries only for what the chart actually shows."""
-    items = [(_sw('<rect class="sw" x="2" y="2" width="10" height="12"/>'), 'weighted units (known usage)')]
+    items = [(_sw('<rect class="sw" x="2" y="2" width="10" height="12"/>'), 'weighted units')]
     if any(not b['covered'] for b in buckets) or _partial(start, buckets)[0] is not None:
         items.append((_sw('<defs>' + _hatch('hatch2') + '</defs><rect class="gap" x="1" y="1" width="12" height="12"/>'
                           '<rect fill="url(#hatch2)" x="1" y="1" width="12" height="12"/>'), NOT_COVERED))

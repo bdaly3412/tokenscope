@@ -120,7 +120,7 @@ def test_legend_icons_are_sized_and_conditional(home):
     legend = re.search(r'<ul class="legend">.*?</ul>', out, re.S).group(0)
     svgs = re.findall(r'<svg [^>]*>', legend)
     assert len(svgs) >= 3 and all('width="14"' in s and 'height="14"' in s for s in svgs)
-    assert 'weighted units (known usage)' in legend and 'unknown-usage day' not in legend  # no such day here
+    assert 'weighted units' in legend and 'known usage' not in legend and 'unknown-usage day' not in legend  # no such day here
     assert report.legend([dict(day='2026-12-01', covered=True, weighted=None, weighted_unknown_rows=2, calls=2)]).count('<svg') == 2
 
 
