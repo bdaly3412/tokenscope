@@ -77,6 +77,19 @@ def test_dedupe_mapping_and_timestamp(tmp_path):
     assert r['ended_at'] is None and abs(r['started_at'] - T0) < 1
 
 
+def test_a_response_put_off_for_one_file_is_not_forgotten_in_its_branch(tmp_path):
+    """The parent was just written to, so its newest response is left for later. The branch that also holds it is old. When the
+    parent is then deleted, the branch is the only file that still has the response."""
+    fork = {'sessionId': 'branch', 'forkedFrom': {'sessionId': SID, 'messageUuid': 'u'}}
+    write(tmp_path, [asst(0, 'm1', 'r1')], fresh=True)
+    proj = write(tmp_path, [asst(0, 'm1', 'r1', **fork), asst(1, 'm2', 'r2', sessionId='branch')], name='branch')
+    home, now = tmp_path / 'h', time.time()
+    assert claudecode.ingest(proj, home, now=now, changed=True)['skipped'] == {'in_progress': 1}
+    next(proj.glob(f'*/{SID}.jsonl')).unlink()
+    claudecode.ingest(proj, home, now=now + 600, changed=True)
+    assert len(ledger(home)) == 2
+
+
 def test_missing_usage_part_is_null_not_zero(tmp_path):
     proj = write(tmp_path, [asst(0, 'm1', 'r1', usage={'input_tokens': 2, 'cache_read_input_tokens': 100,
                                                         'output_tokens': 5})])

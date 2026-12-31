@@ -248,8 +248,9 @@ class _Setup:
                 'instructions': self.hash}
 
 
-def _file_events(path, skipped, found, claims, key):
-    """Fold one file's assistant lines into ``found`` {event_id: event}, and who made them into ``claims`` {event_id: _claim}. Repeated lines of one response (same
+def _file_events(path, skipped, found, claims, key, name, holders):
+    """Fold one file's assistant lines into ``found`` {event_id: event}, and who made them into ``claims`` {event_id: _claim}. ``holders``
+    gets ``name``, the file's, for each. Repeated lines of one response (same
     message.id + requestId; one per content block, output_tokens grows while streaming) merge into one event. Returns
     the event_id of the file's last response (the one that may still be streaming)."""
     last, setup = None, _Setup(key)
@@ -271,6 +272,9 @@ def _file_events(path, skipped, found, claims, key):
             e = {**_event(obj, ts), **setup.at(obj)}
             last = e['event_id']
             _claim(claims.setdefault(last, {}), obj)
+            files = holders.setdefault(last, [])
+            if name not in files[-1:]:
+                files.append(name)
             if e['event_id'] in found:
                 skipped['merged_repeat_lines'] += 1  # informational: not a lost call
                 _merge(found[e['event_id']], e)
@@ -287,6 +291,7 @@ def ingest(claude_dir, home=None, since_days=None, dry_run=False, now=None, chan
     now = now or time.time()
     since = now - since_days * 86400 if since_days else None
     skipped, found, claims, deferred = Counter(), {}, {}, set()
+    holders = {}  # response: the files that hold it, by their name in the checkpoint
     key = sdk.setup_key(home, AGENT, dry_run)
     files, marks = transcripts(claude_dir, skipped), {}
     done = sdk.load_checkpoint(home, AGENT, now) if changed else {}
@@ -295,7 +300,7 @@ def ingest(claude_dir, home=None, since_days=None, dry_run=False, now=None, chan
         with suppress(OSError):  # reading it says what is wrong
             mark = sdk.file_mark(path)  # before the read: what is written during it is read next time
         if mark is None or done.get(name) != mark:
-            last = _file_events(path, skipped, found, claims, key)
+            last = _file_events(path, skipped, found, claims, key, name, holders)
             try:
                 if last and abs(now - path.stat().st_mtime) < IN_PROGRESS:  # later than that: a clock that was ahead
                     deferred.add(last)
@@ -305,6 +310,9 @@ def ingest(claude_dir, home=None, since_days=None, dry_run=False, now=None, chan
         if mark and skipped['unreadable_file'] == bad:
             marks[name] = mark
     skipped['in_progress'] = len(deferred & found.keys())
+    for eid in deferred:  # a branch that also holds it is read again, as the file it was left for may be gone by then
+        for name in holders[eid]:
+            marks.pop(name, None)
     events, early = [], []
     for eid, e in found.items():
         if eid in deferred:
