@@ -266,7 +266,7 @@ tokenscope optimise --explain R04-698fc5           # 4. the whole path: found, t
 | --- | --- |
 | `planned`, `running` | recorded, no result yet. The verdict of a running experiment is shown as "so far" |
 | `verified` | `experiment report` says exactly `improved`: at least 10% cheaper per call, less spent per accepted task, pass rate held. Or `eval compare` says `improvement`, cost per accepted attempt included, and its interval rules out a 10-point drop in pass rate. Or `compress-experiment report` recommends an arm |
-| `unconfirmed` | cheaper on one measure only, such as `improved per call (quality not checked)` or `improved (control not checked)` |
+| `unconfirmed` | cheaper on one measure only, such as `improved per call (quality not checked)`, `improved (control not checked)` or `improved (projects not known)` |
 | `rejected` | quality regressed, or the cost rose |
 | `inconclusive` | anything else, `no detectable change` included |
 | `no_longer_holds` | it was verified, and later evidence shows that it is over |

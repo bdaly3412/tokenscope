@@ -8,7 +8,7 @@ Reports show a name. They compare an identifier. The two are kept apart, because
 | `backend~3f9a1c2b` | the same, with the start of the identifier. Shown only when several projects in the report have that name (capitals ignored) |
 | `project_id` in `--json` | the identifier. `null` without a project, or while the home has no key |
 
-`projects`, `sessions`, `today`, `report`, `optimise --project`, `anomalies --by-project`, `task`, `history` and the check on whether a verified improvement still holds all use it.
+`projects`, `sessions`, `today`, `report`, `optimise --project`, `anomalies --by-project`, `task`, `history`, `experiment report` and the check on whether a verified improvement still holds all use it.
 
 ## How it is found
 
