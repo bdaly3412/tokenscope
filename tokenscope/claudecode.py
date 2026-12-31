@@ -533,7 +533,7 @@ def run(args):
     try:
         out = ingest(default_dir(args.claude_dir), args.home, args.since, args.dry_run)
     except (OSError, sqlite3.Error) as exc:
-        print(f'tokenscope ingest claude-code: could not write ledger: {type(exc).__name__}', file=sys.stderr)
+        print(f'tokenscope ingest claude-code: could not write ledger: {core.why(exc)}', file=sys.stderr)
         return 2
     except ValueError:  # an invalid TOKENSCOPE_MAX_BYTES / TOKENSCOPE_RETENTION_SECONDS setting; fixed text, never event data
         print('tokenscope ingest claude-code: invalid TOKENSCOPE_MAX_BYTES or TOKENSCOPE_RETENTION_SECONDS setting',

@@ -8,6 +8,7 @@ failure in one agent, or in the finding step, is reported and never stops the re
 """
 
 import json
+import os
 import sqlite3
 import sys
 import time
@@ -199,9 +200,25 @@ def _render_finding(f, home):
     return out
 
 
+def settle_studies(args):
+    """Every ledger of the home, those of Hermes and the SDK too: no ingest of a person's can end a study there."""
+    try:
+        ledgers = [(name, d / 'tokenscope' / 'ledger.sqlite3') for name, d in sources.profile_dirs(sources.hermes_home(args.home))]
+    except Exception:  # noqa: BLE001 - collect says what is wrong with the home
+        return
+    for name, path in ledgers:
+        try:
+            line = sdk.settle_study(name, path, name.partition(':')[2], args.dry_run)
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            line = f'could not end the study in {name}: {core.why(exc)}' if os.environ.get(core.STUDY) == '0' and not args.dry_run else None
+        if line:
+            print(f'tokenscope init: {line}', file=sys.stderr)
+
+
 def run(args):
     for error in core.setting_errors():  # the lines of the agents name only the class of an error
         print(f'tokenscope init: {error}', file=sys.stderr)
+    settle_studies(args)
     report = collect(args)
     print(json.dumps(report, indent=2) if args.json else render(report, args))
     return 0

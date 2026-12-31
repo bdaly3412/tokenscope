@@ -504,14 +504,15 @@ def calls_missing(meta, key, have):
 
 
 def kept_from(home, now):
-    """{profile: the time before which its rows may have been pruned}, for lost_calls. Each ledger stores how long it keeps them."""
+    """{profile: the time before which its rows may have been pruned}, for lost_calls. Each ledger stores how long it keeps them,
+    and whether a study keeps them all."""
     from . import history
 
     out = {}
     for name, folder in sources.profile_dirs(Path(home)):
         with contextlib.suppress(OSError, sqlite3.Error), core.reader(folder / 'tokenscope' / 'ledger.sqlite3') as db:
             if db is not None:
-                out[name] = history.kept_from(db, now)
+                out[name] = float('-inf') if core.study_mode(db) else history.kept_from(db, now)
     return out
 
 

@@ -590,6 +590,21 @@ def test_register_adds_pre_api_request_only_when_enabled_by_the_cli(tmp_path, mo
     assert not (home / 'tokenscope' / cachebust.STATUS).exists()
 
 
+def test_fingerprints_are_kept_for_the_time_the_ledger_stores(tmp_path, monkeypatch):
+    """The Hermes process may lack the variable that another one stored (#232). Without a ledger it is the default."""
+    import importlib
+    plugin = _plugin(monkeypatch, tmp_path)
+    made, module = [], importlib.import_module('ts_plugin_root.tokenscope.cachebust')
+    monkeypatch.setattr(module, 'Fingerprinter', lambda key, keep, **kw: made.append(keep) or Fingerprinter(key, keep, **kw))
+    cachebust.set_enabled(tmp_path / 'tokenscope', True)
+    assert _register(plugin).count('pre_api_request') == 1
+    monkeypatch.setenv(core.RETENTION, '86400')
+    assert core.record(tmp_path / 'tokenscope' / 'ledger.sqlite3', 'post_api_request', {'api_request_id': 'a'})
+    monkeypatch.delenv(core.RETENTION)
+    assert _register(plugin).count('pre_api_request') == 1
+    assert made == [core.DEFAULT_RETENTION, 86400]
+
+
 def test_status_reports_a_hook_that_failed_to_register(tmp_path, monkeypatch, capsys):
     home = tmp_path / 'profile'
     plugin = _plugin(monkeypatch, home)

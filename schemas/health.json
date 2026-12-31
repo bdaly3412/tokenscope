@@ -435,7 +435,9 @@
             "retention_seconds",
             "retention_seconds_from",
             "max_bytes",
-            "max_bytes_from"
+            "max_bytes_from",
+            "study",
+            "study_from"
           ],
           "additionalProperties": false,
           "properties": {
@@ -469,6 +471,17 @@
                 "ledger_size",
                 "default",
                 "invalid"
+              ]
+            },
+            "study": {
+              "type": "boolean",
+              "description": "Whether the ledger keeps every call for a study (TOKENSCOPE_STUDY=1), past retention_seconds too. A study noted in the ledger holds for every process until an ingest or init with TOKENSCOPE_STUDY=0."
+            },
+            "study_from": {
+              "enum": [
+                "environment",
+                "ledger",
+                "default"
               ]
             }
           }
