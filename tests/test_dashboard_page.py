@@ -152,6 +152,11 @@ def test_one_agent_that_records_no_session_files(tmp_path):
     assert 'at least four full days' in texts['sec-change']
 
 
+def test_calls_that_name_no_session_are_counted_beside_the_sessions(tmp_path):
+    texts = complete(show(home_of(tmp_path, [event('bot', n, 60 + n, None if n < 2 else 's') for n in range(5)]), 7))
+    assert '2 calls name no session and are not shown here' in texts['sec-sessions']
+
+
 def test_an_empty_home_says_how_to_begin(tmp_path):
     out = show(tmp_path, 7, steps=[])
     assert 'No usage is recorded yet' in out['texts']['start']['onboarding'] and 'tokenscope init' in out['texts']['start']['onboarding']

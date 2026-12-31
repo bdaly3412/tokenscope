@@ -163,9 +163,13 @@ def expensive_sessions(home, a, now):
     keep = ('session', 'model', 'calls', 'weighted', 'weighted_bounds', 'weighted_unknown_rows', 'peak_prompt_tokens', 'cache_rebuilds',
             'duration_s', 'first_call', 'last_call', 'delegated')
     sessions = [dict({k: s[k] for k in keep}, agent=_label(s['profile'])) for s in d['sessions']]
-    out = dict(days=a['days'], agent=a['agent'], note=NOTE, total_sessions=d['total_sessions'], sessions=sessions)
+    out = dict(days=a['days'], agent=a['agent'], note=NOTE, total_sessions=d['total_sessions'], sessions=sessions,
+               unattributed=d['unattributed'])
+    loose = d['unattributed']['calls']
     text = (f"Top {len(sessions)} of {d['total_sessions']} sessions, last {a['days']} days: " +
-            '; '.join(f"{s['session']} ({s['agent']}) {_units(s)} units, {s['calls']} calls" for s in sessions[:5]) + f'. {NOTE}')
+            '; '.join(f"{s['session']} ({s['agent']}) {_units(s)} units, {s['calls']} calls" for s in sessions[:5]) +
+            (f". {loose:,} {'call names' if loose == 1 else 'calls name'} no session and {'is' if loose == 1 else 'are'} in none of these ({_units(d['unattributed'])} units)"
+             if loose else '') + f'. {NOTE}')
     return text, out
 
 
