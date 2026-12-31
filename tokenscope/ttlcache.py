@@ -195,6 +195,22 @@ class TTLCache:
         while len(self._data) > self.max_entries or (self.max_weight is not None and self._weight > self.max_weight):
             self._drop(next(iter(self._data)), 'evictions')
 
+    def peek(self, key):
+        """The fresh value of ``key``, else None: for a caller that computes several missing keys in one go."""
+        with self._guard:
+            hit = self._data.get(key)
+            if hit is None or self._clock() - hit[0] >= self._ttl:
+                return None
+            self._data.move_to_end(key)
+            self._n['hits'] += 1
+            return hit[1]
+
+    def put(self, key, value):
+        weight = self.weigh(value) if self.weigh is not None else 0
+        with self._guard:
+            self._n['misses'] += 1
+            self._store(key, value, weight)
+
     # ---- maintenance / diagnostics ------------------------------------------------------------------------------
     def invalidate(self, key):
         """Forget one stored value (a running computation for it finishes and stores normally)."""

@@ -5,6 +5,7 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 ## [Unreleased]
 
 ### Changed
+- The dashboard loads faster on a large history, and its usage sections no longer wait for those that read tool output (#252). Each transcript file is read once for all sections and ranges until it changes, one answer is computed at a time, and a range you left is no longer computed. The Hermes dashboard tab does the same. Reader processes now follow the CPUs the process may use, not those of the host. The answers are the same.
 - A report over a period longer than what is stored says from when data is stored, not `DATA PARTIAL`, on the command line, dashboard, MCP and HTML report. JSON keeps `state` and `stored_from`, and nothing withheld for the missing days comes back. Missing counts, known gaps, full or unreadable ledgers keep the strong word.
 - A `--home` that is not there is refused with exit 3 by commands that read, instead of reading as no usage. `init`, `ingest`, `record`, `outcome`, `eval run` and hooks may still make it.
 - `outcome run` says on stderr what it recorded; the command's own output and exit code are unchanged.

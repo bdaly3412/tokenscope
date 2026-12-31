@@ -4,16 +4,65 @@ alone. Only the command line turns this on: a host that imports TokenScope never
 import multiprocessing
 import os
 import sys
+import threading
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
+from contextlib import contextmanager
 
 WORKERS = 1
 MIN_BYTES = 32 << 20  # below this, starting the processes costs more than they save
+# One batch at a time: routes asked for at once do not each start their own readers, and the second one to want a file
+# finds it read
+ONE = threading.RLock()
+
+
+class Gone(BaseException):
+    """Whoever asked is no longer there. Not an ``Exception``: the cache then lets another waiter compute."""
+
+
+class Turns:
+    """One answer is computed at a time in a server: side by side, Python threads take longer together than one after
+    the other. Those that read no tool output go first, so they are not held up by those that do."""
+
+    def __init__(self):
+        self._free = threading.Condition()
+        self._busy, self._first = False, 0
+
+    @contextmanager
+    def turn(self, *, heavy, gone=None):
+        """Raises ``Gone`` instead of taking a turn for a caller that ``gone()`` says has left."""
+        with self._free:
+            self._first += not heavy
+            try:
+                while self._busy or heavy and self._first:
+                    if gone and gone():
+                        raise Gone
+                    self._free.wait(0.1)
+                if gone and gone():
+                    raise Gone
+                self._busy = True
+            finally:
+                self._first -= not heavy
+        try:
+            yield
+        finally:
+            with self._free:
+                self._busy = False
+                self._free.notify_all()
+
+
+def cpus():
+    """The CPUs this process may use, which a container or ``taskset`` can make far fewer than the host's."""
+    if hasattr(os, 'process_cpu_count'):  # 3.13
+        return os.process_cpu_count() or 1
+    if hasattr(os, 'sched_getaffinity'):
+        return len(os.sched_getaffinity(0))
+    return os.cpu_count() or 1
 
 
 def enable():
     global WORKERS
-    WORKERS = min(8, os.cpu_count() or 1)
+    WORKERS = min(8, cpus())
 
 
 def _size(path):
@@ -27,6 +76,11 @@ def each(fn, paths, *args):
     """``[fn(path, *args) for path in paths]``, in that order. ``fn`` is a module-level function that only reads. Where
     processes cannot be used (some sandboxes), it runs here."""
     paths = list(paths)
+    with ONE:
+        return _each(fn, paths, args)
+
+
+def _each(fn, paths, args):
     if WORKERS > 1 and len(paths) > 1:
         sizes = [_size(p) for p in paths]
         if sum(sizes) >= MIN_BYTES:

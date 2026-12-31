@@ -56,11 +56,23 @@ From the command line, a report with many megabytes of Claude Code transcripts t
 
 A reader holds about 33 MB. It reads line by line and hands back only the figures, so a larger file costs time, not memory. The one thing that raises it is a very long line. With 16 files that each held two lines near the 16 MiB limit, `waste` peaked at 46, 105, 189 and 356 MB with 1, 2, 4 and 8 readers.
 
-- **Two CPUs** (the same machine, limited to two): `today` took 3.0 to 3.8 s at 98 MB with one reader and 2.3 to 2.7 s at 105 MB with two. Eight readers were no faster to speak of and used 177 MB. A machine with two CPUs starts two. A container limited to fewer CPUs than its host has still starts one per host CPU, up to 8.
-- **Dashboard**: all routes of a page asked for at once peaked at 401 MB with one reader and 479 MB with eight, and took 31 s and 15 s.
+- **Two CPUs** (the same machine, limited to two): `today` took 3.0 to 3.8 s at 98 MB with one reader and 2.3 to 2.7 s at 105 MB with two. Eight readers were no faster to speak of and used 177 MB. The number of readers follows the CPUs the process may use (affinity), so two CPUs start two.
 - **Short memory**: a reader killed in mid-read, as the kernel does when memory runs out, leaves the report whole: the files are then read one by one. An actual shortage of RAM was not simulated. Under an artificial address-space limit (`ulimit -v`), `today` worked with 250 MB per process for one reader and eight, failed with eight and worked with one at 150 MB, and failed with both at 120 MB.
 
 No limit beyond the 8 was added: on this data the extra memory of parallel reading is under 110 MB, and about 310 MB in the long-line case.
+
+## A dashboard page load
+
+Same kind of synthetic transcripts and the same Linux machine (382 files, 1,000 MB, one of 200 MB, all from the last day), busy with other work (load average 13 to 25), before and after #252. Five loads each, in turn, of the nine requests the page makes first, over HTTP from a running `tokenscope dashboard`, six at a time:
+
+| | Before | After |
+| --- | --- | --- |
+| All nine answered (median, range) | 4.1 s (3.9 to 5.1) | 2.7 s (2.6 to 3.6) |
+| The usage by model, which reads no tool output (median) | 1.5 s | 1.3 s |
+
+The slowest of those answers asked for alone took 1.6 s (`optimise`). The page does not get down to that: Python computes one thing at a time, so it takes the one reading of the files plus what each answer computes for itself. All routes at once, a heavier case than any page, took 9 to 15 s before and 7 to 12 s after under load 14 to 25, with `models` in 3.5 to 9 s before and 0.9 to 2.5 s after. The peak of the process tree (PSS) was 403 to 428 MB before and 265 to 299 MB after for the page, 445 to 625 MB and 359 to 421 MB for all routes.
+
+The Hermes tab reads in one process, as its host allows. With a combined scope that includes Claude Code, nine routes at once took 12.4 s before and 4.8 s after, and `models` 7.4 s and 0.2 s (one run each). With the default scope of one Hermes profile it reads no transcripts.
 
 ## Where the time goes
 

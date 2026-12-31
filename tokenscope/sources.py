@@ -1023,16 +1023,39 @@ SCAN_MAX_ENTRIES = 8
 SCAN_MAX_CELLS = 2_000_000
 _scans = TTLCache(ttl=0, max_entries=SCAN_MAX_ENTRIES, max_weight=SCAN_MAX_CELLS,
                   weigh=lambda v: sum(len(r) for r in (v[0] if type(v) is tuple else v)), name='scans')  # tuple: load_outputs
+# Under those scans, what one transcript said, kept by its size and time of writing: routes with other windows, and the
+# next range that is chosen, do not read it again, and a file that changed is. Same lifetime; 200,000 tool results at most
+# (about 100 MB), a result of one file that is heavier is used once.
+_files = TTLCache(ttl=0, max_entries=50_000, max_weight=200_000, weigh=lambda v: len(v[0]) + 1 if type(v) is tuple else 1,
+                  name='files')
 
 
 def scan_cache_clear():
     """Drop every shared scan (running scans finish normally)."""
     _scans.clear()
+    _files.clear()
 
 
 def scan_cache_stats():
     """Counters only (no keys, no rows); ``weight`` is in row x column cells."""
     return _scans.stats()
+
+
+def file_cache():
+    """The per-file cache while scans are shared (SCAN_TTL), else None: a command that runs once keeps nothing."""
+    if SCAN_TTL <= 0:
+        return None
+    _files.ttl = SCAN_TTL
+    return _files
+
+
+def file_state(path):
+    """What tells that a file is as it was: taken before reading it, so a write during the read is seen next time."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return str(path), st.st_size, st.st_mtime_ns, st.st_ino
 
 
 def _memo(kind, home, only, since, extra, load, ts_key):

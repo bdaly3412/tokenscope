@@ -6,7 +6,7 @@ verified: 2026-12-26 514bcda
 title: standalone-dashboard
 description: Loopback-only local web page over every ledger (tokenscope dashboard).
 files: [tokenscope/webdash.py, tokenscope/web]
-tests: [tests/test_webdash.py, tests/test_dashboard_page.py, tests/test_dashboard_simple.py, tests/test_roundtrip.py]
+tests: [tests/test_webdash.py, tests/test_dashboard_page.py, tests/test_dashboard_simple.py, tests/test_roundtrip.py, tests/test_dashboard_load.py]
 ---
 
 # standalone-dashboard
@@ -24,6 +24,7 @@ It serves private usage data on a local port, so hardening is in the server, not
 - The one write is `POST /api/update`: token, own `Origin`, no body, no path or agent (`tokenscope/webdash.py:Service.update`). It runs `tokenscope/refresh.py:update`. GET never writes. The bar shows how it went (`tokenscope/web/app.js:drawAge`).
 - Static files are read once at start into a name table: `tokenscope/webdash.py:Server.__init__`.
 - Caching is stale-while-revalidate (`tokenscope/webdash.py:CACHE_TTL`, `tokenscope/webdash.py:CACHE_STALE`); `context` is never cached.
+- One answer at a time, routes without tool output first (`tokenscope/dashboard_data.py:HEAVY`, `tokenscope/fanout.py:Turns`); the Hermes tab does the same. A caller that closed its connection is not computed for (`tokenscope/webdash.py:_Handler`). Transcripts are kept per file while scans are shared (`tokenscope/sources.py:file_cache`).
 - `source=` must match a known ledger name; default is all of them.
 - The page: `tokenscope/web/index.html:sec-ctx` holds structure, `tokenscope/web/app.js:SECTIONS` the DOM wiring, `tokenscope/web/app.css` the tokens. Data is inserted as text, not markup. The days are one state (`tokenscope/web/app.js:tl`), read by three lanes and the day panel.
 - `composition`, `tools` and `health` are slow, so the page asks for them only when their part is in view or opened (`tokenscope/web/app.js:prepareContext`, `prepareTools`, `renderData`).
