@@ -269,7 +269,7 @@ def trend_report(rows, meta, days=14, now=0, multipliers=None, local=False, *, c
     every profile; None or {} means no ledger (required: pass 0 to treat every day as covered). A day without calls
     that some profile's record does not reach is unknown (calls/weighted/tokens None, covered False); one with calls
     keeps them as a lower bound and names the missing profiles. A day whose rows all lack usage has weighted None.
-    change_pct compares the last 7 days with the 7 before (sources.change_coverage). `seen`, a dict, receives
+    change_pct compares the last 7 days, today so far, with the 7 before to the same time of day (sources.change_coverage). `seen`, a dict, receives
     {day: profiles with calls} from the same pass. `detail` adds `agents` and `cache` to each covered day, for a chart."""
     days = max(1, min(int(days), MAX_DAYS))
     today = _day(now, local)
@@ -308,6 +308,11 @@ def trend_report(rows, meta, days=14, now=0, multipliers=None, local=False, *, c
                         **(dict(agents=_by_agent(rs, meta, multipliers), cache=_cache_day(rs, meta, multipliers, mute)) if detail else {})))
     pct, pct_bounds, uncovered, silent = None, None, [], []
     if days >= 14:
+        # today is not over: the day a week before it counts to the same time of day, or steady use would read as a fall
+        week_ago = _midnight(dates[-8], local) + now - _midnight(today, local)
+        by[dates[-8]] = [r for r in by[dates[-8]] if r['started_at'] <= week_ago]
+        if dates[-8] in priced:
+            priced[dates[-8]] = _price(by[dates[-8]], meta, multipliers)
         earlier, later = ({r['profile'] for d in part for r in by[d]} for part in (dates[-14:-7], dates[-7:]))
         since = _midnight(dates[-14], local)
         if starts is not None:
@@ -375,9 +380,9 @@ def _printable(text):
 
 
 def render_trend(d):
-    chg = '' if d['change_pct'] is None else f"; last 7d vs previous 7d {d['change_pct']:+d}%"
+    chg = '' if d['change_pct'] is None else f"; last 7d vs previous 7d to the same time of day {d['change_pct']:+d}%"
     if not chg and (d.get('change_pct_bounds') or [-100])[0] > -100:  # "at least -100%" says nothing
-        chg = f"; last 7d vs previous 7d: some usage unknown, change is {pct_range_text(d['change_pct_bounds'])}"
+        chg = f"; last 7d vs previous 7d to the same time of day: some usage unknown, change is {pct_range_text(d['change_pct_bounds'])}"
     if d.get('uncovered_profiles'):
         chg = f"; no change figure: {', '.join(d['uncovered_profiles'])} not recorded for all of the previous 7d"
     if d.get('silent_profiles'):

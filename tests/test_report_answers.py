@@ -149,3 +149,17 @@ def test_a_change_that_rounds_to_nothing_has_no_minus_sign():
     text = whatif.render(d)
     assert '-0.0' not in text and '(<0.1% of total' in text
     assert route_recommend._cell(-0.04) == '+0.0%' and counterfactual._p(0.9999) == '>99.9%'
+
+
+# --- a day that is not over ----------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize('hour', [0.5, 6, 23.9])
+def test_steady_use_is_no_change_in_trend_whatever_the_time_of_day(hour):
+    """Today is part of the last 7 days and is not over: the 7 days before are read to the same time of day."""
+    from test_whatif import mk
+    now = 20_000 * DAY + hour * 3600
+    rows = [dict(mk(i, t - 1_000_000.0, 1000, 0, 0), reasoning_tokens=0) for i, t in enumerate(range(19_980 * DAY + 900, int(now), 1800))]
+    d = breakdown.trend_report(rows, {}, 14, now, covered_from=0)
+    assert d['change_pct'] == 0 and d['change_pct_bounds'] == [0, 0]
+    assert 'last 7d vs previous 7d to the same time of day +0%' in breakdown.render_trend(d)
+    assert sum(b['calls'] for b in d['buckets']) == sum(r['started_at'] >= 19_987 * DAY for r in rows)  # the days shown stay whole
