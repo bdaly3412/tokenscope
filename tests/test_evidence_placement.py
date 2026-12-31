@@ -15,7 +15,7 @@ from test_measurement_integrity import Ledger, cli, usage
 from test_outcome_integrity import results, state, text
 from test_route_recommend import HOLD, rows_synth, late_aux, small_row
 
-from tokenscope import experiment as ex, outcomes, sources
+from tokenscope import core, experiment as ex, outcomes, sources
 from tokenscope import route_recommend as rr
 
 DAY, HOUR = 86400, 3600
@@ -950,6 +950,34 @@ def test_missing_calls_are_counted_where_they_were_logged(monkeypatch):
     other = {'x': dict(profile='b', started=NOW - DAY, calls=4), 'old': dict(profile='b', started=NOW - 9 * DAY, calls=4)}
     assert lost(rows, other, now=NOW) == {}
     assert lost(rows, other, now=NOW, named=['b']) == lost(rows, other, ['b'], NOW) == {('b', 'x'): 4}  # `old` was pruned
+
+
+def test_how_long_calls_are_kept_is_read_from_the_ledger(tmp_path, monkeypatch, capsys):
+    """A ledger kept for a year lost nothing to retention after a week, whatever the process that reads it has set (#233)."""
+    monkeypatch.delenv('TOKENSCOPE_STUDY', raising=False)
+    path, now = tmp_path / 'tokenscope' / 'ledger.sqlite3', time.time()
+    monkeypatch.setenv('TOKENSCOPE_RETENTION_SECONDS', str(365 * DAY))
+    with closing(core.connect_writer(path)) as db, core.writer_transaction(db):
+        for i, at in enumerate((20, 20, 1)):
+            core.insert(db, core.project('post_api_request', dict(api_request_id=f'r{i}', session_id='s', started_at=now - at * DAY + i, ended_at=now - at * DAY + i + 1,
+                                                                  model='m', usage=usage(100))), core.retention_window(db))
+    monkeypatch.delenv('TOKENSCOPE_RETENTION_SECONDS')
+    state(tmp_path, [('s', None, now - 20 * DAY - 5)])
+    with closing(sqlite3.connect(tmp_path / 'state.db')) as db, db:
+        db.execute('ALTER TABLE sessions ADD COLUMN api_call_count')
+        db.execute('UPDATE sessions SET api_call_count = 5')
+    rows, meta = sources.load_attempts(tmp_path), sources.load_sessions(tmp_path)
+    assert outcomes.kept_from(tmp_path, now)['default'] == pytest.approx(now - 365 * DAY, abs=60)
+    lost = lambda: outcomes.lost_calls(rows, meta, now=now, kept=outcomes.kept_from(tmp_path, now))
+    assert lost() == {('default', 's'): 2}
+    r = ex.report(dict(name='e', lever='x', profiles=['default'], started_at=now - 10 * DAY, stopped_at=None, created_at=now, config_at_start={}),
+                  rows, meta, {}, tmp_path, now=now)
+    assert r['before']['calls_not_in_ledger'] == r['after']['calls_not_in_ledger'] == 2
+    monkeypatch.setenv('TOKENSCOPE_RETENTION_SECONDS', str(7 * DAY))  # the variable still wins: such calls may be pruned at the next write
+    assert lost() == {}
+    with closing(core.connect_writer(path)) as db, core.writer_transaction(db):  # a study that the ledger notes keeps them all (#245)
+        core.set_meta(db, {core.SETTINGS_META: json.dumps({**core._stored_settings(db), core.STUDY: 1})})
+    assert lost() == {('default', 's'): 2}
 
 
 def test_a_lost_call_only_counts_against_a_policy_that_could_move_it(tmp_path, capsys):

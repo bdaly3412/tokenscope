@@ -24,7 +24,7 @@ from . import outcomes, sources
 from .core import base_model, identifier, model_id
 from .counterfactual import DEFAULT_BAND, InputError, _in, _p, _rate, by_model, parse_band, price_factor, rate_ends, units
 from .diagnose import DEFAULT_WEIGHTS, usage_known
-from .measure import UNBOUNDED, answered, bounds, claim_bounds, public
+from .measure import UNBOUNDED, answered, bounds, claim_bounds, model_of, public
 
 SCHEMA = 'tokenscope.route.v1'
 LABEL = 'SIMULATION, bounded by stated assumptions; weighted proxy units, not money; quality NOT simulated'
@@ -219,7 +219,7 @@ def simulate(rows, meta, multipliers, policy, since=None, band=DEFAULT_BAND, swi
     for r in rows:
         main, ok = r['kind'] == 'main', answered(r)
         sid = r.get('session_id')
-        model = (r.get('model') or (meta.get(sid) or {}).get('model')) if sid else r.get('model')
+        model = model_of(r, meta) if sid else r.get('model')
         who, at, spots, began, gone = r['profile'], r['started_at'] or 0, [None], float('-inf'), 0
         sid = sid and (who, sid)  # an id is one session per profile
         if main:
@@ -434,7 +434,7 @@ def run(args):
     try:
         now = time.time()
         sim = simulate(rows, meta, mult, policy, now - args.days * 86400, band, not args.no_switch_penalty,
-                       lost=outcomes.lost_calls(all_rows, meta, args.profile, now), silent=outcomes.not_recorded(all_rows, meta, args.profile))
+                       lost=outcomes.lost_calls(all_rows, meta, args.profile, now, kept=outcomes.kept_from(home, now)), silent=outcomes.not_recorded(all_rows, meta, args.profile))
         sim['quality'] = quality_evidence(tasks, all_rows, meta, mult, sim['targets'], args.quality_target, args.profile,
                                           stats.get('damaged') or refresh.missing(refresh.behind(args)))
     except (InputError, outcomes.InputError) as e:

@@ -58,6 +58,7 @@ The ledger rows (all profiles, every kind, successful calls) whose `started_at` 
 joined to the attempt and weighted with the existing proxy (`diagnose.DEFAULT_WEIGHTS` and your `multipliers`).
 
 - **No rows in the window: cost is unknown** (`null`), not 0, unless the task has `"llm": false`.
+- **Calls of that time expired since: cost is unknown**, also when some are left.
 - **Any row without reported usage: cost is unknown** and the rows are counted (`unknown_calls`).
 - Failed calls in the window are counted (`failed_calls`) and priced when they reported usage.
 - `weighted_bounds` is the least and the most the attempt can have used (`null` = no upper end). `compare` uses it.

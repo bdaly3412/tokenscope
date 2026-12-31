@@ -18,7 +18,7 @@ import heapq
 from collections import defaultdict
 
 from . import attrib, diagnose, measure
-from .measure import separate_sessions
+from .measure import model_of, separate_sessions
 
 SMALL_RESULT = 500  # est. tokens: at or below this, the call that carries the result costs more than the result
 MIN_RUN = 3         # back-to-back single-result steps before a run is a candidate
@@ -173,8 +173,9 @@ def _add_run(e, n, units):
             e['resent_units'] += u
 
 
-def analyse(rows, results, weights=None, multipliers=None, top=20):
-    """The report dict. `rows` are successful ledger calls, `results` come from sources/claudecode.load_tool_results."""
+def analyse(rows, results, weights=None, multipliers=None, top=20, meta=None):
+    """The report dict. `rows` are successful ledger calls, `results` come from sources/claudecode.load_tool_results, `meta` from
+    sources.load_sessions: the model of a call that names none."""
     weights = {**diagnose.DEFAULT_WEIGHTS, **(weights or {})}
     rows, results = separate_sessions(rows, results)
     sessions, by = _sessions(rows), defaultdict(list)
@@ -196,10 +197,11 @@ def analyse(rows, results, weights=None, multipliers=None, top=20):
             p = profiles.setdefault(c.get('profile') or 'unknown', dict(_group(), calls=0, units=0.0, units_unknown=0,
                                                                        least=0.0, most=0.0))
             p['calls'] += 1
-            lo, hi = measure.bounds(c, weights, diagnose._multiplier(c['model'], multipliers))
+            mult = diagnose._multiplier(model_of(c, meta), multipliers)
+            lo, hi = measure.bounds(c, weights, mult)
             p['least'], p['most'] = p['least'] + lo, p['most'] + hi
             if diagnose.usage_known(c):
-                p['units'] += sum(diagnose.weighted(c, weights, diagnose._multiplier(c['model'], multipliers)).values())
+                p['units'] += sum(diagnose.weighted(c, weights, mult).values())
             else:
                 p['units_unknown'] += 1
         if sid not in by:
@@ -222,7 +224,7 @@ def analyse(rows, results, weights=None, multipliers=None, top=20):
         _expose(calls, steps, groups, totals)
         for tool, ks in _runs(steps):
             # the last call of a run acts on the final answer, so it stays; the ones before it only issued the next step
-            units = [resent_units(calls[k - 1], calls[k], weights, diagnose._multiplier(calls[k]['model'], multipliers))
+            units = [resent_units(calls[k - 1], calls[k], weights, diagnose._multiplier(model_of(calls[k], meta), multipliers))
                      for k in ks[:-1]]
             _add_run(groups[tool], len(ks), units)
             _add_run(profiles[calls[ks[0]].get('profile') or 'unknown'], len(ks), units)

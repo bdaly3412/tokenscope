@@ -186,6 +186,8 @@ def limits(db):
             out[key], out[f'{key}_from'] = None, 'invalid'
         else:
             out[key], out[f'{key}_from'] = default if value is None else value, source
+    out['study'] = core.study_mode(db)
+    out['study_from'] = 'environment' if core.study_mode() else 'ledger' if out['study'] else 'default'
     return out
 
 
@@ -198,6 +200,8 @@ def _limits_text(x):
         return 'calls kept for: unknown; size limit: unknown'
     keep, size = x['retention_seconds'], x['max_bytes']
     kept = 'unknown' if keep is None else f'{keep / DAY:g} days' if keep >= DAY else f'{keep:,} seconds'
+    if x['study']:
+        kept = f"all, for a study ({FROM[x['study_from']].format(core.STUDY + '=1')}); without it {kept}"
     return (f"calls kept for: {kept} ({FROM[x['retention_seconds_from']].format(core.RETENTION)}); size limit: "
             f"{'unknown' if size is None else f'{size:,} bytes'} ({FROM[x['max_bytes_from']].format(core.MAX_BYTES)})")
 
@@ -373,10 +377,11 @@ def _captured(c):
     if c['sessions'] is None:
         return 'not checked, it has no total of tokens to compare with'
     lost, n = c['missing_tokens'], c['sessions_not_checked']
-    return {'reconciled': f"yes, by its own totals ({c['sessions']:,} sessions)", 'not_checked': 'not checked', 'known_gap': (
+    whole = f"yes{', when they were read' if c['sessions_partly_stored'] else ''}, by its own totals ({c['sessions']:,} sessions)"
+    return {'reconciled': whole, 'partly_stored': whole, 'not_checked': 'not checked', 'known_gap': (
         f"no, {c['sessions_with_gap']:,} of {c['sessions']:,} sessions used more by its own totals: " + (
             'how much is not known' if lost is None else f"{lost['input_tokens']:,} input and {lost['output_tokens']:,} output tokens"))
-            }[c['state']] + (f'; {n:,} sessions not compared' if n else '')
+            }[c['state']] + (f'; {n:,} sessions not compared' if n else '') + (f'; {said}' if (said := capture.not_stored(c)) else '')
 
 
 def _ledger_text(e):

@@ -202,21 +202,23 @@ def _evidence(rows, meta):
 ATTRIBUTION = 'scoped-v1'
 
 
-def preexisting(sid, lo, meta):
+def preexisting(sid, lo, meta, profile=None):
     """True when session `sid` (or any ancestor in its delegation chain) started before `lo`: it cannot belong to an
     attempt that started at `lo`. None when no start time is known for it (rows then count by time window only).
-    A Claude Code subagent id '<session>:<agent>' is looked up by its session part."""
+    A Claude Code subagent id '<session>:<agent>' is looked up by its session part. `profile`: whose session it is, when several
+    use the id; a parent is in the state.db that names it."""
     seen, cur, known = set(), sid, False
     while isinstance(cur, str) and cur not in seen:
         seen.add(cur)
-        m = meta.get(cur) or meta.get(cur.split(':', 1)[0])
+        part = cur.split(':', 1)[0]
+        m = meta.get((profile, cur)) or meta.get(cur) or meta.get((profile, part)) or meta.get(part)
         if not m:
             break
         if isinstance(m.get('started'), (int, float)):
             known = True
             if m['started'] < lo:
                 return True
-        cur = m.get('parent')
+        cur, profile = m.get('parent'), m.get('profile')
     return False if known else None
 
 
@@ -228,7 +230,7 @@ def scoped(rows, lo, hi, meta, key='session_id', ts='started_at'):
     for r in rows:
         if not (isinstance(r.get(ts), (int, float)) and lo <= r[ts] <= hi):
             continue
-        p = preexisting(r.get(key), lo, meta)
+        p = preexisting(r.get(key), lo, meta, r.get('profile'))
         if p:
             excluded.append(r)
             continue
@@ -337,12 +339,16 @@ def attach_costs(home, attempts, llm_of, since, profiles=None):
     lat = sources.load_latency_rows(home, only=profiles, since=since)
     meta, mult = sources.load_sessions(home), sources.load_config(home).get('multipliers') or {}
     lost, caps = sources.unreadable(home, profiles, since), modelcaps.load(home)
+    cut = capture.deleted(home, profiles or [name for name, _ in sources.profile_dirs(home)], min(a['started_at'] for a in attempts), meta)
     gaps = {k: v for k, v in capture.load(home, every, mult).items() if not profiles or k[0] in profiles}
     for a in attempts:
         c = a['cost'] = window_cost(a, rows, failed, meta, mult, llm_of[a['task']], caps, gaps)
         if lost and llm_of[a['task']]:  # its calls may be in the ledger that was skipped
             c.update(status='unknown', weighted=None, weighted_bounds=[c['weighted_bounds'][0], None],
                      reason=f"the ledger of {', '.join(lost)} could not be read")
+        elif llm_of[a['task']] and capture.gone_before(cut, cut, a['started_at'], a['ended_at']) is not None:
+            c.update(status='unknown', weighted=None, weighted_bounds=[c['weighted_bounds'][0], None],
+                     reason='calls of this time are no longer all stored')
         c['ttfc_s'], c['ttfc_missing'] = _first_chunks(lat, a['started_at'], a['ended_at'], meta)
     first, last = min(a['started_at'] for a in attempts), max(a['ended_at'] for a in attempts)
     return capture.beside(home, {r['profile'] for r in every if first <= r['started_at'] <= last}

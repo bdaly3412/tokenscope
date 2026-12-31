@@ -22,7 +22,7 @@ from collections import defaultdict, deque
 from . import sources
 from .counterfactual import InputError, _p, price_factor, units
 from .diagnose import DEFAULT_WEIGHTS, usage_known
-from .measure import UNBOUNDED, add, bounds, public, separate_sessions
+from .measure import UNBOUNDED, add, bounds, model_of, public, separate_sessions
 
 SCHEMA = 'tokenscope.cachesim.v1'
 LABEL = ('SIMULATION: no cache was built or consulted; weighted proxy units, not money; '
@@ -139,9 +139,10 @@ def _turn_cost(t, by_session, meta, mult, stats):
     hi = bisect_left(starts, t['end']) if t['end'] is not None else len(ts)
     spans, known, model = [], 0, None
     for r in ts[bisect_left(starts, t['ts']):hi]:
+        used = model_of(r, meta)
         if model is None and r['kind'] == 'main':
-            model = r.get('model')
-        f = price_factor(r.get('model'), mult)
+            model = used
+        f = price_factor(used, mult)
         if f is None:
             f, stats['assumed_multiplier_rows'] = 1.0, stats['assumed_multiplier_rows'] + 1
         if usage_known(r):
@@ -150,7 +151,7 @@ def _turn_cost(t, by_session, meta, mult, stats):
         else:
             spans.append(bounds(r, DEFAULT_WEIGHTS, f))
             stats['unknown_usage_rows'] += 1
-    model = model or (meta.get(t['session']) or {}).get('model') or ''
+    model = model or model_of(dict(t, session_id=t['session']), meta) or ''
     span = add(spans) if spans else (0.0, UNBOUNDED)  # no call found: it made some, of any size
     return (span[0] if spans and known == len(spans) else None), span, model
 

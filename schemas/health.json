@@ -104,6 +104,7 @@
           "additionalProperties": {
             "enum": [
               "reconciled",
+              "partly_stored",
               "known_gap",
               "not_checked"
             ]
@@ -348,6 +349,9 @@
             "sessions",
             "sessions_with_gap",
             "sessions_not_checked",
+            "sessions_partly_stored",
+            "stored_from",
+            "not_stored_because",
             "missing_tokens"
           ],
           "additionalProperties": false,
@@ -355,6 +359,7 @@
             "state": {
               "enum": [
                 "reconciled",
+                "partly_stored",
                 "known_gap",
                 "not_checked"
               ]
@@ -383,6 +388,30 @@
               "minimum": 0,
               "description": "Sessions with calls that were not compared."
             },
+            "sessions_partly_stored": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0,
+              "description": "Compared sessions of which the ledger does not hold every call that was read."
+            },
+            "stored_from": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "description": "Calls from before this time (epoch seconds) are not all stored. null when no compared session has any."
+            },
+            "not_stored_because": {
+              "enum": [
+                "expired",
+                "ledger_full",
+                "not_read",
+                null
+              ],
+              "description": "Why: they were kept as long as set, the ledger is full, or an ingest was told to begin later (--since)."
+            },
             "missing_tokens": {
               "type": [
                 "object",
@@ -406,7 +435,9 @@
             "retention_seconds",
             "retention_seconds_from",
             "max_bytes",
-            "max_bytes_from"
+            "max_bytes_from",
+            "study",
+            "study_from"
           ],
           "additionalProperties": false,
           "properties": {
@@ -440,6 +471,17 @@
                 "ledger_size",
                 "default",
                 "invalid"
+              ]
+            },
+            "study": {
+              "type": "boolean",
+              "description": "Whether the ledger keeps every call for a study (TOKENSCOPE_STUDY=1), past retention_seconds too. A study noted in the ledger holds for every process until an ingest or init with TOKENSCOPE_STUDY=0."
+            },
+            "study_from": {
+              "enum": [
+                "environment",
+                "ledger",
+                "default"
               ]
             }
           }

@@ -331,7 +331,7 @@ def run_ingest(args):
         # recent days are enough only for a ledger that already took in every file under the settings of now
         since = args.since if args.since and sdk.file_state(sources.hermes_home(), args.agent)[1] else None
         rc = cli.main(['ingest', args.agent] + (['--since', str(since)] if since else []),
-                      ingest_timeout=core.WRITER_TIMEOUT)  # background: never outwait a person's ingest
+                      ingest_timeout=core.WRITER_TIMEOUT, person=False)  # background: never outwait a person's ingest
         if rc == 0:
             ok = directory / f'{args.agent}.ok'
             _write(ok, '')

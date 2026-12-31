@@ -234,6 +234,18 @@ def test_a_verified_improvement_that_no_longer_holds_is_reported(world):
     assert 'still holds? NO' in text and 'compared: 3.0 days of calls' in text and f'experiment start {fid.lower()}-2' in text
 
 
+def test_calls_that_are_no_longer_stored_do_not_end_it(world, monkeypatch):
+    """#233: what is left of the period since is not a sample of it."""
+    fid, _ = verified(world)
+    world.work(BROKEN, n=120, days=3)
+    assert monitoring(world, fid)[0] == 'no_longer_holds'
+    monkeypatch.setenv('TOKENSCOPE_RETENTION_SECONDS', str(2 * DAY))
+    world.sql('DELETE FROM requests WHERE started_at < ?', world.now - 2 * DAY)
+    world.sql("INSERT INTO observer_health (name, count) VALUES ('pruned', 100) ON CONFLICT (name) DO UPDATE SET count = 100")
+    state, m = monitoring(world, fid)
+    assert (state, m['result']) == ('verified', 'cannot_tell') and 'no longer all stored' in m['reason'], m
+
+
 def test_a_pass_rate_that_fell_ends_it_too(world):
     fid, _ = verified(world)
     world.work(STEADY, days=3, passed=15)

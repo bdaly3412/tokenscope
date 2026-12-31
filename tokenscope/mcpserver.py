@@ -343,7 +343,7 @@ def _trusted(home, args, now, text, data, told):
     for name, state in found['capture'].items():
         found['reasons'] = [_label(name) + r[len(name):] if r.startswith(f'{name}: its own') else r for r in found['reasons']]
         states.setdefault(_label(name), set()).add(state)
-    found['capture'] = {k: next(s for s in ('known_gap', 'not_checked', 'reconciled') if s in v) for k, v in sorted(states.items())}
+    found['capture'] = {k: next(s for s in ('known_gap', 'not_checked', 'partly_stored', 'reconciled') if s in v) for k, v in sorted(states.items())}
     found['unreadable_ledgers'] = _agents(found['unreadable_ledgers'])
     warn = health.line(found, told)
     return f'{warn} {text}' if warn else text, dict(data, data_trust=found)

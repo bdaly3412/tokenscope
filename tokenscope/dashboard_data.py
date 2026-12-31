@@ -114,7 +114,7 @@ def tools(home, only=None, days=7, now=None, trips=False):
     if trips:
         out['round_trips'] = roundtrip.public(roundtrip.analyse(
             sources.load_requests(home, _only(only), since, columns=roundtrip.COLUMNS), results,
-            multipliers=sources.load_config(home).get('multipliers') or {}, top=8))
+            multipliers=sources.load_config(home).get('multipliers') or {}, top=8, meta=sources.load_sessions(home, _only(only), folders=False)))
     return out
 
 

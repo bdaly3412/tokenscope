@@ -49,10 +49,10 @@ Events you record are kept as in Hermes ledgers (`TOKENSCOPE_RETENTION_SECONDS`,
 - A call is kept for 90 days, the longest range the dashboard offers, counted **from the call**, not from the ingest. Whole UTC days are kept, so calls expire once a day. An older call is not stored at any run; `skipped.older_than_kept` counts it.
 - A stored call stays for its 90 days even if the agent deletes its file earlier.
 - `TOKENSCOPE_RETENTION_SECONDS`, when set, replaces the 90 days, exactly. A longer time brings back the calls the files still hold, a shorter one deletes at the next ingest. The ledger [stores the value](everyday-use.md#retention-and-limits), so an ingest without the variable, such as a plugin's, keeps to it.
-- `TOKENSCOPE_STUDY=1` deletes nothing. It is not stored: set it for every process that ingests, plugins included.
+- `TOKENSCOPE_STUDY=1` deletes nothing. The ledger notes it, so plugins and automatic updates keep to it until you [end the study](everyday-use.md#study-mode).
 - A ledger that 0.10.0 filled under a longer time does not say so, but the receipts of its calls do. Those calls stay until then, unless you set a time.
 - The first full ingest passes calls of up to 400 days through the ledger to the [daily history](history.md). Calls are always added to the history before they are deleted.
-- **At the byte limit the newest calls stay.** The oldest eighth is deleted, nothing older is stored from then on, and every ingest and every report whose window reaches further back says so. A lower limit does the same at the next ingest with new calls. A higher `TOKENSCOPE_MAX_BYTES` brings the calls back. The limit is stored in the ledger as well. In study mode the ingest fails instead.
+- **At the byte limit the newest calls stay.** The oldest eighth is deleted, nothing older is stored from then on, and every ingest and every report whose window reaches further back says so. A lower limit does the same at the next ingest with new calls. A higher `TOKENSCOPE_MAX_BYTES` brings the calls back. The limit is stored in the ledger as well. In study mode the ingest fails instead and says why.
 
 A call takes about 0.4 KB, and SQLite's write-ahead log is reserved for, so the default 64 MiB holds about 75,000 to 80,000 calls: 90 days at up to 800 calls a day, or about 38 days at 2,000 (measured on synthetic data). `TOKENSCOPE_MAX_BYTES=201326592` (192 MiB) is enough for 90 days at 2,000 a day.
 
