@@ -455,3 +455,30 @@ jobs:
           done
           echo "::error::the index does not hold these exact files for tokenscope-ai $DIST_VERSION"
           exit 1
+
+  # What a reader types first, against what the index serves once this run has uploaded. The built files are checked before
+  # that by scripts/check_dist.py in `package`. This runs our own published package, so it is after publishing and holds
+  # no permission but reading the repository.
+  quickstart:
+    needs: [verify, pypi]
+    if: needs.verify.outputs.index == 'pypi' && needs.verify.outputs.upload == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      # The one install without a hash: what a reader gets is whatever the index calls latest.
+      - name: the README's Quick start against the latest tokenscope-ai on PyPI
+        run: |
+          if [ ! -f scripts/quickstart_check.py ]; then
+            echo "::notice::$TAG is older than scripts/quickstart_check.py"
+            exit 0
+          fi
+          python -m venv "$RUNNER_TEMP/latest"
+          "$RUNNER_TEMP/latest/bin/pip" install --no-cache-dir tokenscope-ai
+          python scripts/quickstart_check.py "$RUNNER_TEMP/latest/bin/tokenscope" --released
