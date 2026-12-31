@@ -522,11 +522,11 @@ def session_meta(claude_dir, wanted):
     """{session id: dict(cwd, parent, parent_known)} from the main transcript of each wanted session. A subagent's calls
     carry its parent's session id, so there is no child session to name."""
     out, cache = {}, sources.file_cache()
-    with _META if cache else nullcontext():  # hundreds of small reads: threads doing them side by side are far slower
+    with nullcontext() if cache is None else _META:  # hundreds of small reads: threads doing them side by side are far slower
         for path in transcripts(claude_dir):
             if path.stem not in wanted or path.parent.name == 'subagents':
                 continue
-            state = cache and sources.file_state(path)
+            state = None if cache is None else sources.file_state(path)  # an empty cache is false
             cwd = cache.get_or_compute(('cwd', state), lambda path=path: _cwd(path)) if state else _cwd(path)
             if cwd:
                 out[path.stem] = dict(cwd=cwd, parent=None, parent_known=False)

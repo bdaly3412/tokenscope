@@ -122,3 +122,13 @@ def test_reader_processes_follow_the_cpus_of_the_process(monkeypatch):
     monkeypatch.delattr(os, 'process_cpu_count')
     monkeypatch.setattr(os, 'sched_getaffinity', lambda pid: {0, 1, 2}, raising=False)
     assert fanout.cpus() == 3
+
+
+def test_the_folder_of_a_session_is_read_once_from_the_first_request_on(home, monkeypatch):
+    root, reads, real = claudecode.default_dir(None), [], claudecode._cwd
+    monkeypatch.setattr(claudecode, '_cwd', lambda path: reads.append(path.stem) or real(path))
+    monkeypatch.setattr(sources, 'SCAN_TTL', 30)
+    sources.scan_cache_clear()
+    first = claudecode.session_meta(root, {'one', 'two', 'three'})
+    assert claudecode.session_meta(root, {'one', 'two', 'three'}) == first and first['one']['cwd'] == '/w/one'
+    assert sorted(reads) == ['one', 'three', 'two']
