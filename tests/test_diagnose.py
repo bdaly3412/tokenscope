@@ -1,8 +1,10 @@
 import json
 import sqlite3
+from contextlib import closing
 
 import pytest
 
+from tokenscope import core, demo
 from tokenscope.cli import main
 from tokenscope.core import record
 from tokenscope.diagnose import diagnose
@@ -148,3 +150,21 @@ def test_cli_args_and_privacy(tmp_path, capsys):
                 '{"output": Infinity}', '{"bogus": 1}'):
         with pytest.raises(SystemExit):
             main(['--db', str(db), 'diagnose', '--weights', bad])
+
+
+def test_a_ledger_from_before_the_ttl_split_is_read_with_the_split_unknown(tmp_path, capsys):
+    """Schema 1 to 3 has no 5m/1h columns, and `tokenscope demo` writes such a ledger: the split is unknown, not a crash."""
+    path = tmp_path / 'ledger.sqlite3'
+    with closing(sqlite3.connect(path)) as db:
+        db.executescript(core.SCHEMA)
+        db.execute(demo.INSERT, ('e', 'r', 's', 'm', 1, 2, 1000, 10, 0, 400))
+        db.commit()
+    before = path.read_bytes()
+    flat = diagnose(path)
+    split = diagnose(path, ttl_split=True)
+    assert split['weighted_units']['total'] == flat['weighted_units']['total'] > 0
+    known = split['weighted_units']['cache_write_ttl_split']
+    assert (known['rows_with_cache_writes'], known['rows_split_known'], known['rows_flat']) == (1, 0, 1)
+    assert main(['--db', str(path), 'diagnose', '--ttl-split']) == 0
+    assert json.loads(capsys.readouterr().out)['weighted_units']['total'] == flat['weighted_units']['total']
+    assert path.read_bytes() == before
