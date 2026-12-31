@@ -62,7 +62,7 @@ def experiment(tmp_path, capsys, before, after, failed_after=0, failed_before=0,
     store = tmp_path / 'x.json'
     store.write_text(json.dumps({'experiments': [dict(
         name='e', lever='target_ratio', expected=None, profiles=['default'], note='', started_at=start, created_at=start,
-        stopped_at=None, config_at_start={'default': {}})]}), encoding='utf-8')
+        stopped_at=None, decision=dict(at=now, set_at=start, moved=[]), config_at_start={'default': {}})]}), encoding='utf-8')
     return cli(capsys, 'experiment', '--store', store, '--home', home, 'report', 'e', '--json')
 
 

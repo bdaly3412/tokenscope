@@ -63,7 +63,7 @@ class Lab:
         self.record_projects()
         self.store.write_text(json.dumps({'experiments': [dict(
             name='e', lever='target_ratio', expected=None, profiles=self.profiles, note='', started_at=self.start, created_at=self.start,
-            stopped_at=self.stopped, config_at_start={p: {} for p in self.profiles})]}), encoding='utf-8')
+            stopped_at=self.stopped, decision=dict(at=self.stopped or time.time(), set_at=self.start, moved=[]), config_at_start={p: {} for p in self.profiles})]}), encoding='utf-8')
         return cli(capsys, 'experiment', '--store', self.store, '--home', self.home, 'report', 'e', '--json', *extra)
 
     def sql(self, statement, *args):
@@ -433,7 +433,8 @@ def population(rng):
 
 def test_removing_evidence_never_strengthens_a_verdict(monkeypatch, tmp_path):
     monkeypatch.setattr(ex, 'BOOT', 60)
-    exp = dict(name='e', lever='x', expected=None, profiles=['p'], started_at=CHANGE, created_at=CHANGE, stopped_at=CHANGE + 3 * DAY, config_at_start={})
+    exp = dict(name='e', lever='x', expected=None, profiles=['p'], started_at=CHANGE, created_at=CHANGE, stopped_at=CHANGE + 3 * DAY,
+               decision=dict(at=CHANGE + 3 * DAY, set_at=CHANGE, moved=[]), config_at_start={})
     judge = lambda rows, tasks: (lambda r: (r['vs_same_length']['verdict'], r['verdict']))(  # noqa: E731
         ex.report(exp, rows, in_projects(rows), {}, tmp_path, now=CHANGE + 4 * DAY, tasks=tasks))
     rng, seen, changed = random.Random(5), [], 0

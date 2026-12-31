@@ -36,7 +36,7 @@ VERSIONS = {1: dict(
     thresholds={'measure.CONTEXT_LIMIT': 1_000_000, 'measure.OUTPUT_LIMIT': 64_000, 'compress.REBUILD_READ_SHARE': 0.1,
                 'experiment.THRESHOLD': 0.1, 'experiment.MIN_SESSIONS': 30, 'experiment.MIN_SESSIONS_DAYS': 10, 'experiment.MIN_DAYS': 3,
                 'experiment.MIX_FLAG': 15.0, 'experiment.CAP': 160_000, 'experiment.IDLE_GAP': 3600, 'experiment.REBUILD_MIN': 30_000,
-                'experiment.QUALITY_MIN': 10, 'experiment.QUALITY_MARGIN': 0.1, 'experiment.HOLD_DAYS': 7,
+                'experiment.QUALITY_MIN': 10, 'experiment.QUALITY_MARGIN': 0.1, 'experiment.HOLD_DAYS': 7, 'experiment.SEEN': 0.1,
                 'evalharness.MIN_N': 10, 'evalharness.PASS_THRESHOLD': 0.1,
                 'compressexp.MIN_TASKS': 10, 'compressexp.MIN_PAIRS': 30, 'compressexp.MIN_EXPOSED': 0.8},
     # (input, output, cache read, cache write), outcome -> [least, most] for a claim: a changed formula shows here

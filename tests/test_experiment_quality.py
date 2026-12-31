@@ -117,6 +117,10 @@ def test_empty_before_window_says_restart_not_wait():
     assert r['vs_same_length']['sessions'][0] == 0 and any(s.startswith('no ledger data before the start') for s in r['next'])
     assert not any(s.startswith('keep it running') for s in r['next'])
     thin = rep(rows_with_ids(build(*CHEAPER, n_before=3)), None)
+    assert any(s.startswith('too few sessions up to the decision date: 3 before') for s in thin['next'])
+    running = dict(EXP, stopped_at=None, decision=dict(at=S + 14 * DAY, set_at=S, moved=[]))
+    rows = rows_with_ids(build(*CHEAPER, n_before=3))
+    thin = ex.report(running, rows, in_projects(rows), {}, '.', now=T + 12 * DAY)
     assert any(s.startswith('keep it running: 3 sessions before') for s in thin['next'])
 
 

@@ -70,6 +70,8 @@ class World:
         return out.out + out.err
 
     def experiment(self, *args, code=0):
+        if args[0] == 'start' and '--decide' not in args:  # `tried` works for one day with the change
+            args = (*args, '--decide', '1d')
         return self.cli('experiment', '--store', self.store, '--home', self.home, *args, code=code)
 
     def optimise(self, *args):

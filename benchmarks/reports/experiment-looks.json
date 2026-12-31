@@ -1,0 +1,247 @@
+{
+ "benchmark": "experiment_looks",
+ "model_calls": 0,
+ "seed": 275,
+ "worlds": 2400,
+ "sessions_per_day": 6,
+ "resamples": 400,
+ "decision_day": 14,
+ "pass_rate": 0.9,
+ "spread_ln_prompt": 0.7,
+ "stated_rate": 0.05,
+ "no_claim_before_the_date": true,
+ "dated_is_one_look": true,
+ "false_improved": {
+  "one_look": {
+   "improved": {
+    "share": 0.0013,
+    "range95": [
+     0.0004,
+     0.0037
+    ],
+    "times": 3,
+    "of": 2400
+   },
+   "improved_any": {
+    "share": 0.0037,
+    "range95": [
+     0.002,
+     0.0071
+    ],
+    "times": 9,
+    "of": 2400
+   }
+  },
+  "no_date": {
+   "improved": {
+    "share": 0.0108,
+    "range95": [
+     0.0074,
+     0.0158
+    ],
+    "times": 26,
+    "of": 2400
+   },
+   "improved_any": {
+    "share": 0.0254,
+    "range95": [
+     0.0198,
+     0.0325
+    ],
+    "times": 61,
+    "of": 2400
+   }
+  },
+  "dated": {
+   "improved": {
+    "share": 0.0013,
+    "range95": [
+     0.0004,
+     0.0037
+    ],
+    "times": 3,
+    "of": 2400
+   },
+   "improved_any": {
+    "share": 0.0037,
+    "range95": [
+     0.002,
+     0.0071
+    ],
+    "times": 9,
+    "of": 2400
+   }
+  },
+  "cost_only": {
+   "one_look": {
+    "share": 0.0629,
+    "range95": [
+     0.0539,
+     0.0733
+    ],
+    "times": 151,
+    "of": 2400
+   },
+   "no_date": {
+    "share": 0.2062,
+    "range95": [
+     0.1905,
+     0.2229
+    ],
+    "times": 495,
+    "of": 2400
+   },
+   "early_date_choice": {
+    "share": 0.0596,
+    "range95": [
+     0.0508,
+     0.0698
+    ],
+    "times": 143,
+    "of": 2400
+   }
+  }
+ },
+ "quality_warning": {
+  "one_look": {
+   "share": 0.0437,
+   "range95": [
+    0.0363,
+    0.0527
+   ],
+   "times": 105,
+   "of": 2400
+  },
+  "daily": {
+   "share": 0.1537,
+   "range95": [
+    0.1399,
+    0.1687
+   ],
+   "times": 369,
+   "of": 2400
+  }
+ },
+ "history": {
+  "one_look": {
+   "share": 0.0654,
+   "range95": [
+    0.0562,
+    0.076
+   ],
+   "times": 157,
+   "of": 2400
+  },
+  "daily": {
+   "share": 0.4083,
+   "range95": [
+    0.3888,
+    0.4281
+   ],
+   "times": 980,
+   "of": 2400
+  }
+ },
+ "monitor_10%": {
+  "one_look": {
+   "share": 0.0517,
+   "range95": [
+    0.0435,
+    0.0613
+   ],
+   "times": 124,
+   "of": 2400
+  },
+  "daily": {
+   "share": 0.2067,
+   "range95": [
+    0.1909,
+    0.2233
+   ],
+   "times": 496,
+   "of": 2400
+  }
+ },
+ "monitor_20%": {
+  "one_look": {
+   "share": 0.0054,
+   "range95": [
+    0.0032,
+    0.0092
+   ],
+   "times": 13,
+   "of": 2400
+  },
+  "daily": {
+   "share": 0.0358,
+   "range95": [
+    0.0291,
+    0.044
+   ],
+   "times": 86,
+   "of": 2400
+  }
+ },
+ "saving_of_25_percent": {
+  "one_look": {
+   "improved": {
+    "share": 0.08,
+    "range95": [
+     0.0543,
+     0.1163
+    ],
+    "times": 24,
+    "of": 300
+   },
+   "improved_any": {
+    "share": 0.1167,
+    "range95": [
+     0.0851,
+     0.1579
+    ],
+    "times": 35,
+    "of": 300
+   }
+  },
+  "no_date": {
+   "improved": {
+    "share": 0.1367,
+    "range95": [
+     0.1024,
+     0.1802
+    ],
+    "times": 41,
+    "of": 300
+   },
+   "improved_any": {
+    "share": 0.27,
+    "range95": [
+     0.2229,
+     0.3229
+    ],
+    "times": 81,
+    "of": 300
+   }
+  },
+  "dated": {
+   "improved": {
+    "share": 0.08,
+    "range95": [
+     0.0543,
+     0.1163
+    ],
+    "times": 24,
+    "of": 300
+   },
+   "improved_any": {
+    "share": 0.1167,
+    "range95": [
+     0.0851,
+     0.1579
+    ],
+    "times": 35,
+    "of": 300
+   }
+  }
+ }
+}

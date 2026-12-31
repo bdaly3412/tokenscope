@@ -32,7 +32,12 @@ LEVER_KEYS = ('threshold_tokens', 'proactive_prune_tokens', 'idle_compact_after_
 STORE = Path.home() / 'Documents' / 'TokenScope-Reports' / 'experiments.json'
 BASELINE_DAYS, BOOT, SEED, CAP, IDLE_GAP, REBUILD_MIN = 14, 2000, 20260101, 160_000, 3600, 30_000
 MIN_SESSIONS, MIN_SESSIONS_DAYS, MIN_DAYS, THRESHOLD, MIX_FLAG = 30, 10, 3, 0.10, 15.0
+# The decision date: one look, fixed before the figures can be seen. Without it every report is another look, and a false `improved` gets
+# several times more likely (benchmarks/experiment_looks.py). SEEN: the share of the period that may have passed when the date is set.
+DECIDE_DAYS, SEEN = 14, 0.10
 DELETED = 'inconclusive (calls no longer stored)'
+NOT_DUE, STOPPED_EARLY, UNFIXED = 'not due yet', 'inconclusive (stopped before the decision date)', 'decision date not fixed in advance'
+CLAIMS = ('improved', 'worse', 'no detectable change', 'rejected')
 NOTE = 'association, not proof; proxy, not billing'
 # Quality guard, declared before looking: >= QUALITY_MIN joined outcomes each side; 'held' when the 90% Newcombe interval
 # of (after - before) pass rate rules out a drop larger than QUALITY_MARGIN, 'regressed' when it lies entirely below 0.
@@ -81,14 +86,93 @@ def save(path, exps):
         raise
 
 
-def parse_time(text, now):
+def parse_time(text, now, what='--from must be ISO-8601 or "now"'):
     if text == 'now':
         return now
     try:
         dt = datetime.datetime.fromisoformat(text)
     except ValueError:
-        raise ValueError(f'--from must be ISO-8601 or "now", got {text!r}') from None
+        raise ValueError(f'{what}, got {text!r}') from None
     return dt.timestamp()  # naive = local time
+
+
+def latest_date(home, profiles, start):
+    """(the latest decision date for a change at `start` that fits how long calls are kept, why); (None, None) when nothing limits it. Both
+    periods must still be stored whole for a day after it (less when calls are kept for under a week), so that it can be read."""
+    limits = []
+    for name, (keep, gone) in history.keeps(home, profiles).items():
+        if keep is not None:
+            limits.append((start + (keep - min(86400, keep / 7)) / 2, f'{name} keeps its calls for {keep / 86400:g} days'))
+        if gone and start - gone >= 86400:  # with less than a day left no date would help
+            limits.append((2 * start - gone, f'{name} has lost calls from before {_date(gone)}'))
+    return min(limits, default=(None, None))
+
+
+def _decide_at(text, start, now, home, profiles):
+    """The decision date `text` stands for: N days after the start as Nd, or a time. None: the default, DECIDE_DAYS or what fits."""
+    last, why = latest_date(home, profiles, start)
+    if text is None:
+        return start + DECIDE_DAYS * 86400 if last is None else min(start + DECIDE_DAYS * 86400, last)
+    days = re.fullmatch(r'(\d+(?:\.\d+)?)d', text)
+    at = start + float(days[1]) * 86400 if days else parse_time(text, now, 'the decision date must be days after the start (such as 14d), ISO-8601 or "now"')
+    if at <= start:
+        raise ValueError(f'the decision date {_date(at)} is not after the start of the experiment, {_date(start)}')
+    if last is not None and at > last + 1:
+        raise ValueError(f'the decision date {_date(at)} is too late: {why}, and a report needs as much time before the change as after it. '
+                         f'The latest that fits is {_date(last)}. To compare for longer, {KEEP}')
+    return at
+
+
+def decide(path, name, text, home, now=None):
+    """Set or move the decision date of a running experiment. What was there before stays on record."""
+    now, exps = now or time.time(), load(path)
+    exp = next((e for e in exps if e['name'] == name), None)
+    if exp is None:
+        raise ValueError(f'no experiment named {name!r}; `tokenscope experiment list` shows them')
+    if exp['stopped_at'] is not None:
+        raise ValueError(f'experiment {name!r} is stopped, so its decision date cannot be moved')
+    at, old = _decide_at(text, exp['started_at'], now, home, exp['profiles']), exp.get('decision')
+    exp['decision'] = dict(old, at=at, moved=[*old['moved'], dict(at=now, was=old['at'], to=at)]) if old else dict(at=at, set_at=now, moved=[])
+    save(path, exps)
+    return exp
+
+
+def judged_to(exp, now):
+    """The end of the period after the change that is judged. Calls after the decision date are in no comparison, so every later report
+    answers for the same period."""
+    return min(t for t in (now, exp['stopped_at'], (exp.get('decision') or {}).get('at')) if t is not None)
+
+
+def decision(exp, now):
+    """dict(at, state: waiting | due | stopped_early | none, fixed_in_advance, set_at, moved, note). `none`: started by a version without
+    decision dates. A date counts as fixed in advance if it was last set or moved while at most SEEN of the period had passed."""
+    d, s = exp.get('decision'), exp['started_at']
+    if not d:
+        return dict(at=None, state='none', fixed_in_advance=False, set_at=None, moved=[], note='none (started by an earlier version): every report judges '
+                    'up to the day you look, and looking on several days makes a false `improved` several times more likely')
+    at, moved = d['at'], d['moved']
+    sets = [(d['set_at'], moved[0]['was'] if moved else at), *((m['at'], min(m['was'], m['to'])) for m in moved)]
+    fixed = all(t - s <= SEEN * (x - s) for t, x in sets)
+    state = 'due' if judged_to(exp, now) >= at else 'waiting' if exp['stopped_at'] is None else 'stopped_early'
+    note = [_date(at) + {'due': ': calls after it are not compared, so a later report judges the same period',
+                         'waiting': f', in {(at - now) / 86400:.1f} days: until then there are figures and no verdict',
+                         'stopped_early': ': the experiment was stopped before it, so there is no verdict'}[state]]
+    seen = lambda t: f'{max(t - s, 0) / 86400:.1f} days after the change' + (', when figures could already be seen' if t > s else '')  # noqa: E731
+    note += [f"moved from {_date(m['was'])} to {_date(m['to'])} on {_date(m['at'])}, {seen(m['at'])}" for m in moved]
+    note += [] if fixed or moved else [f"set {seen(d['set_at'])}"]
+    return dict(at=at, state=state, fixed_in_advance=fixed, set_at=d['set_at'], moved=moved, note='; '.join(note))
+
+
+def _limited(verdict, limit):
+    return f'{verdict[:-1]}; {limit})' if verdict.endswith(')') else f'{verdict} ({limit})'
+
+
+def _on_date(v, d):
+    """An answer `v` (compare) as far as the decision date allows: no claim before it, and no plain `improved` when it was not fixed in
+    advance. What prevents a verdict anyway stays: it can still be put right."""
+    if d['state'] in ('waiting', 'stopped_early'):
+        return dict(v, verdict=NOT_DUE if d['state'] == 'waiting' else STOPPED_EARLY) if v['verdict'].startswith(CLAIMS) else v
+    return dict(v, verdict=_limited(v['verdict'], UNFIXED)) if v['verdict'].startswith('improved') and not d['fixed_in_advance'] else v
 
 
 UNREADABLE = 'unreadable'
@@ -138,7 +222,7 @@ def _control_at_start(home, affected, started):
     return name and dict(profile=name, last_call_at=max(r['started_at'] for r in rows if r['profile'] == name and r['kind'] == 'main' and r['started_at'] < started))
 
 
-def start(path, name, lever, from_text, profiles, note, home, now=None):
+def start(path, name, lever, from_text, profiles, note, home, now=None, decide=None):
     now = now or time.time()
     exps = load(path)
     if any(e['name'] == name for e in exps):
@@ -149,8 +233,10 @@ def start(path, name, lever, from_text, profiles, note, home, now=None):
     dirs = dict(sources.profile_dirs(Path(home), agents=False))
     snap = {p: config_snapshot(dirs[p]) if p in dirs else dict.fromkeys(LEVER_KEYS) for p in profiles}
     began = parse_time(from_text, now)
+    at = _decide_at(decide, began, now, Path(home), profiles)
     exp = dict(name=name, lever=key, expected=float(want) if want else None, profiles=profiles, note=note or '',
-               started_at=began, created_at=now, stopped_at=None, config_at_start=snap, control_at_start=_control_at_start(home, profiles, began))
+               started_at=began, created_at=now, stopped_at=None, config_at_start=snap, control_at_start=_control_at_start(home, profiles, began),
+               decision=dict(at=at, set_at=now, moved=[]))
     save(path, exps + [exp])
     return exp
 
@@ -166,12 +252,13 @@ def stop(path, name, now=None):
     return exp
 
 
-def comparable(home, profiles, start):
+def comparable(home, profiles, start, end=None):
     """Until when both periods of an experiment that began at `start` are stored whole: a report compares as much time before it as after,
-    so half of what the profile that keeps its calls for the shortest time keeps. dict(until, gone_at: when the last call from before
-    the change goes, profile, kept_seconds); None when nothing expires or no ledger says."""
-    limits = [(min(start + keep / 2, start + max(start - gone, 0)), start + keep, name, keep)
-              for name, (keep, gone) in history.keeps(home, profiles).items() if keep is not None]
+    so without a decision date half of what the profile that keeps its calls for the shortest time keeps. With one (`end`) the period
+    before is no longer than that. dict(until, gone_at: when the last call from before the change goes, profile, kept_seconds); None when
+    nothing expires or no ledger says."""
+    whole = lambda keep, gone: min(start + keep / 2, start + max(start - gone, 0)) if end is None else 2 * start - end + keep if gone <= 2 * start - end else start  # noqa: E731
+    limits = [(whole(keep, gone), start + keep, name, keep) for name, (keep, gone) in history.keeps(home, profiles).items() if keep is not None]
     return dict(zip(('until', 'gone_at', 'profile', 'kept_seconds'), min(limits))) if limits else None
 
 
@@ -180,14 +267,19 @@ def _date(t):
 
 
 def start_lines(exp, home, now=None):
-    """What `experiment start` says about how long the change can be judged, while its calls can still be kept."""
-    limit, now = comparable(home, exp['profiles'], exp['started_at']), now or time.time()
+    """What `experiment start` and `decide` say about when the change is judged, and until when that can be read."""
+    at, now = exp['decision']['at'], now or time.time()
+    limit = comparable(home, exp['profiles'], exp['started_at'], at)
+    out = [f"the verdict comes on {_date(at)}: until then `experiment report` shows figures and no verdict, and calls after it are not compared"
+           if at > now else f'judged up to {_date(at)}, which has passed']
+    if not decision(exp, now)['fixed_in_advance']:
+        out.append(f'its figures could already be seen when the date was set, so a saving reads `improved ({UNFIXED})`')
     if limit is None:
-        return []
+        return out
     keep = f"{limit['profile']} keeps its calls for {limit['kept_seconds'] / 86400:g} days"
-    return [(f"compare it until {_date(limit['until'])}: {keep}, and a report needs as much time before the change as after it. "
-             if limit['until'] > now else f"the period before the change is no longer stored whole (since {_date(limit['until'])}): {keep}. ")
-            + f"Then the part it can still use gets shorter, and on {_date(limit['gone_at'])} nothing from before the change is left",
+    return [*out, f"`tokenscope experiment stop {exp['name']}` keeps the verdict. Run it by {_date(limit['until'])}: {keep}, and then the period before the "
+                  'change is no longer stored whole' if limit['until'] > max(now, exp['started_at']) else
+                  f'the period before the change is no longer stored whole: {keep}',
             f'to compare for longer, keep the calls before they expire: {KEEP}']
 
 
@@ -205,7 +297,8 @@ def home_id(home):
 def summary(r):
     """The lines of a report worth keeping after the ledger has lost the calls behind it."""
     v, q, part = r['vs_same_length'], r['quality'], r['stored_comparison']
-    note = v['note'] + (f"; {_part_text(part)}" if part else '')
+    when = r['decision']['note'] if r['decision']['state'] != 'due' or r['decision']['moved'] or not r['decision']['fixed_in_advance'] else None
+    note = '; '.join(filter(None, (v['note'], when and f'decision date: {when}', part and _part_text(part))))
     return dict(verdict=r['verdict'], note=note, rel=v['rel'], interval_rel=v['interval_rel'], sessions=v['sessions'], quality=q['status'],
                 outcomes=[q['before']['outcomes'], q['after']['outcomes']], cost_per_accepted=(q['cost_per_accepted'] or {}).get('result'), pricing=r['pricing'])
 
@@ -722,7 +815,7 @@ def _same_work(v, doubt, swapped=False):
     elif not v['verdict'].startswith('improved'):
         return v
     else:
-        verdict = f"{v['verdict'][:-1]}; {UNPLACED})" if v['verdict'].endswith(')') else f"{v['verdict']} ({UNPLACED})"
+        verdict = _limited(v['verdict'], UNPLACED)
     return dict(v, verdict=verdict, note='; '.join(filter(None, (v['note'], doubt))))
 
 
@@ -1135,7 +1228,7 @@ def quality(tasks, rows, meta, mult, profiles, windows, reason=None, gone=None, 
 def window_start(exp, now):
     """Where the same-length before window begins: the earliest time report() reads outcomes for."""
     s = exp['started_at']
-    return s - max(min(exp['stopped_at'] or now, now) - s, 0)
+    return s - max(judged_to(exp, now) - s, 0)
 
 
 def load_outcomes(home, results=None, window_start=None):
@@ -1176,7 +1269,7 @@ def gated(verdict, q, other=None):
         return verdict
     verdict = verdict.replace('improved', 'improved per recorded call', 1)
     tag = {'held': 'cost per accepted task unclear', 'unclear': 'quality unclear'}.get(s, 'quality not checked')
-    return f'{verdict[:-1]}; {tag})' if verdict.endswith(')') else f'{verdict} ({tag})'
+    return _limited(verdict, tag)
 
 
 def next_steps(r, short=(), missing=None):
@@ -1184,12 +1277,22 @@ def next_steps(r, short=(), missing=None):
     name, v, q, out = r['name'], r['verdict'], r['quality'], [missing] if missing else []
     if r['config_warnings']:
         out.append('check the lever is really applied (see WARNING lines), then re-run the report')
+    d = r['decision']
+    waiting, over = d['state'] == 'waiting', d['state'] == 'due'
+    longer = f'`tokenscope experiment decide {name} WHEN` sets a later date, but then `improved` is not verified; a new experiment with a later date can be'
+    if waiting:
+        out.append(f"leave the change in place: the verdict comes on {_date(d['at'])}")
+        if q['status'] == 'regressed':
+            out.append('the pass rate has fallen so far (90% interval entirely below 0). This is a warning and no verdict, and looking daily makes a false one '
+                       'more likely: check the failed tasks, and revert the change if it explains them')
     if r['vs_same_length']['verdict'] == 'too little data':
         sb, sa = r['vs_same_length']['sessions']
         if not sb and sa and not r['before']['calls']:  # a longer run only reaches further back into the same empty past
             out.append('no ledger data before the start, so this can never conclude: revert the lever for a baseline period, '
                        f'`tokenscope experiment stop {name}`, then start a new experiment when you re-apply it')
-        else:
+        elif over:
+            out.append(f'too few sessions up to the decision date: {sb} before / {sa} after; need >=30 each side (or >=10 and >=3 active days). {longer}')
+        elif d['state'] != 'stopped_early':
             limit = r['comparable']
             out.append(f'keep it running: {sb} sessions before / {sa} after; need >=30 each side (or >=10 and >=3 active days)'
                        + (f". Both periods are stored whole until {_date(limit['until'])}: to run longer, {KEEP}" if limit and r['running'] else ''))
@@ -1198,7 +1301,7 @@ def next_steps(r, short=(), missing=None):
                    f"(or `tokenscope outcome run --session SID -- <your test command>`; without --session it only joins calls made "
                    f"while the command runs); need >={QUALITY_MIN} on each side of the change")
     elif q['status'] == 'unclear':
-        out.append('record more outcomes: the pass rate cannot yet rule out a drop')
+        out.append('record more outcomes: the pass rate cannot yet rule out a drop' + (' (only those of work done up to the decision date count)' if over else ''))
     if v == 'rejected (quality regressed)' or v.endswith('(quality regressed)'):
         out.append(f'revert the change: the pass rate fell; then `tokenscope experiment stop {name}`')
     elif v.startswith('rejected (cost per'):
@@ -1232,8 +1335,12 @@ def next_steps(r, short=(), missing=None):
     elif v.startswith(OTHER_MODELS):
         out.append('the model is the change under test: compare both on the same tasks (`tokenscope eval`)' if _tests_model(r['lever']) else
                    'the two periods used different models: compare periods that used the same ones')
+    elif v == STOPPED_EARLY:
+        out.append('to get a verdict, make the change again in a new experiment and leave it in place until its decision date')
+    elif UNFIXED in v:
+        out.append('to verify it, start a new experiment: its decision date is then fixed before its figures can be seen')
     elif v.startswith('inconclusive') and v != NOT_READ:
-        out.append('run longer, or name an unaffected profile with --control')
+        out.append(f'name an unaffected profile with --control, or judge a longer period: {longer}' if over else 'run longer, or name an unaffected profile with --control')
     elif v in ('worse', 'no detectable change') and r['running']:
         out.append(f'nothing saved so far: consider reverting, then `tokenscope experiment stop {name}`')
     return out
@@ -1285,7 +1392,7 @@ def _stored_part(exp, cut, length, again):
     if cut is None or cut >= s:
         return None
     size = min(length, s - cut)
-    r = again(dict(exp, stopped_at=s + size))
+    r = again(dict(exp, stopped_at=s + size, decision=None))  # the day you look sets its length, so it is not fixed in advance
     v = r['vs_same_length']
     return dict(before_from=s - size, change=s, after_to=s + size, days=round(size / 86400, 2), verdict=r['verdict'], quality=r['quality']['status'],
                 **{k: v[k] for k in ('note', 'rel', 'interval_rel', 'sessions')}, active_days=v['days'])
@@ -1312,7 +1419,8 @@ def report(exp, rows, meta, mult, home, control=None, now=None, tasks=None, outc
     rows: every attempt in the ledger. With only the recent ones, a long session seems to have lost its earlier calls.
     missing: refresh.missing, the newest usage that is not in the ledger yet. It could turn any verdict, so none is given."""
     now = now or time.time()
-    s, e = exp['started_at'], min(exp['stopped_at'] or now, now)
+    s, e, when = exp['started_at'], judged_to(exp, now), decision(exp, now)
+    early = when['state'] in ('waiting', 'stopped_early')
     length = max(e - s, 0)
     wins = (s - length, s, e)
     caps = modelcaps.load(home)  # a recorded context size bounds what a failed call can have used
@@ -1344,8 +1452,9 @@ def report(exp, rows, meta, mult, home, control=None, now=None, tasks=None, outc
             cb, ca, cbase = _compare_profiles(rows, meta, mult, [name], wins, caps, missed, gaps=gaps, deleted=cut, vague=vague)
             cpair, cpair14 = (cb, ca), (cbase, ca)
             ctl = dict(profile=name, **_same_work(compare(cb, ca), work([name])[0], _swapped(cb, ca)), calls=(cb['calls'], ca['calls']))
-        tried.append((_same_work(compare(before, after, cpair), doubt, swapped(before, after)),
-                      _same_work(compare(base, after, cpair14), doubt14, swapped(base, after)), ctl))
+            ctl = _on_date(ctl, when) if early else ctl
+        tried.append((_on_date(_same_work(compare(before, after, cpair), doubt, swapped(before, after)), when),
+                      _on_date(_same_work(compare(base, after, cpair14), doubt14, swapped(base, after)), when), ctl))
     # more than one only when calls are missing: each saving must then hold against every one that may have been the busiest
     worst = lambda k: min(tried, key=lambda x: (x[k]['verdict'].startswith('improved'), x[k]['verdict'] == 'improved'))
     (cmp_, _, ctl), cmp14 = worst(0), worst(1)[1]
@@ -1362,21 +1471,26 @@ def report(exp, rows, meta, mult, home, control=None, now=None, tasks=None, outc
     q = quality(tasks, rows, meta, mult, exp['profiles'], wins, outcomes_reason or (None if tasks else 'no outcomes recorded'), absent, gaps)
     if (cost := q['cost_per_accepted']) and cost['result'] in ('fell', 'rose') and (why := _deleted(before, after)):  # a task may be there in part
         q['cost_per_accepted'] = dict(cost, result='unclear', diff=None, interval=None, reason=why)
+    elif cost and early and cost['result'] in ('fell', 'rose'):
+        q['cost_per_accepted'] = dict(cost, result='unclear', reason='no answer before the decision date')
     r = dict(name=exp['name'], lever=exp['lever'], profiles=exp['profiles'], running=exp['stopped_at'] is None, note=NOTE,
-             started_at=s, days_elapsed=round(length / 86400, 2), about=ABOUT, verdict=gated(cmp_['verdict'], q, 'models' if swapped(before, after) else 'work' if doubt == OTHER_WORK else None), vs_same_length=cmp_, vs_14d_baseline=cmp14,
+             started_at=s, days_elapsed=round(length / 86400, 2), about=ABOUT, decision=when,
+             verdict=cmp_['verdict'] if early else gated(cmp_['verdict'], q, 'models' if swapped(before, after) else 'work' if doubt == OTHER_WORK else None), vs_same_length=cmp_, vs_14d_baseline=cmp14,
              quality=q, before=strip(before), after=strip(after), baseline_14d=strip(base), neutral_control=ctl, model_mix_shift_points=round(shift, 1),
              model_mix_flag=shift > MIX_FLAG, project_mix_shift_points=None if moved is None else round(moved, 1),
              project_mix_flag=None if moved is None else doubt == OTHER_WORK, capture=capture.beside(home, exp['profiles'], s - length), confounders=conf, config_warnings=config_warnings(exp, home),
              threshold=f'>=10% fewer weighted units per call, 90% interval excluding 0, no rise in compression-after-rebuilds, less spent per accepted task, and pass '
                        f'rate held: >={QUALITY_MIN} outcomes each side, 90% interval rules out a drop over {100 * QUALITY_MARGIN:.0f} points')
-    if missing and cmp_['verdict'] not in ('too little data', DELETED):
+    if missing and cmp_['verdict'] not in ('too little data', DELETED, NOT_DUE):
         r['verdict'] = NOT_READ
     if _part:
         return r
     r['pricing'] = pricing.record(mult, exp['profiles'])
     over = capture.gone_before(cut, exp['profiles'], s - length, e)
     r['stored_comparison'] = _stored_part(exp, over, length, lambda x: report(x, rows, meta, mult, home, control, now, tasks, outcomes_reason, missing, _part=True))
-    r['comparable'] = comparable(home, exp['profiles'], s)
+    if early and r['stored_comparison'] and r['stored_comparison']['verdict'].startswith(CLAIMS):
+        r['stored_comparison']['verdict'] = NOT_DUE if when['state'] == 'waiting' else STOPPED_EARLY
+    r['comparable'] = comparable(home, exp['profiles'], s, when['at'])
     r['history'] = _history(home, exp, meta, now) if over is not None else None
     r['next'] = next_steps(r, sorted(before['_short'] | after['_short']), missing)
     return r
@@ -1388,14 +1502,14 @@ def status(exp, rows, meta, mult, home, now=None, tasks=None, outcomes_reason=No
     v, c = r['vs_same_length'], r['neutral_control']
     return dict(name=r['name'], lever=r['lever'], running=r['running'], days_elapsed=r['days_elapsed'], verdict=r['verdict'],
                 min_data='met' if _plenty(v['sessions'], v['days']) else 'not met', sessions=v['sessions'],
-                rel=v['rel'], interval_rel=v['interval_rel'], control=c, quality=r['quality']['status'], next=r['next'], note=r['note'])
+                rel=v['rel'], interval_rel=v['interval_rel'], control=c, quality=r['quality']['status'], decision=r['decision'], next=r['next'], note=r['note'])
 
 
 # ---- does a verified improvement still hold? -------------------------------------------------------------------------
 # The ledger forgets (7 days by default), so what the result was measured against is kept with it: numbers per session,
 # no ids. The question is the one the improvement answered, "at least 10% less than before the change", put to later
 # calls with the same test (claims.cheaper). Nothing here can verify anything.
-HOLD_DAYS = 7  # the later period: as long as the measured one, at least this, and never before the experiment was stopped
+HOLD_DAYS = 7  # the later period: as long as the measured one, at least this, and never before the end of that one
 _SETS = ('_short', '_loggers', '_profiles')
 
 
@@ -1470,7 +1584,7 @@ def _control_rose(before, later):
 
 def kept(exp, rows, meta, mult, home, r):
     """What monitor() needs from a result that improved, taken when the experiment is stopped. `r`: report() of it."""
-    s, e, ps = exp['started_at'], exp['stopped_at'], exp['profiles']
+    s, e, ps = exp['started_at'], judged_to(exp, exp['stopped_at']), exp['profiles']
     caps, lost = modelcaps.load(home), _missed(rows, meta, e, ps, outcomes.kept_from(home, e))[0]
     gaps = capture.load(home, rows, mult)
     of = lambda names: _compare_profiles(rows, meta, mult, names, (2 * s - e, s, e), caps, lost, gaps=gaps)
@@ -1488,7 +1602,8 @@ def monitor(exp, kept, rows, meta, mult, home, now=None, tasks=None, outcomes_re
     difference that other work may explain is neither: another model or project mix, a project mix that is not recorded, a
     control that may have risen, or another recorded change on these profiles (`others`: names). Later calls are priced with the
     multipliers the result was kept with, not with `mult`, those of today."""
-    now, s, e, ps = now or time.time(), exp['started_at'], exp['stopped_at'], exp['profiles']
+    now, s, ps = now or time.time(), exp['started_at'], exp['profiles']
+    e = judged_to(exp, exp['stopped_at'])
     start = max(e, now - max(e - s, HOLD_DAYS * 86400))
     before, caps, today = thaw(kept['before']), modelcaps.load(home), mult
     mult, unlike = pricing.of_kept(kept.get('pricing'), today, ps)
@@ -1537,7 +1652,7 @@ def monitor(exp, kept, rows, meta, mult, home, now=None, tasks=None, outcomes_re
         why = [f"cost against the period before the change: {v['verdict']}" + (f" ({v['note']})" if v['note'] else ''),
                f"pass rate: {q['status']}" + (f" ({q['reason']})" if q['status'] != 'held' else ''), *doubts]
     return dict(result=result, reason='; '.join(why), notes=notes + config_warnings(exp, home), compared_from=start, compared_to=now,
-                comparison=f'{(now - start) / 86400:.1f} days of calls since the experiment was stopped, with the {(e - s) / 86400:.1f} days before the change '
+                comparison=f'{(now - start) / 86400:.1f} days of calls since the measured period, with the {(e - s) / 86400:.1f} days before the change '
                            '(cost) and with the period after it (pass rate)',
                 sessions=v['sessions'], rel=v['rel'], interval_rel=v['interval_rel'], cost=v['verdict'], quality=q['status'])
 
@@ -1549,7 +1664,8 @@ def render(r):
     pc = lambda v: '-' if v is None else f'{100 * v:.1f}%'
     L = [f"experiment {r['name']}: {r['lever']} on {', '.join(r['profiles'])}; {'running' if r['running'] else 'stopped'}, "
          f"{r['days_elapsed']}d, from {datetime.datetime.fromtimestamp(r['started_at']):%Y-%m-%d %H:%M} ({r['note']})"]
-    L.append(f"VERDICT: {r['verdict']}")
+    d = r['decision']
+    L.append(f"VERDICT: {r['verdict']}" + (f" (the verdict comes on {_date(d['at'])})" if d['state'] == 'waiting' else ''))
     L += [f'capture: {x}' for x in r['capture']['notes']]
     v = r['vs_same_length']
     iv = '' if v['interval_rel'] is None else f" {100 * v['rel']:+.1f}% (90% interval {100 * v['interval_rel'][0]:+.1f}..{100 * v['interval_rel'][1]:+.1f}%)"
@@ -1557,6 +1673,7 @@ def render(r):
              f"{v['days'][0]}/{v['days'][1]}" + (f"; {v['note']}" if v['note'] else ''))
     if r['stored_comparison']:
         L.append('  ' + _part_text(r['stored_comparison']))
+    L.append(f"decision date: {d['note']}")
     w = r['vs_14d_baseline']
     L.append(f"vs 14d baseline: {w['verdict']}" + ('' if w['rel'] is None else f" {100 * w['rel']:+.1f}% (90% {100 * w['interval_rel'][0]:+.1f}..{100 * w['interval_rel'][1]:+.1f}%)"))
     c = r['neutral_control']
@@ -1607,4 +1724,4 @@ def render(r):
 
 def render_list(exps):
     return '\n'.join(f"{e['name']:<24}{e['lever']:<30}{','.join(e['profiles']):<16}{'running' if e['stopped_at'] is None else 'stopped':<9}"
-                     f"from {datetime.datetime.fromtimestamp(e['started_at']):%Y-%m-%d %H:%M}" for e in exps) or 'no experiments'
+                     f"from {_date(e['started_at'])}, " + (f"verdict {_date(e['decision']['at'])}" if e.get('decision') else 'no decision date') for e in exps) or 'no experiments'

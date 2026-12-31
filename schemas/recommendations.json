@@ -177,6 +177,7 @@
         "linked_at": {"type": "number"},
         "started_at": {"type": ["number", "null"]},
         "stopped_at": {"type": ["number", "null"]},
+        "decision_at": {"type": ["number", "null"], "description": "Of a running before/after experiment: when its verdict comes. Null when it was started by a version without decision dates."},
         "linked_after_start": {"type": "boolean", "description": "The experiment had already begun when it was recorded against the finding, so its numbers could already be seen."},
         "lever": {"type": "string"},
         "profiles": {"type": "array", "items": {"type": "string"}},

@@ -35,7 +35,8 @@ def days(first, last, size, n=3):
 def report(capsys, tmp_path, home, *extra, name=NAME):
     store = tmp_path / 'x.json'
     store.write_text(json.dumps({'experiments': [dict(name='e', lever='x', expected=None, profiles=[name], note='', started_at=CHANGE,
-                                                      created_at=CHANGE, stopped_at=None, config_at_start={name: {}})]}), encoding='utf-8')
+                                                      created_at=CHANGE, stopped_at=None, decision=dict(at=START, set_at=CHANGE, moved=[]),
+                                                      config_at_start={name: {}})]}), encoding='utf-8')
     args = ['experiment', '--store', str(store), '--home', str(home), 'report', 'e', *extra]
     assert main([*args, '--json']) == 0
     r = json.loads(capsys.readouterr().out)

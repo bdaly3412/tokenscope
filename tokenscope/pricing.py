@@ -29,7 +29,7 @@ def thresholds():
 
     names = {measure: ('CONTEXT_LIMIT', 'OUTPUT_LIMIT'), compress: ('REBUILD_READ_SHARE',),
              experiment: ('THRESHOLD', 'MIN_SESSIONS', 'MIN_SESSIONS_DAYS', 'MIN_DAYS', 'MIX_FLAG', 'CAP', 'IDLE_GAP', 'REBUILD_MIN',
-                          'QUALITY_MIN', 'QUALITY_MARGIN', 'HOLD_DAYS'),
+                          'QUALITY_MIN', 'QUALITY_MARGIN', 'HOLD_DAYS', 'SEEN'),
              evalharness: ('MIN_N', 'PASS_THRESHOLD'), compressexp: ('MIN_TASKS', 'MIN_PAIRS', 'MIN_EXPOSED')}
     return {f"{m.__name__.rpartition('.')[2]}.{n}": getattr(m, n) for m, ns in names.items() for n in ns}
 

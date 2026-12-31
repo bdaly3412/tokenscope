@@ -54,7 +54,7 @@ NOT_REPORTS = {
     'otlp-receiver': 'writes; prints no report',
     'outcome record': 'writes an outcome', 'outcome run': 'runs a command and writes its outcome',
     'outcome set-profile': 'changes stored outcomes, no figure',
-    'experiment start': 'writes a record, no figure', 'experiment link': 'writes a record, no figure',
+    'experiment start': 'writes a record, no figure', 'experiment decide': 'sets a date, no figure', 'experiment link': 'writes a record, no figure',
     'experiment list': 'the recorded experiments, no figure',
     'experiment stop': 'ends a record; beside a verdict recorded against a finding it does add the line',
     'task define': 'writes a definition', 'task bind': 'writes a binding', 'task unbind': 'withdraws a binding',

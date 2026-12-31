@@ -229,7 +229,8 @@ def test_experiment_cli_compares_with_an_old_first_row(tmp_path, capsys):
     led.write()
     store(home).write_text(''.join(json.dumps(t) + '\n' for t in recorded))
     common = ['experiment', '--home', str(home), '--store', str(tmp_path / 'e.json')]
-    assert main([*common, 'start', 'e1', '--lever', 'x', '--profile', 'default', '--from', time.strftime('%Y-%m-%dT%H:%M:%S', time.localtime(start))]) == 0
+    assert main([*common, 'start', 'e1', '--lever', 'x', '--profile', 'default', '--decide', 'now', '--from',
+                 time.strftime('%Y-%m-%dT%H:%M:%S', time.localtime(start))]) == 0
     capsys.readouterr()
     d = cli(capsys, *common, 'report', 'e1', '--json')
     assert d['quality']['cost_per_accepted']['result'] == 'rose'  # needs the before tasks' costs to have an upper end

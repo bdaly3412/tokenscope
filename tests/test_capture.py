@@ -357,7 +357,8 @@ def experiment(tmp_path, capsys, hidden=0, hidden_before=0, before=2000, after=1
     ingest(home, tmp_path, [(f'b{i}', START - DAY + 600 * i, before, hidden_before) for i in range(30)]
            + [(f'a{i}', START + 3600 + 600 * i, after, hidden) for i in range(30)])
     store.write_text(json.dumps({'experiments': [dict(name='e', lever='target_ratio', expected=None, profiles=[NAME], note='', started_at=START,
-                                                      created_at=START, stopped_at=None, config_at_start={NAME: {}})]}), encoding='utf-8')
+                                                      created_at=START, stopped_at=None, decision=dict(at=NOW, set_at=START, moved=[]),
+                                                      config_at_start={NAME: {}})]}), encoding='utf-8')
     args = 'experiment', '--store', store, '--home', home, 'report', 'e'
     r = cli(capsys, *args, '--json')
     assert r['before']['unknown_usage_calls'] == r['after']['unknown_usage_calls'] == 0  # every counter is filled

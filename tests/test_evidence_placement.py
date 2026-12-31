@@ -65,7 +65,7 @@ def experiment(home, rejected_after, spanning, spanning_passed, started=True, sh
     w.build()
     (home / 'x.json').write_text(json.dumps({'experiments': [dict(
         name='e', lever='target_ratio', expected=None, profiles=['default'], note='', started_at=CHANGE, created_at=CHANGE,
-        stopped_at=None, config_at_start={'default': {}})]}), encoding='utf-8')
+        stopped_at=None, decision=dict(at=NOW, set_at=CHANGE, moved=[]), config_at_start={'default': {}})]}), encoding='utf-8')
     return home
 
 
@@ -448,7 +448,7 @@ def fail(home, calls):
 def store(home):
     (home / 'x.json').write_text(json.dumps({'experiments': [dict(
         name='e', lever='target_ratio', expected=None, profiles=['default'], note='', started_at=CHANGE, created_at=CHANGE,
-        stopped_at=None, config_at_start={'default': {}})]}), encoding='utf-8')
+        stopped_at=None, decision=dict(at=NOW, set_at=CHANGE, moved=[]), config_at_start={'default': {}})]}), encoding='utf-8')
     return home
 
 
@@ -2323,7 +2323,7 @@ def test_a_profile_without_a_ledger_that_was_less_busy_is_not_the_control(tmp_pa
 def test_the_control_named_at_the_start_is_missed_when_it_vanishes(tmp_path, capsys):
     """Its ledger and its state.db are both gone: only the experiment still knows that it was there."""
     home = control_world(tmp_path)
-    ex.start(home / 'x.json', 'noted', 'target_ratio', 'now', None, '', home, now=CHANGE)
+    ex.start(home / 'x.json', 'noted', 'target_ratio', 'now', None, '', home, now=CHANGE, decide='2d')
     was = ex.find(home / 'x.json', 'noted')['control_at_start']
     assert was['profile'] == 'busy' and CHANGE - DAY < was['last_call_at'] < CHANGE
     said = lambda name: cli(capsys, 'experiment', '--store', home / 'x.json', '--home', home, 'report', name, '--json')
@@ -2606,7 +2606,7 @@ def test_a_control_that_lost_every_call_since_does_not_clear_a_lapse(tmp_path):
                 for i in range(40):
                     run_of_calls(w, p, f'{p}{side}{i}', t0 + i * 60, units + i % 7)
         home = finished(w, 'ctl')
-        e = dict(json.loads((home / 'x.json').read_text())['experiments'][0], stopped_at=CHANGE + DAY / 2)
+        e = dict(json.loads((home / 'x.json').read_text())['experiments'][0], stopped_at=CHANGE + DAY / 2, decision=dict(at=CHANGE + DAY / 2, set_at=CHANGE, moved=[]))
         rows, meta = sources.load_attempts(home), sources.load_sessions(home)
         kept = json.loads(json.dumps(ex.kept(e, rows, meta, {}, home, ex.report(e, rows, meta, {}, home, now=e['stopped_at']))))
         assert kept['control']['profile'] == 'ctl'
