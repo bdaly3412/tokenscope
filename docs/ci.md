@@ -13,6 +13,8 @@ The rules are code: [`.github/ci_proof.py`](../.github/ci_proof.py). This page s
 
 `check` decides the plan, lints, checks the workflows and runs the tests that read documentation. Nothing else starts until it passes.
 
+Outside pull requests, `TOKENSCOPE_INVARIANT_SEEDS` makes `tests/test_invariants.py` check five larger random homes beside its small one. They can fail on `main` where the pull request passed; the failure names the seed, and the same variable repeats it locally.
+
 To ask for the full plan on a branch: `gh workflow run tests.yml --ref <branch>`.
 
 ## What a green `ci-ok` means
