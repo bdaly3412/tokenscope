@@ -489,6 +489,8 @@ def _results(path, wanted, since, big, stats, seen):
                 sid = _s(p.get('id')) or _s(p.get('session_id'))
                 if sid not in wanted:
                     return None, []
+            elif (_s(p.get('id')) or _s(p.get('session_id'))) not in (None, sid):
+                stats['copied_lines'] += 1  # a fork: its parent's lines follow
         elif kind == 'token_usage_record':
             rid = _s(p.get('response_id'))
             if rid not in responses:
@@ -544,8 +546,26 @@ def load_tool_results(codex_dir, wanted, since=None, big_tokens=20_000, stats=No
     ids whose rollout was read. Codex has no whole-file read tool, so ``path`` is always None. Sizes are characters of
     the recorded output."""
     stats = Counter() if stats is None else stats
+    paths = _rollouts(codex_dir, wanted)
+    if since is not None:  # a file last written over a day before `since` cannot hold a result of the window
+        recent = [p for p in paths if _written_since(p, since - 86400)]
+        out, read = _read(recent, wanted, since, big_tokens, stats)
+        if not stats['copied_lines']:
+            return out, read
+        stats.clear()  # a fork repeats its parent's results: the parent is read, so they are not counted twice
+    return _read(paths, wanted, since, big_tokens, stats)
+
+
+def _written_since(path, floor):
+    try:
+        return path.stat().st_mtime >= floor
+    except OSError:
+        return True  # opening it says what is wrong
+
+
+def _read(paths, wanted, since, big_tokens, stats):
     out, read, seen = [], set(), set()
-    for path in _rollouts(codex_dir, wanted):
+    for path in paths:
         bad = stats['unreadable_file']
         try:
             sid, rows = _results(path, wanted, since, big_tokens, stats, seen)

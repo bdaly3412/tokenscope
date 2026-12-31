@@ -298,9 +298,10 @@ def _v2(args):
     elif args.command == 'whatif':
         from . import whatif
 
-        data = whatif.whatif(sources.load_requests(home, only, since), sources.load_tool_results(home, only, since),
-                             sources.load_sessions(home), args.days, multipliers=mult, summary=args.summary_tokens,
-                             refetch=args.refetch, rewrite_base=args.rewrite_base)
+        rows = sources.load_requests(home, only, since)
+        results, read = sources.load_outputs(home, only, since)
+        data = whatif.whatif(rows, results, sources.load_sessions(home), args.days, multipliers=mult,
+                             summary=args.summary_tokens, refetch=args.refetch, rewrite_base=args.rewrite_base, read=read)
         text = whatif.render(data)
     elif args.command == 'compress-audit':
         from . import compress

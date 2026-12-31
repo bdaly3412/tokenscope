@@ -289,7 +289,11 @@ def load_tool_results(data_dir, wanted, since=None, big_tokens=20_000, stats=Non
                 if not {'id', 'session_id', 'type', 'seq', 'data'} <= there:
                     continue
                 created = 'time_created' if 'time_created' in there else 'NULL'
-                for marks, chunk in _chunks(wanted):
+                here = wanted
+                if since is not None and created != 'NULL':  # only sessions with a message near the window are parsed
+                    here = set(wanted) & {r[0] for r in db.execute(
+                        'SELECT DISTINCT session_id FROM session_message WHERE time_created >= ?', (int((since - 86400) * 1000),))}
+                for marks, chunk in _chunks(here):
                     parts = defaultdict(list)
                     if {'message_id', 'session_id', 'type', 'data'} <= extra:
                         cid = 'call_id' if 'call_id' in extra else 'NULL'
