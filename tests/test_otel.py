@@ -586,6 +586,39 @@ def test_receiver_serialises_writes(receiver, monkeypatch):  # finding 6
     assert overlap == [1, 1, 1, 1]
 
 
+def test_receiver_makes_a_limited_number_of_ledgers(receiver, monkeypatch):
+    """Whoever reaches the port chooses the service name, and each new name is a ledger of its own."""
+    monkeypatch.setattr(otel, 'MAX_AGENTS', 3)
+    span = {'traceId': 'a' * 32, 'spanId': 'b' * 16, 'startTimeUnixNano': str(round(WHEN * 1e9)), 'attributes': kv(gen_ai__operation__name='chat')}
+    docs = [span_doc(span, service=f'a{i}')['resourceSpans'][0] for i in range(5)]
+    assert send(receiver, '/v1/traces', {'resourceSpans': docs})[1] == {'partialSuccess': {'rejectedSpans': 2}}
+    assert [len(ledger(receiver.home_dir, f'a{i}')) for i in range(5)] == [1, 1, 1, 0, 0]
+    assert 'at most 3 agents' in receiver.lines[-1]
+    later = dict(span, spanId='c' * 16)
+    assert send(receiver, '/v1/traces', span_doc(later, service='a2'))[1] == {}  # one that has a ledger goes on
+    assert len(ledger(receiver.home_dir, 'a2')) == 2
+    assert otel.ingest([span_doc(span, service='a9')], home=receiver.home_dir)['written'] == 1  # a file of your own is not limited
+
+
+def test_receiver_decodes_one_body_at_a_time(receiver, monkeypatch):
+    """Decoded, a body takes many times its size."""
+    inside, seen, real = [0], [], json.loads
+
+    def slow(body, *a, **k):
+        if type(body) is not bytes or b'resourceLogs' not in body:  # an answer that `send` decodes
+            return real(body, *a, **k)
+        inside[0] += 1
+        seen.append(inside[0])
+        time.sleep(0.05)
+        inside[0] -= 1
+        return real(body, *a, **k)
+    monkeypatch.setattr(otel.json, 'loads', slow)
+    threads = [threading.Thread(target=send, args=(receiver,), kwargs={'body': log_doc(request_event())}) for _ in range(4)]
+    [t.start() for t in threads]
+    [t.join(20) for t in threads]
+    assert seen == [1, 1, 1, 1]
+
+
 def test_receiver_socket_options(tmp_path):  # finding 7
     if sys.platform == 'win32' and hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
         assert otel.Server.allow_reuse_address is False

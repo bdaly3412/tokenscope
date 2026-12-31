@@ -2,6 +2,7 @@
 fixture is written by hand in the shape the agent uses; sizes are chosen so that the expected figures can be read off."""
 import json
 import sqlite3
+import time
 from contextlib import closing
 
 import pytest
@@ -197,6 +198,17 @@ def test_codex_sizes_what_its_rollout_records_and_counts_the_base_text_once(code
     assert {n['name'] for n in kinds['tools']['names']} == {'mcp__calendar'}  # mail: called from inside the script
     assert {n['name'] for n in kinds['tool_definitions']['names']} == {'mcp__docs__search', 'wait'}
     assert kinds['memory_files']['use_recorded'] is False and kinds['instructions']['use_recorded'] is False
+
+
+def test_codex_a_long_word_in_what_a_tool_was_given_does_not_hang_the_report(codex_report):
+    """A patch with encoded data in it is one word. Trying it from each of its letters took 10 s for 40 KB and four times that for twice the size."""
+    began = time.monotonic()
+    d = codex_report((cx.THREAD, [
+        cx.meta(), item(0, message('developer', ('host_skills.instructions', SKILLS + f'\n- long: {"b" * 40_000} (file: r0/long/SKILL.md)'))),
+        item(1, {'type': 'custom_tool_call', 'call_id': 'a', 'name': 'exec', 'input': 'a' * 40_000 + ' cat r0/pdf-files/SKILL.md r0\\\\idle\\SKILL.md'}),
+        cx.use(2, 'r1', inp=5_000, cached=0)]))
+    assert time.monotonic() - began < 5
+    assert {n['name'] for n in by_kind(d)['skills']['names']} == {'plug:charts', 'long'}
 
 
 def test_codex_tools_added_later_are_growth_and_name_the_break(codex_report):

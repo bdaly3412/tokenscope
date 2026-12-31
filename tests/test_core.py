@@ -1,11 +1,13 @@
 import json
+import os
 import sqlite3
+from contextlib import closing
 from types import SimpleNamespace
 
 import pytest
 
 from tokenscope import core
-from tokenscope.core import inspect_task, record, summary
+from tokenscope.core import connect_writer, inspect_task, record, summary
 
 
 def test_ledger_is_idempotent_and_tracks_reported_usage(tmp_path):
@@ -118,3 +120,26 @@ def test_the_ends_of_the_range_of_a_ledger_setting_are_in_it(monkeypatch):
             monkeypatch.setenv(name, str(value))
             with pytest.raises(ValueError, match=f'between {low} and {high}'):
                 core.ledger_setting(name)
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='file modes')
+def test_only_you_can_read_a_ledger(tmp_path):
+    """It says which models were used and when. A ledger of an earlier version is closed to others once, by its upgrade."""
+    db_path = tmp_path / 'tokenscope' / 'ledger.sqlite3'
+    modes = lambda: {p.name: p.stat().st_mode & 0o777 for p in db_path.parent.iterdir()}  # noqa: E731
+    before = os.umask(0o022)
+    try:
+        with closing(connect_writer(db_path)) as db:
+            assert set(modes().values()) == {0o600} and len(modes()) == 3  # the write-ahead log and its index too
+            db.execute('PRAGMA user_version = 4')
+        with closing(sqlite3.connect(db_path)) as db:  # as an earlier version left it, still open in another process
+            db.execute('SELECT count(*) FROM requests')
+            for p in db_path.parent.iterdir():
+                p.chmod(0o644)
+            connect_writer(db_path).close()
+            assert set(modes().values()) == {0o600}
+            db_path.chmod(0o640)  # someone shares it on purpose
+            connect_writer(db_path).close()
+            assert modes()[db_path.name] == 0o640
+    finally:
+        os.umask(before)

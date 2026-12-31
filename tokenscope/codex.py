@@ -655,7 +655,7 @@ _PART_KINDS = (('host_skills.', 'skills'), ('agents_md.', 'memory_files'), ('mem
                ('tools.deferred_namespaces', 'tools'), ('model.base_instructions', 'base'), ('user.', None))
 _OPENINGS = (('<skills_instructions>', 'skills'), ('# AGENTS.md instructions', 'memory_files'), ('<environment_context>', 'instructions'),
              ('<user_instructions>', 'instructions'), ('<recommended_plugins>', 'instructions'))
-_SKILL_FILE = re.compile(r'([A-Za-z0-9_.-]+)[\\/]+SKILL\.md')
+_SKILL_FILE = re.compile(r'(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]+)[\\/]+SKILL\.md')  # only from the start of a word: else quadratic
 _MCP_NAME = re.compile(r'mcp__[A-Za-z0-9_-]+')
 _MENTION = re.compile(r'\$([A-Za-z0-9_.:-]+)|<name>([A-Za-z0-9_.:-]+)</name>')  # how a user names a skill, and how Codex adds it
 
