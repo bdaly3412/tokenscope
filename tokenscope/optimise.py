@@ -389,8 +389,8 @@ def coverage(s):
     covered = round((s.now - covered_from) / 86400, 2) if covered_from is not None else 0.0
     ts = sorted(r['started_at'] for r in s.rows)
     gaps = [b - a for a, b in zip(ts, ts[1:]) if b - a > 12 * 3600]
-    known = sum(tokens_known(r) for r in s.rows)
-    _, failed, other = sources.split_answered(r for r in s.unanswered if r['started_at'] >= s.since)
+    left_out = [r for r in s.unanswered if r['started_at'] >= s.since]
+    _, failed, other = sources.split_answered(left_out)
     tool_rows = sum(s.reads_tools(r.get('profile')) for r in s.rows)
     tool_known = sum(tokens_known(r) and s.reads_tools(r.get('profile')) for r in s.rows)
     return dict(
@@ -398,7 +398,11 @@ def coverage(s):
         covered_days=covered, retention_limited=bool(start is not None and start > s.since + 3600),
         retention_note='the observer prunes rows older than its retention (default 7 days, 90 for calls ingested from agent files; TOKENSCOPE_RETENTION_SECONDS); '
                        'days before the earliest row are not observed, never zero',
-        calls=len(s.rows), main_calls=sum(r['kind'] == 'main' for r in s.rows), unknown_usage_calls=len(s.rows) - known,
+        calls=len(s.rows), main_calls=sum(r['kind'] == 'main' for r in s.rows),
+        # unknown usage is what `health.trust` counts in the data line: there answered calls and the others are one number
+        unknown_usage_calls=sum(not measure.usage_known(r) for r in s.rows),
+        unknown_usage_calls_left_out=sum(not measure.usage_known(r) for r in left_out),
+        unknown_token_calls=sum(not tokens_known(r) for r in s.rows),
         cache_unreported_calls=sum(tokens_known(r) and (r['cached_input_tokens'] is None or r['cache_write_tokens'] is None)
                                    for r in s.rows),
         failed_calls_recorded=len(s.failed), failed_calls_left_out=failed, other_attempts_left_out=other,
@@ -2157,7 +2161,7 @@ def _observed(s):
                 cache_read_share_of_input=_share(sum(r['cached_input_tokens'] for r in cached), cached_input),
                 cache_read_reported_input_tokens=cached_input,
                 weighted_units=None if weighted is None else round(weighted),
-                unknown_usage_calls=sum(not tokens_known(r) for r in s.rows), unweighed_calls=sum(s.w[id(r)] is None for r in s.rows))
+                unknown_usage_calls=sum(not measure.usage_known(r) for r in s.rows), unweighed_calls=sum(s.w[id(r)] is None for r in s.rows))
 
 
 def build(home, only=None, days=7, now=None, source='hermes', claude_dir=None, multipliers=None, rules=None, snap=None,
@@ -2412,12 +2416,13 @@ def render(doc, top=DEFAULT_TOP, show_all=False):
                       f"({cache_input:,} of {o['input_tokens']:,} observed input tokens)")
     else:
         cache_line = f"  {_pct(o['cache_read_share_of_input'])} of input was cache reads"
-    lines += ['Observed usage', f"  {figure(o['input_tokens'], c['unknown_usage_calls'])} input tokens, {figure(o['output_tokens'], c['unknown_usage_calls'])} output tokens",
+    lines += ['Observed usage', f"  {figure(o['input_tokens'], c['unknown_token_calls'])} input tokens, {figure(o['output_tokens'], c['unknown_token_calls'])} output tokens",
               cache_line, f"  {o['calls']:,} recorded calls",
               f"  {sources.left_out_text(c['failed_calls_left_out'], c['other_attempts_left_out'])}", '',
               'Coverage', f"  {c['covered_days']:g} of {c['requested_days']:g} requested days observed"
               + (' (retention-limited)' if c['retention_limited'] else ''),
-              f"  {c['unknown_usage_calls']:,} calls with unknown usage",
+              f"  {c['unknown_usage_calls'] + c['unknown_usage_calls_left_out']:,} calls with missing or contradictory usage"
+              + (f" ({c['unknown_usage_calls_left_out']:,} of them among the attempts left out)" if c['unknown_usage_calls_left_out'] else ''),
               f"  Verified outcomes: {c['outcomes']['joined']} joined task(s)" if c['outcomes']['joined'] else '  Verified outcomes: none recorded']
     if c['gaps_over_12h']:
         lines.append(f"  {c['gaps_over_12h']} gap(s) over 12h with no calls (longest {c['longest_gap_hours']}h)")

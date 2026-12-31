@@ -316,6 +316,7 @@ FACTS = {
     'calls of unknown usage': {
         'cli models': lambda d: d['weighted_unknown_rows'], 'cli week': lambda d: d['unknown_usage_calls'],
         'cli projects': lambda d: d['total']['unknown_usage_rows'], 'cli report': _html('unknown usage'),
+        'cli optimise': lambda d: d['coverage']['unknown_usage_calls'] + d['coverage']['unknown_usage_calls_left_out'],
         'dashboard overview': lambda d: d['week']['unknown_usage_calls'], 'dashboard models': lambda d: d['weighted_unknown_rows'],
         'dashboard trust': lambda d: d['data_trust']['unknown_usage_calls'], 'mcp usage_summary': lambda d: d['totals']['unknown_usage_calls']},
     'tool results': {

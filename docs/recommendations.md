@@ -28,7 +28,7 @@ Observed usage
 
 Coverage
   7 of 7 requested days observed
-  0 calls with unknown usage
+  0 calls with missing or contradictory usage
   Verified outcomes: 14 joined task(s)
   6 gap(s) over 12h with no calls (longest 21.0h)
 
@@ -193,7 +193,8 @@ Large tool results, repeated reads, long sessions and cache rebuilds often descr
 - the requested window and the observed one (`covered_days` starts at the ledger's earliest row);
 - failed and other unanswered attempts, which the findings about answered calls leave out (R09's budget windows include them);
 - `retention_limited`;
-- calls with unknown usage, and calls with no cache fields;
+- calls with missing or contradictory usage, by the rule of the [data line](measurement.md#data-health): `unknown_usage_calls` of the answered calls and `unknown_usage_calls_left_out` of the other attempts. Together they are the number in the data line, which also counts calls without a usable start time. With `--project` they count that project only, the data line all of them;
+- `unknown_token_calls`, answered calls without input or output tokens, and `cache_unreported_calls`, calls with those but no cache fields;
 - failed calls recorded;
 - gaps over 12 hours with no calls. An idle user and an inactive observer look the same, so a gap is not proof of either.
 
