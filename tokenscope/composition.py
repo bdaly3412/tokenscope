@@ -95,7 +95,7 @@ def load(home, only=None, days=7, session=None, claude_dir=None, now=None):
     first recorded call, so that what entered before the window is not missing from its requests; and the calls of the
     window that name no session. Session files are read only for sessions this home's ledgers hold."""
     since = (now or time.time()) - days * 86400
-    every = [r for r in sources.load_attempts(home, only, None, columns=COLUMNS) if r['kind'] == 'main' and measure.answered(r)]
+    every = sources.load_active_calls(home, only, since, COLUMNS)
     recent = [r for r in every if (r['started_at'] or 0) >= since]
     if session is not None:
         session, why = profile.resolve_session(recent, session)
@@ -197,7 +197,7 @@ def _load_hermes(home, wanted, begin, contexts, rows, few=False):
             if s['system']:
                 contexts[key]['items'].append(_item('system prompt', s['system'], 0, lasting=True))
     _add_items(results, contexts, few=few)
-    prints, counted, digests = {} if few else _fingerprints(home, names), {}, 0
+    prints, counted, digests = {} if few else _fingerprints(home, names, wanted), {}, 0
     for r in rows:
         key = measure.session_key(r)
         fp = prints.get((*key, r['request_id'])) if key in wanted else None
@@ -260,8 +260,8 @@ def _called(calls):
     return {f['name'] for f in fns if type(f) is dict and type(f.get('name')) is str}
 
 
-def _fingerprints(home, profiles):
-    """{(profile, session, request id): digests} written by the opt-in cache-bust hook. No text is in there."""
+def _fingerprints(home, profiles, wanted):
+    """{(profile, session, request id): digests} of the ``wanted`` sessions, written by the opt-in cache-bust hook. No text is in there."""
     out = {}
     for name, d in sources.profile_dirs(home, profiles, agents=False):
         try:
@@ -271,7 +271,8 @@ def _fingerprints(home, profiles):
                 there = {r[1] for r in db.execute('PRAGMA table_info(cache_fingerprints)')}
                 cols = [c for c in cachebust.FINGERPRINT_FIELDS if c in there]
                 for r in db.execute(f"SELECT session_id, api_request_id, {', '.join(cols)} FROM cache_fingerprints"):
-                    out[name, r[0], r[1]] = dict(zip(cols, tuple(r)[2:]))
+                    if (name, r[0]) in wanted:
+                        out[name, r[0], r[1]] = dict(zip(cols, tuple(r)[2:]))
         except (OSError, sqlite3.Error):
             continue
     return out

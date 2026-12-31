@@ -18,11 +18,12 @@ import math
 import re
 import sys
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 
 from . import anomalies, attrib, breakdown, capture, hermesconfig, latency, measure, modelcaps, outcomes, profile, projects, roundtrip, sources, summary
+from .core import dated
 from .diagnose import DEFAULT_WEIGHTS, LABEL, tokens_known
 from .measure import answered, figure, separate_sessions, session_meta, share_text, shared_ids
 
@@ -430,21 +431,84 @@ def coverage(s):
                       'latency beyond R13 (per-model percentiles): run `tokenscope latency`'])
 
 
+def _count_calls(rows):
+    """{source: [calls, with known tokens, with the cache split too, {(profile, session id)}]} of answered calls."""
+    out = {}
+    for r in rows:
+        c = out.setdefault(_source_of(r['profile']), [0, 0, 0, set()])
+        known = tokens_known(r)
+        c[0] += 1
+        c[1] += known
+        c[2] += known and r['cached_input_tokens'] is not None and r['cache_write_tokens'] is not None
+        if r['session_id']:
+            c[3].add((r['profile'], r['session_id']))
+    return out
+
+
+class Reach:
+    """What ``capabilities`` asks of a Snapshot of the same window, counted while the ledgers are read. A Snapshot holds every call
+    of the window and, once an outcome is recorded, every call there is, because its rules need them; this only says what could
+    be read, so it holds neither."""
+
+    def __init__(self, home, only=None, days=7, now=None, source='hermes', claude_dir=None, scope_sessions=False,
+                 include_shared_evidence=True):
+        self.home, self.source, self.shared_evidence = Path(home), source, include_shared_evidence
+        self.since = (now or time.time()) - _bound_days(days) * 86400
+        self.only = [profile.CLAUDE_AGENT] if source == 'claude-code' else (list(only) if only else None)
+        self.tasks = include_shared_evidence and self._outcomes(days, now or time.time())
+        self.counts, self.levels, self.failed = {}, {}, []
+        for calls in sources.each_ledger(self.home, self.only, self._calls):
+            for kind, (n, known, cache, keys) in calls.items():
+                c = self.counts.setdefault(kind, [0, 0, 0, set()])
+                c[:3] = c[0] + n, c[1] + known, c[2] + cache
+                c[3] |= keys
+        for levels, failed in sources.each_ledger(self.home, self.only, self._timing):
+            for kind, found in levels.items():
+                self.levels.setdefault(kind, Counter()).update(found)
+            self.failed += failed
+        self.meta = sources.load_sessions(self.home, self.only if scope_sessions and source != 'claude-code' else None,
+                                          **({'dirs': {'claude-code': claude_dir}} if claude_dir else {}))
+        self.results, read = sources.load_outputs(self.home, self.only, self.since, source=source, claude_dir=claude_dir,
+                                                  dirs={'claude-code': claude_dir} if claude_dir else {})
+        self.hermes_results, self.agent_coverage = read['hermes_results'], read['agents']
+
+    def _outcomes(self, days, now):
+        try:
+            return bool(outcomes.load_store(self.home, _bound_days(days), now)[0])
+        except (outcomes.NoOutcomes, outcomes.InputError, OSError, ValueError):
+            return False
+
+    def _calls(self, name, db):
+        if self.only and name not in self.only:
+            return {}
+        return _count_calls(_sane(dict(r, profile=name)) for r in db.execute(
+            f"SELECT * FROM requests WHERE {sources.OK_ROWS}{dated('+started_at')} AND started_at >= ?", (self.since,)))
+
+    def _timing(self, name, db):
+        """(timing levels, [{profile}] when a main call failed) of one ledger."""
+        lost = db.execute(f"SELECT session_id, request_id FROM requests WHERE kind = 'main' AND outcome = 'failed' AND {dated()} "
+                          'AND started_at >= ?', (self.since,)).fetchall()
+        failed = _failed_ids(dict(r, profile=name) for r in lost)
+        timed = (_timing(r, failed) for r in map(_sane, sources.latency_rows(name, db, self.since)) if r['outcome'] == 'success')
+        return _count_timing((_source_of(name), *t) for t in timed), [dict(profile=name)] if lost else []
+
+
 def capabilities(s):
     """Per source present in the window: what this run could actually read. Data-driven: 'unavailable' means none
-    was found here, not that the source can never provide it. ``reasons`` says why a level is not 'available'."""
+    was found here, not that the source can never provide it. ``reasons`` says why a level is not 'available'.
+    ``s``: a Snapshot, or a Reach."""
     out = {}
-    lat = latency_availability(s)
+    if isinstance(s, Reach):
+        counts, lat = s.counts, _timing_levels(s.levels)
+    else:
+        counts, lat = _count_calls(s.rows), latency_availability(s)
+        if hasattr(s, 'recorded'):  # recorded ids: the ones the session metadata and the adapters know
+            named = _count_calls(s.recorded[0])
+            counts = {kind: [*c[:3], named[kind][3] if kind in named else set()] for kind, c in counts.items()}
     captured = capture.ledgers(s.home, [a for a in capture.OWN_TOTALS if not s.only or a in s.only], s.since) if getattr(s, 'home', None) else {}
     level = lambda n, d: 'unavailable' if not n else 'available' if n == d else 'partial'  # noqa: E731
     failed_by = {_source_of(str(r.get('profile') or '')) for r in s.failed}
-    for kind in sorted({_source_of(r['profile']) for r in s.rows}):
-        rs = [r for r in s.rows if _source_of(r['profile']) == kind]
-        known = [r for r in rs if tokens_known(r)]
-        cache = [r for r in known if r['cached_input_tokens'] is not None and r['cache_write_tokens'] is not None]
-        # recorded ids: the ones the session metadata and the adapters know
-        keys = {(r['profile'], r['session_id']) for r in getattr(s, 'recorded', (s.rows,))[0]
-                if r['session_id'] and _source_of(r['profile']) == kind}
+    for kind, (calls, known, cache, keys) in sorted(counts.items()):
         sids = {sid for _, sid in keys}
         metas = [s.meta.get((prof, sid)) or s.meta.get(sid) or {} for prof, sid in keys]
         reasons = {}
@@ -489,7 +553,7 @@ def capabilities(s):
         projects = level(placed, len(keys))
         if kind in sources.RESULT_AGENTS and projects != 'available':
             reasons['project_attribution'] = f'{len(keys) - placed} of {len(keys)} sessions have no directory on record'
-        out[kind] = dict(calls=len(rs), token_usage='partial' if (captured.get(f'agent:{kind}') or {}).get('state') == 'known_gap' and known else level(len(known), len(rs)), cache_accounting=level(len(cache), len(rs)),
+        out[kind] = dict(calls=calls, token_usage='partial' if (captured.get(f'agent:{kind}') or {}).get('state') == 'known_gap' and known else level(known, calls), cache_accounting=level(cache, calls),
                          tool_attribution=tools, delegation=deleg, project_attribution=projects,
                          failed_calls=failed,
                          verified_outcomes=('available' if s.tasks else 'not recorded' if getattr(s, 'shared_evidence', True)
@@ -1552,11 +1616,22 @@ def _num(v):
     return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
 
 
+def _failed_ids(failed):
+    return {(r.get('profile'), r.get('session_id'), r['request_id']) for r in failed if r.get('request_id') is not None}
+
+
+def _timing(r, failed_ids):
+    """(latency.classify status, time to the first chunk, generation time, total time, output tokens) of an answered call."""
+    st, ttfc, gen = latency.classify(r, r.get('request_id') is not None and (r.get('profile'), r.get('session_id'), r['request_id']) in failed_ids)
+    end, tokens = r.get('ended_at'), r.get('output_tokens')
+    total = end - r['started_at'] if _num(end) and end >= r['started_at'] and st != 'retried' else None
+    return st, ttfc, gen, total, tokens if _num(tokens) else None
+
+
 def _timed_calls(s):
     """One dict per successful main call with usable start time: source, model, prompt bucket, latency.classify status and
     the intervals. A malformed row (no numeric started_at) is skipped and counted, never fabricated."""
-    failed_ids = {(r.get('profile'), r.get('session_id'), r['request_id']) for r in s.latency_rows
-                  if isinstance(r, dict) and r.get('outcome') == 'failed' and r.get('request_id') is not None}
+    failed_ids = _failed_ids(r for r in s.latency_rows if isinstance(r, dict) and r.get('outcome') == 'failed')
     out, bad = [], 0
     for r in s.latency_rows:
         if not isinstance(r, dict) or r.get('outcome') != 'success' or r.get('kind', 'main') != 'main':
@@ -1564,11 +1639,9 @@ def _timed_calls(s):
         if not _num(r.get('started_at')):
             bad += 1
             continue
-        st, ttfc, gen = latency.classify(r, r.get('request_id') is not None and (r.get('profile'), r.get('session_id'), r['request_id']) in failed_ids)
-        end = r.get('ended_at')
-        total = end - r['started_at'] if _num(end) and end >= r['started_at'] and st != 'retried' else None
+        st, ttfc, gen, total, tokens = _timing(r, failed_ids)
         out.append(dict(source=_source_of(str(r.get('profile') or '')), model=breakdown._model(r, s.meta), bucket=latency._bucket(r),
-                        status=st, ttfc=ttfc, gen=gen, total=total, out=r.get('output_tokens') if _num(r.get('output_tokens')) else None))
+                        status=st, ttfc=ttfc, gen=gen, total=total, out=tokens))
     return out, bad
 
 
@@ -1576,18 +1649,26 @@ def latency_availability(s, calls=None):
     """Per source, what timing data exists in this window: 'available' (every call), 'partial', 'unavailable' (none).
     Tool time is not recorded by any source. Nothing here is estimated: a level is a count of calls that have the data."""
     calls = calls if calls is not None else _timed_calls(s)[0]
-    level = lambda n, d: 'unavailable' if not n else 'available' if n == d else 'partial'  # noqa: E731
+    return _timing_levels(_count_timing((c['source'], c['status'], c['ttfc'], c['gen'], c['total'], c['out']) for c in calls))
+
+
+def _count_timing(calls):
+    """{source: how many calls have each interval}, of (source, *_timing) tuples."""
     out = {}
-    for src in sorted({c['source'] for c in calls}):
-        cs = [c for c in calls if c['source'] == src]
-        out[src] = dict(
-            request_timing=level(sum(c['status'] in ('ok', 'retried') for c in cs), len(cs)),
-            pre_generation_delay=level(sum(c['ttfc'] is not None for c in cs), len(cs)),
-            decode_throughput=level(sum(c['status'] == 'ok' and c['gen'] is not None and c['gen'] >= latency.MIN_GEN_S and bool(c['out'])
-                                        for c in cs), len(cs)),
-            total_duration=level(sum(c['total'] is not None for c in cs), len(cs)),
-            tool_time='unavailable')  # no source records when a tool started or finished
+    for src, status, ttfc, gen, total, tokens in calls:
+        c = out.setdefault(src, Counter())
+        c['calls'] += 1
+        c['request_timing'] += status in ('ok', 'retried')
+        c['pre_generation_delay'] += ttfc is not None
+        c['decode_throughput'] += status == 'ok' and gen is not None and gen >= latency.MIN_GEN_S and bool(tokens)
+        c['total_duration'] += total is not None
     return out
+
+
+def _timing_levels(counts):
+    level = lambda n, d: 'unavailable' if not n else 'available' if n == d else 'partial'  # noqa: E731
+    return {src: dict({k: level(c[k], c['calls']) for k in ('request_timing', 'pre_generation_delay', 'decode_throughput', 'total_duration')},
+                      tool_time='unavailable') for src, c in sorted(counts.items())}  # no source records when a tool started or finished
 
 
 def r13_latency(s):

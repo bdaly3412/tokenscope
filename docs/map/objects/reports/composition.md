@@ -6,7 +6,7 @@ verified: 2026-12-31 7caef8b
 title: composition
 description: What a request's context is made of - parts that repeat, break the cache, grow or show no use.
 files: [tokenscope/composition.py]
-tests: [tests/test_composition.py, tests/test_composition_sources.py, tests/test_json_schemas.py]
+tests: [tests/test_composition.py, tests/test_composition_sources.py, tests/test_json_schemas.py, tests/test_dashboard_memory.py]
 ---
 
 # composition
@@ -19,7 +19,7 @@ Provider counters and sizes of recorded text are different things, so each block
 
 ## Shape
 
-- `tokenscope/composition.py:load` reads rows, session files and digests (`tokenscope/composition.py:read_contexts`; `few` reads the records of the given sessions only); `tokenscope/composition.py:build` is pure. Sessions are read whole, not cut at the window.
+- `tokenscope/composition.py:load` reads rows, session files and digests (`tokenscope/composition.py:read_contexts`; `few` reads the records of the given sessions only); `tokenscope/composition.py:build` is pure. Sessions are read whole, not cut at the window; `tokenscope/sources.py:load_active_calls` leaves the rest of the history in SQLite, so memory grows with the window (`tests/test_dashboard_memory.py`).
 - A context is one window of one session: `tokenscope/composition.py:_owner` places a call. Claude Code calls are placed by transcript file (`tokenscope/claudecode.py:load_contexts`), since subagents share the parent's session id in the ledger.
 - What was loaded comes from one shape, `tokenscope/claudecode.py:new_context`, filled by `load_contexts` in `claudecode.py`, `codex.py` and `opencode.py`; `tokenscope/composition.py:_hermes_state` reads the length of Hermes' stored system prompt.
 - `tokenscope/composition.py:_place` gives each item the span of requests that carried it: until a recorded compaction or a drop below `tokenscope/composition.py:DROP`. A `lasting` item (system prompt) stays through both.
@@ -38,8 +38,8 @@ Provider counters and sizes of recorded text are different things, so each block
 
 ## If you change this
 
-- **Hits:** [session-report](session-report.md) (`read_contexts`, `_place`, `_gap`), the schema, `docs/composition.md` (it states the thresholds and the table of sources) and the inventory in `tests/test_measure_inventory.py:RAW`.
-- **Does not hit:** `optimise`, `profile`, `waste` and the dashboards do not read this module.
+- **Hits:** [session-report](session-report.md) (`read_contexts`, `_place`, `_gap`), the standalone dashboard (`tokenscope/dashboard_data.py:composition`), the schema, `docs/composition.md` (it states the thresholds and the table of sources) and the inventory in `tests/test_measure_inventory.py:RAW`.
+- **Does not hit:** `optimise`, `profile`, `waste` and the Hermes tabs do not read this module.
 
 ## Surfaces
 

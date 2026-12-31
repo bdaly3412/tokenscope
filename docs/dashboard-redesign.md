@@ -121,7 +121,7 @@ python scripts/design_tokens.py --check
 
 The spread is far wider than the difference, so this shows no change in speed, and it cannot rule out a small one: charts are now drawn before the page counts as complete. The budgets for a warm page and for scrolling were **not met here, before or after**. Repeat this on a quiet machine before drawing a conclusion.
 
-The server peak is over its budget for another reason. Read alone on that home, `composition` (the Context section) took 1.0 GB and 4.4 s, and `health` (**Everything that was checked**) 1.9 GB and 20 s. The other routes stayed below 55 MB each.
+The server peak was over its budget for another reason: `composition` (the Context section) and `health` (**Everything that was checked**) held every call the ledger had. They now read past what the range does not need. On a home of the same shape the server peaks at 120 MB with every route read at once, where it took 2,000 MB. Memory still grows with the calls inside the range: at 100,000 of them `composition` takes 155 MB.
 
 `tests/test_dashboard_page.py` runs the whole script under Node on what the server really answers for most of these homes. It opens every disclosure, uses every menu and presses the buttons in the timeline, the sessions and the context tabs. It also holds the fixes above that need no layout.
 

@@ -310,8 +310,7 @@ def _capabilities(home, only, days, now, source, claude_dir, shared=True):
     from . import optimise
 
     try:
-        return optimise.capabilities(optimise.Snapshot(home, only, days, now, source, claude_dir,
-                                                       scope_sessions=not shared, include_shared_evidence=shared))
+        return optimise.capabilities(optimise.Reach(home, only, days, now, source, claude_dir, not shared, shared))
     except Exception:  # noqa: BLE001 - a broken ledger or history must not hide the rest of the view
         return None
 
