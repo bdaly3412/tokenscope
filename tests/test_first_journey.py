@@ -38,3 +38,14 @@ def test_waste_says_which_rebuilds_could_not_be_judged(home):
 
 def test_projects_prints_no_heading_over_nothing(home):
     assert 'delegation trees' not in home.cli('projects', '--home', home.home)
+
+
+@pytest.mark.parametrize('command', [['record', '--id', 'a', '--passed'], ['run', '--id', 'a', '--', sys.executable, '-c', '']])
+def test_outcome_with_the_short_id_that_reports_print_says_it_will_not_join(home, command, capsys):
+    short = sources.sid8('session-11-0')
+    with home.world():
+        assert main(['outcome', command[0], '--session', short, '--home', str(home.home), *command[1:]]) == 0
+    assert 'is the short id that reports print' in capsys.readouterr().err
+    with home.world():
+        assert main(['outcome', command[0], '--session', 'session-11-0', '--replace', '--home', str(home.home), *command[1:]]) == 0
+    assert 'short id' not in capsys.readouterr().err

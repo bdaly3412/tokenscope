@@ -1553,6 +1553,22 @@ def _labels(pairs):
     return out
 
 
+def _warn_short_id(home, session):
+    """Say so when `session` is the hash that reports print in place of a session id: nothing is ever tied to it. The outcome
+    stays recorded, as it was asked for, and no full id is printed."""
+    if not session or not re.fullmatch('[0-9a-f]{8}', session):
+        return
+    ids = set()
+    for _, folder in sources.profile_dirs(Path(home)):
+        with contextlib.suppress(OSError, sqlite3.Error), core.reader(folder / 'tokenscope' / 'ledger.sqlite3') as db:
+            if db is not None:
+                ids |= {r[0] for r in db.execute('SELECT DISTINCT session_id FROM requests WHERE session_id IS NOT NULL')}
+    if session not in ids and any(sources.sid8(i) == session for i in ids):
+        print(f'tokenscope outcome: {session} is the short id that reports print, and no call is recorded under it, so this '
+              'outcome will not be joined. Record it again with --replace and the id the agent uses (Claude Code: the '
+              'transcript file name; any agent: `tokenscope export --format csv --include-session-ids`)', file=sys.stderr)
+
+
 def run_outcome(args):
     """`tokenscope outcome record|run`: the only writes are to <home>/tokenscope/outcomes.jsonl (+ its .lock).
     `run` returns the child's exit code verbatim (a signal -N becomes 128+N, Ctrl-C 130); its own pre-launch errors
@@ -1578,6 +1594,7 @@ def run_outcome(args):
                     raise ValueError('score must be a finite number in [0, 1]') from None
             o = record_outcome(home, args.id, args.passed, **rec)
             print(f"recorded {o['id']}: {'passed' if o['passed'] else 'failed'}")
+            _warn_short_id(home, args.session)
             return 0
         cmd = args.cmd[1:] if args.cmd[:1] == ['--'] else args.cmd
         if not cmd:
@@ -1621,6 +1638,7 @@ def run_outcome(args):
         win = {} if args.session else dict(start=start, end=time.time())
         o = record_outcome(home, id_, code == 0, **win, **rec)
         print(f"tokenscope outcome: recorded {o['id']}: {'passed' if o['passed'] else 'failed'} (exit {code})", file=sys.stderr)
+        _warn_short_id(home, args.session)
     except (ValueError, FileExistsError, OSError) as e:  # the command's own exit code still wins
         print(f'tokenscope outcome: result not recorded ({type(e).__name__}: {e})', file=sys.stderr)
     return code
