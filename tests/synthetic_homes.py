@@ -48,6 +48,7 @@ class Call:
     tool: tuple = None
     failed: bool = False
     kind: str = 'main'
+    parent: str = None  # the session that started this one as a subagent; only Hermes records it here
 
 
 def scenario(seed, *, sessions=3, calls=6, days=5, spacing=600):
@@ -164,7 +165,9 @@ class Home:
             if not db.execute('SELECT 1 FROM sqlite_master').fetchone():
                 db.executescript(demo.STATE + ';' + ';'.join(demo.STATE_INDEXES))
             for sid, mine in by_session(c for c in calls if c.session and c.at and c.kind == 'main' and not c.failed).items():
-                db.execute('INSERT OR REPLACE INTO sessions VALUES (?, ?, ?, ?, NULL)', (sid, mine[0].model, mine[0].cwd, mine[0].cwd))
+                db.execute('INSERT OR REPLACE INTO sessions VALUES (?, ?, ?, ?, ?)', (sid, mine[0].model, mine[0].cwd, mine[0].cwd, mine[0].parent))
+                if mine[0].parent:
+                    db.execute('INSERT OR IGNORE INTO sessions VALUES (?, ?, ?, ?, NULL)', (mine[0].parent, mine[0].model, mine[0].cwd, mine[0].cwd))
                 for c in mine:
                     asked = c.tool and json.dumps([dict(id=f'call_{c.n}', function=dict(
                         name=TOOLS[c.tool[0]]['hermes'], arguments=json.dumps(arguments(c, 'hermes'))))])

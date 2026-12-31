@@ -286,14 +286,19 @@ class Snapshot:
         return ({(r.get('profile'), r['session_id']) for rows in (self.attempts, self.all_rows) for r in rows if r['session_id']}
                 | {(r.get('profile'), r['session']) for r in self.recorded[1] if _valid_result(r)})
 
+    def meta_of(self, sid, profile=None):
+        """The metadata of a session, or None. Several profiles can use one id, also in the form separate_sessions gives it,
+        so name the profile: without it such an id has the metadata of whichever was read first."""
+        own = (sid or '').removesuffix(f'@{profile}')
+        return session_meta(self.meta, (profile, own if own in self.shared else sid), self.shared if profile is not None else ()) if sid else None
+
     def project_of(self, sid, profile=None):
-        """(label, attribution) of a session. explicit: state.db recorded a git repo root; inferred: only a working
-        directory; unavailable: no state.db session, or the home folder. A project that the source named is explicit. A label is
-        the name of a folder or the one given, never a path, and stands for one project of this snapshot (projects.labels). Several profiles can use one id, also in the form
-        separate_sessions gives it, so name the profile: without it such an id has the project they agree on, or none."""
+        """(label, attribution) of a session. explicit: state.db recorded a git repo root, or the source named the project;
+        inferred: only a working directory; unavailable: no state.db session, or the home folder. A label is the name of a
+        folder or the one given, never a path, and stands for one project of this snapshot (projects.labels). Name the
+        profile (meta_of)."""
         if (profile, sid) not in self._proj:
-            own = (sid or '').removesuffix(f'@{profile}')
-            m = session_meta(self.meta, (profile, own if own in self.shared else sid), self.shared if profile is not None else ()) if sid else None
+            m = self.meta_of(sid, profile)
             p = projects.of(self.meta).project(m)
             self._proj[profile, sid] = (self.projects().get(p.id, (p.name,))[0], 'unavailable' if p.id is None else 'explicit' if m['root'] or not m['cwd'] else 'inferred')
         return self._proj[profile, sid]
@@ -1309,14 +1314,16 @@ def r05_model_allocation(s):
 
 
 def r06_delegation(s):
-    child_w, children, parents, n = 0.0, [], defaultdict(int), 0
+    child_w, children, parents, sids = 0.0, [], defaultdict(int), []
+    several = shared_ids(k for k in s.meta if isinstance(k, tuple))  # by what state.db says: a parent need not have calls
     for sid, rs in s.by_session.items():
-        parent = (s.meta.get(sid) or {}).get('parent')
-        if parent:
-            n += 1
-            parents[parent] += 1
+        m = s.meta_of(sid, rs[0].get('profile')) or {}
+        if parent := m.get('parent'):
+            sids.append(sid)
+            parents[(m.get('profile') if parent in several else None), parent] += 1
             child_w += sum(s.w[id(r)] or 0 for r in rs)
             children += rs
+    n = len(sids)
     share, least = s.weighted_share(children)
     if n < R06_MIN_CHILDREN or least < R06_MIN_SHARE:
         return []
@@ -1335,9 +1342,9 @@ def r06_delegation(s):
         limitations=['Similar token use by two agents does not show duplicate work',
                      'Delegation metadata comes from Hermes state.db only'],
         inspect=['tokenscope sessions', 'tokenscope outcomes --group-by profile'],
-        sessions=[sid for sid in s.by_session if (s.meta.get(sid) or {}).get('parent')],
+        sessions=sids,
         configuration=_settings(_setting(
-            s, _profiles_of(s, [sid for sid in s.by_session if (s.meta.get(sid) or {}).get('parent')]), 'delegation.max_spawn_depth',
+            s, _profiles_of(s, sids), 'delegation.max_spawn_depth',
             'Trial: set to 1 (flat delegation: no orchestrator-to-leaf nesting). Hermes notes that each depth level multiplies cost.',
             ['Tasks that relied on nested orchestration must be done by one level of children or the parent', 'Quality and wall-clock time can change'],
             'Change one profile only. Run the same task types before and after; compare child sessions, weighted units and verified outcomes.',
