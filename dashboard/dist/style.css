@@ -16,7 +16,7 @@
   font-variant-numeric: tabular-nums;
 }
 .ts-page * { box-sizing: border-box; }
-:where(.ts-page) :is(h1, h2, h3, p, ul, ol, dl, dd, dt) { margin: 0; padding: 0; }  /* :where, so that .ts-note and .ts-do below keep their spacing */
+:where(.ts-page) :is(h1, h2, h3, p, ul, ol, dl, dd, dt, h4) { margin: 0; padding: 0; }  /* :where, so that .ts-note and .ts-do below keep their spacing */
 .ts-page :is(ul, ol) { list-style: none; }
 
 /* header */
@@ -214,6 +214,9 @@
 .ts-each { display: grid; margin-top: .5rem; }
 .ts-page .ts-each li { display: flex; align-items: flex-start; justify-content: space-between; gap: .25rem 1rem; padding-block: .25rem; border: 0; }
 .ts-page .ts-each .ts-ev { flex: 1; min-width: 0; margin-top: 0; }
+.ts-also { margin-block: .75rem; padding-left: 1rem; border-left: 2px solid var(--ts-hair); }
+.ts-page .ts-also > ul > li { display: block; padding-block: .75rem; }
+.ts-page .ts-also > ul > li:last-child { border-bottom: 0; }
 .ts-cmd { display: inline-block; margin-right: .5rem; }
 
 /* day by day: rows of bars that differ by place and label, not by colour */

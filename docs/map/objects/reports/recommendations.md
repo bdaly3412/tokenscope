@@ -24,6 +24,7 @@ Data is loaded once, each rule reads that snapshot, and impacts are never summed
 - `modelcaps.py`: context window per exact model string from `limits.json` or Hermes' probe cache, never guessed: `tokenscope/modelcaps.py:resolve`.
 - Rule list: `tokenscope/optimise.py:RULES`. There is no R11; R14 runs only with `--project` (`tokenscope/optimise.py:r14_project`).
 - Every finding goes through `tokenscope/optimise.py:finding` (`additive=False`); levels `tokenscope/optimise.py:LEVELS`, tiers `tokenscope/optimise.py:TIERS`; order is `tokenscope/optimise.py:rank_key`, no numeric score.
+- Problems: `tokenscope/optimise.py:_group` is the only place that groups findings; `tokenscope/optimise.py:top_problems` is what a surface shows, `tokenscope/optimise.py:relation_text` the words for a relation.
 - Outcomes and compression experiments are shared stores; `include_shared_evidence=False` skips them: `tokenscope/optimise.py:Snapshot`.
 - JSON: `schemas/recommendations.json:tokenscope.recommendations.v1`; non-finite numbers are rejected (`tokenscope/optimise.py:_finite`).
 - Untrusted names are cleaned for output: `tokenscope/optimise.py:clean`.
@@ -37,7 +38,7 @@ Data is loaded once, each rule reads that snapshot, and impacts are never summed
 
 ## If you change this
 
-- **Hits:** finding fields, `build`'s document or the `_LEVEL_TEXT`/`_TIER_TEXT` names: [export-share](export-share.md) (`share`), `report`'s HTML section, `init`, the dashboard, `schemas/recommendations.json`. `clean` also: MCP. `scripts/bench_optimise.py` times it.
+- **Hits:** finding fields, `build`'s document or the `_LEVEL_TEXT`/`_TIER_TEXT` names, or how findings are grouped (`tests/test_problems.py` compares every surface): [export-share](export-share.md) (`share`), `report`'s HTML section, `init`, the dashboard, `schemas/recommendations.json`. `clean` also: MCP. `scripts/bench_optimise.py` times it.
 - **Does not hit:** `today`/`week` advice (`first_action`), `waste` findings (`tokenscope/attrib.py:waste_report`). `hermesconfig` is not what `experiment` uses to read config (`tokenscope/experiment.py:config_snapshot`); `modelcaps` explicit `context_windows` also set the meter's cap for agents other than Hermes (`tokenscope/summary.py:context_chats`).
 
 ## Surfaces

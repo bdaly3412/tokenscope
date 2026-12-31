@@ -31,7 +31,7 @@ const CSS = `
   font-variant-numeric: tabular-nums;
 }
 .ts-page * { box-sizing: border-box; }
-:where(.ts-page) :is(h1, h2, h3, p, ul, ol, dl, dd, dt) { margin: 0; padding: 0; }  /* :where keeps the reset at zero specificity so .ts-note / .ts-do spacing below still applies */
+:where(.ts-page) :is(h1, h2, h3, p, ul, ol, dl, dd, dt, h4) { margin: 0; padding: 0; }  /* :where keeps the reset at zero specificity so .ts-note / .ts-do spacing below still applies */
 .ts-page :is(ul, ol) { list-style: none; }
 /* header */
 .ts-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 1rem; }
@@ -216,6 +216,9 @@ const CSS = `
 .ts-each { display: grid; margin-top: .5rem; }
 .ts-page .ts-each li { display: flex; align-items: flex-start; justify-content: space-between; gap: .25rem 1rem; padding-block: .25rem; border: 0; }
 .ts-page .ts-each .ts-ev { flex: 1; min-width: 0; margin-top: 0; }
+.ts-also { margin-block: .75rem; padding-left: 1rem; border-left: 2px solid var(--ts-hair); }
+.ts-page .ts-also > ul > li { display: block; padding-block: .75rem; }
+.ts-page .ts-also > ul > li:last-child { border-bottom: 0; }
 .ts-cmd { display: inline-block; margin-right: .5rem; }
 /* day by day: rows of bars that differ by place and label, not by colour */
 .ts-lanes { display: grid; gap: 1rem; }
@@ -441,54 +444,54 @@ function unread(d) {
   const cov = d.tool_output || {}, who = cov.not_checked || [];
   return who.length ? "Tool output " + (cov.status === "partial" ? "partly checked" : "not checked") + " (" + who.map(safe).join(", ") + "): repeated reads and large results may be missing." : "";
 }
-// Findings of one rule with the same advice are one row: two tools with large results are one thing to do.
-function groupFindings(fs) {
-  const groups = new Map();
-  for (const f of fs) {
-    const p = f.plain, key = p ? JSON.stringify([f.rule, p.pattern || p.headline, f.action]) : f.id;
-    if (groups.has(key)) groups.get(key).push(f); else groups.set(key, [f]);
-  }
-  return [...groups.values()];
-}
 const uniq = (list) => [...new Set(list.filter(Boolean))];
-const inWords = (list) => (list.length < 3 ? list.join(" and ") : list.slice(0, -1).join(", ") + " and " + list[list.length - 1]);
-function groupTitle(g) {
-  const p = g[0].plain, names = uniq(g.map((f) => f.plain && (f.plain.about || [])[0]));
-  if (g.length < 2) return g[0].title;
-  return p.pattern ? p.pattern.replace("{name}", () => inWords(names.length > 3 ? [...names.slice(0, 2), names.length - 2 + " more"] : names)) : p.headline;
-}
-function overlapText(g) {
-  const own = new Set(g.map((f) => f.id)), all = uniq(g.flatMap((f) => f.overlaps_with || [])), others = all.filter((id) => !own.has(id));
-  if (!all.length) return "";
-  return (all.length > others.length ? "These share sessions" + (others.length ? ", also with " + others.join(", ") : "") : "Shares sessions with " + others.join(", ")) + "; do not add their sizes.";
+// Findings outside this problem that share sessions with it; inside it the server's note says so.
+function overlapText(fs, own) {
+  const others = uniq(fs.flatMap((f) => f.overlaps_with || [])).filter((id) => !own.includes(id));
+  return others.length ? "Shares sessions with " + others.join(", ") + "; do not add their sizes." : "";
 }
 const FindingStatus = ({ f }) => h("span", { className: "ts-conf", "data-kind": sizeMeasured(f) ? "measured" : "estimate" }, OPT_STATUS[f.status] || safe(f.status));
-const FindingFacts = ({ f, brief }) => h("dl", { className: "ts-ev" }, [["Evidence", optLevel(f)], f.scope ? ["Scope", f.scope] : null, f.impact ? ["Size", f.impact] : null, brief ? null : ["Verify by", f.verify]]
+const FindingFacts = ({ f, brief }) => h("dl", { className: "ts-ev" }, [["Evidence", optLevel(f)], f.scope ? ["Scope", f.scope] : null, f.impact ? ["Size", f.impact] : null, f.relation_text ? ["In this problem", f.relation_text] : null, brief ? null : ["Verify by", f.verify]]
   .filter(Boolean).map(([l, v], i) => h("div", { key: i }, h("dd", null, safe(v)), h("dt", null, l))));
-function Finding({ g, rank }) {
-  const [f] = g, risks = uniq(g.map((x) => x.risk)), limits = uniq(g.flatMap((x) => x.limitations || [])), shared = overlapText(g);
+// Findings with the same advice, as the server put them together: one row, each with its own size and its own mark.
+function Part({ g, head, small, children }) {
+  const [f] = g, risks = uniq(g.map((x) => x.risk)), limits = uniq(g.flatMap((x) => x.limitations || [])), one = g.length < 2;
+  const more = [
+    one ? null : h("p", { key: "v", className: "ts-fine" }, "Verify by: " + safe(uniq(g.map((x) => x.verify)).join("; "))),
+    risks.length ? h("p", { key: "r", className: "ts-fine" }, "Risk: " + safe(risks.join("; "))) : null,
+    limits.length ? h("p", { key: "l", className: "ts-fine" }, "Limits: " + safe(limits.join("; "))) : null,
+    h("p", { key: "d", className: "ts-fine" }, "Details: ", g.map((x) => h("code", { key: x.id, className: "ts-cmd" }, "tokenscope optimise --explain " + safe(x.id))))];
+  return h("div", null,
+    h("div", { className: "ts-rest-top" }, h(small ? "h4" : "h3", { className: "ts-rest-title" }, children, safe(one ? f.title : head)), one ? h(FindingStatus, { f }) : null),
+    one ? h(FindingFacts, { f, brief: small }) : h("ul", { className: "ts-each" }, g.map((x) => h("li", { key: x.id }, h(FindingFacts, { f: x, brief: true }), h(FindingStatus, { f: x })))),
+    h("p", { className: "ts-do ts-do-s" }, "Consider: ", safe(f.action)),
+    small ? h("details", { className: "ts-how" }, h("summary", null, "Risk, limits and how to check"), one ? h("p", { className: "ts-fine" }, "Verify by: " + safe(f.verify)) : null, more) : more);
+}
+// A problem of the engine: what to do first on top, then what else was found with it. Nothing is grouped here.
+function Problem({ p, byId, rank }) {
+  const parts = p.parts.map((x) => ({ head: x.headline, g: x.findings.map((id) => byId.get(id)).filter(Boolean) })).filter((x) => x.g.length);
+  const [first, ...rest] = parts, left = p.findings.filter((id) => !byId.has(id)).length, shared = overlapText(parts.flatMap((x) => x.g), p.findings);
   return h("li", null,
     h("span", { className: "ts-rank ts-rank-s", "aria-hidden": "true" }, rank),
     h("div", null,
-      h("div", { className: "ts-rest-top" }, h("h3", { className: "ts-rest-title" }, h("span", { className: "ts-sr" }, "Finding " + rank + ": "), safe(groupTitle(g))), g.length < 2 ? h(FindingStatus, { f }) : null),
-      // one finding: its facts. Several: each keeps its own size and its own mark of how sure that size is.
-      g.length < 2 ? h(FindingFacts, { f }) : h("ul", { className: "ts-each" }, g.map((x) => h("li", { key: x.id }, h(FindingFacts, { f: x, brief: true }), h(FindingStatus, { f: x })))),
-      h("p", { className: "ts-do ts-do-s" }, "Consider: ", safe(f.action)),
-      g.length > 1 ? h("p", { className: "ts-fine" }, "Verify by: " + safe(uniq(g.map((x) => x.verify)).join("; "))) : null,
-      risks.length ? h("p", { className: "ts-fine" }, "Risk: " + safe(risks.join("; "))) : null,
-      limits.length ? h("p", { className: "ts-fine" }, "Limits: " + safe(limits.join("; "))) : null,
+      h(Part, first, h("span", { className: "ts-sr" }, "Problem " + rank + ": ")),
+      rest.length || p.note ? h("div", { className: "ts-also" }, h("p", { className: "ts-fine" }, safe(p.note)),
+        rest.length ? h("ul", null, rest.map((x) => h("li", { key: x.g[0].id }, h(Part, { ...x, small: true })))) : null) : null,
       shared ? h("p", { className: "ts-fine" }, safe(shared)) : null,
-      h("p", { className: "ts-fine" }, "Details: ", g.map((x) => h("code", { key: x.id, className: "ts-cmd" }, "tokenscope optimise --explain " + safe(x.id))))));
+      left ? h("p", { className: "ts-fine" }, left + " more in this problem: ", h("code", { className: "ts-cmd" }, "tokenscope optimise --explain " + safe(p.id))) : null));
 }
 function Optimise({ res }) {
   return h(Async, { res, label: "evidence-based recommendations" }, (d) => {
     const fs = d.findings || [], cov = d.coverage || {};
+    const byId = new Map(fs.map((f) => [f.id, f]));
+    // a server from before `problems` sends findings only: each is then shown alone
+    const problems = d.problems || fs.map((f) => ({ id: f.id, findings: [f.id], parts: [{ findings: [f.id] }] }));
     const head = h("p", { className: "ts-fine" }, cov.covered_days + " of " + cov.requested_days + " days observed" + (cov.retention_limited ? " (the record starts later than that)" : "") + ". Use the local CLI for shared outcomes and experiments.");
     const gap = unread(d);
     if (!fs.length) return h(Fragment, null, h(Note, { kind: gap ? "empty" : "ok" }, d.conclusion === "no_data" ? "No calls recorded in the last " + d.days + " days." : gap || "No sufficiently supported optimisation recommendation is available."), head);
     return h(Fragment, null, head, gap ? h("p", { className: "ts-fine" }, gap) : null,
-      h("ol", { className: "ts-rest ts-opt" }, groupFindings(fs).map((g, i) => h(Finding, { key: g[0].id, g, rank: i + 1 }))),
-      d.total > fs.length ? h("p", { className: "ts-fine" }, (d.total - fs.length) + " more: run tokenscope optimise --all") : null,
+      h("ol", { className: "ts-rest ts-opt" }, problems.map((p, i) => h(Problem, { key: p.id, p, byId, rank: i + 1 }))),
+      d.total_problems > problems.length ? h("p", { className: "ts-fine" }, (d.total_problems - problems.length) + " more: run tokenscope optimise --top " + d.total_problems) : null,
       h("p", { className: "ts-fine" }, cap1(safe(d.note)) + ". " + safe(d.label)));
   });
 }

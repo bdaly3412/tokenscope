@@ -7,7 +7,8 @@ from . import attrib, breakdown, health, roundtrip, sources, summary
 from .diagnose import DEFAULT_WEIGHTS, LABEL
 from .measure import UNBOUNDED, incomplete, least_share, percent
 
-MAX_RECS = 5
+MAX_RECS = 5  # recommendations, and problems of `optimise`
+MAX_DETAILS = 8  # findings shown in full in one problem; the others are named and counted
 TOP_SESSIONS = 10
 
 
@@ -360,14 +361,44 @@ def plain(f, days):
                 measured=sized and level in ('observed', 'experimentally_verified'))
 
 
+def _names(all_):
+    all_ = [*all_[:2], f'{len(all_) - 2} more'] if len(all_) > 3 else all_
+    return ' and '.join(filter(None, (', '.join(all_[:-1]), all_[-1])))
+
+
+def _headline(cards):
+    """One headline for findings with the same advice, naming what each is about."""
+    first, about = cards[0]['plain'], list(dict.fromkeys(c['plain']['about'][0] for c in cards if c['plain']['about']))
+    return first['pattern'].replace('{name}', _names(about)) if len(about) > 1 and first['pattern'] else first['headline']
+
+
+def _problem_note(g):
+    """What the findings of a problem have to do with each other, for the reader; '' when there is one."""
+    relations = {m['relation'] for m in g['members']}
+    if not relations - {'independent'}:
+        return 'The advice is the same for each. Do not add their sizes.' if relations else ''
+    if 'independent' in relations:
+        return 'These findings share sessions or ask for the same change, which does not show a shared cause. Their sizes can overlap, so do not add them.'
+    cause = '' if 'confirmed_common_mechanism' in relations else ', which does not show a shared cause'
+    return f'These findings share sessions{cause}. Their sizes overlap, so do not add them.'
+
+
 def optimise(home, only=None, days=7, now=None):
-    """The `tokenscope optimise` findings for the dashboard: the engine's own text and numbers, pre-formatted here so the
-    page computes nothing. Scope values are names (tool, profile, model), never paths or session ids."""
+    """The `tokenscope optimise` problems for the dashboard and MCP: see `problems_payload`."""
     from . import optimise as op
     # Shared outcome and experiment stores have no trusted profile ownership, even for a combined scope.
     doc = op.build(home, only, days, now, 'all', scope_sessions=True, include_shared_evidence=False)
+    return problems_payload(doc, days)
+
+
+def problems_payload(doc, days):
+    """An `optimise` document as the pages show it: the engine's own problems, text and numbers, pre-formatted here so the
+    page computes and groups nothing. Scope values are names (tool, profile, model), never paths or session ids.
+    `problems` has every finding id of the problems shown; `findings` the details, in the same order."""
+    from . import optimise as op
     c = doc['coverage']
-    keep = lambda f: dict(  # noqa: E731
+    keep = lambda f, g: dict(  # noqa: E731
+        problem=g['id'], relation=f['group_relation'], relation_text=op.relation_text(g, f['id']),
         priority=f['priority'], id=f['id'], rule=f['rule'], status=f['status'], evidence_level=f['evidence_level'],
         title=f['title'], scope=', '.join(f"{k} {', '.join(v) if isinstance(v, list) else v}" for k, v in f['scope'].items() if k != 'source'),
         impact=op._impact_line(f), action=f['recommendation']['action'], risk=(f['recommendation']['tradeoffs'] or [None])[0],
@@ -376,12 +407,19 @@ def optimise(home, only=None, days=7, now=None):
         # additive: a plain-English card (headline, observation, evidence wording) and the detail behind it
         plain=plain(f, days), reason=f['recommendation']['reason'], tradeoffs=f['recommendation']['tradeoffs'],
         cause=f['possible_cause'], alternatives=f['alternative_explanations'][:3])
+    problems, findings = [], []
+    for g, fs in op.top_problems(doc, MAX_RECS):
+        cards = {f['id']: keep(f, g) for f in fs}
+        problems.append(dict(priority=g['priority'], id=g['id'], title=g['title'], note=_problem_note(g),
+                             findings=g['findings'], members=g['members'],
+                             parts=[dict(a, headline=_headline([cards[i] for i in a['findings']])) for a in g['advice']]))
+        findings += [cards[f['id']] for f in fs[:MAX_DETAILS]]
     return dict(days=days, label=LABEL, schema=doc['schema'], conclusion=doc['conclusion'], order=ORDER_NOTE,
                 tool_output=c['tool_output'],
                 coverage=dict(covered_days=c['covered_days'], requested_days=c['requested_days'],
                               retention_limited=c['retention_limited'], outcomes_joined=c['outcomes']['joined'],
                               failed_calls_left_out=c['failed_calls_left_out'], not_judged=c['not_judged']),
-                total=len(doc['findings']), findings=[keep(f) for f in doc['findings'][:MAX_RECS]],
+                total=len(doc['findings']), total_problems=len(doc['groups']), problems=problems, findings=findings,
                 note='impacts overlap and are not additive; nothing is changed automatically')
 
 

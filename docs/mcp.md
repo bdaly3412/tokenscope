@@ -29,7 +29,7 @@ All tools take `days` (1-90, default 7; `context_waste`, `recommendations` and `
 | `usage_summary` | how many tokens, and where | totals, per day, per model (top 10), per agent; calls with unknown usage |
 | `expensive_sessions` (`limit` 1-50, default 10) | which sessions used the most | session id (8 hex), agent, model, calls, weighted units, peak prompt size, cache rebuilds, duration; `unattributed`: the calls that name no session |
 | `context_waste` | why context fills up | repeated reads, very large tool results, idle-gap cache rebuilds (counts and token estimates), plus the [context status](context-alert.md#context-status) of each agent's latest main chat |
-| `recommendations` | what to change | the `optimise` findings: evidence level, impact, risk, limitations, how to verify |
+| `recommendations` | what to change | the `optimise` problems with their findings: how they are related, evidence level, impact, risk, limitations, how to verify |
 | `cache_efficiency` | how well caching works | cache-read share, cache-write tokens, per day and model, idle rebuilds |
 | `compare_agents` | how Hermes, Claude Code, Codex and OpenCode compare | calls, weighted units, cache share, unknown counts and what each source cannot measure |
 

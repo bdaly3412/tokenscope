@@ -133,5 +133,8 @@ const STEPS = {
   log.current = document.querySelectorAll('.rail a').filter((n) => n.attrs['aria-current']).map((n) => n.textContent);
   log.headings = document.querySelectorAll('h1, h2, h3, h4').map((n) => [n.tagName, n.textContent]);
   log.hidden = document.querySelectorAll('main > section').every((n) => n.hidden);
+  // each problem of the findings section, as the ids its commands name, in reading order
+  const inList = (n) => { for (n = n.parent; n; n = n.parent) if (n.tagName === 'LI') return true; return false; };
+  log.problems = document.querySelectorAll('#sec-look li').filter((n) => !inList(n)).map((n) => [...n.textContent.matchAll(/--explain ([RG][0-9]*-[0-9a-f]{6})/g)].map((m) => m[1]));
   process.stdout.write(JSON.stringify(log), () => process.exit(0));
 })();

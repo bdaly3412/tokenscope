@@ -209,12 +209,18 @@
             "required": ["id", "relation", "shared_sessions"],
             "properties": {
               "id": { "type": "string" },
-              "relation": { "enum": ["confirmed_common_mechanism", "likely_associated", "shared_observation", "independent"], "description": "To the primary. confirmed_common_mechanism needs a rule-declared relationship plus supporting session data; overlap alone is only shared_observation." },
+              "relation": { "enum": ["confirmed_common_mechanism", "likely_associated", "shared_observation", "independent"], "description": "To the primary. confirmed_common_mechanism needs a rule-declared relationship plus supporting session data; overlap alone is only shared_observation. independent: a member only because another finding of the problem has the same advice." },
               "shared_sessions": { "type": "integer", "minimum": 0 }
             }
           }
         },
-        "findings": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+        "findings": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "Finding ids, the primary first. Findings with the same advice stand together." },
+        "advice": {
+          "description": "Additive. What this problem asks for: the primary's action first, each with the findings that ask for it. Two findings of one rule with one action (two tools with large results) are one entry.",
+          "type": "array", "minItems": 1,
+          "items": { "type": "object", "required": ["action", "findings"], "additionalProperties": false,
+                     "properties": { "action": { "type": "string" }, "findings": { "type": "array", "items": { "type": "string" }, "minItems": 1 } } }
+        },
         "scope": { "type": "object", "additionalProperties": { "type": "array", "items": { "type": "string" } } },
         "sessions_affected": { "type": "integer", "minimum": 0 },
         "evidence_level": { "enum": ["experimentally_verified", "observed", "inferred", "simulated", "insufficient_evidence"], "description": "Never stronger than the weakest evidence of the primary and its declared-related members." },
@@ -275,7 +281,7 @@
         "intervention_risk": { "enum": ["low", "medium", "high"], "description": "Additive. Declared per rule; used as a ranking tie-break, not a score." },
         "lifecycle": { "$ref": "#/$defs/lifecycle" },
         "group": { "type": "string", "pattern": "^G-[0-9a-f]{6}$", "description": "Additive. Id of the group this finding belongs to." },
-        "group_relation": { "enum": ["primary", "confirmed_common_mechanism", "likely_associated", "shared_observation", "independent"], "description": "Additive. Relation to the group's primary; `independent` = alone in its group." },
+        "group_relation": { "enum": ["primary", "confirmed_common_mechanism", "likely_associated", "shared_observation", "independent"], "description": "Additive. Relation to the group's primary; `independent` = alone in its group, or a member only because another finding of the problem has the same advice." },
         "evidence_level": { "enum": ["experimentally_verified", "observed", "inferred", "simulated", "insufficient_evidence"] },
         "scope": {
           "type": "object",

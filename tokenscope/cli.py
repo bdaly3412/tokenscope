@@ -1030,7 +1030,7 @@ def build_parser():
     op = commands.add_parser('optimise', aliases=['optimize'],
                              help='evidence-based recommendations: what to change, why, and how to verify it (read-only)')
     op.add_argument('--days', type=_positive, default=7, help='last N days (default 7)')
-    op.add_argument('--top', type=_positive_int, default=5, help='findings shown (default 5; --all for every one)')
+    op.add_argument('--top', type=_positive_int, default=5, help='problems shown, each with all its findings (default 5; --all lists every finding)')
     op.add_argument('--all', action='store_true', help='show every finding')
     op.add_argument('--explain', metavar='ID', help='full evidence, risks and verification plan for one finding (id or rule, e.g. R03)')
     op.add_argument('--status', action='store_true', help='every finding, and every one with a recorded experiment: its state and the next command')

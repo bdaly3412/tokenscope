@@ -12,6 +12,7 @@ A model change is never recommended from usage share alone; without verified out
 import bisect
 import copy
 import hashlib
+import itertools
 import json
 import math
 import re
@@ -1469,6 +1470,8 @@ def r09_budgets(s):
 
 
 def r10_quality(s):
+    if not s.rows:  # no calls in the window: there is nothing outcomes could be compared for
+        return []
     if len(s.joined) < MIN_TASKS or s.damaged:
         return [finding(
             'R10', 'quality', category='quality_adjusted', title='Quality-adjusted efficiency cannot be established yet',
@@ -2077,7 +2080,9 @@ def _mark_overlaps(fs):
 
 # ---- grouping ------------------------------------------------------------------------------------------------------
 # Findings are grouped into problems only through relations a rule declares AND the data supports. Overlapping
-# sessions alone never imply a shared cause: undeclared overlap is only a `shared_observation`.
+# sessions alone never imply a shared cause: undeclared overlap is only a `shared_observation`. Two findings of one rule
+# with one advice (two tools with large results) are one thing to do, so they are one problem even without shared
+# sessions with the first finding; their relation to it then stays `independent`: only the advice is the same.
 RELATIONS = ('confirmed_common_mechanism', 'likely_associated', 'shared_observation', 'independent')
 CONFIRMABLE = frozenset([frozenset(('R03', 'R04:context_rewrite'))])  # growing context + a history rewritten, same sessions
 ASSOCIABLE = frozenset(frozenset(p) for p in (('R01', 'R03'), ('R02', 'R03'), ('R01', 'R02'), ('R03', 'R04:idle'),
@@ -2103,27 +2108,47 @@ def _relation(a, b):
     return 'shared_observation', n
 
 
+def _advice(f):
+    """What a finding asks for. Findings with the same key are one thing to do, about several tools, projects or models."""
+    return _mkey(f['rule'], f['scope']), f['recommendation']['action']
+
+
+def _join_rank(g, f):
+    """(strength, relation to the primary, shared sessions) of f joining problem g, strongest first; None: it does not belong.
+    A declared relation, then an advice the problem already has, then sessions shared without a declared relation."""
+    rel, n = _relation(g['_primary'], f)
+    same = _advice(f) in g['_advice']
+    if rel == 'independent' and not same:
+        return None
+    declared = rel in ('confirmed_common_mechanism', 'likely_associated')
+    return (0 if declared else 1 if same else 2, RELATIONS.index(rel)), rel, n
+
+
 def _group(fs):
     """Group findings (already ranked): each joins the group of the primary it relates to most strongly, else starts
-    its own. No chaining: members relate to their primary, never only to each other. Marks f['group'], f['group_relation'],
-    f['_demoted'] and returns the groups, in primary rank order."""
+    its own. No chaining: members relate to their primary, or have the advice of a finding that is there. Marks f['group'], f['group_relation'],
+    f['_demoted'] and returns the groups, in primary rank order. Inside a group findings with the same advice stand
+    together, else in rank order: the order every surface shows."""
     groups = []
     for f in fs:
         best = None
         for g in groups:
-            rel, n = _relation(g['_primary'], f)
-            if rel != 'independent' and (best is None or RELATIONS.index(rel) < RELATIONS.index(best[1])):
-                best = (g, rel, n)
+            joins = _join_rank(g, f)
+            if joins and (best is None or joins[0] < best[1][0]):
+                best = (g, joins)
         if best:
-            g, rel, n = best
-            g['members'].append(dict(id=f['id'], relation=rel, shared_sessions=n))
-            g['_findings'].append(f)
-            f['group'], f['group_relation'], f['_demoted'] = g['id'], rel, True
+            g, (_, rel, n) = best
+            g['_advice'].setdefault(_advice(f), len(g['_advice']))
+            g['_joined'].append((f, dict(id=f['id'], relation=rel, shared_sessions=n)))
+            f['group'], f['group_relation'], f['_demoted'] = g['id'], rel, rel != 'independent'  # same advice on other sessions supports nothing
         else:
-            g = dict(id='G-' + f['id'].split('-')[1], _primary=f, _findings=[f], members=[])
+            g = dict(id='G-' + f['id'].split('-')[1], _primary=f, _joined=[], _advice={_advice(f): 0})  # advice -> its place, the primary's first
             groups.append(g)
             f['group'], f['group_relation'], f['_demoted'] = g['id'], 'primary', False
     for g in groups:
+        g['_joined'].sort(key=lambda x: g['_advice'][_advice(x[0])])  # stable: rank order inside one advice
+        g['_findings'] = [g['_primary'], *(f for f, _ in g['_joined'])]
+        g['members'] = [m for _, m in g['_joined']]
         if not g['members']:
             g['_primary']['group_relation'] = 'independent'
     return groups
@@ -2144,11 +2169,16 @@ def _summarise(g):
         for k, v in f['scope'].items():
             # group scope values are string lists in the schema; flags such as R15's `candidate` become 'true'/'false'
             scope.setdefault(k, set()).update(str(x).lower() if isinstance(x, bool) else str(x) for x in (v if isinstance(v, list) else [v]))
+    advice = []
+    for _, part in itertools.groupby(fs, key=_advice):  # findings with one advice stand together (_group)
+        part = list(part)
+        advice.append(dict(action=part[0]['recommendation']['action'], findings=[f['id'] for f in part]))
     alts = list(p['alternative_explanations'])
-    if g['members'] and not confirmed:
+    if any(m['relation'] != 'independent' for m in g['members']) and not confirmed:
         alts.append('The overlap may be coincidence: long sessions contain more of everything, so findings share sessions without sharing a cause')
     return dict(
         id=g['id'], title=p['title'], kind=p['kind'], primary=p['id'], members=g['members'], findings=[f['id'] for f in fs],
+        advice=advice,
         scope={k: sorted(v) for k, v in sorted(scope.items())}, sessions_affected=len(sessions),
         # never stronger than the weakest evidence of the primary and the members it is tied to by a declared relation
         evidence_level=max((f['evidence_level'] for f in tied), key=LEVELS.index),
@@ -2156,7 +2186,7 @@ def _summarise(g):
         mechanism_status=status, possible_mechanism=MECHANISM_TEXT['confirmed_common_mechanism'] if confirmed else cause,
         alternative_explanations=alts, suggested_intervention=p['recommendation']['action'],
         risks=list(p['recommendation']['tradeoffs']), intervention_risk=p['intervention_risk'], verification_plan=p['verification'],
-        additive=False, note='impact is the primary finding\'s alone; related findings describe the same sessions and are not added',
+        additive=False, note='impact is the primary finding\'s alone; related findings can describe the same calls, so sizes are not added',
         **({'configuration': p['configuration']} if p.get('configuration') else {}))
 
 
@@ -2279,6 +2309,21 @@ def explain(doc, fid):
     """The finding whose id is `fid`, or whose rule is `fid` when that rule produced exactly one finding."""
     hits = [g for g in doc.get('groups', []) if g['id'] == fid] or [f for f in doc['findings'] if f['id'] == fid] or [f for f in doc['findings'] if f['rule'] == fid.upper()]
     return hits[0] if len(hits) == 1 else None
+
+
+def top_problems(doc, top=DEFAULT_TOP):
+    """The problems a surface shows, first one first: [(group, its findings)]. The limit counts problems, never findings."""
+    by = {f['id']: f for f in doc['findings']}
+    return [(g, [by[i] for i in g['findings']]) for g in doc['groups'][:top]]
+
+
+def relation_text(g, fid):
+    """How a finding belongs to problem `g`, in words; '' for its first finding."""
+    m = next((m for m in g['members'] if m['id'] == fid), None)
+    if m is None:
+        return ''
+    same = 'same advice as the one before' if any(fid in a['findings'][1:] for a in g['advice']) else ''
+    return ', '.join(x for x in (m['relation'] != 'independent' and _REL_TEXT[m['relation']], same) if x)
 
 
 # ---- text rendering ------------------------------------------------------------------------------------------------
@@ -2411,7 +2456,7 @@ def render_group(g, doc, full=False):
         lines.append(f"  Risk: {g['risks'][0]}")
     lines.append(f"  Verify: {g['verification_plan'].get('method', '').replace('_', ' ')}")
     for m in g['members']:
-        lines.append(f"  Also: {m['id']} {clean(by[m['id']]['title'], 80)} ({_REL_TEXT[m['relation']]}; sizes not added)")
+        lines.append(f"  Also: {m['id']} {clean(by[m['id']]['title'], 80)} ({relation_text(g, m['id'])}; sizes not added)")
     lines.append(f"  Inspect: {p['inspect'][0]}")
     return lines + _life(p)
 
@@ -2438,7 +2483,10 @@ def render(doc, top=DEFAULT_TOP, show_all=False):
                                        if p['status'] == 'ambiguous' else
                                        'No such project in this window. Known: ' + (', '.join(x['project'] for x in p['projects']) or 'none')) + '.'])
     if doc['conclusion'] == 'no_data':
-        return '\n'.join(lines + ['No calls recorded in this window. Make a few agent calls with the plugin enabled, or pass --days / --home.'])
+        lines.append('No calls recorded in this window. Make a few agent calls with the plugin enabled, or pass --days / --home.')
+        for g, _ in top_problems(doc, top):  # a completed experiment needs no calls in the window
+            lines += ['', *render_group(g, doc)]
+        return '\n'.join(lines)
     cache_input = o.get('cache_read_reported_input_tokens', o['input_tokens'])
     if o['cache_read_share_of_input'] is None:
         cache_line = '  Cache-read share unknown (no valid nonzero input with cache-read counts)'
@@ -2480,10 +2528,10 @@ def render(doc, top=DEFAULT_TOP, show_all=False):
         lines.append('  Subscription quota: not observable here. ' + u['note'])
         lines.append('')
     fs = doc['findings']
-    gs = doc.get('groups') or []
+    gs = doc['groups']
     # default: problems (grouped findings); --all: every individual finding; --explain <id> reaches either
     items, noun = (fs, 'finding') if show_all or not gs else (gs, 'problem')
-    shown = items if show_all else items[:top]
+    shown = items if show_all else [g for g, _ in top_problems(doc, top)]
     for x in shown:
         lines += [''] + (render_finding(x) if noun == 'finding' else render_group(x, doc))
     lines.append('')

@@ -233,7 +233,7 @@ CACHE_TTL = 30  # seconds a route payload is fresh: repeated page loads inside i
 # then render at once instead of re-running the analytics; a payload older than CACHE_TTL + CACHE_STALE is recomputed
 # before it is shown. 0 turns stale serving off (every call past CACHE_TTL waits for a fresh computation).
 CACHE_STALE = 900
-# Payloads are aggregates of at most a few KB (4.1 KB measured for /optimise), so an entry bound alone keeps this
+# Payloads are aggregates of at most a few KB (about 10 KB measured for /optimise), so an entry bound alone keeps this
 # under ~1 MB; keys are route x profile set x clamped days (a profile switch can never hit another profile's entry). One computation per key at a time (single flight).
 ROUTE_CACHE_MAX = 256
 _route_cache = None

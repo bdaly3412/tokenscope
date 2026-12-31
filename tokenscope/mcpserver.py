@@ -62,7 +62,7 @@ TOOLS = [
           'and idle-gap cache rebuilds, with counts and token estimates, plus the current context-window meter.',
           {'days': _DAYS30, 'agent': _AGENT}),
     _tool('recommendations', 'Ranked recommendations',
-          "Use when the user asks what to change to use fewer tokens. Returns TokenScope's rule-based findings with "
+          "Use when the user asks what to change to use fewer tokens. Returns TokenScope's rule-based findings, grouped into problems, with "
           'evidence level, impact, risk, limitations and how to verify. Nothing is applied and no savings are promised.',
           {'days': _DAYS30, 'agent': _AGENT}),
     _tool('cache_efficiency', 'Prompt-cache efficiency',
@@ -214,12 +214,23 @@ def context_waste(home, a, now):
 
 def recommendations(home, a, now):
     d = dd.optimise(home, _only(home, a['agent']), a['days'], now)
-    keep = ('priority', 'id', 'rule', 'status', 'evidence_level', 'title', 'scope', 'impact', 'action', 'risk', 'verify',
-            'limitations', 'overlaps_with')
-    out = dict(days=a['days'], agent=a['agent'], note=d['note'], conclusion=d['conclusion'], coverage=d['coverage'],
-               total=d['total'], findings=[{k: f[k] for k in keep} for f in d['findings']], tool_output=_unread(d['tool_output']))
-    text = (f"{d['conclusion']}: {d['total']} finding(s), last {a['days']} days. " +
-            ' '.join(f"{f['priority']}. {_scrub(f['title'], 'title')} [{f['evidence_level']}]." for f in out['findings']) + f" {d['note']}."
+    keep = ('priority', 'id', 'problem', 'relation', 'rule', 'status', 'evidence_level', 'title', 'scope', 'impact', 'action', 'risk',
+            'verify', 'limitations', 'overlaps_with')
+    out = dict(days=a['days'], agent=a['agent'], note=d['note'], conclusion=d['conclusion'], coverage=d['coverage'], total=d['total'], total_problems=d['total_problems'],
+               problems=[{k: p[k] for k in ('priority', 'id', 'title', 'note', 'findings', 'members')} for p in d['problems']],
+               tool_output=_unread(d['tool_output']))
+    for each in (dd.MAX_DETAILS, 4, 2, 1):  # findings told in full per problem: fewer when the answer would be too large to send
+        first = {i for p in d['problems'] for i in p['findings'][:each]}
+        out['findings'] = [{k: f[k] for k in keep} for f in d['findings'] if f['id'] in first]
+        if len(json.dumps(out)) < MAX_TEXT * 3 // 4:
+            break
+    by = {f['id']: f for f in d['findings'] if f['id'] in first}
+    said = lambda f: (f"{_scrub(f['title'], 'title')} [{f['evidence_level']}]"  # noqa: E731
+                      + (f" ({f['relation_text']})" if f['relation_text'] else ''))
+    text = (f"{d['conclusion']}: {d['total']} finding(s) in {d['total_problems']} problem(s), last {a['days']} days. " +
+            ' '.join(f"{p['priority']}. {'; also: '.join(said(by[i]) for i in p['findings'] if i in by)}"
+                     + (f"; and {more} more" if (more := sum(i not in by for i in p['findings'])) else '') + '.' for p in d['problems'])
+            + f" {d['note']}."
             + ''.join(f' Not checked for unusual use: {x}.' for x in d['coverage']['not_judged'])
             + (f" {sources.not_checked_text(out['tool_output'])}" if out['tool_output']['not_checked'] else ''))
     return text, out
