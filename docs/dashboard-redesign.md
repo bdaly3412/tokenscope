@@ -101,7 +101,7 @@ Looked at as pictures, light and dark, at 320, 390, 768, 1024 and 1440px (not ev
 
 ### The Hermes tab and the desktop tab
 
-They keep their layout and the look of their host. One thing carried over: a finding that was observed but whose size is estimated no longer has the "Measured" mark there. Not carried over: usage by agent and day, the cache and session lanes, and one row for findings with the same advice. Those need the new daily fields in the Hermes payload and a design inside the host theme, which is a change of its own.
+They keep their layout and the look of their host. One thing carried over: a finding that was observed but whose size is estimated no longer has the "Measured" mark there. Also carried over: usage by profile and day, what the cache read against what was rebuilt per day, and one row for findings with the same advice. They are drawn without colour, inside the host theme. Not carried over: the session lane.
 
 ## Before this redesign
 
