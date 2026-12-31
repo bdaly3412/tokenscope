@@ -22,7 +22,7 @@ def refused(capsys, argv):
 
 
 @pytest.mark.parametrize('command', [['today'], ['week', '--json'], ['doctor'], ['health'], ['sessions'], ['export', '--format', 'csv'],
-                                     ['optimise'], ['check'], ['dashboard', '--no-open'], ['mcp'], ['alert']])
+                                     ['optimise'], ['check'], ['dashboard', '--no-open'], ['alert']])  # mcp: tests/test_mcp.py
 def test_a_home_that_is_not_there_is_refused_and_not_made(tmp_path, capsys, command):
     home = tmp_path / 'typo'
     assert cli.main([*command, '--home', str(home)]) == 3

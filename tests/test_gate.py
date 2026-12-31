@@ -5,6 +5,7 @@ from contextlib import closing
 
 import pytest
 
+from tokenscope import core, history
 from tokenscope.cli import main
 from tokenscope.core import record
 
@@ -212,6 +213,29 @@ def test_strict_does_not_pass_a_window_it_barely_recorded(tmp_path, capsys):
     assert check(capsys, home, '--max-week', '100000000')[0] == 0  # reported, but only strict fails on it
     code, data, _ = check(capsys, home, '--max-week', '1', '--strict')  # the missing part can only add use
     assert code == 1 and data['rules'][0]['state'] == 'breach'
+
+
+@pytest.mark.parametrize('expired_only', (True, False))
+def test_strict_passes_a_week_whose_older_calls_expired(tmp_path, capsys, expired_only):
+    # Hermes calls are kept for 7 days, so the first one left is always younger than the week that is checked
+    now = time.time()
+    home = make_home(tmp_path, covered=False, now=now)
+    ledger = home / 'tokenscope' / 'ledger.sqlite3'
+    call(ledger, 0, 's0', now - 8 * 86400, 100)
+    call(ledger, 8, 's8', now - 3 * 86400, 100)
+    history.update(home)
+    with closing(core.connect_writer(ledger)) as db:
+        db.execute('UPDATE request_receipts SET retain_until = ? WHERE event_id = (SELECT event_id FROM requests ORDER BY started_at LIMIT 1)',
+                   (now - 1,))
+        db.commit()
+        while core.maintain(db, ledger, core.max_ledger_bytes()):
+            pass
+        if not expired_only:  # a call of the week itself is gone
+            db.execute('DELETE FROM requests WHERE session_id = ?', ('s8',))
+            db.commit()
+        assert db.execute('SELECT count(*) FROM requests').fetchone()[0] == 4 - (not expired_only)
+    code, data, _ = check(capsys, home, '--max-week', '100000000', '--strict')
+    assert (code, data['rules'][0]['state']) == ((0, 'compliant') if expired_only else (4, 'insufficient_coverage'))
 
 
 def test_strict_needs_every_profile_recorded(tmp_path, capsys):

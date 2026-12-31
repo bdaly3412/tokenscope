@@ -4,6 +4,7 @@ alone. Only the command line turns this on: a host that imports TokenScope never
 import multiprocessing
 import os
 import sys
+import threading
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 
@@ -23,6 +24,18 @@ def _size(path):
         return 0
 
 
+def _end_with_parent():
+    """In a worker: end when the process that started it does. One that is killed cannot stop its workers, and they would
+    wait for work for good."""
+    parent = multiprocessing.parent_process()
+
+    def wait():
+        parent.join()
+        os._exit(1)
+
+    threading.Thread(target=wait, daemon=True).start()
+
+
 def each(fn, paths, *args):
     """``[fn(path, *args) for path in paths]``, in that order. ``fn`` is a module-level function that only reads. Where
     processes cannot be used (some sandboxes), it runs here."""
@@ -32,7 +45,8 @@ def each(fn, paths, *args):
         if sum(sizes) >= MIN_BYTES:
             try:
                 # spawn everywhere: a fork could copy a lock the dashboard's threads hold, forkserver needs a socket
-                pool = ProcessPoolExecutor(min(WORKERS, len(paths)), multiprocessing.get_context('spawn'))
+                pool = ProcessPoolExecutor(min(WORKERS, len(paths)), multiprocessing.get_context('spawn'),
+                                           initializer=_end_with_parent)
                 try:
                     jobs = {i: pool.submit(fn, paths[i], *args) for i in sorted(range(len(paths)), key=lambda i: -sizes[i])}
                     return [jobs[i].result() for i in range(len(paths))]

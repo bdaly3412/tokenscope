@@ -1,7 +1,11 @@
 """Speed guards without timing (#231): files are read in processes only where that pays and the caller is the command
 line, the result is the same as reading them one by one, and stored request bodies are never parsed."""
 import json
+import os
+import subprocess
 import sys
+import time
+from pathlib import Path
 from unittest import mock
 
 import pytest
@@ -97,3 +101,36 @@ def test_a_report_opens_only_the_transcripts_its_calls_need(tmp_path, monkeypatc
     assert load(folders=False) == {} and opened == []
     assert set(load(rows=[{'session_id': 'new'}])) == {'new'} and opened == ['new']
     assert load()['old']['cwd'] == '/w/old' and sorted(opened) == ['new', 'new', 'old']
+
+
+def pause(path):
+    path.with_suffix('.on').touch()
+    time.sleep(1)
+
+
+KILLED = """
+import sys
+from pathlib import Path
+from tokenscope import fanout
+from tests.test_fanout import pause
+if __name__ == '__main__':
+    fanout.WORKERS, fanout.MIN_BYTES = 2, 0
+    fanout.each(pause, map(Path, sys.argv[1:]))
+"""
+
+
+def test_the_processes_end_when_the_command_is_killed(tmp_path):
+    root = str(Path(__file__).parents[1])
+    (tmp_path / 'command.py').write_text(KILLED, encoding='utf-8')
+    paths = [tmp_path / 'one', tmp_path / 'two']
+    p = subprocess.Popen([sys.executable, str(tmp_path / 'command.py'), *map(str, paths)], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env={**os.environ, 'PYTHONPATH': root})
+    try:
+        until = time.monotonic() + 60
+        while not all(x.with_suffix('.on').exists() for x in paths) and time.monotonic() < until:
+            time.sleep(0.01)
+        p.kill()
+        p.communicate(timeout=30)  # the workers hold the output open: it ends when the last of them does
+    finally:
+        p.kill()
+    assert all(x.with_suffix('.on').exists() for x in paths)

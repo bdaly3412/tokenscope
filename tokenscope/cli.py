@@ -1393,11 +1393,16 @@ def _missing_home(args):
                                                or any(getattr(args, k) is not None for k in ('cap', 'soon', 'now')))))
     if home is None or writes:
         return False
-    if Path(home).is_dir():
-        return False
-    print(f"tokenscope: --home {home} is {'not a folder' if Path(home).exists() else 'not there'}. Check the path, or make it with "
-          f"`tokenscope init --home {home}`.", file=sys.stderr)
-    return True
+    try:
+        if os.path.isdir(home):
+            return False
+        why = 'not a folder' if os.stat(home) else ''
+    except PermissionError:
+        why = 'in a folder that cannot be read'
+    except (OSError, ValueError):
+        why = 'not there'
+    print(f'tokenscope: --home {home} is {why}. Check the path, or make it with `tokenscope init --home {home}`.', file=sys.stderr)
+    return args.command != 'mcp'  # an agent starts it once: refused, its tools are gone until the agent starts again
 
 
 def _parse(parser, argv):

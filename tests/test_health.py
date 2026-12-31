@@ -1,6 +1,7 @@
 """`tokenscope health` and the data warning reports carry: facts with reasons, unknown stays unknown."""
 
 import json
+import os
 import sqlite3
 import time
 from contextlib import closing
@@ -40,6 +41,17 @@ def test_a_missing_home_is_refused_and_an_empty_one_is_no_data_and_blocked(tmp_p
     assert data['efficiency_conclusion']['state'] == 'blocked'
     assert not list(home.iterdir())
     assert 'No ledger' in cli(capsys, home, 'health')
+
+
+@pytest.mark.skipif(os.name == 'nt' or getattr(os, 'geteuid', lambda: 1)() == 0, reason='no folder is closed to this user')
+def test_a_home_in_a_folder_that_cannot_be_read_is_said_so(tmp_path, capsys):
+    closed = tmp_path / 'closed'
+    closed.mkdir(mode=0o000)
+    try:
+        assert main(['health', '--home', str(closed / 'home')]) == 3
+    finally:
+        closed.chmod(0o700)
+    assert 'is in a folder that cannot be read' in capsys.readouterr().err
 
 
 def test_empty_ledger_has_no_times_and_no_ingestion(tmp_path, capsys):
