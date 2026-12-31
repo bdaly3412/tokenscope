@@ -191,7 +191,9 @@ def test_optimise_omits_unowned_evidence_across_profile_switches_and_cache_hits(
     def check(**kwargs):
         report = world.get_optimise(**kwargs)
         assert report["status"] == "ok", report
-        assert report["coverage"]["outcomes_joined"] == 0
+        assert report["coverage"]["outcomes_joined"] == 0 and report["coverage"]["outcomes_read"] is False
+        quality, = (f for f in report["findings"] if f["rule"] == "R10")  # says so, and not that there are none
+        assert "not read here" in quality["title"] and quality["impact"] is None and "0 " not in quality["reason"]
         assert name not in _text(report)
         assert all(f["rule"] != "R12" for f in report["findings"])
         return report

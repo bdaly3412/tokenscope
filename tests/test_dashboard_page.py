@@ -178,6 +178,13 @@ def test_incomplete_calls_count_what_they_did_report(tmp_path):
     assert 'at least 47K' in texts['sec-usage'] and 'add nothing' not in texts['sec-usage']
 
 
+def test_outcomes_the_page_does_not_read_are_not_said_to_be_missing(demo_home):
+    """The demo records 28 outcomes. The page leaves that store out, and said "0 recorded outcomes" and "Record outcomes"."""
+    page = ' '.join(complete(show(demo_home, 14)).values())
+    assert 'Recorded outcomes are not read here' in page and '`tokenscope outcomes`' not in page
+    assert not re.search(r'\b0 (recorded outcomes|verified tasks)|Too few recorded outcomes', page)
+
+
 def test_one_agent_that_records_no_session_files(tmp_path):
     texts = complete(show(home_of(tmp_path, [event('bot', n, 60 + n) for n in range(3)]), 1))
     assert 'SDK agents: not checked' in texts['sec-context'] and 'No context reading' in texts['sec-ctx']

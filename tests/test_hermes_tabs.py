@@ -132,7 +132,7 @@ def test_a_problem_shows_every_finding_with_its_own_size_scope_and_id(tab, answe
     assert row.count(large[0]['action']) == 1  # two tools, one advice
     for p, r in zip(d['problems'], map(text, rows)):  # nothing of a finding is lost: its size, its scope and the command that explains it
         for f in (f for f in d['findings'] if f['problem'] == p['id']):
-            assert f['impact'] in r and f['scope'] in r and f['id'] in r and f['risk'] in r and f['relation_text'] in r
+            assert (f['impact'] or '') in r and f['scope'] in r and f['id'] in r and f['risk'] in r and f['relation_text'] in r
         assert p['note'] in r and r.index(p['findings'][0]) < min([r.index(i) for i in p['findings'][1:]] or [len(r)])
     assert any(p['note'] for p in d['problems'])
     assert [text(r['kids'][0]) for r in rows] == [str(i + 1) for i in range(len(rows))]
