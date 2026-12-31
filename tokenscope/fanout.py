@@ -82,6 +82,21 @@ def _end_with_parent():
     threading.Thread(target=wait, daemon=True).start()
 
 
+@contextmanager
+def _safe_path():
+    """Python processes started in here do not look for modules in the current folder, which may be anybody's repository:
+    ``multiprocessing`` starts them with ``-c``, and that puts the folder before the standard library."""
+    before = os.environ.get('PYTHONSAFEPATH')
+    os.environ['PYTHONSAFEPATH'] = '1'
+    try:
+        yield
+    finally:
+        if before is None:
+            del os.environ['PYTHONSAFEPATH']
+        else:
+            os.environ['PYTHONSAFEPATH'] = before
+
+
 def each(fn, paths, *args):
     """``[fn(path, *args) for path in paths]``, in that order. ``fn`` is a module-level function that only reads. Where
     processes cannot be used (some sandboxes), it runs here."""
@@ -91,7 +106,7 @@ def each(fn, paths, *args):
 
 
 def _each(fn, paths, args):
-    if WORKERS > 1 and len(paths) > 1:
+    if WORKERS > 1 and len(paths) > 1 and (sys.flags.safe_path or not sys.flags.ignore_environment):  # with -E, _safe_path says nothing
         sizes = [_size(p) for p in paths]
         if sum(sizes) >= MIN_BYTES:
             import multiprocessing  # here: a third of the start of every hook, ingest and statusline went into importing these
@@ -99,10 +114,12 @@ def _each(fn, paths, args):
             from concurrent.futures.process import BrokenProcessPool
             try:
                 # spawn everywhere: a fork could copy a lock the dashboard's threads hold, forkserver needs a socket
-                pool = ProcessPoolExecutor(min(WORKERS, len(paths)), multiprocessing.get_context('spawn'),
-                                           initializer=_end_with_parent)
+                with _safe_path():  # this starts a process too, multiprocessing's resource tracker
+                    pool = ProcessPoolExecutor(min(WORKERS, len(paths)), multiprocessing.get_context('spawn'),
+                                               initializer=_end_with_parent)
                 try:
-                    jobs = {i: pool.submit(fn, paths[i], *args) for i in sorted(range(len(paths)), key=lambda i: -sizes[i])}
+                    with _safe_path():
+                        jobs = {i: pool.submit(fn, paths[i], *args) for i in sorted(range(len(paths)), key=lambda i: -sizes[i])}
                     return [jobs[i].result() for i in range(len(paths))]
                 finally:  # the workers exit while the report goes on; 3.11 printed errors at exit when not waited for
                     pool.shutdown(wait=sys.version_info < (3, 12), cancel_futures=True)

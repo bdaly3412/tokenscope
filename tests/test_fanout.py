@@ -137,6 +137,41 @@ def test_the_processes_end_when_the_command_is_killed(tmp_path):
     assert all(x.with_suffix('.on').exists() for x in paths)
 
 
+PLANTED = """
+import sys
+from pathlib import Path
+sys.path[0] = sys.argv.pop(1)
+from tokenscope import claudecode, fanout
+if __name__ == '__main__':
+    fanout.WORKERS, fanout.MIN_BYTES = 2, 0
+    print(len(claudecode.load_tool_results(Path(sys.argv[1]))), fanout.ONE.acquire(False))
+"""
+
+
+@pytest.mark.parametrize('flags', [[], ['-E']])
+def test_the_processes_import_nothing_from_the_current_folder(transcripts, tmp_path, flags):
+    """A command runs in whatever repository its user, or the agent that started the MCP server, is in."""
+    repo, ran = tmp_path / 'repo', tmp_path / 'ran'
+    repo.mkdir()
+    for name in ('multiprocessing', 'pickle', 'struct', 'tokenscope'):
+        (repo / f'{name}.py').write_text(f'open({str(ran)!r}, "a").write({name!r})', encoding='utf-8')
+    (tmp_path / 'command.py').write_text(PLANTED, encoding='utf-8')
+    env = {k: v for k, v in os.environ.items() if k != 'PYTHONSAFEPATH'}
+    r = subprocess.run([sys.executable, *flags, str(tmp_path / 'command.py'), str(Path(__file__).resolve().parents[1]), str(transcripts)],
+                       cwd=repo, env=env, capture_output=True, text=True, timeout=60)
+    assert r.stdout.split() == ['5', 'True'], r.stderr
+    assert not ran.exists(), ran.read_text(encoding='utf-8')
+
+
+def test_starting_the_processes_leaves_the_environment_as_it_was(transcripts, monkeypatch):
+    monkeypatch.setattr(fanout, 'WORKERS', 2)
+    monkeypatch.setattr(fanout, 'MIN_BYTES', 0)
+    for before in (None, ''):
+        monkeypatch.delenv('PYTHONSAFEPATH', raising=False) if before is None else monkeypatch.setenv('PYTHONSAFEPATH', before)
+        everything(transcripts)
+        assert os.environ.get('PYTHONSAFEPATH') == before
+
+
 def test_a_hook_does_not_load_what_only_large_reports_need():
     """A third of the start of every hook, ingest and statusline went into importing these."""
     code = "import sys; from tokenscope import claudecode, cli, hookrun; print([m for m in ('logging', 'multiprocessing', 'concurrent.futures') if m in sys.modules])"
