@@ -99,6 +99,19 @@ def test_incomplete_calls_count_what_they_did_report(tab, answers):
 
 
 @both
+def test_a_window_with_incomplete_calls_says_what_the_command_says(tab, answers):
+    """The tabs said "at least 879.4K" of a week that `tokenscope windows` and their own Usage section gave as at least 906,848."""
+    w = dict(used=879_404, unknown_usage_calls=8, lower_bound=True, used_bounds=[906_848, None], peak_in_data=906_848, peak_lower_bound=True,
+             limit=1_000_000, pct_of_peak='unknown', pct_of_limit=87.9, background_budget_pct=117.3)
+    of = lambda **more: show(tab, {**answers, 'windows': {**answers['windows'], 'routes': {'r': {'week': {**w, **more}}}}})['shown']['open']['sections']['ts-win']  # noqa: E731
+    said = of()
+    assert 'at least 906.8K of 1M (at least 90%)' in said and '879' not in said
+    # it said "background work may use up to 117%" of a figure that is what was used
+    assert '25% is reserved for interactive use; use so far is at least 120% of the rest, which is for background work.' in said
+    assert 'at least 906.8K of 1' in of(used=None, lower_bound=False, used_bounds=[906_848, 990_000], pct_of_limit='unknown', background_budget_pct='unknown')
+
+
+@both
 def test_no_sentence_of_the_server_is_cut(tab, answers):
     """The desktop tab cut every text at 120 characters: the end of the advice, and that a size is an upper bound."""
     long = 'Find what rewrites the history (pruning, injected context, history edits) and change one of them. ' * 3 + 'Then compare.'

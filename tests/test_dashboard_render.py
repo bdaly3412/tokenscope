@@ -243,7 +243,7 @@ def test_empty_state(dashboard, browser, width):
 def test_limit_known_shows_percent_and_reserve(dashboard, browser):
     ctx, page, problems = open_page(browser, dashboard["base"], SIZES["1024"], OK)
     text = page.inner_text(".ts-page")
-    assert "3M of 10M (30%)" in text and "60M of 100M (60%)" in text and "background work may use up to 45%" in text
+    assert "3M of 10M (30%)" in text and "60M of 100M (60%)" in text and "use so far is 45% of the rest" in text
     assert page.locator("[role=meter][aria-label='Last 5 hours used']").first.get_attribute("aria-valuenow") == "30"
     ctx.close()
 

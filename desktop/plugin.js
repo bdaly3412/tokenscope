@@ -742,15 +742,20 @@ const WIN = { "5h": "Last 5 hours", week: "Last 7 days" };
 function Win({ k, w, reserve }) {
   if (!w || typeof w !== "object") return null;  // a null window is skipped, never read
   const lim = isNum(w.limit);
-  const pc = isNum(w.pct_of_limit) ? w.pct_of_limit : null;
+  // Calls that did not report everything count what they did report, as in `tokenscope windows`.
+  const lo = w.unknown_usage_calls && Array.isArray(w.used_bounds) && w.used_bounds[0] && (w.used != null || w.used_bounds[1] != null) ? w.used_bounds[0] : null;
+  const used = lo == null ? w.used : lo, least = lo != null || w.lower_bound;
+  const pc = lim && lo != null ? (100 * lo) / w.limit : isNum(w.pct_of_limit) ? w.pct_of_limit : null;
+  const rest = lim && lo != null && isNum(reserve) ? pc / (1 - reserve) : isNum(w.background_budget_pct) ? w.background_budget_pct : null;
+  const pct = (v) => (least ? "at least " + Math.floor(v) : Math.round(v)) + "%";
   return h("div", { className: "ts-win" },
     h("div", { className: "ts-win-top" }, h("span", { className: "ts-win-name" }, WIN[k] || k),
-      h("span", { className: "ts-win-used" }, w.used == null ? "unknown" : (w.lower_bound ? "at least " : "") + compact(w.used), lim ? " of " + compact(w.limit) : "", pc != null ? " (" + (w.lower_bound ? "at least " : "") + Math.round(pc) + "%)" : "")),
-    lim && pc != null ? h("div", { className: "ts-meter ts-meter-s", role: "meter", "aria-label": (WIN[k] || k) + " used", "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": Math.min(100, pc), "aria-valuetext": (w.lower_bound ? "at least " : "") + Math.round(pc) + "% of the limit" },
+      h("span", { className: "ts-win-used" }, used == null ? "unknown" : (least ? "at least " : "") + compact(used), lim ? " of " + compact(w.limit) : "", pc != null ? " (" + pct(pc) + ")" : "")),
+    lim && pc != null ? h("div", { className: "ts-meter ts-meter-s", role: "meter", "aria-label": (WIN[k] || k) + " used", "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": Math.min(100, pc), "aria-valuetext": pct(pc) + " of the limit" },
       h("span", { className: "ts-meter-fill", style: { width: Math.min(100, pc) + "%" } }),
       isNum(reserve) ? h("span", { className: "ts-tick", style: { left: (100 * (1 - reserve)) + "%" }, "aria-hidden": "true" }) : null) : null,
     lim ? h("p", { className: "ts-fine" }, (isNum(reserve) ? Math.round(reserve * 100) + "% is reserved for interactive use" : "Interactive reserve not reported") +
-      (isNum(w.background_budget_pct) ? "; background work may use up to " + Math.round(w.background_budget_pct) + "%" : "") + ".")
+      (rest == null ? "" : "; use so far is " + pct(rest) + " of the rest, which is for background work") + ".")
       : h("p", { className: "ts-fine" }, "Highest seen in the last 7 days: " + (w.peak_in_data == null ? "unknown" : (w.peak_lower_bound ? "at least " : "") + compact(w.peak_in_data)) + (isNum(w.pct_of_peak) ? "; now " + Math.round(w.pct_of_peak) + "% of that peak" : "") + "."));
 }
 function Windows({ res }) {
