@@ -4,6 +4,10 @@
 const input = JSON.parse(require('fs').readFileSync(0, 'utf8'));
 const log = { errors: [], asked: [], tags: {}, texts: {}, held: [] };
 const TEXT = Symbol('text');
+// every timer that has not run yet, so that `settle` knows when nothing is left to happen
+const timers = new Set(), later = setTimeout, never = clearTimeout;
+globalThis.setTimeout = (f, ms, ...args) => { const t = later(() => { timers.delete(t); f(...args); }, ms); timers.add(t); return t; };
+globalThis.clearTimeout = (t) => { timers.delete(t); never(t); };
 
 class Node {
   constructor(tag) { this.tagName = tag.toUpperCase(); this.kids = []; this.attrs = {}; this.parent = null; this.on = {}; this.style = {}; this.hidden = false; log.tags[tag] = (log.tags[tag] || 0) + 1; }
@@ -92,7 +96,14 @@ Object.defineProperty(globalThis, 'innerHeight', { value: 900 });
 console.error = (e) => log.errors.push(String(e && e.stack || e));
 process.on('unhandledRejection', (e) => log.errors.push('unhandled ' + (e.stack || e)));
 
-const settle = async () => { for (let i = 0; i < 12; i++) await new Promise((r) => setTimeout(r, 2)); };
+// Until the page has nothing left to do: answers arrive as promises, which have all run when setImmediate does, and the rest waits for a timer.
+const settle = async () => {
+  const end = Date.now() + 20000;
+  do {
+    await new Promise((r) => setImmediate(r));
+    if (Date.now() > end) { log.errors.push('the page never came to rest'); return; }
+  } while (timers.size);
+};
 const note = (name) => { log.texts[name] = Object.fromEntries(document.querySelectorAll('#updates, #age, main > section, .lead > section, .opening > section, #onboarding, #sec-usage, #first, #printed').map((s) => [s.id, s.textContent])); log.texts[name].busy = document.querySelectorAll('[aria-busy=true]').map((n) => n.id).join(' '); };
 const STEPS = {
   scroll: () => { for (const o of seen) o.f([{ isIntersecting: true }]); },

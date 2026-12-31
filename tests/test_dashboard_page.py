@@ -1,5 +1,6 @@
 """The standalone page itself: tokenscope/web/app.js runs under Node on what the server really answers, for homes that are
 hard to show. tests/dashboard_dom.js stands in for the browser; how the page looks is not tested here (DESIGN.md)."""
+import copy
 import json
 import re
 import runpy
@@ -47,11 +48,26 @@ def no_real_agent_files(tmp_path, monkeypatch):
         monkeypatch.setenv(var, str(tmp_path / 'none'))
 
 
+_answers = {}
+
+
+def answers(home, days):
+    """What the server answers for this home. Most tests change something in the same answers, so they are computed again only when a file of
+    the home changed, or after 30 s: they hold ages."""
+    def files():
+        return sorted((str(p), p.stat().st_size, p.stat().st_mtime_ns) for p in Path(home).rglob('*') if p.is_file())
+    key = str(home), days
+    if key not in _answers or time.monotonic() - _answers[key][0] > 30 or _answers[key][1] != files():
+        began, payloads = time.monotonic(), runpy.run_path(str(ROOT / 'scripts' / 'preview_dashboard.py'))['payloads'](home, days)
+        _answers[key] = began, files(), payloads
+    return copy.deepcopy(_answers[key][2])
+
+
 def show(home, days, steps=STEPS, change=None, width=900, query=''):
     node = shutil.which('node')
     if not node:
         pytest.skip('node not installed')
-    payloads = runpy.run_path(str(ROOT / 'scripts' / 'preview_dashboard.py'))['payloads'](home, days)
+    payloads = answers(home, days)
     if change:
         change(payloads)
     tree = Tree()
