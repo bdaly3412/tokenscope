@@ -294,3 +294,18 @@ def test_a_frozen_window_keeps_no_upper_end_and_refuses_a_broken_one():
     for broken in (dict(_units=[[1, 2]]), dict(_per_session=[[1]]), dict(_rebuild=[1])):
         with pytest.raises(ValueError):
             ex.thaw(dict(whole, **broken))
+
+
+def lost(n, passed, at):
+    """Outcomes with their own session and times, and no call of it in the ledger."""
+    return [ex.outcomes._task(f'lost-{at}-{passed}-{i}', passed, sid=f'gone{i}', start=at, end=at + 1) for i in range(n)]
+
+
+@pytest.mark.parametrize('after_passed,extra,status', [
+    (30, [], 'held'), (30, lost(15, False, S + 100), 'unclear'), (30, lost(15, True, S + 100), 'held'),
+    (30, lost(15, False, S - 100), 'held'), (15, [], 'regressed'), (15, lost(200, True, S + 100), 'unclear')])
+def test_tasks_without_calls_are_set_against_held_and_regressed(after_passed, extra, status):
+    """One may have been a task of its period: a failure after the change could undo 'held', a pass after it 'regressed'."""
+    rows = rows_with_ids(build(*CHEAPER))
+    q = rep(rows, tasks=tasks('b', 30, 30) + tasks('a', 30, after_passed) + extra)['quality']
+    assert q['status'] == status
