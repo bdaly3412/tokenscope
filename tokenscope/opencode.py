@@ -15,6 +15,7 @@ import itertools
 import json
 import math
 import os
+import re
 import sqlite3
 import sys
 import time
@@ -23,7 +24,7 @@ from contextlib import closing
 from pathlib import Path
 
 from . import sdk, sources
-from .claudecode import _int, combine, complete
+from .claudecode import _int, combine, complete, new_context
 
 AGENT = 'opencode'
 
@@ -302,6 +303,141 @@ def load_tool_results(data_dir, wanted, since=None, big_tokens=20_000, stats=Non
         except (OSError, sqlite3.Error):
             stats['unreadable_db'] += 1
     return out, read
+
+
+# Instruction blocks OpenCode records by hash. Key -> kind; every other one is an instruction.
+_BLOCKS = {'core/skill-guidance': 'skills', 'core/mcp-guidance': 'mcp_servers', 'core/instructions': 'memory_files'}
+
+
+def _chars(v):
+    """Characters of every string inside a JSON value, without its keys."""
+    return len(v) if type(v) is str else sum(map(_chars, v.values() if type(v) is dict else v)) if type(v) in (dict, list) else 0
+
+
+def _block(ctx, key, value, ts):
+    """Add one instruction block to ``ctx``; return its characters."""
+    items = [x for x in value if type(x) is dict] if type(value) is list else []
+    if key == 'core/codemode' and type(value) is dict:  # the catalogue of tools that the `execute` tool can call
+        size, blocks = _chars(value.get('header')), value.get('blocks')
+        for b in blocks if type(blocks) is list else ():
+            path = b.get('path') if type(b) is dict and b.get('_tag') == 'tool' else None
+            if type(path) is list and path and all(type(x) is str for x in path):
+                ctx['defined'].append(dict(component='tool definitions', name='.'.join(path), chars=_chars(b.get('text')), ts=ts,
+                                           until=None, lasting=True))
+            elif type(b) is dict:
+                size += _chars(b.get('text'))
+        ctx['loaded'].append(('instructions', ts, size, {}))
+        return size + sum(d['chars'] for d in ctx['defined'])
+    kind, size = _BLOCKS.get(key, 'instructions'), _chars(value)
+    name = {'skills': 'id', 'mcp_servers': 'server'}.get(kind)
+    ctx['loaded'].append((kind, ts, size, {x[name]: _chars(x) for x in items if type(x.get(name)) is str} if name else {}))
+    return size
+
+
+def _uses(item, call_id, used):
+    """Add to ``used`` {(kind, name)} what one tool item shows being used, calls made inside an `execute` script included."""
+    t, state = _tool(item, call_id), _dict(item.get('state'))
+    inner = _dict(state.get('metadata')).get('toolCalls')
+    names = [t['name']] + [c['tool'] for c in (inner if type(inner) is list else ()) if type(c) is dict and type(c.get('tool')) is str]
+    used.update(('tools', n) for n in names)
+    used.update(('mcp_servers', n[:m.start()]) for n in names for m in re.finditer(r'[._]', n))  # server.tool, or server_tool
+    if t['name'] == 'skill':
+        used.update(('skills', t['args'][k]) for k in ('id', 'name') if type(t['args'].get(k)) is str)
+
+
+def _instructions(db, ctx, sid, rows, blobs):
+    """Add the recorded instruction blocks of one session to ``ctx``; True when they were in its first request."""
+    row = db.execute('SELECT epoch_start, initial_values FROM instruction_state WHERE session_id = ?', (sid,)).fetchone()
+    values = _json(row[1]) if row and type(row[0]) is int else None
+    if not values:
+        return False
+    before = [r for r in rows if r[0] <= row[0]]
+    first = not any(r[1] == 'assistant' for r in before)  # nothing was answered before these were set
+    since = 0 if first else _ms(before[-1][2])
+    for key, ref in values.items() if since is not None else ():
+        if ref not in blobs:
+            got = db.execute('SELECT value FROM instruction_blob WHERE hash = ?', (ref,)).fetchone() if type(ref) is str else None
+            try:
+                blobs[ref] = json.loads(got[0]) if got else None
+            except (TypeError, ValueError, RecursionError):
+                blobs[ref] = None
+        if blobs[ref] is None:
+            first = False  # a block without its text: the size of the start is not known
+        else:
+            ctx['start']['chars'] += _block(ctx, key, blobs[ref], since)
+    return first
+
+
+def _session_context(db, sid, blobs, tables):
+    """(context, used) of one session in one database, or None when it holds no message of it."""
+    rows = db.execute("SELECT seq, type, time_created, data FROM session_message WHERE session_id = ? AND (type IN ('user', "
+                      "'synthetic', 'system', 'compaction') OR id = (SELECT id FROM session_message WHERE session_id = ? "
+                      "AND type = 'assistant' ORDER BY seq LIMIT 1)) ORDER BY seq", (sid, sid)).fetchall()
+    if not rows:
+        return None
+    ctx, used = new_context(sid), set()
+    start = ctx['start']
+    start['missing'] = ['system prompt', 'built-in tool definitions']
+    if not (tables['state'] and _instructions(db, ctx, sid, rows, blobs)):
+        start['missing'].append('instructions')
+        start['chars'] = 0
+    if tables['fork'] and db.execute('SELECT 1 FROM session_v2 WHERE id = ? AND fork_session_id IS NOT NULL', (sid,)).fetchone():
+        start['sized'] = False  # a fork starts with its parent's history
+    for _, kind, created, raw in rows:
+        data, ts = _json(raw), _ms(created)
+        if data is None or ts is None:
+            ctx['complete'] = False
+        elif kind == 'assistant':
+            start['by'] = _ms(_dict(data.get('time')).get('created')) or ts
+        elif kind == 'compaction':
+            ctx['compactions'].append(ts)
+        else:
+            size = _chars(data.get('text'))
+            if start['by'] is None:
+                start['chars'] += size
+                start['sized'] &= not data.get('files')
+            if kind == 'system' and size:  # a changed instruction, appended to the conversation
+                ctx['loaded'].append(('instructions', ts, size, {}))
+    items = [(cid, _json(raw)) for cid, raw in db.execute(
+        f"SELECT {tables['call']}, data FROM session_part WHERE session_id = ? AND type = 'tool'", (sid,))] if tables['parts'] else []
+    for (raw,) in db.execute("SELECT data FROM session_message WHERE session_id = ? AND type = 'assistant'", (sid,)):
+        data = _json(raw)
+        content = data.get('content') if data else None
+        items += [(None, x) for x in content if type(x) is dict and x.get('type') == 'tool'] if type(content) is list else []
+        ctx['complete'] &= data is not None
+    for cid, item in items:
+        if item is None:
+            ctx['complete'] = False
+        else:
+            _uses(item, cid, used)
+    return ctx, used
+
+
+def load_contexts(data_dir, wanted):
+    """``(contexts, used)`` of the wanted sessions, as ``claudecode.load_contexts``: one session is one context.
+
+    `instruction_state` names, by hash, the blocks in force since `epoch_start` (the session's start, or its last compaction);
+    `instruction_blob` holds them. What came before that is not recorded. OpenCode's own prompt and the definitions of its
+    built-in tools are in no table. Checked against OpenCode 2.6.6 and 2.6.7."""
+    contexts, used = {}, {}
+    for path in databases(data_dir, Counter()):
+        try:
+            with closing(_ro(path)) as db:
+                if not {'id', 'session_id', 'type', 'seq', 'data', 'time_created'} <= _columns(db, 'session_message'):
+                    continue
+                parts = _columns(db, 'session_part')
+                tables = dict(fork='fork_session_id' in _columns(db, 'session_v2'), parts={'session_id', 'type', 'data'} <= parts,
+                              call='call_id' if 'call_id' in parts else 'NULL',
+                              state={'session_id', 'epoch_start', 'initial_values'} <= _columns(db, 'instruction_state')
+                              and {'hash', 'value'} <= _columns(db, 'instruction_blob'))
+                blobs = {}
+                for sid in sorted(set(wanted) - contexts.keys()):
+                    got = _session_context(db, sid, blobs, tables)
+                    if got:
+                        contexts[sid], used[sid] = got
+        except (OSError, sqlite3.Error):
+            continue
+    return contexts, used
 
 
 def ingest(data_dir, home=None, since_days=None, dry_run=False, now=None):

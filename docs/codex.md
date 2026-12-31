@@ -23,6 +23,8 @@ tokenscope ingest codex --full           # ignore the checkpoint and re-read eve
 | `response_item` `function_call_output`, `custom_tool_call_output`, `local_shell_call_output` | size in characters (tokens are estimated as chars/4); an output with no call line takes its own `name` |
 | `token_usage_record`, `token_count` | how many model calls followed a result |
 | `compacted`, `event_msg` `context_compacted` | compaction boundary |
+| `session_meta.base_instructions`, `response_item` `additional_tools` and the `developer` and `user` messages with instructions or listings | [`composition`](composition.md): their sizes, and the names of tools and skills |
+| `compacted.replacement_history` | [`composition`](composition.md): what the context held after a compaction |
 | `session_meta.cwd` | project: the directory's base name, `inferred` |
 | `session_meta.source.subagent.thread_spawn.parent_thread_id`, else `parent_thread_id` of a subagent thread | the child session's parent. A fork (`forked_from_id`) is not a child |
 
