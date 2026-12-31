@@ -174,8 +174,8 @@ def test_no_result_is_read_from_a_damaged_outcome_store():
 
 @pytest.mark.parametrize('verdict,status,cost,other,want', [
     ('improved', 'held', 'fell', None, 'improved'), ('improved', 'held', 'rose', None, 'rejected (cost per accepted task rose)'),
-    ('improved', 'held', 'unclear', None, 'improved per call (cost per accepted task unclear)'),
-    ('improved', 'unclear', 'fell', None, 'improved per call (quality unclear)'),
+    ('improved', 'held', 'unclear', None, 'improved per recorded call (cost per accepted task unclear)'),
+    ('improved', 'unclear', 'fell', None, 'improved per recorded call (quality unclear)'),
     ('improved', 'regressed', 'fell', 'work', 'improved (quality regressed on other work)'),
     ('improved', 'held', 'fell', 'work', 'improved'), ('worse', 'held', 'rose', None, 'worse')])
 def test_what_the_tasks_allow_a_cost_verdict_to_say(verdict, status, cost, other, want):
@@ -203,7 +203,7 @@ def test_a_stop_in_the_future_does_not_stretch_the_periods():
     ('rejected (cost per accepted task rose)', 'revert the change: each call is cheaper'), ('worse', 'nothing saved so far'),
     ('no detectable change', 'nothing saved so far')])
 def test_the_next_step_follows_the_verdict(verdict, says):
-    r = dict(name='e', verdict=verdict, quality=dict(status='held'), config_warnings=[], running=True, lever='x',
+    r = dict(name='e', verdict=verdict, quality=dict(status='held'), config_warnings=[], running=True, lever='x', decision=dict(state='due'),
              vs_same_length=dict(verdict='no detectable change'))
     got = ex.next_steps(r)
     assert len(got) == 1 and got[0].startswith(says), got
@@ -238,11 +238,12 @@ def test_a_lever_that_cannot_be_checked_is_said(tmp_path, lever, then, says):
         assert len(ex.config_warnings(exp, tmp_path)) == 1
 
 
-@pytest.mark.parametrize('limit,says', [(None, []), (T + 100, ['compare it until']), (T - 100, ['the period before the change is no longer'])])
+@pytest.mark.parametrize('limit,says', [(None, []), (S + 100, ['`tokenscope experiment stop e` keeps the verdict. Run it by ']), (T - 100, ['the period before the change is no longer'])])
 def test_start_says_how_long_the_change_can_be_judged(monkeypatch, limit, says):
     monkeypatch.setattr(ex, 'comparable', lambda *a: limit and dict(until=limit, gone_at=limit + DAY, profile='p', kept_seconds=7 * DAY))
     lines = ex.start_lines(EXP, '.', now=T)
-    assert [x[:len(s)] for x, s in zip(lines, says)] == says and len(lines) == 2 * len(says)
+    assert lines[0].startswith('the verdict comes on ')
+    assert [x[:len(s)] for x, s in zip(lines[1:], says)] == says and len(lines) == 1 + 2 * len(says)
 
 
 # ---- does a verified improvement still hold? -------------------------------------------------------------------------

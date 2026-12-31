@@ -21,7 +21,8 @@ def attempt(cost, i, task='t', passed=True, wall=10.0, **more):
 
 
 def run(costs, **kw):
-    return dict(run_id='r', label='x', suite_sha256='h' * 64, attempts=[attempt(c, i, **kw) for i, c in enumerate(costs)])
+    return dict(run_id='r', label='x', suite_sha256='h' * 64, pricing=ev.pricing.record({}, ['default']),
+                attempts=[attempt(c, i, **kw) for i, c in enumerate(costs)])
 
 
 def compare(base, head):
