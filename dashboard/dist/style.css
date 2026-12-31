@@ -209,3 +209,8 @@
 .ts-page .ts-sec { gap: .75rem; }
 .ts-h2 { scroll-margin-top: 1rem; }
 .ts-page .ts-table tbody tr:hover { background: var(--ts-raise); }
+
+/* findings with the same advice: one row, each with its own size */
+.ts-each { display: grid; }
+.ts-page .ts-each li { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: .25rem 1rem; padding-block: .25rem; border: 0; }
+.ts-cmd { display: inline-block; margin-right: .5rem; }

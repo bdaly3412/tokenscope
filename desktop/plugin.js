@@ -212,6 +212,10 @@ const CSS = `
 .ts-page .ts-sec { gap: .75rem; }
 .ts-h2 { scroll-margin-top: 1rem; }
 .ts-page .ts-table tbody tr:hover { background: var(--ts-raise); }
+/* findings with the same advice: one row, each with its own size */
+.ts-each { display: grid; }
+.ts-page .ts-each li { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: .25rem 1rem; padding-block: .25rem; border: 0; }
+.ts-cmd { display: inline-block; margin-right: .5rem; }
 `
 
 const nf = new Intl.NumberFormat();
@@ -408,6 +412,44 @@ function unread(d) {
   const cov = d.tool_output || {}, who = cov.not_checked || [];
   return who.length ? "Tool output " + (cov.status === "partial" ? "partly checked" : "not checked") + " (" + who.map(safe).join(", ") + "): repeated reads and large results may be missing." : "";
 }
+// Findings of one rule with the same advice are one row: two tools with large results are one thing to do.
+function groupFindings(fs) {
+  const groups = new Map();
+  for (const f of fs) {
+    const p = f.plain, key = p ? JSON.stringify([f.rule, p.pattern || p.headline, f.action]) : f.id;
+    if (groups.has(key)) groups.get(key).push(f); else groups.set(key, [f]);
+  }
+  return [...groups.values()];
+}
+const uniq = (list) => [...new Set(list.filter(Boolean))];
+const inWords = (list) => (list.length < 3 ? list.join(" and ") : list.slice(0, -1).join(", ") + " and " + list[list.length - 1]);
+function groupTitle(g) {
+  const p = g[0].plain, names = uniq(g.map((f) => f.plain && (f.plain.about || [])[0]));
+  if (g.length < 2) return g[0].title;
+  return p.pattern ? p.pattern.replace("{name}", () => inWords(names.length > 3 ? [...names.slice(0, 2), names.length - 2 + " more"] : names)) : p.headline;
+}
+function overlapText(g) {
+  const own = new Set(g.map((f) => f.id)), all = uniq(g.flatMap((f) => f.overlaps_with || [])), others = all.filter((id) => !own.has(id));
+  if (!all.length) return "";
+  return (all.length > others.length ? "These share sessions" + (others.length ? ", also with " + others.join(", ") : "") : "Shares sessions with " + others.join(", ")) + "; do not add their sizes.";
+}
+const FindingStatus = ({ f }) => h("span", { className: "ts-conf", "data-kind": sizeMeasured(f) ? "measured" : "estimate" }, OPT_STATUS[f.status] || safe(f.status));
+const FindingFacts = ({ f }) => h("dl", { className: "ts-ev" }, [["Evidence", optLevel(f)], f.scope ? ["Scope", f.scope] : null, f.impact ? ["Size", f.impact] : null, ["Verify by", f.verify]]
+  .filter(Boolean).map(([l, v], i) => h("div", { key: i }, h("dd", null, safe(v)), h("dt", null, l))));
+function Finding({ g, rank }) {
+  const [f] = g, risks = uniq(g.map((x) => x.risk)), limits = uniq(g.flatMap((x) => x.limitations || [])), shared = overlapText(g);
+  return h("li", null,
+    h("span", { className: "ts-rank ts-rank-s", "aria-hidden": "true" }, rank),
+    h("div", null,
+      h("div", { className: "ts-rest-top" }, h("h3", { className: "ts-rest-title" }, h("span", { className: "ts-sr" }, "Finding " + rank + ": "), safe(groupTitle(g))), g.length < 2 ? h(FindingStatus, { f }) : null),
+      // one finding: its facts. Several: each keeps its own size and its own mark of how sure that size is.
+      g.length < 2 ? h(FindingFacts, { f }) : h("ul", { className: "ts-each" }, g.map((x) => h("li", { key: x.id }, h(FindingFacts, { f: x }), h(FindingStatus, { f: x })))),
+      h("p", { className: "ts-do ts-do-s" }, "Consider: ", safe(f.action)),
+      risks.length ? h("p", { className: "ts-fine" }, "Risk: " + safe(risks.join("; "))) : null,
+      limits.length ? h("p", { className: "ts-fine" }, "Limits: " + safe(limits.join("; "))) : null,
+      shared ? h("p", { className: "ts-fine" }, safe(shared)) : null,
+      h("p", { className: "ts-fine" }, "Details: ", g.map((x) => h("code", { key: x.id, className: "ts-cmd" }, "tokenscope optimise --explain " + safe(x.id))))));
+}
 function Optimise({ res }) {
   return h(Async, { res, label: "evidence-based recommendations" }, (d) => {
     const fs = d.findings || [], cov = d.coverage || {};
@@ -415,18 +457,7 @@ function Optimise({ res }) {
     const gap = unread(d);
     if (!fs.length) return h(Fragment, null, h(Note, { kind: gap ? "empty" : "ok" }, d.conclusion === "no_data" ? "No calls recorded in the last " + d.days + " days." : gap || "No sufficiently supported optimisation recommendation is available."), head);
     return h(Fragment, null, head, gap ? h("p", { className: "ts-fine" }, gap) : null,
-      h("ol", { className: "ts-rest ts-opt" }, fs.map((f) => h("li", { key: f.id },
-        h("span", { className: "ts-rank ts-rank-s", "aria-hidden": "true" }, f.priority),
-        h("div", null,
-          h("div", { className: "ts-rest-top" }, h("h3", { className: "ts-rest-title" }, h("span", { className: "ts-sr" }, "Finding " + f.priority + ": "), safe(f.title)),
-            h("span", { className: "ts-conf", "data-kind": sizeMeasured(f) ? "measured" : "estimate" }, OPT_STATUS[f.status] || safe(f.status))),
-          h("dl", { className: "ts-ev" }, [["Evidence", optLevel(f)], f.scope ? ["Scope", f.scope] : null, f.impact ? ["Size", f.impact] : null, ["Verify by", f.verify]]
-            .filter(Boolean).map(([l, v], i) => h("div", { key: i }, h("dd", null, safe(v)), h("dt", null, l)))),
-          h("p", { className: "ts-do ts-do-s" }, "Consider: ", safe(f.action)),
-          f.risk ? h("p", { className: "ts-fine" }, "Risk: " + safe(f.risk)) : null,
-          (f.limitations || []).length ? h("p", { className: "ts-fine" }, "Limits: " + f.limitations.map((x) => safe(x)).join("; ")) : null,
-          f.overlaps_with && f.overlaps_with.length ? h("p", { className: "ts-fine" }, "Shares sessions with " + f.overlaps_with.join(", ") + "; do not add their sizes.") : null,
-          h("p", { className: "ts-fine" }, "Details: ", h("code", null, "tokenscope optimise --explain " + safe(f.id))))))),
+      h("ol", { className: "ts-rest ts-opt" }, groupFindings(fs).map((g, i) => h(Finding, { key: g[0].id, g, rank: i + 1 }))),
       d.total > fs.length ? h("p", { className: "ts-fine" }, (d.total - fs.length) + " more: run tokenscope optimise --all") : null,
       h("p", { className: "ts-fine" }, cap1(safe(d.note)) + ". " + safe(d.label)));
   });

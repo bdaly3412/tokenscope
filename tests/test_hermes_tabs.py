@@ -103,3 +103,38 @@ def test_the_reset_of_the_web_tab_leaves_the_padding_of_a_notice():
     """`.ts-page :is(p, ...)` outranked `.ts-note`, so the words of a notice touched its border."""
     css = (ROOT / 'dashboard' / 'dist' / 'style.css').read_text(encoding='utf-8')
     assert re.search(r'^:where\(\.ts-page\) :is\(h1, h2, h3, p,', css, re.M) and not re.search(r'^\.ts-page :is\(h1, h2, h3, p,', css, re.M)
+
+
+# ---- findings with the same advice ----
+
+@both
+def test_findings_with_the_same_advice_are_one_row(tab, answers):
+    fs = answers['optimise']['findings']
+    large = [f for f in fs if f['rule'] == 'R01']
+    assert len(large) > 1 and len({f['action'] for f in large}) == 1  # the demo has several tools with large results
+    shown = show(tab, answers)['shown']['open']
+    rows = next(n for n in nodes(shown['tree']) if 'ts-opt' in n['attrs'].get('className', ''))['kids']
+    assert len(rows) == len(fs) - len(large) + 1
+    row = next(text(r) for r in rows if 'Output of ' in text(r))
+    assert row.count('Consider: ') == 1 and row.count(large[0]['action']) == 1
+    for f in large:  # nothing of a finding is lost: its size, its scope and the command that explains it
+        assert f['impact'] in row and f['scope'] in row and f['id'] in row and f['plain']['about'][0] in row
+    assert 'These share sessions' in row and 'do not add their sizes' in row
+    assert [text(r['kids'][0]) for r in rows] == [str(i + 1) for i in range(len(rows))]
+
+
+@both
+def test_only_the_same_advice_of_the_same_rule_is_joined_and_each_keeps_its_own_mark(tab, answers):
+    f = next(f for f in answers['optimise']['findings'] if f['rule'] == 'R01')
+    plain = {**f['plain'], 'pattern': 'Output of {name} takes up a lot of context'}
+    seen = {**f, 'id': 'a', 'overlaps_with': [], 'plain': {**plain, 'about': ['one'], 'measured': True}}
+    guess = {**f, 'id': 'b', 'overlaps_with': ['z'], 'plain': {**plain, 'about': ['$& two'], 'measured': False}}
+    other = {**f, 'id': 'c', 'overlaps_with': [], 'action': 'Something else.', 'title': 'On its own', 'plain': {**plain, 'about': ['three']}}
+    old = [{k: v for k, v in {**f, 'id': i, 'overlaps_with': [], 'title': 'No plain text ' + i}.items() if k != 'plain'} for i in 'de']
+    shown = show(tab, {**answers, 'optimise': {**answers['optimise'], 'findings': [seen, guess, other, *old], 'total': 7}})['shown']['open']
+    rows = next(n for n in nodes(shown['tree']) if 'ts-opt' in n['attrs'].get('className', ''))['kids']
+    assert len(rows) == 4 and 'Output of one and $& two takes up' in text(rows[0]) and 'On its own' in text(rows[1])
+    marks = [n['attrs']['data-kind'] for n in nodes([rows[0]]) if n['attrs'].get('className') == 'ts-conf']
+    assert marks == ['measured', 'estimate']
+    assert 'Shares sessions with z; do not add' in text(rows[0]) and 'do not add' not in text(rows[1])
+    assert '2 more: run tokenscope optimise --all' in shown['sections']['ts-opt']  # findings, not rows
