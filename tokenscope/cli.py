@@ -483,7 +483,7 @@ def _v2(args):
                           if data['total_projects'] > len(data['projects']) else []) +
                          ([f"unmatched sessions: {data['unmatched_sessions']} (ledger rows whose session is not in any "
                            'state.db, so no project)'] if data['unmatched_sessions'] else []) +
-                         projects.notes(data) + ['delegation trees (hub + children):'] +
+                         projects.notes(data) + (['delegation trees (hub + children):'] if data['delegation_trees'] else []) +
                          [f"  tree {t['tree']}  sessions {t['sessions']}  weighted {weighted_text(t['weighted'], t['unknown_usage_rows'], t['weighted_bounds'])}"
                           + _partly_known(t['unknown_usage_rows']) for t in data['delegation_trees']])
     elif args.command == 'waste':

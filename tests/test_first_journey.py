@@ -34,3 +34,7 @@ def test_waste_says_which_rebuilds_could_not_be_judged(home):
     assert d['idle_gap_rebuilds_unknown'] == 3 and d['idle_gap_rebuilds'] == 0
     text = home.cli('waste', '--home', home.home, '--source', 'claude-code', '--claude-dir', home.dirs['claude-code'])
     assert '3 more calls may be rebuilds after an idle gap' in text  # silence read as: there were none
+
+
+def test_projects_prints_no_heading_over_nothing(home):
+    assert 'delegation trees' not in home.cli('projects', '--home', home.home)
