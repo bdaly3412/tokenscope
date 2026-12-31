@@ -489,7 +489,7 @@ def get_sessions(profile: str | None = None, all_profiles: AllProfiles = False, 
 
 @router.get("/trend")
 def get_trend(profile: str | None = None, all_profiles: AllProfiles = False, days: int = 14, scope: str | None = None, refresh: bool = False):
-    return _v2(refresh, "trend", profile, scope, days, lambda d, h, o, n: d.trend(h, o, n))
+    return _v2(refresh, "trend", profile, scope, days, lambda d, h, o, n: d.trend(h, o, n, detail=True))
 
 
 @router.get("/anomalies")

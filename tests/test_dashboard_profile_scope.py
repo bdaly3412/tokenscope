@@ -225,3 +225,35 @@ def test_outcomes_do_not_widen_the_profiles_of_a_report(world):
     assert tasked.tasks and {r["profile"] for r in tasked.attempts} > {A}
     for name in ("all_rows", "rows", "unanswered"):
         assert getattr(tasked, name) == getattr(plain, name), name
+
+
+def test_the_daily_split_names_only_the_profiles_in_scope(world, monkeypatch):
+    """/trend names a profile per day and those a day is missing for: neither may tell that another profile exists."""
+    api = world
+    monkeypatch.setattr(api, "CACHE_TTL", 3600)
+
+    def names(report):
+        assert report["status"] == "ok", report
+        return {n for b in report["buckets"] for n in [*b.get("agents", ()), *b.get("unrecorded_profiles", ())]}
+
+    monkeypatch.setenv(api.COMBINED_ENV, B)  # authorised, and still nothing of it until the page asks for it
+    for kw in ({}, {"all_profiles": True}, {"profile": A}, {"scope": "profile"}):
+        got = api.get_trend(**kw)
+        assert names(got) == {A} and not any(n in _text(got) for n in (B, "default"))
+        assert sum(b["calls"] or 0 for b in got["buckets"]) == 4  # alpha's own calls
+        assert all(set(b["agents"]) <= {A} and "cache" in b for b in got["buckets"] if b["covered"])
+    both = api.get_trend(scope="combined")
+    assert names(both) == {A, B} and "default" not in _text(both)
+    busy = [b for b in both["buckets"] if b["calls"]]
+    assert all(sum(a["calls"] for a in b["agents"].values()) == b["calls"] for b in busy)
+    api.state.home = api.state.homes[B]
+    monkeypatch.delenv(api.COMBINED_ENV)
+    assert names(api.get_trend()) == {B} and api.get_trend(scope="combined")["status"] == "error"
+
+
+def test_the_daily_split_only_adds_to_the_trend_payload(world):
+    from tokenscope import dashboard_data
+    plain = dashboard_data.trend(world.state.homes["default"], [A], 14)
+    got = world.get_trend()
+    assert {k: v for k, v in got.items() if k not in ("status", "scope", "buckets")} == {k: v for k, v in plain.items() if k != "buckets"}
+    assert [{k: v for k, v in b.items() if k not in ("agents", "cache")} for b in got["buckets"]] == plain["buckets"]

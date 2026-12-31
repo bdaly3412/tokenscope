@@ -92,6 +92,7 @@
     if (!data) return h("p", { className: "ts-loading", role: "status" }, "Loading " + label + "\u2026");
     if (data.status === "unavailable") return h(Note, { kind: "unavailable" }, "TokenScope could not be loaded where the dashboard runs" + (data.issues && data.issues[0] ? " (" + data.issues[0] + ")" : "") + ", so this can\u2019t be read.");
     if (data.status === "error") return h(Note, { kind: "error" }, "This section could not be computed" + (data.issues && data.issues[0] ? " (" + data.issues[0] + ")" : "") + ".");
+    if (phase === "failed") return h(React.Fragment, null, h(Note, { kind: "stale" }, "Showing older data" + (data.scope && data.scope.profile ? " for profile " + data.scope.profile : data.scope && data.scope.mode === "combined" ? " for the combined view" : "") + ", refresh failed."), children(data));
     return children(data);
   }
 
@@ -168,10 +169,51 @@
   // What was seen can be a fact while its size is an estimate: the server says which (dashboard_data.plain).
   const sizeMeasured = (f) => (f.plain ? !!f.plain.measured : f.evidence_level === "observed" || f.evidence_level === "experimentally_verified");
   const optLevel = (f) => (OPT_LEVEL[f.evidence_level] || f.evidence_level) + (f.evidence_level === "observed" && !sizeMeasured(f) ? ", its size is estimated" : "");
+  // A ledger that could not be read is not an empty one: its calls are missing from every figure here.
+  const lostText = (names, so) => (names && names.length ? "The ledger of " + names.join(", ") + " could not be read, so " + so + "." : "");
   // What to say where tool results were not all read: "" when they were. Without it an empty list reads as good news.
   function unread(d) {
     const cov = d.tool_output || {}, who = cov.not_checked || [];
     return who.length ? "Tool output " + (cov.status === "partial" ? "partly checked" : "not checked") + " (" + who.join(", ") + "): repeated reads and large results may be missing." : "";
+  }
+  // Findings of one rule with the same advice are one row: two tools with large results are one thing to do.
+  function groupFindings(fs) {
+    const groups = new Map();
+    for (const f of fs) {
+      const p = f.plain, key = p ? JSON.stringify([f.rule, p.pattern || p.headline, f.action]) : f.id;
+      if (groups.has(key)) groups.get(key).push(f); else groups.set(key, [f]);
+    }
+    return [...groups.values()];
+  }
+  const uniq = (list) => [...new Set(list.filter(Boolean))];
+  const inWords = (list) => (list.length < 3 ? list.join(" and ") : list.slice(0, -1).join(", ") + " and " + list[list.length - 1]);
+  function groupTitle(g) {
+    const p = g[0].plain, names = uniq(g.map((f) => f.plain && (f.plain.about || [])[0]));
+    if (g.length < 2) return g[0].title;
+    return p.pattern ? p.pattern.replace("{name}", () => inWords(names.length > 3 ? [...names.slice(0, 2), names.length - 2 + " more"] : names)) : p.headline;
+  }
+  function overlapText(g) {
+    const own = new Set(g.map((f) => f.id)), all = uniq(g.flatMap((f) => f.overlaps_with || [])), others = all.filter((id) => !own.has(id));
+    if (!all.length) return "";
+    return (all.length > others.length ? "These share sessions" + (others.length ? ", also with " + others.join(", ") : "") : "Shares sessions with " + others.join(", ")) + "; do not add their sizes.";
+  }
+  const FindingStatus = ({ f }) => h("span", { className: "ts-conf", "data-kind": sizeMeasured(f) ? "measured" : "estimate" }, OPT_STATUS[f.status] || f.status);
+  const FindingFacts = ({ f, brief }) => h("dl", { className: "ts-ev" }, [["Evidence", optLevel(f)], f.scope ? ["Scope", f.scope] : null, f.impact ? ["Size", f.impact] : null, brief ? null : ["Verify by", f.verify]]
+    .filter(Boolean).map(([l, v], i) => h("div", { key: i }, h("dd", null, v), h("dt", null, l))));
+  function Finding({ g, rank }) {
+    const [f] = g, risks = uniq(g.map((x) => x.risk)), limits = uniq(g.flatMap((x) => x.limitations || [])), shared = overlapText(g);
+    return h("li", null,
+      h("span", { className: "ts-rank ts-rank-s", "aria-hidden": "true" }, rank),
+      h("div", null,
+        h("div", { className: "ts-rest-top" }, h("h3", { className: "ts-rest-title" }, h("span", { className: "ts-sr" }, "Finding " + rank + ": "), (groupTitle(g))), g.length < 2 ? h(FindingStatus, { f }) : null),
+        // one finding: its facts. Several: each keeps its own size and its own mark of how sure that size is.
+        g.length < 2 ? h(FindingFacts, { f }) : h("ul", { className: "ts-each" }, g.map((x) => h("li", { key: x.id }, h(FindingFacts, { f: x, brief: true }), h(FindingStatus, { f: x })))),
+        h("p", { className: "ts-do ts-do-s" }, "Consider: ", f.action),
+        g.length > 1 ? h("p", { className: "ts-fine" }, "Verify by: " + uniq(g.map((x) => x.verify)).join("; ")) : null,
+        risks.length ? h("p", { className: "ts-fine" }, "Risk: " + (risks.join("; "))) : null,
+        limits.length ? h("p", { className: "ts-fine" }, "Limits: " + (limits.join("; "))) : null,
+        shared ? h("p", { className: "ts-fine" }, shared) : null,
+        h("p", { className: "ts-fine" }, "Details: ", g.map((x) => h("code", { key: x.id, className: "ts-cmd" }, "tokenscope optimise --explain " + x.id)))));
   }
   function Optimise({ res }) {
     return h(Async, { res, label: "evidence-based recommendations" }, (d) => {
@@ -180,18 +222,7 @@
       const gap = unread(d);
       if (!fs.length) return h(React.Fragment, null, h(Note, { kind: gap ? "empty" : "ok" }, d.conclusion === "no_data" ? "No calls recorded in the last " + d.days + " days." : gap || "No sufficiently supported optimisation recommendation is available."), head);
       return h(React.Fragment, null, head, gap ? h("p", { className: "ts-fine" }, gap) : null,
-        h("ol", { className: "ts-rest ts-opt" }, fs.map((f) => h("li", { key: f.id },
-          h("span", { className: "ts-rank ts-rank-s", "aria-hidden": "true" }, f.priority),
-          h("div", null,
-            h("div", { className: "ts-rest-top" }, h("h3", { className: "ts-rest-title" }, h("span", { className: "ts-sr" }, "Finding " + f.priority + ": "), (f.title)),
-              h("span", { className: "ts-conf", "data-kind": sizeMeasured(f) ? "measured" : "estimate" }, OPT_STATUS[f.status] || (f.status))),
-            h("dl", { className: "ts-ev" }, [["Evidence", optLevel(f)], f.scope ? ["Scope", f.scope] : null, f.impact ? ["Size", f.impact] : null, ["Verify by", f.verify]]
-              .filter(Boolean).map(([l, v], i) => h("div", { key: i }, h("dd", null, (v)), h("dt", null, l)))),
-            h("p", { className: "ts-do ts-do-s" }, "Consider: ", (f.action)),
-            f.risk ? h("p", { className: "ts-fine" }, "Risk: " + (f.risk)) : null,
-            (f.limitations || []).length ? h("p", { className: "ts-fine" }, "Limits: " + f.limitations.map((x) => (x)).join("; ")) : null,
-            f.overlaps_with && f.overlaps_with.length ? h("p", { className: "ts-fine" }, "Shares sessions with " + f.overlaps_with.join(", ") + "; do not add their sizes.") : null,
-            h("p", { className: "ts-fine" }, "Details: ", h("code", null, "tokenscope optimise --explain " + (f.id))))))),
+        h("ol", { className: "ts-rest ts-opt" }, groupFindings(fs).map((g, i) => h(Finding, { key: g[0].id, g, rank: i + 1 }))),
         d.total > fs.length ? h("p", { className: "ts-fine" }, (d.total - fs.length) + " more: run tokenscope optimise --all") : null,
         h("p", { className: "ts-fine" }, cap1((d.note)) + ". " + (d.label)));
     });
@@ -200,6 +231,7 @@
     return h(Async, { res, label: "recommendations" }, (d) => {
       const all = d.recommendations || [];
       const rs = all.filter((r) => !(hideContext && r.kind === "context"));  // the context card above already says it
+      if (!rs.length && d.unreadable_ledgers) return h(Note, { kind: "unavailable" }, lostText(d.unreadable_ledgers, "advice may be missing here"));
       if (!rs.length && unread(d)) return h(Note, { kind: "empty" }, unread(d));
       if (!rs.length) return h(Note, { kind: "ok" }, all.length ? "Nothing else stands out in the last " + d.days + " days." : "Nothing stands out in the last " + d.days + " days. No change is suggested.");
       const [first, ...rest] = rs;
@@ -310,6 +342,7 @@
       const p = d[period];
       const day = period === "today";
       const win = day ? "last 24 hours" : "last " + d.week_days + " days";
+      if (p && !p.calls && p.unreadable_ledgers) return h(Note, { kind: "unavailable" }, lostText(p.unreadable_ledgers, "use in the " + win + " is unknown"));
       if (!p || !p.calls) return h(Note, { kind: "empty" }, "No model calls recorded in the " + win + ".");
       const before = day ? "the 24 hours before" : "the " + d.week_days + " days before";
       const change = isNum(p.change_pct) ? (p.change_pct > 0 ? "+" : p.change_pct < 0 ? "\u2212" : "") + Math.abs(p.change_pct) + "%" : DASH;
@@ -327,6 +360,73 @@
           h(Bars, { title: "By model", rows: p.by_model || [], fmt: pctText }),
           h(Bars, { title: "By profile", rows: p.by_profile || [], fmt: pctText }),
           h(Bars, { title: "By project", rows: p.by_project || [], fmt: pctText })));
+    });
+  }
+
+  // ---- Day by day ------------------------------------------------------------------------------------------
+  // One row of bars per profile, then what was read from the cache above a line and what was written to it again below it.
+  // Rows differ by place and label, not by colour, so they hold in every host theme.
+  const DAILY = 14, LANES = 4, BAR = 3;  // days, profiles with a row of their own, the tallest bar in rem
+  const dayName = (day) => new Date(day + "T00:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
+  const add = (list) => list.reduce((a, b) => a + b, 0);
+  // A mark is one of: gap (not recorded), none (no calls), unknown (calls, none reported it), known (v, `part` when some is missing).
+  const markOf = (recorded, calls, v, part) => (calls ? (isNum(v) ? { kind: "known", v, part: !!part || !recorded } : { kind: "unknown" }) : { kind: recorded ? "none" : "gap" });
+  const saysMark = (m, fmt) => (m.kind === "gap" ? "not recorded" : m.kind === "none" ? "no calls" : m.kind === "unknown" ? "not reported" : m.part && !m.v ? "none reported" : (m.part ? "at least " : "") + fmt(m.v));
+  function profileMark(b, ids) {
+    const late = b.unrecorded_profiles || [], got = ids.map((id) => (b.agents || {})[id]).filter(Boolean), known = got.filter((a) => isNum(a.weighted));
+    return markOf(!ids.some((id) => (late.length ? late.includes(id) : !b.covered)), add(got.map((a) => a.calls)), known.length ? add(known.map((a) => a.weighted)) : null, got.some((a) => a.weighted_unknown_rows));
+  }
+  function totalText(marks) {
+    const known = marks.filter((m) => m.kind === "known"), has = (k) => marks.some((m) => m.kind === k);
+    if (!known.length) return has("unknown") ? "not reported" : has("gap") ? "not recorded" : "no calls";
+    return saysMark({ kind: "known", v: add(known.map((m) => m.v)), part: has("unknown") || has("gap") || known.some((m) => m.part) }, compact);
+  }
+  function Lane({ label, note, rows, days }) {
+    const max = Math.max(1, ...rows.flatMap((r) => r.marks).map((m) => m.v || 0), ...rows.map((r) => r.max || 0));
+    return h("div", { className: "ts-lane" },
+      h("div", null, h("h3", { className: "ts-h3" }, label), rows.map((r, i) => h("p", { key: i, className: "ts-lane-sum" }, r.name ? r.name + " " : "", h("strong", null, totalText(r.marks)))), note ? h("p", { className: "ts-fine" }, note) : null),
+      h("div", { role: "img", "aria-label": label + ", by day. The table of exact values below has every day." }, rows.map((r, k) =>
+        h("div", { key: k, className: "ts-days", "data-side": k ? "down" : "up" }, r.marks.map((m, i) => h("span", { key: i, className: "ts-day", title: days[i] + ": " + (r.name ? r.name + " " : "") + saysMark(m, compact) },
+          h("span", { className: "ts-mark", "data-kind": m.kind, "data-part": !!m.part, style: m.v ? { height: Math.max(0.125, (BAR * m.v) / max) + "rem" } : {} })))))));
+  }
+  function Days({ res }) {
+    return h(Async, { res, label: "usage by day" }, (d) => {
+      const bs = d.buckets || [], scope = d.scope || {}, lost = d.unreadable_ledgers || [], days = bs.map((b) => dayName(b.day)), last = "the last " + d.days + " UTC days";
+      const missing = lostText(lost, "its use is missing here");
+      if (!bs.some((b) => b.calls)) {
+        if (missing) return h(Note, { kind: "unavailable" }, missing);
+        const open = bs.filter((b) => !b.covered).length;
+        return h(Note, { kind: "empty" }, open === bs.length ? "Nothing is recorded for " + last + "." : "No model calls recorded in " + last + "." + (open ? " " + (open === 1 ? "One of these days is" : open + " of these days are") + " not recorded, so the use there is unknown." : ""));
+      }
+      const whole = (b) => b.covered && !(b.unrecorded_profiles || []).length && !lost.length;
+      const total = bs.map((b) => markOf(whole(b), b.calls, b.weighted, b.weighted_unknown_rows));
+      const sums = new Map();
+      for (const b of bs) for (const id of Object.keys(b.agents || {})) sums.set(id, (sums.get(id) || 0) + (b.agents[id].weighted || 0));
+      const ids = [...sums.keys()].sort((a, b) => sums.get(b) - sums.get(a)), own = ids.length > LANES + 1 ? ids.slice(0, LANES) : ids, more = ids.slice(own.length);
+      // one profile (or a backend that does not split the days): its row is the total
+      const split = ids.length > 1 || (ids.length && scope.mode === "combined");
+      const lanes = split ? [...own.map((id) => [id, [id]]), ...(more.length ? [[more.length + " other profiles", more]] : [])].map(([label, set]) => ({ label, marks: bs.map((b) => profileMark(b, set)) }))
+        : [{ label: scope.profile || "All profiles", marks: total }];
+      const max = Math.max(...lanes.flatMap((l) => l.marks).map((m) => m.v || 0)), quiet = (scope.profiles || []).filter((id) => split && !sums.has(id) && !lost.includes(id));
+      const cached = bs.some((b) => b.cache), c = (b) => b.cache || {};
+      const read = bs.map((b) => markOf(whole(b), b.calls, c(b).unknown_calls === b.calls ? null : c(b).read_units, c(b).unknown_calls));
+      const again = bs.map((b) => markOf(whole(b), b.calls, c(b).rebuilt_units, c(b).rebuild_unknown_calls));
+      const count = bs.map((b) => markOf(whole(b), b.calls, c(b).rebuilds, c(b).rebuild_unknown_calls));
+      const marks = [...lanes.flatMap((l) => l.marks), ...(cached ? [...read, ...again] : [])];
+      const key = [[(m) => m.kind === "known" && m.part, "known", "some use is missing: at least this much"], [(m) => m.kind === "unknown", "unknown", "calls that did not report it"], [(m) => m.kind === "gap", "gap", "not recorded, so unknown"]].filter(([is]) => marks.some(is));
+      const columns = [["Calls", bs.map((b) => markOf(whole(b), b.calls, b.calls))], ["Weighted units", total], ...(split ? lanes.map((l) => [l.label, l.marks]) : []), ...(cached ? [["Read from cache", read], ["Rebuilt", again], ["Rebuilds", count]] : [])];
+      return h(React.Fragment, null,
+        h("p", { className: "ts-fine" }, (missing ? missing + " " : "") + "Weighted units per UTC day. " + (lanes.length > 1 ? "All profiles share one scale. " : "") + (max ? "The tallest bar is " + compact(max) + ". " : "") + "Today is still running." + (quiet.length ? " No recorded calls from " + quiet.join(", ") + "." : "")),
+        h("div", { className: "ts-lanes" },
+          lanes.map((l, i) => h(Lane, { key: i, label: l.label, days, rows: [{ marks: l.marks, max }] })),
+          cached ? h(Lane, { label: "Cache", days, rows: [{ name: "Read", marks: read }, { name: "Rebuilt", marks: again }], note: "Weighted units on a scale of their own: read above the line, rebuilt below it." }) : null,
+          h("div", { className: "ts-lane ts-axis", "aria-hidden": "true" }, h("span", null), h("div", null, h("span", null, days[0]), h("span", null, days[Math.floor(days.length / 2)]), h("span", null, "today")))),
+        key.length ? h("ul", { className: "ts-key" }, key.map(([, kind, words]) => h("li", { key: kind }, h("span", { className: "ts-mark", "data-kind": kind, "data-part": kind === "known", "aria-hidden": "true" }), words))) : null,
+        h("details", { className: "ts-how" }, h("summary", null, "Exact values by day"),
+          h("div", { className: "ts-scroll", tabIndex: 0, role: "region", "aria-label": "Usage by day table" }, h("table", { className: "ts-table" },
+            h("thead", null, h("tr", null, h("th", { scope: "col" }, "Day"), columns.map(([head], i) => h("th", { key: i, scope: "col", className: "ts-num" }, head)))),
+            h("tbody", null, bs.map((b, i) => h("tr", { key: b.day }, h("th", { scope: "row" }, days[i] + (i === bs.length - 1 ? " (today)" : "")), columns.map(([, col], k) => h("td", { key: k, className: "ts-num" }, saysMark(col[i], full)))))))),
+          cached ? h("p", null, "Read from cache and Rebuilt are weighted units, a part of the day\u2019s total. A rebuild is a call that wrote 30K tokens or more to the cache. The first call of a chat writes it too, so not every rebuild could have been avoided.") : null));
     });
   }
 
@@ -367,6 +467,7 @@
       const all = d.findings || [];
       const fs = all.filter((f) => !skip.has(f.kind));
       if (!all.length && unread(d)) return h(Note, { kind: "empty" }, unread(d) + " No other waste pattern was found.");
+      if (!all.length && d.unreadable_ledgers) return h(Note, { kind: "unavailable" }, lostText(d.unreadable_ledgers, "waste may be missing here"));
       if (!all.length) return d.idle_gap_rebuilds === null && d.unknown_cache_write_calls
         ? h(Note, { kind: "empty" }, "Idle cache rebuilds are unknown: " + d.unknown_cache_write_calls + " calls did not report cache writes. No other waste pattern was found.")
         : h(Note, { kind: "ok" }, "No waste patterns found in the last " + d.days + " days.");
@@ -404,6 +505,7 @@
   function Windows({ res }) {
     return h(Async, { res, label: "subscription windows" }, (d) => {
       const names = Object.keys(d.routes || {});
+      if (!names.length && d.unreadable_ledgers) return h(Note, { kind: "unavailable" }, lostText(d.unreadable_ledgers, "use of its routes is unknown"));
       if (!names.length) return h(Note, { kind: "empty" }, "No routes with recorded usage.");
       const unknown = names.reduce((n, r) => n + Object.keys(d.routes[r] || {}).filter((k) => d.routes[r][k] && !isNum(d.routes[r][k].limit)).length, 0);
       return h(React.Fragment, null,
@@ -453,8 +555,9 @@
     const held = ![ctx, ov, win].every((r) => r.n === nonce && r.phase !== "loading");
     const rec = useApi("recommendations?days=" + DAYS, nonce, scope, held, verified), tools = useApi("tools?days=" + DAYS, nonce, scope, held, verified);
     const waste = useApi("waste?days=" + DAYS, nonce, scope, held, verified), opt = useApi("optimise?days=" + DAYS, nonce, scope, held, verified);
+    const daily = useApi("trend?days=" + DAILY, nonce, scope, held, verified);
     const checked = useApi("health?days=" + DAYS, nonce, scope, held, verified);
-    const busy = [rec, ctx, ov, tools, waste, win, opt, trust, checked].some((r) => r.phase === "loading");
+    const busy = [rec, ctx, ov, tools, waste, win, opt, trust, checked, daily].some((r) => r.phase === "loading");
     const combinedOk = scope === "combined" || [rec, ov].some((r) => r.data && r.data.scope && r.data.scope.combined_available);
     const refresh = useCallback(() => setNonce((n) => n + 1), []);
     const unavailable = [rec, ov].every((r) => r.data && r.data.status === "unavailable");
@@ -474,13 +577,14 @@
       unavailable ? h(Note, { kind: "unavailable" }, "TokenScope could not be loaded by the dashboard process, so nothing below can be read. See docs/dashboard.md (install).") : null,
       h(DataState, { res: trust, detail: checked }),
       h("nav", { className: "ts-nav", "aria-label": "Profiler" },
-        [["usage", "Usage"], ["first", "Findings"], ["ctx", "Context"], ["opt", "Optimise"], ["tools", "Tools"], ["win", "Windows"]].map(([id, title]) =>
+        [["usage", "Usage"], ["days", "Days"], ["first", "Findings"], ["ctx", "Context"], ["opt", "Optimise"], ["tools", "Tools"], ["win", "Windows"]].map(([id, title]) =>
           h("button", { type: "button", key: id, onClick: (event) => {
             const heading = event.currentTarget.closest(".ts-page").querySelector("#ts-" + id);
             heading.focus({ preventScroll: true });
             heading.scrollIntoView({ block: "start" });
           } }, title))),
       h(Section, { id: "usage", title: "Usage", aside: h("span", { className: "ts-aside-group" }, h("span", { className: "ts-aside-note" }, "Switches this section only. Tools, waste and windows below always cover the last " + DAYS + " days."), h(Toggle, { value: period, onChange: setPeriod })) }, h(Usage, { res: ov, period })),
+      h(Section, { id: "days", title: "Usage and cache by day", aside: "Last " + DAILY + " UTC days" }, h(Days, { res: daily })),
       h("div", { className: cls("ts-top", hot && "ts-top-hot") }, hot ? [ctxSec, firstSec] : [firstSec, ctxSec]),
       h(Section, { id: "opt", title: "What to change, and how to verify it", aside: "tokenscope optimise \u00b7 last " + DAYS + " days" }, h(Optimise, { res: opt })),
       h(Section, { id: "tools", title: "Tools that get re-read", aside: "Last " + DAYS + " days" }, h(Tools, { res: tools })),

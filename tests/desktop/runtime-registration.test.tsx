@@ -49,7 +49,7 @@ describe('tokenscope desktop half', () => {
       expect(navRow()?.order).toBe(51)
       expect((navRow()?.data as { label: string }).label).toBe('TokenScope')
       render((page() as unknown as { render: () => never }).render())
-      await screen.findByText('Where your Hermes usage goes (proxy)')
+      await screen.findByText('TokenScope · Usage profiler')
       await screen.findByText(/Profile default only\./)
       expect(screen.queryByRole('group', { name: 'Profiles to include' })).toBeNull()  // no combined choice unless the host allows it
       await screen.findByText('Most usage comes from chats opened in the home folder')

@@ -263,6 +263,9 @@ def recommendations(home, only=None, days=7, now=None, context=True):
     out = dict(days=days, label=LABEL, note='rule-based from measured data; no savings are promised',
                failed_calls_left_out=failed, other_attempts_left_out=other, tool_output=sources.output_coverage(every, read),
                recommendations=[dict(rank=i, **r) for i, r in enumerate(ordered[:MAX_RECS], 1)])
+    lost = sources.unreadable(home, only)
+    if lost:  # only named: an empty list must not read as good news
+        out['unreadable_ledgers'] = lost
     return with_context(out, home, only, now) if context else out
 
 
