@@ -75,9 +75,10 @@ def sessions(home, only=None, days=7, now=None, *, profile_calls=False):
     return incomplete(d, sources.unreadable(home, _only(only)))
 
 
-def trend(home, only=None, days=14, now=None):
+def trend(home, only=None, days=14, now=None, *, detail=False):
+    """`detail` adds usage by agent and cache reuse to each day (breakdown.trend_report)."""
     rows, meta, mult, now = _breakdown(home, only, days, now, pad=1)
-    d = breakdown.trend_report(rows, meta, days, now, mult, covered_from=sources.profile_starts(home, _only(only)))
+    d = breakdown.trend_report(rows, meta, days, now, mult, covered_from=sources.profile_starts(home, _only(only)), detail=detail)
     return incomplete(d, sources.unreadable(home, _only(only)))
 
 
@@ -288,7 +289,7 @@ METRIC_WORDS = {
     'cache_write_tokens': '{v} cache-write tokens', 'weighted_units': '{v} weighted units',
     'estimated_context_exposure_tokens': '{v} tokens of tool output re-sent as context', 'failed_calls': '{v} failed model calls',
     'mean_result_est_tokens': '{v} tokens per tool result on average', 'pct_of_configured_limit': '{v}% of a configured budget',
-    'joined_tasks': '{v} recorded outcomes', 'joined_outcomes_in_comparable_strata': '{v} comparable recorded outcomes',
+    'alerts': 'Days or sessions flagged: {v}', 'joined_tasks': '{v} recorded outcomes', 'joined_outcomes_in_comparable_strata': '{v} comparable recorded outcomes',
 }
 QUALIFIER = {'upper_bound': 'up to ', 'estimate': 'about ', 'simulated': 'a simulated '}
 EVIDENCE = {'observed': 'Observed in your data', 'experimentally_verified': 'Verified by an experiment',
@@ -324,8 +325,12 @@ def plain(f, days):
         obs = (f'{text} in the last {days} day{"s" if days != 1 else ""}'
                + (f' ({max(0.1, round(100 * share, 1)) if share else 0:g}% of {of})' if share is not None else '') + '.')
     level = f['evidence_level']
-    return dict(headline=head, observation=obs, evidence=EVIDENCE.get(level, level.replace('_', ' ')),
-                measured=level in ('observed', 'experimentally_verified'))
+    evidence = EVIDENCE.get(level, level.replace('_', ' '))
+    # what was seen may be certain and its size still an estimate (tool output is characters / 4)
+    sized = i.get('value') is None or i['qualifier'] == 'observed'
+    if level == 'observed' and not sized:
+        evidence = 'Seen in your data, its size is estimated'
+    return dict(headline=head, observation=obs, evidence=evidence, measured=sized and level in ('observed', 'experimentally_verified'))
 
 
 def optimise(home, only=None, days=7, now=None):
@@ -351,3 +356,30 @@ def optimise(home, only=None, days=7, now=None):
                               failed_calls_left_out=c['failed_calls_left_out']),
                 total=len(doc['findings']), findings=[keep(f) for f in doc['findings'][:MAX_RECS]],
                 note='impacts overlap and are not additive; nothing is changed automatically')
+
+
+def data_trust(home, only=None, days=7, now=None):
+    """Whether the figures of this scope and period can be trusted: the same check, over the same window, as a report's."""
+    from . import health
+
+    found = health.trust(home, _only(only), (now or time.time()) - days * 86400)
+    return dict(days=days, data_trust=found, headline=health.HEADLINES.get(found['state'], found['state']),
+                todo=health.todo(found))
+
+
+def data_health(home, only=None, days=7, now=None, shared=True):
+    """Everything `tokenscope health` shows, as [(heading, lines)]. Slower than ``data_trust``, so pages fetch it apart.
+    ``shared=False``: the Hermes tab, which may open the authorised profiles and nothing else."""
+    from . import health
+
+    return dict(days=days, sections=health.sections(health.view(home, _only(only), days=days, now=now, shared=shared)))
+
+
+def composition(home, only=None, days=7, now=None):
+    """What the largest prompt held and which parts were sent again, per source (docs/composition.md). Reads session files,
+    so a page asks for it apart. Only the two parts the page draws leave here: names of tools and estimated sizes."""
+    from . import composition as comp
+    d = comp.build(*comp.load(home, _only(only), days, now=now), days=days)
+    keep = ('source', 'profiles', 'sessions', 'components', 'unexplained', 'largest_request')
+    return incomplete(dict(days=days, sources=[dict({k: s[k] for k in keep}, support=s['support']['components']) for s in d['sources']]),
+                      sources.unreadable(home, _only(only)))

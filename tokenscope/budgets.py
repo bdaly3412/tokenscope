@@ -57,7 +57,7 @@ def observe(home, only, now, days, multipliers=None, notes=None, least=None):
                key=lambda x: x[0]['started_at'])
     times, silent = [r['started_at'] for r, _ in w], silent_writers(rows)
     lost = sorted(r['started_at'] for r in every if not answered(r))
-    results, short = None, set()
+    results, read, short = None, None, set()
     out = {}
     for key, span in SPAN.items():
         vals, uncovered, floors = [], 0, []
@@ -82,8 +82,10 @@ def observe(home, only, now, days, multipliers=None, notes=None, least=None):
                 v = floor if known == len(day) else None
             else:
                 if results is None:
-                    results = sources.load_tool_results(home, only, since=now - days * 86400)
-                blind = any(cache_write(r, silent) is None for r, _ in part)  # each could be a rebuild: not a 0
+                    results, read = sources.load_outputs(home, only, since=now - days * 86400)
+                # a cache write not reported could be a rebuild, and output not read could be waste: neither is a 0
+                blind = (any(cache_write(r, silent) is None for r, _ in part)
+                         or sources.output_coverage([r for r, _ in part], read)['not_checked'])
                 floor = gate.waste_tokens([r for r, _ in part], [x for x in results if end - span < (x['ts'] or 0) <= end])
                 v = None if blind else floor
             if v is None:
@@ -152,10 +154,15 @@ def _suggest(args):
             code = gate.CONFIG
     elif args.write:
         print('tokenscope budgets: nothing to write: no rule has enough history', file=sys.stderr)
+    from . import health
+
+    found = health.trust(home, args.profile, now - args.days * 86400)
     if args.json:
         print(json.dumps(dict(label=LABEL, days=args.days, percentile=args.percentile, headroom=args.headroom,
-                              budgets=budgets, rules=detail, written=written, **notes), indent=2))
+                              budgets=budgets, rules=detail, written=written, data_trust=found, **notes), indent=2))
         return code
+    if warn := health.line(found):
+        print(warn)
     print(f'tokenscope budgets suggest: weighted units are a proxy, not billing ({LABEL})')
     print(f'history: last {args.days} days, p{args.percentile:g} of each rolling period x {args.headroom:g} headroom, '
           'rounded up to 2 significant figures')

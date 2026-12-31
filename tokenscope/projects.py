@@ -139,6 +139,13 @@ class Folders:
             self._projects[at] = self._of(*at)
         return self._projects[at]
 
+    def named(self, name):
+        """The Project of a session whose source names it and gives no folder, as SDK events may."""
+        return Project(self._hash(f'name\0{name}'), name, True, False)
+
+    def _hash(self, text):
+        return hmac.digest(self._key[1], f'{SCHEME.decode()}\0{text}'.encode('utf-8', 'surrogatepass'), 'sha256')[:6].hex()
+
     def _of(self, root, cwd, home):
         home = self._spell(self._real(_plain(home)))
         at_home = lambda p: self._spell(self._real(p)) == home  # noqa: E731
@@ -155,8 +162,7 @@ class Folders:
             if head and not at_home(head):
                 folder, path = self._repository(head, home), head
         folder = folder or path
-        text = f'{SCHEME.decode()}\0{self._spell(folder)}'.encode('utf-8', 'surrogatepass')
-        return Project(hmac.digest(self._key[1], text, 'sha256')[:6].hex(), posixpath.basename(folder) or folder, found, gone)
+        return Project(self._hash(self._spell(folder)), posixpath.basename(folder) or folder, found, gone)
 
     @staticmethod
     def _exists(path):

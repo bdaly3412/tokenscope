@@ -9,8 +9,8 @@ from .attrib import _weighted_total, pct_text, projects_report, tools_report, us
 from .diagnose import DEFAULT_WEIGHTS, LABEL, usage_known
 from .diagnose import weighted as _weighted
 from .measure import add, answered, figure, model_of, pct_range, pct_range_text, public
-from .sources import (NO_SIZE, change_coverage, latest_contexts, load_attempts, load_config, load_sessions, load_tool_results,
-                      profile_starts, sid8, unreadable, unrecorded)
+from .sources import (NO_SIZE, change_coverage, latest_contexts, load_attempts, load_config, load_outputs, load_sessions,
+                      not_checked_text, output_coverage, profile_starts, sid8, unreadable, unrecorded)
 
 CAP = 160_000  # default reference size for the meter; set `cap` in <home>/tokenscope/alert-settings.json
 SOON, NOW = 120_000, 150_000
@@ -55,7 +55,7 @@ def build(home, only=None, days=1, now=None, home_dir=None, calendar=False, mult
     cur = [r for r in rows if r['started_at'] > start]
     prev = [r for r in rows if pstart <= r['started_at'] <= pend and r['started_at'] <= start]
     meta = load_sessions(home, only if scope_sessions else None)  # scope_sessions: session metadata stays inside `only`
-    results = [] if light else load_tool_results(home, only, since=start)  # light: the caller wants no tools/waste
+    results, read = ([], None) if light else load_outputs(home, only, since=start)  # light: the caller wants no tools/waste
     by = _weigh(cur, meta, mult)
     proj = projects_report(cur, meta, home_dir=home_dir, top=None, multipliers=mult)
     named = sorted((p for p in proj['projects'] if p['weighted'] is not None), key=lambda p: -p['weighted'])  # shares of known usage
@@ -75,7 +75,7 @@ def build(home, only=None, days=1, now=None, home_dir=None, calendar=False, mult
     covered = first is not None and first <= start and not unrecorded(starts, later, start)
     prev_covered = first is not None and first <= pstart and not uncovered
     unweighed = {r['profile'] for r in cur} - set(by['profile'])
-    return dict(label=LABEL, days=days, calendar=calendar, calls=len(cur),
+    out = dict(label=LABEL, days=days, calendar=calendar, calls=len(cur),
                 failed_calls=sum(r['outcome'] == 'failed' for r in cur),
                 weighted_bounds=public(span),
                 profiles_of_unknown_usage=sorted(unweighed),  # made calls, but none that can be weighed: not in by_profile
@@ -96,6 +96,12 @@ def build(home, only=None, days=1, now=None, home_dir=None, calendar=False, mult
                 top_context=max((n for n in sizes if n is not None), default=None if sizes else 0),
                 windows=[] if light else windows_report(load_attempts(home, only, since=now - 7 * 86400), now,
                                                         multipliers=mult, meta=meta, route_limits=cfg.get('routes'))['routes'])
+    if not light:  # as `waste` says it: without this an empty list reads as good news
+        out['tool_output'] = output_coverage(cur, read)
+    return out
+
+
+NOT_ALL_CHECKED = 'no waste finding in what was read; tool output was not all checked'
 
 
 def first_action(d):
@@ -104,6 +110,8 @@ def first_action(d):
     best = max(d['waste'], key=lambda f: f['tokens'], default=None)
     if best:
         return f"{best['kind'].replace('_', ' ')} ({best['tokens']:,} tokens, worst: {best['worst']}): {best['fix']}"
+    if (d.get('tool_output') or {}).get('not_checked'):
+        return NOT_ALL_CHECKED
     if d['by_model'] and d['by_model'][0][1] >= 50 and d.get('share_basis') != 'known usage':  # usage share alone is no evidence for a model change (optimise R05)
         model, pct = d['by_model'][0]
         return (f'{model} is {pct}% of weighted use; usage share alone does not justify a model change '
@@ -128,6 +136,8 @@ def render(d, name):
     if d.get('silent_profiles'):
         chg += f"; no calls from {', '.join(d['silent_profiles'])} this period (stopped, or not recording)"
     wt = figure(d['weighted'], d.get('unknown_usage_calls'))
+    cov = d.get('tool_output') or dict(status='checked', not_checked=[])
+    none = dict(not_checked='not checked', partial='none found in what was read').get(cov['status'], 'none found')
     lines = [f"tokenscope {name}: {span}, {d['calls']:,} calls, {wt} weighted units"
              + (f" ({d['unknown_usage_calls']:,} calls with unknown usage left out"
                 + (f", {d['failed_calls']:,} failed" if d.get('failed_calls') else '') + ')' if d.get('unknown_usage_calls') else '')
@@ -135,10 +145,13 @@ def render(d, name):
              f"({d['label']}), {chg}",
              f"model:   {f(d['by_model'])}", f"profile: {f(d['by_profile'])}",
              f"project: {f([(k, round(100 * v / (d['weighted'] or 1))) for k, v in d['by_project']])}",
-             'tool re-read (est. tokens): ' + (', '.join(f"{t['tool']} {t['reread_tokens']:,}" for t in d['tools']) or 'n/a')]
-    lines += [f"waste:   {w['kind']} x{w['count']} = {w['tokens']:,} tokens" for w in d['waste'][:3]] or ['waste:   none found']
+             'tool re-read (est. tokens): ' + (', '.join(f"{t['tool']} {t['reread_tokens']:,}" for t in d['tools'])
+                                                 or ('not checked' if cov['status'] == 'not_checked' else 'n/a'))]
+    lines += [f"waste:   {w['kind']} x{w['count']} = {w['tokens']:,} tokens" for w in d['waste'][:3]] or [f'waste:   {none}']
     if d.get('waste_unknown_calls'):
         lines[-1] += f" ({d['waste_unknown_calls']:,} calls did not report cache writes: rebuilds may be missing)"
+    if cov['not_checked']:
+        lines.append(not_checked_text(cov))
     for route, w in d['windows'].items():
         if all(w[k]['limit'] == 'unknown' for k in ('5h', 'week')):  # no known limit: no budget text, show use vs own 7d peak
             def peak(k):  # peak_in_data is the highest rolling window total inside the loaded 7-day data, not an all-time peak

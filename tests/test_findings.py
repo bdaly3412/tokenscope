@@ -176,6 +176,36 @@ def test_cheaper_calls_or_no_change_verify_nothing(world, after, passed, state):
     assert state != 'unconfirmed' or e['verdict'] == 'improved per call (quality not checked)'
 
 
+@pytest.mark.parametrize('after, passed', [(STEADY, 'all'), (STEADY, 15), (BROKEN, 15), (TRIPLE, 'all')])
+def test_other_work_after_the_change_verifies_and_rejects_nothing(world, after, passed):
+    """#212, the whole way: cheaper, dearer or less accepted work, but in another project."""
+    world.work(BROKEN)
+    fid = world.found()['id']
+    world.run(world.life(fid)['next']['command'])
+    world.work(after, passed=passed, project='/w/beta')
+    world.experiment('stop', f'{fid.lower()}-1')
+    life = world.life(fid)
+    e, = life['experiments']
+    assert e['state'] == 'inconclusive' and e['verdict'].startswith('inconclusive (project mix shifted)') and 'monitoring' not in e, e
+    assert 'NO LONGER HOLDS' not in world.optimise() and 'project mix shifted' in world.optimise('--explain', fid)
+
+
+def test_a_result_that_spans_two_kinds_of_work_cannot_be_said_to_hold(world, monkeypatch):
+    """A result recorded before #212 can be 'improved' over a shift. Later work between the two mixes is near both."""
+    kept = ex.kept
+
+    def spanning(*a):
+        folders = ex.projects.of(a[2])
+        alpha, beta = (folders.stamp(folders.project(dict(cwd=None, root=f'/w/{x}'))) for x in ('alpha', 'beta'))
+        return dict(kept(*a), projects=[{alpha: 100.0}, {alpha: 72.0, beta: 28.0}])
+    monkeypatch.setattr(ex, 'kept', spanning)
+    fid, _ = verified(world)
+    world.work(STEADY, n=34, days=1.5)
+    world.work(STEADY, n=6, days=1.5, project='/w/beta')
+    _, m = monitoring(world, fid)
+    assert m['result'] == 'cannot_tell' and 'project mix shifted' in m['reason'], m
+
+
 # --- does it still hold? ------------------------------------------------------------------------------------------------
 
 def monitoring(world, fid):

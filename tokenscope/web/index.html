@@ -10,108 +10,63 @@
 <script type="module" src="/static/app.js"></script>
 </head>
 <body>
-<a class="skip" href="#sec-attention">Skip to what needs attention</a>
+<a class="skip" href="#main">Skip to the report</a>
 <header class="top">
-  <div class="brand"><span class="mark" aria-hidden="true"></span><span class="name">tokenscope</span><span class="where">127.0.0.1 &middot; read-only &middot; local</span></div>
-  <div class="controls" role="group" aria-label="Scope">
-    <div class="picker" id="picker">
-      <button type="button" class="btn pick" id="agent-btn" aria-haspopup="true" aria-expanded="false" aria-controls="agent-panel">
-        <span class="pk">Agents</span><span id="agent-current">All agents</span><span class="chev" aria-hidden="true"></span>
-      </button>
-      <div class="pop" id="agent-panel" role="group" aria-label="Choose agents" hidden>
-        <label class="pl" for="agent-q">Find an agent</label>
-        <input type="search" id="agent-q" placeholder="Type part of a name" autocomplete="off" spellcheck="false" aria-describedby="agent-count">
-        <ul class="opts" id="agent-list" aria-label="Agents"></ul>
-        <p class="pcount" id="agent-count" aria-live="polite"></p>
-        <div class="prow">
-          <button type="button" class="linkbtn" id="agent-more" aria-pressed="false"></button>
-          <button type="button" class="linkbtn" id="agent-done">Done</button>
+  <div class="in">
+    <a class="brand" href="#main"><svg width="17" height="18" aria-hidden="true"><path class="s ch" d="M2 3V13M8.5 5V16M15 2V12"/></svg>tokenscope</a>
+    <nav class="rail" aria-label="Sections">
+      <a href="#sec-trend">Timeline</a><a href="#sec-look">Findings</a><a href="#sec-context">Context</a><a href="#sec-sessions">Sessions</a><a href="#sec-change">Before and after</a><a href="#sec-tools">Tools</a>
+    </nav>
+    <div class="controls" role="group" aria-label="Scope">
+      <div class="picker" id="picker">
+        <button type="button" class="btn" id="agent-btn" aria-haspopup="true" aria-expanded="false" aria-controls="agent-panel">
+          <span class="sr">Agents:</span><span id="agent-current">All agents</span><svg width="10" height="6" aria-hidden="true"><path class="ico" d="M1 1l4 4 4-4"/></svg>
+        </button>
+        <div class="pop" id="agent-panel" role="group" aria-label="Choose agents" hidden>
+          <label class="pl" for="agent-q">Find an agent</label>
+          <input type="search" id="agent-q" placeholder="Type part of a name" autocomplete="off" spellcheck="false" aria-describedby="agent-count">
+          <ul class="opts" id="agent-list" aria-label="Agents"></ul>
+          <p class="pcount" id="agent-count" aria-live="polite"></p>
+          <div class="prow">
+            <button type="button" class="lnk" id="agent-more" aria-pressed="false"></button>
+            <button type="button" class="lnk" id="agent-done">Done</button>
+          </div>
         </div>
       </div>
+      <div class="seg" id="days" role="group" aria-label="Date range"></div>
+      <div class="fresh"><span id="age"></span><button type="button" class="btn quiet" id="refresh">Refresh</button></div>
     </div>
-    <div class="seg" id="days" role="group" aria-label="Date range"></div>
-    <button type="button" class="btn" id="refresh">Refresh</button>
-    <span class="age" id="age" role="status"></span>
   </div>
 </header>
 
-<nav class="rail" aria-label="Profiler">
-  <a href="#main">Overview</a><a href="#sec-trend">Sources</a><a href="#sec-look">Findings</a>
-  <a href="#sec-sessions">Sessions</a><a href="#sec-tools">Tools</a><a href="#sec-anoms">Anomalies</a><a href="#sec-context">Cache</a>
-</nav>
-<main id="main">
-  <noscript><p class="notice">The dashboard needs JavaScript. Nothing is loaded from other sites.</p></noscript>
+<main id="main" tabindex="-1">
+  <noscript><p>The dashboard needs JavaScript. Nothing is loaded from other sites.</p></noscript>
   <div id="onboarding" hidden></div>
-  <p class="scope" id="scope-line" aria-live="polite"></p>
-
-  <section class="block" aria-labelledby="h-over">
-    <h1 class="sh" id="h-over">Consumption</h1>
-    <a class="signal" href="#sec-ctx" id="urgent" hidden></a>
-    <div class="stats" id="sec-head" aria-busy="true"></div>
-    <p class="leadline" id="lead-line"></p>
-    <a class="signal" href="#sec-look" id="signal" hidden></a>
-  </section>
-
-  <section class="block" aria-labelledby="h-where">
-    <h2 class="sh" id="h-where">Consumption by day and source</h2>
-    <div class="grid">
-      <section class="panel c7" id="sec-trend" aria-labelledby="h-trend" aria-busy="true">
-        <div class="ph"><h3 id="h-trend">Relative usage per day</h3><span class="meta">weighted units &middot; UTC days</span></div>
-        <div class="body"></div>
-      </section>
-      <section class="panel c5" id="sec-usage" aria-labelledby="h-usage" aria-busy="true">
-        <div class="ph"><h3 id="h-usage">Leading agents and models</h3><span class="meta" id="usage-meta"></span></div>
-        <div class="body"></div>
-      </section>
+  <p class="sr" id="scope-line" aria-live="polite"></p>
+  <div class="opening">
+    <div class="lead" id="lead">
+      <section id="sec-head" aria-label="Total usage" aria-busy="true"></section>
+      <section class="now" id="sec-ctx" aria-label="Context now" aria-busy="true"></section>
     </div>
-  </section>
-  <section class="block" id="sec-attention" aria-labelledby="h-att">
-    <h2 class="sh" id="h-att">Diagnosis</h2>
-    <div class="att">
-      <section class="panel ctxs" id="sec-ctx" aria-labelledby="h-ctx" aria-busy="true">
-        <div class="ph"><h3 id="h-ctx">Context status</h3></div>
-        <div class="body"></div>
-      </section>
-      <section class="panel look" id="sec-look" aria-labelledby="h-look" aria-busy="true">
-        <div class="ph"><h3 id="h-look">Findings</h3><span class="meta" id="look-meta"></span></div>
-        <div class="body"></div>
-      </section>
-    </div>
-  </section>
-
-  <section class="block" aria-labelledby="h-investigate">
-    <h2 class="sh" id="h-investigate">Session explorer</h2>
-    <div class="grid">
-      <section class="panel c12" id="sec-sessions" aria-labelledby="h-sessions" aria-busy="true">
-        <div class="ph"><h3 id="h-sessions">Compare sessions</h3><span class="meta" id="sessions-meta"></span></div>
-        <div class="body"></div>
-      </section>
-    </div>
-  </section>
-
-  <section class="block" id="sec-tools" aria-labelledby="h-tools">
-    <h2 class="sh" id="h-tools">Tool exposure</h2>
-    <details id="tools-report">
-      <summary>Inspect tool results and estimated re-reads</summary>
-      <div id="tools-body"></div>
-    </details>
-  </section>
-  <section class="block" aria-labelledby="h-adv">
-    <h2 class="sh" id="h-adv">Anomalies and reuse</h2>
-    <div class="grid">
-      <section class="panel c6" id="sec-anoms" aria-labelledby="h-anoms" aria-busy="true">
-        <div class="ph"><h3 id="h-anoms">Unusual activity</h3><span class="meta">against your own baseline</span></div>
-        <div class="body"></div>
-      </section>
-      <section class="panel c6" id="sec-context" aria-labelledby="h-context" aria-busy="true">
-        <div class="ph"><h3 id="h-context">Context and cache</h3><span class="meta">measured from the ledger</span></div>
-        <div class="body"></div>
-      </section>
+    <section id="sec-data" aria-label="Data check" aria-busy="true"></section>
+  </div>
+  <section class="sheet tl" id="sec-trend" aria-label="Timeline" aria-busy="true"></section>
+  <section class="sec" id="sec-look" aria-label="Findings" aria-busy="true"></section>
+  <section class="sec" id="sec-context" aria-label="What fills the context"></section>
+  <section class="sec" id="sec-sessions" aria-label="Sessions" aria-busy="true"></section>
+  <section class="sec" id="sec-change" aria-label="Before and after" aria-busy="true"></section>
+  <section class="sec" id="sec-tools" aria-label="Tools and models">
+    <div id="sec-usage" aria-busy="true"></div>
+    <div>
+      <h3>Tools</h3>
+      <p class="sub">Calls, result sizes and round trips for each tool. Tool results are read when you open this.</p>
+      <details id="tools-report"><summary>Open the tool table</summary><div id="tools-body"></div></details>
     </div>
   </section>
 </main>
-<footer class="foot">
-  <p>Weighted units are a relative usage estimate, not a bill: no dollar figures and no savings are claimed. <span class="tag m"><i></i>measured</span> counts come from the ledger as the provider reported them; <span class="tag e"><i></i>estimate</span> values are derived (for example tool-result tokens are characters / 4). Nothing here contains prompts, replies, file paths or raw session ids.</p>
+<footer>
+  <p>Read from files on this computer, and never changed. Weighted units compare usage: they are not a price, a bill or a saving. No prompts, replies, file paths or raw session ids are shown.</p>
+  <p class="key"><span><i class="sq ck"></i>solid: measured, as the provider reported it</span><span><i class="sq est"></i>hatched: estimated by TokenScope</span></p>
 </footer>
 </body>
 </html>

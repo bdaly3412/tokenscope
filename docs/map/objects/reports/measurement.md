@@ -26,6 +26,7 @@ Reports used to decide for themselves, and disagreed: a missing cache counter wa
 - Who never reports cache writes, so that their 0 is unknown: `tokenscope/measure.py:silent_writers`, `tokenscope/measure.py:cache_write`. Every rebuild count goes through them.
 - A rate over the calls that reported it, and the least a share can be: `tokenscope/measure.py:cache_read_share`, `tokenscope/measure.py:least_share`.
 - A claim (cheaper, dearer) survives every missing number: `tokenscope/claims.py:worst_case`, `tokenscope/claims.py:cheaper`. A failed call's assumed limit: `tokenscope/measure.py:claim_bounds`.
+- Calls that a source counted and never stored raise only the high end: `tokenscope/capture.py:load`, on the [health](health.md) card.
 - Session ids are unique per profile only: `tokenscope/measure.py:session_key`, `tokenscope/measure.py:separate_sessions`.
 
 ## Connected to

@@ -12,6 +12,7 @@ from statistics import median
 from .attrib import _weighted_total
 from .diagnose import DEFAULT_WEIGHTS, _multiplier, usage_known
 from .measure import cache_write, session_key, silent_writers
+from .sources import not_checked_text, output_coverage
 
 BASE_CUTS = (5_000, 10_000, 15_000)
 CAPS, CLIPS, MASKS = (60_000, 80_000, 100_000, 120_000), (2_000, 5_000, 10_000, 20_000), (5, 10, 20)
@@ -83,11 +84,16 @@ def _delta(sessions, results, weights, mult, meta, refetch, summary, **policy):
     return by
 
 
-def whatif(rows, results, meta, days, weights=None, multipliers=None, summary=4000, refetch=0.10, rewrite_base=False):
+def whatif(rows, results, meta, days, weights=None, multipliers=None, summary=4000, refetch=0.10, rewrite_base=False,
+           read=None):
     """Unknown usage is never summed as 0: a row whose usage is unknown (diagnose.usage_known) is left out and counted,
     and a main session with any such call is left out whole (the replay needs every prompt size in order). A profile
-    with no row left has weighted units None (unknown)."""
+    with no row left has weighted units None (unknown). `read` (``sources.load_outputs``) says whose tool output was read: a
+    profile with none has no result of the clip and mask policies, and neither has the total. The same holds for the
+    idle hand-off where the call after such a gap is of a provider that never reports cache writes."""
     weights = {**DEFAULT_WEIGHTS, **(weights or {})}
+    cov = output_coverage(rows, read) if read else dict(status='checked', not_checked=[])
+    blind = {p for p in cov['not_checked'] if output_coverage([r for r in rows if r['profile'] == p], read)['status'] == 'not_checked'}
     profiles = {r['profile'] for r in rows}
     unknown = [r for r in rows if not usage_known(r)]
     lost = [r for r in unknown if r['kind'] == 'main' and r['session_id']]
@@ -115,13 +121,15 @@ def whatif(rows, results, meta, days, weights=None, multipliers=None, summary=40
     pol += [('hand off after >1h idle rebuild', dict(idle=True))]
     pol += [(f'clip terminal only to {k // 1000}K', dict(clip=k, only='terminal')) for k in CLIPS]
     silent = silent_writers(rows)  # a rebuild shows only in a write: with none reported, that policy has no known effect
-    blind = {b['profile'] for calls in mains.values() for a, b in zip(calls, calls[1:]) if cache_write(b, silent) is None
-             and (b['started_at'] or 0) - (a['ended_at'] or a['started_at'] or 0) > IDLE_GAP}
+    unseen = {b['profile'] for calls in mains.values() for a, b in zip(calls, calls[1:]) if cache_write(b, silent) is None
+              and (b['started_at'] or 0) - (a['ended_at'] or a['started_at'] or 0) > IDLE_GAP}
     out = []
     for name, kw in pol:
-        dark = blind if kw.get('idle') else ()
+        # clip and mask act on tool results, a hand-off on a cache write: where that was not read or reported, no answer
+        dark = blind if 'clip' in kw or 'mask' in kw else unseen if 'idle' in kw else set()
         d = _delta(mains, res, weights, multipliers, meta, refetch, summary, rewrite_base=rewrite_base, **kw)
-        out.append(dict(policy=name, by_profile={p: round(d.get(p, 0)) if p in base and p not in dark else None for p in sorted(profiles)},
+        out.append(dict(policy=name, by_profile={p: round(d.get(p, 0)) if p in base and p not in dark else None
+                                                 for p in sorted(profiles)},
                         total=round(sum(d.values())) if base and not dark else None))
     one_m = defaultdict(float)
     for (_, sid), calls in mains.items():
@@ -139,7 +147,7 @@ def whatif(rows, results, meta, days, weights=None, multipliers=None, summary=40
                 cut[p][x] -= min(x, _n(c, 'cached_input_tokens')) * weights['cache_read'] * m
     base_prompt = {p: dict(sessions=len(v), median_base=round(median(v)), delta={str(x): round(cut[p][x]) for x in BASE_CUTS})
                    for p, v in sorted(bases.items())}
-    return dict(label=LABEL, days=days, base_prompt=base_prompt, summary_tokens=summary, refetch_share=refetch,
+    return dict(label=LABEL, days=days, tool_output=cov, base_prompt=base_prompt, summary_tokens=summary, refetch_share=refetch,
                 assumptions=(f'compress/idle reset context to session base + {summary:,}-token summary (summary written once; base '
                              f'{"rewritten too" if rewrite_base else "stays cached for compress, rewritten after idle"}; summary output charged); '
                              f'clip/mask refetch penalty = {refetch:.0%} of removed tokens written + read once; no cache-prefix '
@@ -164,10 +172,16 @@ def render(d):
                      f"{lo['unknown_usage_sessions']:,} main sessions with such a call left out whole "
                      f"(+{lo['known_rows_in_those_sessions']:,} known calls"
                      + (f"; profiles {', '.join(lo['session_profiles'])}: partial" if lo['session_profiles'] else '') + ')')
+    cov = d['tool_output']
+    if cov['not_checked']:
+        lines.append(not_checked_text(cov) + ' Clip and mask policies cover what was read only.')
     lines.append(f"{'policy':<34}{'total':>14}{'%':>8}  by profile (%)")
     for p in d['policies']:
-        lines.append(f"{p['policy']:<34}{'unknown' if p['total'] is None else format(p['total'], '+,'):>14}{pct(p['total'], tot):>8}  " +
-                     ' '.join(f"{n[:6]} {pct(p['by_profile'][n], d['baseline']['by_profile'][n])}" for n in profs))
+        gap = 'not checked' if cov['not_checked'] and p['policy'].startswith(('clip', 'mask')) else 'unknown'
+        by = (gap if p['by_profile'][n] is None and n in cov['not_checked'] else pct(p['by_profile'][n], d['baseline']['by_profile'][n])
+              for n in profs)
+        lines.append(f"{p['policy']:<34}{gap if p['total'] is None else format(p['total'], '+,'):>14}"
+                     f"{'' if p['total'] is None else pct(p['total'], tot):>8}  " + ' '.join(f'{n[:6]} {v}' for n, v in zip(profs, by)))
     m = d['one_m_below_160k']
     share = f'{100 * m["total"] / tot:.1f}%' if tot else 'unknown' if tot is None else 'n/a'
     lines.append(f"1M-variant sessions that never exceeded 160K: {m['total']:,} weighted units ({share} of total; "

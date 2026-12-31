@@ -5,9 +5,10 @@
   "description": "Daily aggregates that outlive the ledger's rows, and whether the last days were more efficient than the days before. Null means unknown, never zero.",
   "type": "object",
   "required": ["schema", "label", "question", "answer", "reasons", "verdict", "days", "day_basis", "profiles", "periods", "cost", "quality",
-    "changes", "experiments", "notes", "daily", "store"],
+    "configuration", "changes", "experiments", "capture", "notes", "daily", "store"],
   "properties": {
     "schema": { "const": "tokenscope.history.v1" },
+    "data_trust": {"type": "object", "description": "Whether the data behind this report has known gaps (docs/measurement.md, \"Data health\").", "required": ["state", "calls", "undated_calls", "unknown_usage_calls", "dropped_events", "unreadable_ledgers", "stored_from", "capture", "reasons"], "additionalProperties": false, "properties": {"state": {"enum": ["no_known_gaps", "partial", "unreadable", "no_data"]}, "calls": {"type": "integer", "minimum": 0}, "undated_calls": {"type": "integer", "minimum": 0}, "unknown_usage_calls": {"type": "integer", "minimum": 0}, "dropped_events": {"type": ["integer", "null"], "minimum": 0}, "unreadable_ledgers": {"type": "array", "items": {"type": "string"}}, "stored_from": {"type": "object", "description": "Ledgers that hold only a part of the window: name, and the time (epoch seconds) from which their calls are stored.", "additionalProperties": {"type": "number"}}, "capture": {"type": "object", "description": "Per ledger, whether every call was recorded: reconciled or known_gap by the source's own totals, else not_checked. Not the same as counters being filled in.", "additionalProperties": {"enum": ["reconciled", "known_gap", "not_checked"]}}, "reasons": {"type": "array", "items": {"type": "string"}}}},
     "label": { "type": "string" },
     "question": { "type": "string" },
     "answer": { "enum": ["yes", "no", "cannot_tell"] },
@@ -16,6 +17,8 @@
     "days": { "type": "integer", "minimum": 7 },
     "day_basis": { "type": "string" },
     "profiles": { "type": "array", "items": { "type": "string" } },
+    "capture": { "type": "object", "description": "Per profile, whether every call was recorded, by the source's own totals.",
+      "additionalProperties": { "enum": ["reconciled", "known_gap", "not_checked"] } },
     "periods": {
       "type": "object",
       "required": ["before", "after"],
@@ -42,18 +45,46 @@
           "properties": { "status": { "type": "string" }, "reason": { "type": ["string", "null"] } } }
       ]
     },
+    "configuration": {
+      "type": "array",
+      "description": "Whether the answer may be tied to the configuration, for each profile with calls judged by itself. Never yes or no when the agent's version, models or projects changed or are not known.",
+      "items": {
+        "type": "object",
+        "required": ["profile", "answer", "reasons", "changed", "not_known", "settings"],
+        "properties": {
+          "profile": { "type": "string" },
+          "answer": { "enum": ["yes", "no", "cannot_tell"] },
+          "reasons": { "type": "array", "items": { "type": "string" }, "description": "Why it cannot be told. Empty for yes and no." },
+          "changed": { "type": "array", "items": { "type": "string" }, "description": "Settings whose mix of values shifted by more than 15 points of the main calls." },
+          "not_known": { "type": "array", "items": { "type": "string" }, "description": "Settings of which too many calls recorded nothing to say whether they changed." },
+          "settings": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "required": ["changed", "before", "after"],
+              "properties": {
+                "changed": { "type": ["boolean", "null"] },
+                "before": { "$ref": "#/$defs/mix" },
+                "after": { "$ref": "#/$defs/mix" }
+              }
+            }
+          }
+        }
+      }
+    },
     "changes": {
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["day", "profile", "what", "name", "before", "after"],
+        "required": ["day", "profile", "what", "name", "before", "after", "period"],
         "properties": {
           "day": { "type": "string" },
           "profile": { "type": "string" },
-          "what": { "enum": ["setting", "model", "profile"] },
+          "what": { "enum": ["setting", "version", "model", "profile"] },
           "name": { "type": "string" },
-          "before": { "type": ["string", "null"] },
-          "after": { "type": ["string", "null"] }
+          "before": { "type": ["string", "null"], "description": "The old value. 'in use' when a model, profile or value was last seen on this day." },
+          "after": { "type": ["string", "null"], "description": "The new value. 'in use' when a model, profile or value was first seen on this day." },
+          "period": { "enum": ["earlier", "between", "later"], "description": "Inside one of the two periods, or between them." }
         }
       }
     },
@@ -114,6 +145,14 @@
   "$defs": {
     "bounds": { "type": ["array", "null"], "items": { "type": ["integer", "null"] }, "minItems": 2, "maxItems": 2,
       "description": "[low, high]. A null high end means there is no upper limit: some usage was not reported, or the time was not wholly recorded." },
+    "mix": {
+      "type": "object",
+      "required": ["percent", "not_recorded"],
+      "properties": {
+        "percent": { "type": "object", "additionalProperties": { "type": "number" }, "description": "{value: percent of the period's main calls}." },
+        "not_recorded": { "type": "number", "description": "Percent of the main calls whose value is not known." }
+      }
+    },
     "counter": {
       "type": "object",
       "required": ["reported", "calls_reporting", "calls_not_reporting"],

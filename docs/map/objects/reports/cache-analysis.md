@@ -26,7 +26,7 @@ Cache-bust has to see the request before it is sent, so it has a hook side and a
 - `cachesim.py`: offline simulation over state.db turns and ledger rows; text is compared in process and never output: `tokenscope/cachesim.py:load_turns`, `tokenscope/cachesim.py:simulate`, `tokenscope/cachesim.py:SCHEMA`. Claude Code transcripts are not read.
 - Unknown-cost turns fill the simulated cache but are never counted as savings: `tokenscope/cachesim.py:simulate`.
 - `compress.py`: measured before/after of rows with `aux_task == 'compression'`: `tokenscope/compress.py:events`, `tokenscope/compress.py:audit`.
-- In `tokenscope/compress.py:events` a next call with unknown cache reads is `unreported`, neither rebuilt nor kept. `experiment` counts it against the change.
+- In `tokenscope/compress.py:events` a next call with unknown cache reads is `unreported`, neither rebuilt nor kept. `experiment` counts it against the change. The cache write after a compression is null for a provider that never reports one; a rebuild is judged by reads.
 - `cache-sim` prices need a configured multiplier (`tokenscope/counterfactual.py:price_factor`), unlike the usage reports' 1.0 default.
 
 ## Connected to

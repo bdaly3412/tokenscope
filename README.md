@@ -42,9 +42,9 @@ It answers questions such as:
 It does not give a bill or your plan's quota, and no finding has yet been shown to lower cost per success. [What is established and what is not](#evidence).
 
 <p align="center">
-  <a href="docs/img/dashboard-overview.png"><img src="docs/img/dashboard-overview.png" alt="TokenScope dashboard: a context hand-off warning, three ranked findings marked as observed, each with a suggested change, then totals for calls, tokens, cache reads and weighted units" width="900"></a>
+  <a href="docs/img/dashboard-overview.png"><img src="docs/img/dashboard-overview.png" alt="TokenScope dashboard: 117M tokens in 14 days, how full the chat of each of three agents is, and a timeline of usage by agent, cache use and sessions per day, with one day read out beside it" width="900"></a>
   <br>
-  <sub><code>tokenscope dashboard</code> on the built-in synthetic demo, in an earlier layout. No real usage data.</sub>
+  <sub><code>tokenscope dashboard</code> on the built-in synthetic demo. No real usage data.</sub>
 </p>
 
 ## Quick start
@@ -178,7 +178,7 @@ TokenScope is pre-1.0. Known measurement gaps are tracked in the [1.0 issue](htt
 | [Your own agent](docs/sdk.md) | Python SDK, or `tokenscope record` | No | Usage events, no content |
 <!-- sources:end -->
 
-This is the most each source can provide. What your own data supports is reported per window in `optimise --json` under `capabilities` ([detail](docs/recommendations.md#source-capabilities)). The dashboard's tool-output findings cover Hermes only.
+This is the most each source can provide. What your own data supports is reported per window in `optimise --json` under `capabilities` ([detail](docs/recommendations.md#source-capabilities)).
 
 Missing yours? [Request an integration](https://github.com/bdaly3412/tokenscope/issues/new?template=integration_request.yml).
 
@@ -200,7 +200,7 @@ Missing yours? [Request an integration](https://github.com/bdaly3412/tokenscope/
 | `hermes tokenscope status`, `doctor` | Is the ledger healthy, and were any rows dropped? (without Hermes, `doctor` finds the default home†; `status` needs `--db <ledger file>`) |
 | `health`† | Can this data be trusted? Facts and reasons for every ledger (in Hermes, `hermes tokenscope health`) |
 
-`profile`, `tools`, `waste` and, in the latest release, `optimise` read tool output from Hermes unless you add `--source claude-code` or `--source all`. Codex and OpenCode results need `--source all`†, the default for `optimise` on `main`. Most reports take `--json`. See the [full command reference](docs/commands.md).
+`profile`, `tools`, `waste` and `optimise` read tool output from Hermes in the latest release unless you add `--source claude-code` or `--source all`. On `main`† they default to `--source all`, which also reads Codex and OpenCode results. Most reports take `--json`. See the [full command reference](docs/commands.md).
 
 ## Install
 

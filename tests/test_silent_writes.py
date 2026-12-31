@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from tokenscope import (attrib, breakdown, budgets, cachebust, composition, core, dashboard_data, diagnose, experiment, gate, mcpserver,
+from tokenscope import (attrib, breakdown, budgets, cachebust, composition, compress, core, dashboard_data, diagnose, experiment, gate, mcpserver,
                         measure, optimise, profile, sources, whatif)
 from tokenscope.cli import main
 
@@ -173,3 +173,35 @@ def test_writes_per_verified_success_are_not_0_for_a_silent_provider():
         r['cached_input_tokens'] = 5_000
     found, = optimise.r16_workload(combine(*parts))
     assert found['observation']['later']['cache_write_per_success'] == dict(value=None, ci95=None, n=0)
+
+
+def test_a_day_and_a_session_of_the_dashboard_say_that_rebuilds_are_not_reported(tmp_path):
+    for calls, silent in ((CALLS, True), (CALLS + REPORTS, False)):
+        home = home_of(ledger(tmp_path / str(len(calls)), calls))
+        rows = sources.load_attempts(home)
+        days = [b['cache'] for b in breakdown.trend_report(rows, {}, 3, NOW, covered_from=0, detail=True)['buckets']]
+        busy = [c for c in days if c['read_units']]
+        assert {c['rebuilds'] for c in busy} == {c['rebuilt_tokens'] for c in busy} == {c['rebuilt_units'] for c in busy} == ({None} if silent else {0})
+        assert sum(c['rebuild_unknown_calls'] for c in days) == (3 if silent else 0) and not any(c['unknown_calls'] for c in days)
+        assert days[0]['rebuilds'] == 0  # a day without calls had none
+        session = next(s for s in breakdown.sessions_report(rows, {}, profile_calls=True)['sessions'] if s['calls'] == 3)
+        assert {p['write'] for p in session['points']} == ({None} if silent else {0})
+
+
+def test_what_a_silent_provider_wrote_after_a_compression_is_unknown():
+    row = lambda at, kind='main', read=50_000, write=0, model='gpt': dict(profile='p', session_id='s', provider='x', model=model, kind=kind, started_at=at,
+        ended_at=at, aux_task='compression' if kind != 'main' else None, outcome='success', input_tokens=60_000, cached_input_tokens=read, cache_write_tokens=write)
+    rows = [row(1), row(2, 'auxiliary', 0), row(3, read=0), row(4)]
+    assert [(e['cw_after'], e['rebuild']) for e in compress.events(rows)] == [(None, True)]  # the reads still show the rebuild
+    assert compress.events(rows + [row(0, write=1)])[0]['cw_after'] == 0
+
+
+def test_one_policy_of_whatif_does_not_blank_another(tmp_path):
+    """Tool output that was not read hides clip and mask, a silent provider the idle hand-off: neither hides the other."""
+    rows = sources.load_attempts(home_of(ledger(tmp_path)))
+    known = lambda read: {p['policy'] for p in whatif.whatif(rows, [], {}, 7, read=read)['policies'] if p['total'] is not None}
+    every = {p['policy'] for p in whatif.whatif(rows, [], {}, 7)['policies']}
+    assert known(None) == every - {IDLE}
+    assert known(dict(hermes=set(), agents={})) == {p for p in every if p.startswith('compress')}
+    rows = sources.load_attempts(home_of(ledger(tmp_path / 'b', CALLS + REPORTS)))
+    assert known(dict(hermes=set(), agents={})) == {p for p in every if p.startswith('compress')} | {IDLE}
