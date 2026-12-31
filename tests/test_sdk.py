@@ -280,6 +280,16 @@ def test_cli_exit_codes_and_dry_run(tmp_path, capsys, monkeypatch):
     monkeypatch.setenv('TOKENSCOPE_MAX_BYTES', 'lots')
     assert main(['record', str(src), '--home', home]) == 3
 
+def test_record_reads_stdin_as_utf8_and_splits_lines_at_newlines_only(tmp_path, capsys, monkeypatch):
+    data = '\ufeff' + json.dumps(ev(event_id='a')) + '\r\n' + json.dumps(ev(event_id='b', model='x\u2028y'), ensure_ascii=False) + '\n{}\n'
+    monkeypatch.setattr('sys.stdin', io.TextIOWrapper(io.BytesIO(data.encode()), encoding='cp1252'))  # a Windows console
+    assert main(['record', '--home', str(tmp_path)]) == 1
+    out = capsys.readouterr().out
+    assert 'written 1, duplicates 0, rejected 2' in out and 'line 2: model' in out and 'line 3: missing' in out
+    monkeypatch.setattr('sys.stdin', io.TextIOWrapper(io.BytesIO(b'\xff\xfe{'), encoding='utf-8'))
+    assert main(['record', '--home', str(tmp_path)]) == 3
+
+
 def test_measurement_health_observed_evidence(tmp_path, capsys, monkeypatch):
     """Coverage is per observed row, not lifetime/agent liveness or an efficiency verdict."""
     home = tmp_path / 'home'
