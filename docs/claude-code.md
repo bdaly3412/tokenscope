@@ -8,7 +8,8 @@ results. No network, no model call, nothing leaves the machine.
 
 ```
 tokenscope ingest claude-code [--claude-dir DIR] [--since DAYS] [--dry-run] [--json] [--home HOME]
-tokenscope tools|waste --source hermes|claude-code|all [--claude-dir DIR]
+tokenscope tools [--source hermes|claude-code|all] [--claude-dir DIR]
+tokenscope waste [--source hermes|claude-code|all] [--claude-dir DIR]
 ```
 
 `--source all`, the default, reads transcripts only when the home has ingested Claude Code, or with `--claude-dir`. `--source claude-code` always reads them and reports Claude Code alone.
