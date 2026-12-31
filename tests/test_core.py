@@ -1,6 +1,10 @@
 import json
 import sqlite3
+from types import SimpleNamespace
 
+import pytest
+
+from tokenscope import core
 from tokenscope.core import inspect_task, record, summary
 
 
@@ -86,3 +90,31 @@ def test_stats_cli_preserves_field_coverage_and_failed_only_task(tmp_path, capsy
     failed = rows['hermes:failed-only']
     assert failed['failed'] == failed['requests'] == 1
     assert failed['input_tokens'] is None and failed['field_coverage']['input_tokens'] == 0
+
+
+def test_text_for_a_terminal_keeps_line_breaks_and_escapes_what_acts_on_it():
+    assert core.plain('a\x07\x1b[31m\n\tb\u202e\U000e0001\ud800\u00e9') == 'a\\u0007\\u001b[31m\n\tb\\u202e\\udb40\\udc01\\ud800\u00e9'
+
+
+def test_a_ledger_over_the_default_limit_gets_room_for_a_quarter_more(monkeypatch):
+    """What it holds, and what one write of all of it takes beside it, doubled from the default until a quarter more fits."""
+    monkeypatch.setattr(core, '_stored_settings', lambda db: {})
+    monkeypatch.delenv(core.MAX_BYTES, raising=False)
+    monkeypatch.setattr(core, '_budget', lambda pages, size: 0)
+    mib = 1024**2
+
+    def limit(need):  # a database of so many pages of one byte
+        answers = iter([(need - core.HEALTH_RESERVE,), (1,)])
+        return core._outgrown(SimpleNamespace(execute=lambda sql: SimpleNamespace(fetchone=lambda: next(answers))))
+    assert [limit(int(n * mib)) for n in (64, 65, 65.1, 102.4, 102.5, 204.9)] == [None, None, 128 * mib, 128 * mib, 256 * mib, 512 * mib]
+
+
+def test_the_ends_of_the_range_of_a_ledger_setting_are_in_it(monkeypatch):
+    for name, (low, high) in core.LEDGER_SETTINGS.items():
+        for value in (low, high):
+            monkeypatch.setenv(name, str(value))
+            assert core.ledger_setting(name) == (value, 'environment')
+        for value in (low - 1, high + 1):
+            monkeypatch.setenv(name, str(value))
+            with pytest.raises(ValueError, match=f'between {low} and {high}'):
+                core.ledger_setting(name)

@@ -7,7 +7,9 @@ import json
 import sqlite3
 import time
 from contextlib import closing
+from types import SimpleNamespace
 
+import pytest
 from test_reingest import DAY, START, clock, files, ingest  # noqa: F401 - clock is a fixture
 
 from tokenscope import capture, evalharness, history, sdk
@@ -141,6 +143,35 @@ def test_nothing_is_said_of_a_home_that_deleted_nothing(tmp_path, clock, monkeyp
     keep(monkeypatch, 60)
     record(clock, tmp_path, days(-3, 3, 10))
     assert capture.deleted(tmp_path, [NAME, 'default', 'agent:none'], 0, now=time.time()) == {}
+
+
+D, KEPT = 20_000, 20_010.5 * DAY  # a day, and the time in a later one from which calls are still kept
+
+
+@pytest.mark.parametrize('seen, files, stored, want', [
+    (dict(days={D: (3, 2), D + 1: (3, 3)}), {}, True, [(D, D + 1)]), (dict(days={D + 10: (3, 2)}), {}, True, [(D + 10, D + 10.5)]),
+    (dict(days={history.UNDATED: (3, 2)}), {}, True, None), (dict(gaps=[('pruned', D, D + 2), ('model', D + 4, D + 5)]), {}, True, [(D, D + 3)]),
+    (dict(gaps=[('replaced', D + 3, D + 10), ('pruned', D, D)]), {}, True, [(D, D + 1), (D + 3, D + 10.5)]),
+    (dict(days={D - 6: (3, 2)}), {}, True, None),  # that day ends where the question begins
+    (dict(lost='why'), {}, True, [(0, D + 10.5)]),  # a history that cannot be read shows nothing whole
+    ({}, {'from': (D + 4) * DAY}, True, [(0, D + 4)]), ({}, {'from': (D + 4) * DAY, 'filled': 1}, True, None),
+    ({}, {'from': (D + 4) * DAY, 'filled': 1}, False, [(0, D + 4)])])
+def test_which_times_have_lost_calls(tmp_path, clock, monkeypatch, seen, files, stored, want):  # noqa: F811
+    """days: {day: (calls the history saw, those still stored)}; gaps: (why, first, last day); stored: whether there is a history."""
+    record(clock, tmp_path, [(KEPT + DAY, 1)])
+    monkeypatch.setattr(capture, 'Record', lambda *a: SimpleNamespace(
+        days={d: dict(calls=n, live=m) for d, (n, m) in seen.get('days', {}).items()}, lost=seen.get('lost'),
+        gaps=[dict(why=w, first=a, last=b) for w, a, b in seen.get('gaps', ())]))
+    monkeypatch.setattr(capture, 'kept_from', lambda db, now: KEPT)
+    monkeypatch.setattr(capture.sdk, 'file_meta', lambda db: files)
+    monkeypatch.setattr(capture, 'path_of', lambda ledger: ledger if stored else tmp_path / 'none')  # any file that is there
+    got = capture.deleted(tmp_path, [NAME], (D - 5) * DAY, now=KEPT + 2 * DAY)
+    assert got == ({NAME: [(a * DAY, b * DAY) for a, b in want]} if want else {})
+
+
+def test_deleted_calls_concern_a_period_that_they_touch():
+    before = lambda a, b: capture.gone_before({'p': [(0, 10), (20, 30)], 'q': [(0, 99)]}, ['p', 'r'], a, b)
+    assert [before(*x) for x in ((5, 8), (5, 15), (5, 25), (10, 20), (30, 40), (9, 21))] == [8, 10, 25, None, None, 21]
 
 
 def test_week_and_paired_outcomes_give_no_direction_for_deleted_calls(tmp_path, capsys, clock, monkeypatch):  # noqa: F811
