@@ -10,7 +10,9 @@ import pytest
 from test_breakdown import T0, home_with
 from test_budgets import call as bcall
 from test_v2 import call
-from tokenscope import report
+from tests.test_optimise import doc_of
+from tests.test_optimise_workload import combine, drift
+from tokenscope import optimise, report
 from tokenscope.cli import main
 
 NASTY = '<script>alert(1)</script>'
@@ -156,6 +158,15 @@ def test_privacy_defaults(home, tmp_path):
     full = page(home, include_session_ids=True, include_projects=True)
     assert 'hubsession' in full and 'proj</td>' in full and 'project 1' not in full
     assert str(tmp_path) not in full and 'C:\\' not in full
+
+
+def test_a_finding_about_a_workload_does_not_name_its_project(home, monkeypatch):
+    doc = doc_of(combine(*drift(project='acme-merger')))
+    assert any('(acme-merger / coder / m)' in f['title'] for f in doc['findings'])
+    monkeypatch.setattr(optimise, 'build', lambda *a, **k: doc)
+    out = page(home)
+    assert 'one workload stratum (project hidden / coder / m)' in out and 'acme' not in out
+    assert 'one workload stratum (acme-merger / coder / m)' in page(home, include_projects=True)
 
 
 def test_cli_out_force_and_exit_codes(home, tmp_path, capsys):
