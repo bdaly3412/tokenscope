@@ -48,8 +48,8 @@ With Hermes, prefix each command with `hermes` (`hermes tokenscope status`), whi
 | Bars or sparklines print as `?` | Your console encoding cannot show block characters. Reports fall back to ASCII when they detect this; if not, set `PYTHONIOENCODING=utf-8`. |
 | `tokenscope` is not found after `pipx install` or `uv tool install` | Run `pipx ensurepath` or `uv tool update-shell` and open a new terminal. |
 | `pip install tokenscope` installed something else | `tokenscope` on PyPI is an unrelated project. Run `pip uninstall tokenscope` and install TokenScope as shown in [install.md](install.md). |
-| The Hermes home is not where you expect | It is `%LOCALAPPDATA%\hermes` unless `HERMES_HOME` is set. |
+| The Hermes home is not where you expect | It is `%LOCALAPPDATA%\hermes` unless `TOKENSCOPE_HOME` or `HERMES_HOME` is set. |
 
 ## Still stuck
 
-Open an issue with the bug template: <https://github.com/bdaly3412/tokenscope/issues/new/choose>. Include the output of `tokenscope status` and `tokenscope doctor`, and your OS. That output can name your home folder and profiles: replace your home path and user name with `<home>` and `<user>` before pasting. Do not paste prompts, transcripts, ledger files, API keys or tokens. Report security problems privately ([SECURITY.md](../SECURITY.md)).
+Open an issue with the bug template: <https://github.com/bdaly3412/tokenscope/issues/new/choose>. Include the output of `tokenscope doctor` (in Hermes, also `hermes tokenscope status`) and your OS. That output can name your home folder and profiles: replace your home path and user name with `<home>` and `<user>` before pasting. Do not paste prompts, transcripts, ledger files, API keys or tokens. Report security problems privately ([SECURITY.md](../SECURITY.md)).

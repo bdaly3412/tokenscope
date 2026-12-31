@@ -1,6 +1,6 @@
 # Status line (`tokenscope statusline`)
 
-Status: **unreleased**. One short line for Claude Code's status bar:
+One short line for Claude Code's status bar:
 
 ```
 ctx 8% · cache 91% · Opus · 24h 7.2M tok

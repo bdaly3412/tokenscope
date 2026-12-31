@@ -1,6 +1,6 @@
 # Plugins for Claude Code and Codex
 
-Status: **unreleased** (on `main`, not yet in a tagged release). The plugins need the `tokenscope` CLI from PyPI (`uv tool install tokenscope-ai` or `pipx install tokenscope-ai`) at a release that ships `tokenscope hook`.
+The plugins need the `tokenscope` CLI from PyPI, 0.10.0 or later (`uv tool install tokenscope-ai` or `pipx install tokenscope-ai`).
 
 A plugin keeps your TokenScope ledger fresh while you work and adds four skills: `usage` (what your agents used, across agents), `context-waste` (repeated reads, oversized tool results, context growth), `optimise` (recommendations with evidence and caveats) and `dashboard`. This repository is its own marketplace.
 
