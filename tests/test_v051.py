@@ -33,7 +33,7 @@ def test_whatif_leaves_out_a_main_session_with_any_unknown_call_whole():
     assert clean['left_out'] == dict(unknown_usage_rows=0, unknown_usage_sessions=0, known_rows_in_those_sessions=0,
                                      session_profiles=[])
     assert 'profiles p: partial' in wi.render(d)
-    assert 'left out: 1 calls with unknown usage' in wi.render(d) and 'left out' not in wi.render(clean)
+    assert 'left out: 1 call with unknown usage' in wi.render(d) and 'left out' not in wi.render(clean)
 
 
 def test_whatif_profile_with_only_unknown_rows_is_unknown_not_zero():
@@ -101,7 +101,7 @@ def test_whatif_cli_with_unknown_usage(tmp_path, capsys, monkeypatch):
     d = json.loads(capsys.readouterr().out)
     assert d['left_out']['unknown_usage_rows'] == 1 and d['baseline']['total'] > 0
     assert main(['whatif', '--home', str(home)]) == 0
-    assert 'left out: 1 calls with unknown usage' in capsys.readouterr().out
+    assert 'left out: 1 call with unknown usage' in capsys.readouterr().out
     assert main(['whatif', '--home', str(home), '--profile', 'nobody']) == 0  # nothing at all: no crash
     assert 'total unknown' in capsys.readouterr().out
 

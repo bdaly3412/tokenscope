@@ -13,7 +13,7 @@ from pathlib import Path
 from . import core, sdk, sources
 from .diagnose import DEFAULT_WEIGHTS
 from .history import DAY, MAX_DAYS, UNDATED, Record, day_of, digest, kept_from, path_of
-from .measure import COUNTERS, UNBOUNDED, bounds
+from .measure import COUNTERS, UNBOUNDED, bounds, plural
 
 # Beside the requests, like core.REQUEST_TIMING, so no schema step: a ledger without it was never compared. No input count means
 # that calls are missing and nothing says how large they were; no cache-write count, that the total does not split it off.
@@ -60,10 +60,10 @@ def compared(agent, s):
     """The line `ingest` prints about summary()."""
     lost, bare = s['missing_tokens'], s.get('sessions_without_numbers', 0)
     compared, short = s['sessions_compared'] - bare, s['sessions_with_gap'] - bare
-    out = [f"compared with {agent}'s own totals: {compared} sessions, {short} with use that is not in its recorded calls"
+    out = [f"compared with {agent}'s own totals: {plural(compared, 'session')}, {short} with use that is not in its recorded calls"
            + (f" (at least {lost['input_tokens']:,} input and {lost['output_tokens']:,} output tokens)" if short else '')] if compared else []
     if bare:
-        out.append(f'{bare} sessions made calls and left no count of tokens, so what they used is not known')
+        out.append(f"{plural(bare, 'session')} made calls and left no count of tokens, so what was used is not known")
     return ('' if compared else f'{agent}: ') + '; '.join(out)
 
 
@@ -144,7 +144,7 @@ def not_stored(c):
 def reason(name, c):
     """One known gap in words."""
     lost = c['missing_tokens']
-    return (f"{name}: its own totals count more than its recorded calls in {c['sessions_with_gap']:,} of {c['sessions']:,} sessions, "
+    return (f"{name}: its own totals count more than its recorded calls in {c['sessions_with_gap']:,} of {plural(c['sessions'], 'session')}, "
             + ('by an amount that is not known' if lost is None else
                f"by {lost['input_tokens']:,} input and {lost['output_tokens']:,} output tokens"))
 

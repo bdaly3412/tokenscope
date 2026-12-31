@@ -100,7 +100,7 @@ def test_a_partial_sum_is_never_called_a_ceiling():
     d = run([call(0, 1000), call(1, 1000), call(2, 1000, read=None), call(3, 1000)], [res(0, 10), res(1, 11), res(2, 10)])
     b = d['batching']
     assert (b['calls_unknown'], b['known_units'], b['ceiling_units'], b['ceiling_share']) == (1, 1000, None, None)
-    assert 'not counting 1 calls' in roundtrip.render(d)
+    assert 'not counting 1 call' in roundtrip.render(d)
 
 
 def test_calls_of_unknown_usage_cannot_raise_a_share_of_the_window():

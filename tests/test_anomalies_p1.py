@@ -104,7 +104,7 @@ def test_by_project_scores_each_against_own_baseline_with_overrides(tmp_path):
     assert [p['project'] for p in hashed['projects']] == [p['project_id'][:8] for p in rep(home, by_project=True)['projects']]
     assert sources.sid8('alpha') not in json.dumps(hashed)  # a hash without a key can be reversed by guessing the name
     assert 'alpha' not in json.dumps(hashed['projects']) and 'alpha' not in anomalies.render(hashed)
-    assert 'unmatched (not scored): 2 calls in 1 sessions' in anomalies.render(hashed)
+    assert 'unmatched (not scored): 2 calls in 1 session' in anomalies.render(hashed)
 
 
 def test_by_project_unknown_usage_day_is_listed_not_scored(tmp_path):

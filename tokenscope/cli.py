@@ -18,7 +18,7 @@ from pathlib import Path
 from . import core
 from .core import LEDGER_SCHEMA_VERSION, inspect_task, reader, summary
 from .diagnose import DEFAULT_WEIGHTS, TTL_1H_WEIGHT
-from .measure import incomplete, weighted_text
+from .measure import incomplete, plural, weighted_text
 
 
 def _default_db():
@@ -495,7 +495,7 @@ def _v2(args):
         data = dict(attrib.waste_report(rows, results, args.threshold), tool_output=cov)
         text = '\n'.join([f"{w['kind']}: {w['count']} x, {attrib.waste_size(w)} (est.), worst {w['worst']} -> {w['fix']}"
                           for w in data['findings']]
-                         + ([f"{data['unknown_cache_write_calls']:,} calls did not report cache writes, so rebuilds may be missing here"]
+                         + ([f"{plural(data['unknown_cache_write_calls'], 'call')} did not report cache writes, so rebuilds may be missing here"]
                             if data['unknown_cache_write_calls'] else [])
                          + ([f"{n:,} more calls may be rebuilds after an idle gap: how long the session sat idle, or what was written, is not "
                              'recorded'] if (n := data['idle_gap_rebuilds_unknown']) else [])
@@ -862,7 +862,7 @@ def _num(v):
 
 
 def _partly_known(n, note=''):
-    return f' ({n:,} calls with unknown usage{note})' if n else ''
+    return f' ({plural(n, "call")} with unknown usage{note})' if n else ''
 
 
 # The PyPI distribution is `tokenscope-ai` (`tokenscope` on PyPI is an unrelated project); Git installs made before

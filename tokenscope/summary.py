@@ -8,7 +8,7 @@ from . import codex, modelcaps
 from .attrib import _weighted_total, least, pct_text, period_text, projects_report, tools_report, used_text, waste_report, waste_size, weighted_bounds, windows_report
 from .diagnose import DEFAULT_WEIGHTS, LABEL, usage_known
 from .diagnose import weighted as _weighted
-from .measure import add, answered, model_of, pct_range, pct_range_text, percent, public, share_text
+from .measure import add, answered, model_of, pct_range, pct_range_text, percent, plural, public, share_text
 from .sources import (NO_SIZE, change_coverage, latest_contexts, load_attempts, load_config, load_outputs, load_sessions,
                       not_checked_text, output_coverage, profile_starts, sid8, unreadable, unrecorded)
 
@@ -143,8 +143,8 @@ def render(d, name):
     wt = period_text(d['weighted'], d.get('unknown_usage_calls'), d['weighted_bounds'])
     cov = d.get('tool_output') or dict(status='checked', not_checked=[])
     none = dict(not_checked='not checked', partial='none found in what was read').get(cov['status'], 'none found')
-    lines = [f"tokenscope {name}: {span}, {d['calls']:,} calls, {wt} weighted units"
-             + (f" ({d['unknown_usage_calls']:,} calls with unknown usage"
+    lines = [f"tokenscope {name}: {span}, {plural(d['calls'], 'call')}, {wt} weighted units"
+             + (f" ({plural(d['unknown_usage_calls'], 'call')} with unknown usage"
                 + (f", {d['failed_calls']:,} failed" if d.get('failed_calls') else '') + ')' if d.get('unknown_usage_calls') else '')
              + " "
              f"({d['label']}), {chg}",
@@ -154,7 +154,7 @@ def render(d, name):
                                                  or ('not checked' if cov['status'] == 'not_checked' else 'n/a'))]
     lines += [f"waste:   {w['kind']} x{w['count']} = {waste_size(w)}" for w in d['waste'][:3]] or [f'waste:   {none}']
     if d.get('waste_unknown_calls'):
-        lines[-1] += f" ({d['waste_unknown_calls']:,} calls did not report cache writes: rebuilds may be missing)"
+        lines[-1] += f" ({plural(d['waste_unknown_calls'], 'call')} did not report cache writes: rebuilds may be missing)"
     if cov['not_checked']:
         lines.append(not_checked_text(cov))
     for route, w in d['windows'].items():

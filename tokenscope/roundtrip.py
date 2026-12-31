@@ -18,7 +18,7 @@ import heapq
 from collections import defaultdict
 
 from . import attrib, diagnose, measure
-from .measure import model_of, separate_sessions
+from .measure import model_of, plural, separate_sessions
 
 SMALL_RESULT = 500  # est. tokens: at or below this, the call that carries the result costs more than the result
 MIN_RUN = 3         # back-to-back single-result steps before a run is a candidate
@@ -289,7 +289,7 @@ def _ceiling(b):
     if b['known_units'] is None:
         return 'an unknown amount re-sent in those runs'
     s = f"{b['known_units']:,} units re-sent in those runs, {'an unknown share' if b['known_share'] is None else format(100 * b['known_share'], '.1f') + '%'} of the window"
-    return s + (f" (not counting {b['calls_unknown']:,} calls with unreported cache fields)" if b['calls_unknown'] else '')
+    return s + (f" (not counting {plural(b['calls_unknown'], 'call')} with unreported cache fields)" if b['calls_unknown'] else '')
 
 
 def render(d, top=12):

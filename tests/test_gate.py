@@ -184,7 +184,7 @@ def test_unknown_usage_rows_are_not_zero(tmp_path, capsys):
     call(db, 2, 's', NOW - 100, 100)
     r = by_rule(check(capsys, home, '--max-day', '100000')[1])['weighted_day', None]
     assert r['status'] == 'unknown' and r['observed'] == 150 and r['observed_max'] is None
-    assert '1 calls reported no usage' in r['reason'] and r['headroom_per_unknown_call'] == 99_850
+    assert '1 call reported no usage' in r['reason'] and r['headroom_per_unknown_call'] == 99_850
 
 
 def test_partial_cache_field_is_unknown_unless_known_rows_breach(tmp_path, capsys):

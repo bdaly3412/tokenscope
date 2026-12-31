@@ -885,7 +885,7 @@ def _text_large(w):
 
 def _text_source(d, top):
     m = d['measured']
-    lines = ['', f"== {d['source']} ({', '.join(d['profiles'])}): {d['sessions']:,} sessions, {m['requests']:,} requests",
+    lines = ['', f"== {d['source']} ({', '.join(d['profiles'])}): {measure.plural(d['sessions'], 'session')}, {measure.plural(m['requests'], 'request')}",
              f"MEASURED  input {measure.figure(m['input_tokens'], m['input_unknown'])}; read from cache "
              f"{measure.figure(m['cache_read_tokens'], m['cache_read_unknown'])}"
              + (f" ({measure.share_text(m['cache_read_tokens'] / m['cache_read_of_input_tokens'])} of the input of the calls that reported it)"

@@ -444,7 +444,7 @@ def test_metadata_of_one_profile_is_not_applied_to_another_with_the_same_id():
 
 def test_model_shares_say_what_they_are_shares_of():
     d = breakdown.models_report([row('s', 0, 1), row('s', 1, 2, known=False, model='other')], {})
-    assert d['share_basis'] == 'known usage' and 'shares are of known usage (1 calls unknown)' in breakdown.render_models(d)
+    assert d['share_basis'] == 'known usage' and 'shares are of known usage (1 call unknown)' in breakdown.render_models(d)
     assert breakdown.models_report([row('s', 0, 1)], {})['share_basis'] == 'total'
 
 
@@ -476,7 +476,7 @@ def test_text_reports_mark_partial_totals(tmp_path, capsys):
     assert 'at least 1,000 weighted units' in text('week') and 'at least 1,000 weighted units' in text('models')
     assert 'weighted at least 1,000' in ' '.join(text('projects').split())
     assert 'rebuilds at least 0' in text('sessions')
-    assert '1 calls did not report cache writes' in text('waste') and '1 calls did not report cache writes' in text('week')
+    assert '1 call did not report cache writes' in text('waste') and '1 call did not report cache writes' in text('week')
     assert 'at least 1,000 input tokens' in text('optimise')
 
 

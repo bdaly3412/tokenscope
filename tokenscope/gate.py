@@ -8,7 +8,7 @@ from pathlib import Path
 
 from . import attrib, capture, sources, summary
 from .diagnose import DEFAULT_WEIGHTS, LABEL
-from .measure import UNBOUNDED, add, answered, cache_write, compliance, silent_writers
+from .measure import UNBOUNDED, add, answered, cache_write, compliance, plural, silent_writers
 
 CONTEXT_MAX_AGE_H = summary.STALE_S // 3600  # as old as `context` calls idle
 
@@ -190,7 +190,7 @@ def evaluate(home, only, budgets, now, multipliers=None, context_max_age_h=CONTE
                 rule['reason'] = f'at least {lo:,.0f} > limit {lim:,}{note}'
             elif rule['status'] == 'unknown' and open_calls and obs is not None:
                 each = rule['headroom_per_unknown_call'] = round((lim - lo) / open_calls, 2)
-                rule['reason'] = (f'at least {lo:,.0f} of limit {lim:,}; {open_calls} calls reported no usage and would '
+                rule['reason'] = (f'at least {lo:,.0f} of limit {lim:,}; {plural(open_calls, "call")} reported no usage and would '
                                   f'exceed it at an average of {each:,.0f} each')
             elif rule['status'] == 'unknown' and hi != UNBOUNDED:
                 rule['reason'] = f'between {lo:,.0f} and {hi:,.0f}, limit {lim:,}: some calls did not report their cache use'

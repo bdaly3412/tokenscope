@@ -13,6 +13,11 @@ TRANSCRIPTS = ('cc-', 'cx-')  # how the event ids of claudecode.py and codex.py 
 CONTEXT_LIMIT, OUTPUT_LIMIT = 1_000_000, 64_000  # largest prompt and answer assumed for a failed call that reported nothing
 
 
+def plural(n, noun):
+    """`1 call`, `2 calls`."""
+    return f"{n:,} {noun}{'' if n == 1 else 's'}"
+
+
 def usage_known(row):
     """All four counters reported and consistent (cache read + write fit inside the input total)."""
     get = row.get  # spelled out, not a loop over COUNTERS: this runs several times per ledger row

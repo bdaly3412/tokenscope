@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 from . import capture, core, sdk, sources
+from .measure import plural
 
 SCHEMA = 'tokenscope.health.v1'
 DAY = 86400
@@ -401,11 +402,11 @@ def _captured(c):
     if c['sessions'] is None:
         return 'not checked, it has no total of tokens to compare with'
     lost, n = c['missing_tokens'], c['sessions_not_checked']
-    whole = f"yes{', when they were read' if c['sessions_partly_stored'] else ''}, by its own totals ({c['sessions']:,} sessions)"
+    whole = f"yes{', when they were read' if c['sessions_partly_stored'] else ''}, by its own totals ({plural(c['sessions'], 'session')})"
     return {'reconciled': whole, 'partly_stored': whole, 'not_checked': 'not checked', 'known_gap': (
-        f"no, {c['sessions_with_gap']:,} of {c['sessions']:,} sessions used more by its own totals: " + (
+        f"no, {c['sessions_with_gap']:,} of {plural(c['sessions'], 'session')} used more by its own totals: " + (
             'how much is not known' if lost is None else f"{lost['input_tokens']:,} input and {lost['output_tokens']:,} output tokens"))
-            }[c['state']] + (f'; {n:,} sessions not compared' if n else '') + (f'; {said}' if (said := capture.not_stored(c)) else '')
+            }[c['state']] + (f"; {plural(n, 'session')} not compared" if n else '') + (f'; {said}' if (said := capture.not_stored(c)) else '')
 
 
 def _ledger_text(e):
@@ -415,7 +416,7 @@ def _ledger_text(e):
     missing = ', '.join(f"{k.removesuffix('_tokens')} {v['missing']:,}" for k, v in e['counter_coverage'].items()
                         if v['missing'])
     undated = f", {e['undated_calls']:,} without a usable start time" if e['undated_calls'] else ''
-    return (f"{e['name']}: {e['observed_rows']:,} calls, {_count(e['calls_last_24h'])} in the last 24h{undated}",
+    return (f"{e['name']}: {plural(e['observed_rows'], 'call')}, {_count(e['calls_last_24h'])} in the last 24h{undated}",
             [f"recorded calls: first {_when(e['first_call_at'])}, last {_when(e['last_call_at'])}",
              f"last successful ingestion: {_when(e['last_successful_ingestion_at'])}"
              + (f"; last brought up to date: {_when(e['brought_up_to_date_at'])}" if e['brought_up_to_date_at'] else ''),

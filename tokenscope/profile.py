@@ -13,7 +13,7 @@ from collections import defaultdict
 
 from . import anomalies, attrib, breakdown, measure, sources, summary
 from .diagnose import DEFAULT_WEIGHTS, LABEL, tokens_known, usage_known
-from .measure import model_of, separate_sessions
+from .measure import model_of, plural, separate_sessions
 
 SCHEMA = 'tokenscope.profile.v1'
 REBUILD_MIN = breakdown.REBUILD_MIN  # cache-write tokens that count as a rebuild
@@ -332,10 +332,10 @@ def render(d):
         if d['failed_calls_left_out'] or d['other_attempts_left_out']:
             return fit(f"tokenscope profile: no answered calls in the last {d['window_days']:g}d ({left})")
         return fit(f"tokenscope profile: no calls in the last {d['window_days']:g}d (try a longer --days)")
-    head = [f"tokenscope profile: last {d['window_days']:g}d, {d['calls']:,} calls, {d['sessions']:,} sessions, "
+    head = [f"tokenscope profile: last {d['window_days']:g}d, {plural(d['calls'], 'call')}, {plural(d['sessions'], 'session')}, "
             f"profiles {', '.join(d['profiles']) or 'none'}",
             f"weighted units: {d['label']}; total {_weighed(d)}"
-            + (f" ({u['unknown_usage_calls']:,} calls with unknown usage left out)" if u['unknown_usage_calls'] else ''), left, '']
+            + (f" ({plural(u['unknown_usage_calls'], 'call')} with unknown usage left out)" if u['unknown_usage_calls'] else ''), left, '']
     where = [f"WHERE THE CONTEXT WENT (tokens: input {_n(u['input_tokens'])} + output {_n(u['output_tokens'])}; "
              f"cache reads = {'unknown' if u['cache_read_share_of_input_pct'] is None else str(u['cache_read_share_of_input_pct']) + '%'} of input)"]
     for key, label in (('cache_read', 'cache reads  (re-read history)'), ('cache_write', 'cache writes (rebuilt/new context)'),
@@ -346,7 +346,7 @@ def render(d):
         where.append(f"  {label:<34} {_bar(p['share_pct'])} {'unknown' if p['share_pct'] is None else format(p['share_pct'], '5.1f') + '%'} "
                      f"{_n(p['tokens']):>14}")
     if u['unknown_usage_calls'] or u['cache_unreported_calls']:
-        where.append(f"  unknown usage: {u['unknown_usage_calls']:,} calls counted, not summed"
+        where.append(f"  unknown usage: {plural(u['unknown_usage_calls'], 'call')} counted, not summed"
                      + (f"; {u['cache_unreported_calls']:,} known calls report no cache fields (input shown apart, no cache share)" if u['cache_unreported_calls'] else ''))
     c = d['consumers']
     cons = ['', 'TOP CONTEXT CONSUMERS (est. re-read tokens = result tokens x later turns; chars/4)']

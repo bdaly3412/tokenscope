@@ -85,7 +85,7 @@ def test_calls_without_a_cache_split_are_not_unknown_where_a_limit_is_known(tmp_
         c.execute('UPDATE requests SET cache_write_tokens = NULL')
     assert 'between 1,500 and 1,750 weighted units' in said(capsys, 'today', '--home', tmp_path)
     text = said(capsys, 'windows', '--home', tmp_path, '--limit-5h', 1000)
-    assert 'used between 1,500 and 1,750 (1 calls with unknown usage) limit 1000 pct at least 150.0%' in text
+    assert 'used between 1,500 and 1,750 (1 call with unknown usage) limit 1000 pct at least 150.0%' in text
 
 
 # --- a window without calls, and calls that are left out ------------------------------------------------------------

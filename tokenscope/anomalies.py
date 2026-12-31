@@ -15,7 +15,7 @@ from . import attrib, breakdown, outcomes, projects
 from .diagnose import LABEL
 from .gate import ConfigError, _num
 from .sources import left_out_text, sid8, split_answered
-from .measure import UNBOUNDED, cache_read_known, session_key, session_meta, shared_ids
+from .measure import UNBOUNDED, cache_read_known, session_key, plural, session_meta, shared_ids
 
 METHOD = 'modified z (median/MAD); sessions on a log1p scale'
 BASELINE_DAYS = 28
@@ -798,13 +798,13 @@ def render(d):
     s, ex = d['summary'], d['excluded']
     lines.append(f"scored {s['metrics_scored']} day values; not scored: "
                  + (', '.join(f'{v} {k}' for k, v in sorted(s['metrics_not_scored'].items())) or 'none')
-                 + f"; {s['sessions_considered'] - s['sessions_unscored']} of {s['sessions_considered']} sessions have a score"
+                 + f"; {s['sessions_considered'] - s['sessions_unscored']} of {plural(s['sessions_considered'], 'session')} {'has' if s['sessions_considered'] == 1 else 'have'} a score"
                  + (' (one equal to a flat baseline is judged without one)' if s['sessions_unscored'] else ''))
     if d.get('calls_without_a_session'):
         lines.append(f"{d['calls_without_a_session']:,} calls without a session id: a session is flagged only if it stays unusual wherever they belong")
     if 'projects' in d:
         u = d['unmatched']
-        lines.append(f"projects scored: {len(d['projects'])}; unmatched (not scored): {u['rows']} calls in {u['sessions']} sessions "
+        lines.append(f"projects scored: {len(d['projects'])}; unmatched (not scored): {plural(u['rows'], 'call')} in {plural(u['sessions'], 'session')} "
                      'with no project (session not found)')
     if 'outcomes' in d:
         o = d['outcomes']
