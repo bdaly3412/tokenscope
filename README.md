@@ -95,6 +95,7 @@ Findings are graded **observed**, **inferred**, **simulated** or **experimentall
 
 ```bash
 # 1. Record how each task ended: a check's exit code, or your own verdict
+# <session-id> is the agent's own id, or the short one that `tokenscope sessions` prints
 tokenscope outcome run --session <session-id> -- pytest -q
 tokenscope outcome record --id fix-142 --passed --session <session-id>
 

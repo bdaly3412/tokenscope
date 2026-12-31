@@ -1283,7 +1283,8 @@ def build_parser():
         o.add_argument('--id', required=name == 'record', help='task id' + ('' if name == 'record' else ' (default run-<UTC time>-<8 hex>)'))
         o.add_argument('--kind', default='exit' if name == 'run' else None, help='test|exit|review|user|eval')
         o.add_argument('--label', action='append', metavar='KEY=VALUE', help='identifier labels, max 16 (repeatable)')
-        o.add_argument('--session', help='session id to join to, as the agent names it (Claude Code: the transcript file name)')
+        o.add_argument('--session', help='session to join to: the id as the agent names it (Claude Code: the transcript file name), '
+                                         'or the short id that `sessions` prints when one recorded session has it')
         o.add_argument('--profile', help='whose --session it is, as reports name it: default, a Hermes profile or agent:NAME. Needed only '
                                          'when several profiles use the id')
         o.add_argument('--home', type=Path, help=HOME_HELP)

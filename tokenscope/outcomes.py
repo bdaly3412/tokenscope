@@ -1553,20 +1553,39 @@ def _labels(pairs):
     return out
 
 
-def _warn_short_id(home, session):
-    """Say so when `session` is the hash that reports print in place of a session id: nothing is ever tied to it. The outcome
-    stays recorded, as it was asked for, and no full id is printed."""
+def _full_session(home, session, profile):
+    """(the session id to store, what to say or None). Reports print a hash in place of a session id: it stands for the one
+    recorded session that has it, of `profile` when that is given. Anything else is stored as it was given. The note never
+    holds a full id."""
     if not session or not re.fullmatch('[0-9a-f]{8}', session):
-        return
-    ids = set()
-    for _, folder in sources.profile_dirs(Path(home)):
+        return session, None
+    found = {}  # session id: (profiles, last call)
+    for name, folder in sources.profile_dirs(Path(home)):
+        if profile not in (None, name):
+            continue
         with contextlib.suppress(OSError, sqlite3.Error), core.reader(folder / 'tokenscope' / 'ledger.sqlite3') as db:
             if db is not None:
-                ids |= {r[0] for r in db.execute('SELECT DISTINCT session_id FROM requests WHERE session_id IS NOT NULL')}
-    if session not in ids and any(sources.sid8(i) == session for i in ids):
-        print(f'tokenscope outcome: {session} is the short id that reports print, and no call is recorded under it, so this '
-              'outcome will not be joined. Record it again with --replace and the id the agent uses (Claude Code: the '
-              'transcript file name; any agent: `tokenscope export --format csv --include-session-ids`)', file=sys.stderr)
+                for id_, last in db.execute('SELECT session_id, max(coalesce(ended_at, started_at)) FROM requests '
+                                            'WHERE session_id IS NOT NULL GROUP BY session_id'):
+                    names, at = found.get(id_, ((), 0))
+                    found[id_] = (*names, name), max(at, last or 0)
+    if session in found:
+        return session, None
+    matches = [i for i in found if sources.sid8(i) == session]
+    if len(matches) == 1:
+        names, at = found[matches[0]]
+        when = f', last call {datetime.datetime.fromtimestamp(at, datetime.timezone.utc):%Y-%m-%dT%H:%MZ}' if at else ''
+        return matches[0], f"{session} is the short id of one recorded session ({', '.join(names)}{when}); its full id is stored"
+    why = (f'{session} is the short id of several recorded sessions' if matches else f'no call is recorded under {session}')
+    return session, (f'{why}, so this outcome will not be joined. Record it again with --replace and the id the agent uses '
+                     '(Claude Code: the transcript file name; any agent: `tokenscope export --format csv --include-session-ids`)')
+
+
+def _record(home, id_, passed, rec, **more):
+    """record_outcome, with a short session id written out in full."""
+    session, note = _full_session(home, rec['session'], rec['profile'])
+    o = record_outcome(home, id_, passed, **{**rec, 'session': session}, **more)
+    return o, note and f'tokenscope outcome: {note}'
 
 
 def run_outcome(args):
@@ -1592,9 +1611,10 @@ def run_outcome(args):
                     rec['score'] = float(args.score)
                 except ValueError:
                     raise ValueError('score must be a finite number in [0, 1]') from None
-            o = record_outcome(home, args.id, args.passed, **rec)
+            o, note = _record(home, args.id, args.passed, rec)
             print(f"recorded {o['id']}: {'passed' if o['passed'] else 'failed'}")
-            _warn_short_id(home, args.session)
+            if note:
+                print(note, file=sys.stderr)
             return 0
         cmd = args.cmd[1:] if args.cmd[:1] == ['--'] else args.cmd
         if not cmd:
@@ -1636,9 +1656,10 @@ def run_outcome(args):
             code = 126
     try:
         win = {} if args.session else dict(start=start, end=time.time())
-        o = record_outcome(home, id_, code == 0, **win, **rec)
+        o, note = _record(home, id_, code == 0, rec, **win)
         print(f"tokenscope outcome: recorded {o['id']}: {'passed' if o['passed'] else 'failed'} (exit {code})", file=sys.stderr)
-        _warn_short_id(home, args.session)
+        if note:
+            print(note, file=sys.stderr)
     except (ValueError, FileExistsError, OSError) as e:  # the command's own exit code still wins
         print(f'tokenscope outcome: result not recorded ({type(e).__name__}: {e})', file=sys.stderr)
     return code
