@@ -18,8 +18,8 @@
 - [outcomes.md](outcomes.md): `check` budget gate and `outcomes` cost per verified success.
 - [plugins.md](plugins.md): Claude Code and Codex plugins (hooks that refresh the ledger in the background, skills), install, privacy, directory status.
 - [claude-code.md](claude-code.md): `tokenscope ingest claude-code`: Claude Code usage as agent `claude-code`, plus tool/file-read waste from transcripts.
-- [mcp.md](mcp.md): `tokenscope mcp`: an MCP server exposing usage, waste, cache and recommendation reports as tools (unreleased).
-- [statusline.md](statusline.md): `tokenscope statusline`: a one-line Claude Code status bar (context, cache, model, tokens in 24 h; unreleased).
+- [mcp.md](mcp.md): `tokenscope mcp`: an MCP server exposing usage, waste, cache and recommendation reports as tools.
+- [statusline.md](statusline.md): `tokenscope statusline`: a one-line Claude Code status bar (context, cache, model, tokens in 24 h).
 - [sdk.md](sdk.md): `tokenscope.sdk` and `tokenscope record`: record usage from any agent (schema, token semantics, storage).
 - [eval.md](eval.md): regression eval harness: run task suites, compare runs, gate CI.
 - [experiment-design.md](experiment-design.md): what the paired experiments can show: attribution, exposure, sample sizes for cost and quality.
@@ -27,10 +27,10 @@
 - [otel.md](otel.md): `tokenscope ingest otlp` and the loopback `otlp-receiver`: OTLP/JSON GenAI spans and Claude Code log events, mappings, privacy, Claude Code setup.
 - [latency.md](latency.md): time to first chunk, output tokens/s and duration per model; what they can and cannot separate.
 - [v2-attribution.md](v2-attribution.md): tasks across agents, tools, projects, waste, windows, today/week, context meter, weekly digest.
-- [subscription-pilot.md](subscription-pilot.md): designed, not run, not approved.
+- [subscription-pilot.md](subscription-pilot.md): the three-day pilot plan, since run and passed ([report](pilot-report.md)).
 - [directsdk-route.md](directsdk-route.md): offline DirectSDK route replay.
 - [context-attribution.md](context-attribution.md): fixture-only attribution.
-- [everyday-use.md](everyday-use.md): day-to-day use and rollback.
+- [everyday-use.md](everyday-use.md): day-to-day use, retention limits and removal.
 - [counterfactual-design.md](counterfactual-design.md): comparing broad, compressed-context and focused-agent setups (design only).
 - [pilot-report.md](pilot-report.md): results of the three-day live pilot (PASS).
 - [pilot-runbook.md](pilot-runbook.md): operator steps for the three pilot days.

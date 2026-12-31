@@ -4,7 +4,8 @@ TokenScope is one Python package with no runtime dependencies (standard library 
 
 | You use | Install | First report |
 | --- | --- | --- |
-| Claude Code | `uv tool install git+https://github.com/bdaly3412/tokenscope@v0.10.0` | `tokenscope ingest claude-code && tokenscope profile` |
+| Claude Code or Codex | `uv tool install git+https://github.com/bdaly3412/tokenscope@v0.10.0` | `tokenscope init && tokenscope optimise --source all` |
+| OpenCode (only on `main`, not yet released) | `uv tool install git+https://github.com/bdaly3412/tokenscope` | `tokenscope init && tokenscope optimise` |
 | Hermes Agent | `hermes plugins install bdaly3412/tokenscope --enable`, then restart Hermes | `hermes tokenscope profile` |
 | Anything that emits OpenTelemetry GenAI spans or logs | `uv tool install git+https://github.com/bdaly3412/tokenscope@v0.10.0` | `tokenscope ingest otlp FILE` or `tokenscope otlp-receiver` |
 | Your own agent or script | `uv tool install git+https://github.com/bdaly3412/tokenscope@v0.10.0` | `tokenscope record events.ndjson` ([sdk.md](sdk.md)) |
@@ -85,6 +86,6 @@ Ledgers live outside the code, so updates keep every row. A pipx or uv install m
 | pipx / uv | `pipx uninstall tokenscope-ai` / `uv tool uninstall tokenscope-ai` | delete `<home>/tokenscope/` |
 | Hermes plugin | `hermes plugins remove tokenscope` | delete `tokenscope/` in the Hermes home and in each `profiles/<name>/` |
 
-`<home>` is the Hermes home above. Without Hermes the same folder is still used, created on first write: `%LOCALAPPDATA%\hermes` on Windows if that folder exists, otherwise `~/.hermes` (Linux, macOS, WSL). Set `TOKENSCOPE_HOME` or pass `--home` to put it elsewhere. Deleting the folder is a normal file delete, not secure erasure.
+`<home>` is the Hermes home above, unless `TOKENSCOPE_HOME` is set. Without Hermes the same folder is still used, created on first write: `%LOCALAPPDATA%\hermes` on Windows if that folder exists, otherwise `~/.hermes` (Linux, macOS, WSL). Set `TOKENSCOPE_HOME` or pass `--home` to put it elsewhere. Deleting the folder is a normal file delete, not secure erasure.
 
 Something not working? [troubleshooting.md](troubleshooting.md).

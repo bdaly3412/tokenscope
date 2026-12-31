@@ -142,7 +142,7 @@ def stop(path, name, now=None):
     exps = load(path)
     exp = next((e for e in exps if e['name'] == name), None)
     if exp is None:
-        raise ValueError(f'no experiment named {name!r}')
+        raise ValueError(f'no experiment named {name!r}; `tokenscope experiment list` shows them')
     if exp['stopped_at'] is None:
         exp['stopped_at'] = now or time.time()
         save(path, exps)
@@ -176,7 +176,7 @@ def keep_result(path, name, home, result):
 def find(path, name):
     exp = next((e for e in load(path) if e['name'] == name), None)
     if exp is None:
-        raise ValueError(f'no experiment named {name!r}')
+        raise ValueError(f'no experiment named {name!r}; `tokenscope experiment list` shows them')
     return exp
 
 

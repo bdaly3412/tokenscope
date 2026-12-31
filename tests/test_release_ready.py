@@ -223,3 +223,26 @@ def test_alert_sizes_drive_meter_and_alert(tmp_path, capsys):
     assert cli.main(['alert', '--soon', '190000', '--home', str(home)]) == 2  # soon must stay below now
     assert alert.settings(home / 'tokenscope')['soon'] == 150_000
     assert summary.limits(tmp_path / 'empty') == dict(cap=summary.CAP, soon=summary.SOON, now=summary.NOW)
+
+
+def test_a_mistyped_profile_is_named_not_called_an_empty_home(tmp_path, capsys):
+    ledger = tmp_path / 'tokenscope' / 'agents' / 'claude-code' / 'tokenscope' / 'ledger.sqlite3'
+    ledger.parent.mkdir(parents=True)
+    ledger.touch()
+    assert cli.main(['composition', '--home', str(tmp_path), '--profile', 'claude-code']) == 3
+    err = capsys.readouterr().err
+    assert 'no ledger for profile claude-code' in err and 'agent:claude-code' in err and 'yet' not in err
+
+
+def test_errors_say_what_to_do_next(tmp_path, capsys, monkeypatch):
+    monkeypatch.delenv('HERMES_HOME', raising=False)
+    monkeypatch.setitem(sys.modules, 'hermes_constants', None)  # outside Hermes
+    assert cli.main(['composition', '--home', str(tmp_path)]) == 3
+    assert 'tokenscope init' in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        cli.main(['status'])
+    err = capsys.readouterr().err
+    assert '--db' in err and 'tokenscope health' in err
+    with pytest.raises(SystemExit):
+        cli.main(['experiment', '--store', str(tmp_path / 'e.json'), 'report', 'nope'])
+    assert 'experiment list' in capsys.readouterr().err
