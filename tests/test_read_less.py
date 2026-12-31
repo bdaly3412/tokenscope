@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from tokenscope import attrib, core, health, statusline, summary
+from tokenscope import attrib, claudecode, core, health, statusline, summary
 
 NOW = time.time()
 OLD = 4000  # calls from before every window here
@@ -70,6 +70,18 @@ def test_a_summary_reads_the_calls_once(home, monkeypatch, days):
     windows = summary.build(home, days=days, now=NOW)['windows']
     assert len(reads) == 1
     assert windows == attrib.windows_report(real(home, since=NOW - 7 * 86400), NOW)['routes']
+
+
+def test_only_the_named_transcripts_are_looked_at(tmp_path, monkeypatch):
+    for name in ('a/one.jsonl', 'a/two.jsonl', 'b/three.jsonl', 'a/one/subagents/one.jsonl', 'a/one/subagents/agent-1.jsonl'):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text('{"cwd": "/x"}\n')
+    wanted = [p for p in claudecode.transcripts(tmp_path) if p.stem in {'one', 'three'}]
+    looked, real = [], Path.is_file
+    monkeypatch.setattr(Path, 'is_file', lambda p: looked.append(p) or real(p))
+    assert claudecode.transcripts(tmp_path, sessions={'one', 'three'}) == wanted == sorted(looked)
+    assert len(wanted) == 3
+    assert set(claudecode.session_meta(tmp_path, {'one', 'three', 'gone'})) == {'one', 'three'}
 
 
 @pytest.mark.skipif(os.name == 'nt', reason='Path.as_uri writes the address there')
