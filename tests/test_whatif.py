@@ -97,10 +97,28 @@ def test_cli_json_and_text(tmp_path, capsys):
 
 def test_smaller_base_prompt_hand_computed():
     d = run(BASE)
-    # base = smallest cache_read+cache_write of the first calls = 1000; reads per call 0 / 1000 / 11000
+    # base = smallest cache_read+cache_write of the first calls = 1000, and no prompt can lose more of it than that
     b = d['base_prompt']['p']
     assert b['sessions'] == 1 and b['median_base'] == 1000
-    # 5K: call1 min(5000,1000)=1000, call2 5000 -> 6000 * 0.1; 10K: 1000 + 10000; 15K: 1000 + 11000 (read-capped)
-    assert b['delta'] == {'5000': -600, '10000': -1100, '15000': -1200}
+    # call 0 wrote the 1000 (1.25 each), calls 1 and 2 read them (0.1 each)
+    assert b['delta'] == {'5000': -1450, '10000': -1450, '15000': -1450}
     out = wi.render(d)
     assert '(g) smaller base prompt' in out and '(h) 1M-variant' in out
+
+
+def test_a_smaller_base_prompt_saves_what_each_call_paid_for_it():
+    # ten sessions of one call: each writes its 30K prompt, none reads it. "Upper bound: 0%" was printed for this
+    d = run([mk(i, i * 100, 30_000, 0, 30_000, sid=f's{i}') for i in range(10)])
+    assert d['base_prompt']['p']['delta']['15000'] == -10 * 15_000 * 1.25
+    # nothing cached: every call pays the full price of the base, and its size does not show
+    d = run([mk(i, i * 100, 30_000, 0, 0) for i in range(10)])
+    b = d['base_prompt']['p']
+    assert b['delta']['15000'] == -10 * 15_000 and b['median_base'] is None
+    assert next(x for x in wi.render(d).splitlines() if x.startswith('p  ')).split()[2] == 'unknown'
+
+
+def test_clip_saves_uncached_input_where_no_write_is_reported():
+    # Codex reports 0 writes: a new result arrives as uncached input. 10K result, clipped to 2K, first seen by call 1
+    rows = [mk(0, 0, 1000, 0, 0), mk(1, 10, 11_000, 1000, 0), mk(2, 20, 11_100, 11_000, 0)]
+    # call 1: uncached 10000->2000 (-8000 at 1.0), call 2: read -8000 at 0.1
+    assert pol(run(rows, RES, refetch=0), 'clip results to 2K')['total'] == -8000 - 800
