@@ -7,7 +7,7 @@ import time
 
 import pytest
 from test_claim_integrity import NOW, T0, World, cur_time, paired, profiles, stratum
-from test_experiment_quality import CHEAPER, EXP, T, build, rows_with_ids, tasks
+from test_experiment_quality import CHEAPER, EXP, T, build, in_projects, rows_with_ids, tasks
 from test_measurement_integrity import Ledger, cli, usage
 from test_outcome_integrity import results, text
 from test_route_recommend import HOLD, late_aux, rows_synth, run_rec
@@ -176,7 +176,8 @@ def test_experiment_gives_no_verdict_from_a_damaged_store(tmp_path):
         store(tmp_path).write_text(''.join(json.dumps(dict(id=t['id'], passed=t['passed'], session_id=t['session_id'],
                                                             recorded_at=T + 11 * DAY)) + '\n' for t in ts) + ''.join(x + '\n' for x in extra))
         loaded, why = ex.load_outcomes(tmp_path, window_start=ex.window_start(EXP, T + 12 * DAY))
-        return ex.report(EXP, rows_with_ids(build(*CHEAPER)), {}, {}, tmp_path, now=T + 12 * DAY, tasks=loaded, outcomes_reason=why)
+        rows = rows_with_ids(build(*CHEAPER))
+        return ex.report(EXP, rows, in_projects(rows), {}, tmp_path, now=T + 12 * DAY, tasks=loaded, outcomes_reason=why)
     assert run()['verdict'] == 'improved'
     r = run(TORN)
     assert r['verdict'] == 'inconclusive (outcome store damaged)' and 'damaged' in r['quality']['reason']
