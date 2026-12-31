@@ -18,16 +18,22 @@ DAY = 86400
 NO_FAILURES = ('agent:claude-code', 'agent:codex')
 
 
+# the SQL form of `not measure.usage_known`
+_UNUSABLE = """input_tokens IS NULL OR output_tokens IS NULL OR cached_input_tokens IS NULL OR cache_write_tokens IS NULL
+    OR cached_input_tokens + cache_write_tokens > input_tokens"""
+
+
 def _ledger(directory):
     return directory / 'tokenscope' / 'ledger.sqlite3'
 
 
 def trust(home, only=None, since=None):
-    """What the data behind one report lacks: calls of the window (all without ``since``) with unusable usage, events the
+    """What the data behind one report lacks: calls without a usable start time (in no window, so counted apart whatever
+    ``since`` is), those and the calls of the window (all dated ones without ``since``) with unusable usage, events the
     observer dropped (lifetime; None when no ledger recorded a count) and ledgers that cannot be read or are too new.
     Drops are a reason only when some may fall in the window: the last one is later than ``since``, or undated."""
-    calls, unknown, dropped, late, lost, newer = 0, 0, None, False, [], []
-    where = " WHERE typeof(started_at) IN ('integer', 'real')" + (' AND started_at >= ?' if since is not None else '')
+    calls, undated, unknown, dropped, late, lost, newer = 0, 0, 0, None, False, [], []
+    window = core.DATED + (' AND started_at >= ?' if since is not None else '')
     for name, directory in sources.profile_dirs(Path(home), only):
         try:
             with core.reader(_ledger(directory)) as db:
@@ -36,11 +42,10 @@ def trust(home, only=None, since=None):
                 if db.execute('PRAGMA user_version').fetchone()[0] > core.LEDGER_SCHEMA_VERSION:
                     newer.append(name)
                 # the SQL form of `not measure.usage_known`
-                n, bad = db.execute(f"""SELECT count(*), count(CASE WHEN input_tokens IS NULL OR output_tokens IS NULL
-                    OR cached_input_tokens IS NULL OR cache_write_tokens IS NULL
-                    OR cached_input_tokens + cache_write_tokens > input_tokens THEN 1 END) FROM requests{where}""",
-                                    (since,) if since is not None else ()).fetchone()
-                calls, unknown = calls + n, unknown + bad
+                (n, bad), (loose, loose_bad) = (db.execute(
+                    f'SELECT count(*), count(CASE WHEN {_UNUSABLE} THEN 1 END) FROM requests WHERE {where}', args).fetchone()
+                    for where, args in ((window, () if since is None else (since,)), (core.UNDATED, ())))
+                calls, undated, unknown = calls + n, undated + loose, unknown + bad + loose_bad
                 if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'observer_health'").fetchone():
                     row = db.execute("SELECT count FROM observer_health WHERE name = 'dropped'").fetchone()
                     if row:
@@ -54,12 +59,15 @@ def trust(home, only=None, since=None):
         reasons.append(f"the ledger of {', '.join(lost)} could not be read")
     if newer:
         reasons.append(f"the ledger of {', '.join(newer)} was written by a newer tokenscope")
+    if undated:
+        reasons.append(f"{undated:,} {'call has' if undated == 1 else 'calls have'} no usable start time, so "
+                       f"{'it is' if undated == 1 else 'they are'} in no period")
     if unknown:
-        reasons.append(f'{unknown:,} of {calls:,} calls have missing or contradictory usage')
+        reasons.append(f'{unknown:,} of {calls + undated:,} calls have missing or contradictory usage')
     if late:
         reasons.append(f'{dropped:,} events were dropped before they were recorded, some possibly in this window')
     state = 'unreadable' if lost else 'partial' if reasons else 'no_known_gaps' if calls else 'no_data'
-    return dict(state=state, calls=calls, unknown_usage_calls=unknown, dropped_events=dropped,
+    return dict(state=state, calls=calls, undated_calls=undated, unknown_usage_calls=unknown, dropped_events=dropped,
                 unreadable_ledgers=lost, reasons=reasons)
 
 
@@ -98,18 +106,19 @@ def _entry(name, directory, now):
     for key in ('scope', 'active_agents', 'efficiency_conclusion'):
         del out[key]
     counters = out.pop('observer_counters')
-    out = dict(name=name, **out, first_call_at=None, last_call_at=None, calls_last_24h=None, unknown_usage_calls=None,
+    out = dict(name=name, **out, first_call_at=None, last_call_at=None, calls_last_24h=None, undated_calls=None,
+               unknown_usage_calls=None,
                dropped_events=counters['dropped'], duplicate_events=counters['duplicates'], pruned_rows=None)
     if out['ledger'] != 'readable':
         return out
     try:
         with core.reader(path) as db:
-            first, last, recent, bad = db.execute("""SELECT min(started_at), max(started_at),
-                count(CASE WHEN started_at >= ? THEN 1 END),
-                count(CASE WHEN input_tokens IS NULL OR output_tokens IS NULL OR cached_input_tokens IS NULL
-                    OR cache_write_tokens IS NULL OR cached_input_tokens + cache_write_tokens > input_tokens THEN 1 END)
-                FROM requests WHERE typeof(started_at) IN ('integer', 'real')""", (now - DAY,)).fetchone()
-            out.update(first_call_at=first, last_call_at=last, calls_last_24h=recent, unknown_usage_calls=bad)
+            first, last, recent, loose, bad = db.execute(f"""SELECT
+                min(CASE WHEN {core.DATED} THEN started_at END), max(CASE WHEN {core.DATED} THEN started_at END),
+                count(CASE WHEN {core.DATED} AND started_at >= ? THEN 1 END), count(CASE WHEN {core.UNDATED} THEN 1 END),
+                count(CASE WHEN {_UNUSABLE} THEN 1 END) FROM requests""", (now - DAY,)).fetchone()
+            out.update(first_call_at=first, last_call_at=last, calls_last_24h=recent, undated_calls=loose,
+                       unknown_usage_calls=bad)
             if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'observer_health'").fetchone():
                 row = db.execute("SELECT count FROM observer_health WHERE name = 'pruned'").fetchone()
                 out['pruned_rows'] = row[0] if row else None
@@ -185,12 +194,15 @@ def _conclusion(ledgers, found, store, overlap):
         blockers.append(f"the ledger of {', '.join(lost)} could not be read: `outcomes`, `experiment report`, "
                         '`counterfactual` and `route` refuse to conclude')
     if not found['calls'] and not lost:
-        blockers.append('no call is recorded, so there is nothing to compare')
+        blockers.append(('no call has a usable start time' if found['undated_calls'] else 'no call is recorded')
+                        + ', so there is nothing to compare')
     if store not in ('recorded', 'none'):
         blockers.append(f'{store}: a damaged outcome store supports no claim')
     if found['unknown_usage_calls']:
         limits.append(f"calls with missing or contradictory usage: {found['unknown_usage_calls']:,}. Totals with them are "
                       'lower bounds, and a comparison counts them against its claim')
+    if found['undated_calls']:
+        limits.append(f"calls without a usable start time, in no report total: {found['undated_calls']:,}")
     if found['dropped_events']:
         limits.append(f"dropped events, in no report: {found['dropped_events']:,}")
     if overlap['state'] == 'possible_overlap':
@@ -242,7 +254,8 @@ def render(d):
             continue
         missing = ', '.join(f"{k.removesuffix('_tokens')} {v['missing']:,}" for k, v in e['counter_coverage'].items()
                             if v['missing'])
-        lines += [f"{e['name']}: {e['observed_rows']:,} calls, {_count(e['calls_last_24h'])} in the last 24h",
+        undated = f", {e['undated_calls']:,} without a usable start time" if e['undated_calls'] else ''
+        lines += [f"{e['name']}: {e['observed_rows']:,} calls, {_count(e['calls_last_24h'])} in the last 24h{undated}",
                   f"  recorded calls: first {_when(e['first_call_at'])}, last {_when(e['last_call_at'])}",
                   f"  last successful ingestion: {_when(e['last_successful_ingestion_at'])}",
                   f"  missing counters: {missing or 'none'}; contradictory cache rows: {e['contradictory_cache_rows']:,}",

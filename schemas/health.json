@@ -46,6 +46,7 @@
       "required": [
         "state",
         "calls",
+        "undated_calls",
         "unknown_usage_calls",
         "dropped_events",
         "unreadable_ledgers",
@@ -65,9 +66,15 @@
           "type": "integer",
           "minimum": 0
         },
+        "undated_calls": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Calls without a usable start time: not in calls and in no period, whatever the window."
+        },
         "unknown_usage_calls": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "description": "Of the calls in calls and undated_calls, those with missing or contradictory usage."
         },
         "dropped_events": {
           "type": [
@@ -179,6 +186,7 @@
         "first_call_at",
         "last_call_at",
         "calls_last_24h",
+        "undated_calls",
         "unknown_usage_calls",
         "dropped_events",
         "duplicate_events",
@@ -260,6 +268,14 @@
             "integer",
             "null"
           ],
+          "minimum": 0
+        },
+        "undated_calls": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "Retained calls without a usable start time; the rest of observed_rows are dated.",
           "minimum": 0
         },
         "unknown_usage_calls": {

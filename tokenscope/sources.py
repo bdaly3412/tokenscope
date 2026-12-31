@@ -12,7 +12,7 @@ from collections import Counter
 from contextlib import closing
 from pathlib import Path
 
-from .core import reader
+from .core import DATED, reader
 from .measure import answered
 from .ttlcache import TTLCache
 
@@ -73,6 +73,8 @@ def profile_dirs(home, only=None, agents=True):
 
 
 OK_ROWS = "outcome = 'success' AND "
+# DATED for a full load: the unary + keeps SQLite from walking the index to read nearly every row
+_DATED = DATED.replace('started_at', '+started_at')
 
 
 def _ro(path):
@@ -101,7 +103,7 @@ def _load_requests(home, only=None, since=None, columns=None, attempts=False):
                     have = {h.lower() for h in have}
                     if have and not set(columns) <= have:  # no table at all: the query below fails and the ledger is skipped
                         raise ValueError(f"ledger of profile {name} lacks column(s): {', '.join(sorted(set(columns) - have))}")
-                q = f"SELECT {sel} FROM requests WHERE {'' if attempts else OK_ROWS}typeof(started_at) IN ('integer', 'real')" + (
+                q = f"SELECT {sel} FROM requests WHERE {'' if attempts else OK_ROWS}{_DATED}" + (
                     ' AND started_at >= ?' if since is not None else '')
                 rows += [dict(r, profile=name) for r in db.execute(q, (since,) if since is not None else ())]
         except (OSError, sqlite3.Error):
@@ -120,7 +122,7 @@ def load_latency_rows(home, only=None, since=None):
             with reader(d / 'tokenscope' / 'ledger.sqlite3') as db:
                 if db is None:
                     continue
-                where = " WHERE r.kind = 'main' AND typeof(r.started_at) IN ('integer', 'real')" + (
+                where = f" WHERE r.kind = 'main' AND {DATED.replace('started_at', '+r.started_at')}" + (
                     ' AND r.started_at >= ?' if since is not None else '')
                 timed = db.execute("SELECT 1 FROM sqlite_master WHERE name = 'request_timing'").fetchone()
                 q = ('SELECT r.*, t.event_id IS NOT NULL AS timed, t.first_chunk_at, t.finish_reason FROM requests r '
@@ -164,8 +166,8 @@ def profile_starts(home, only=None):
             with reader(d / 'tokenscope' / 'ledger.sqlite3') as db:
                 if db is None:
                     continue
-                v = db.execute('SELECT MIN(started_at) FROM requests').fetchone()[0]
-                if isinstance(v, (int, float)):
+                v = db.execute(f'SELECT MIN(started_at) FROM requests WHERE {DATED}').fetchone()[0]
+                if v is not None:
                     starts[name] = v
         except (OSError, sqlite3.Error):
             continue
@@ -220,7 +222,7 @@ def latest_main_by_profile(home, only=None):
                 if db is None:
                     continue
                 r = db.execute("SELECT * FROM requests WHERE outcome = 'success' AND kind = 'main' AND session_id IS NOT NULL "
-                               'AND started_at IS NOT NULL ORDER BY started_at DESC LIMIT 1').fetchone()
+                               f'AND {DATED} ORDER BY started_at DESC LIMIT 1').fetchone()
         except (OSError, sqlite3.Error):
             continue
         if r:

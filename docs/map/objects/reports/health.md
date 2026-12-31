@@ -19,6 +19,7 @@ Reports need a cheap answer (one query per ledger); the full view may load more.
 
 ## Shape
 
+- A usable start time: `tokenscope/core.py:DATED` and `UNDATED`; the loaders in `tokenscope/sources.py` use the same rule, so `undated_calls` are the ones they leave out.
 - Report side: `tokenscope/health.py:trust`, `tokenscope/health.py:line`, `tokenscope/health.py:stamp`. Each report calls it where it prints: `tokenscope/cli.py:_v2`, `tokenscope/profile.py:run`, `tokenscope/optimise.py:run`, `tokenscope/gate.py:run`, `tokenscope/outcomes.py:run`.
 - View: `tokenscope/health.py:view`, per ledger from `tokenscope/core.py:measurement_health`; capabilities from `tokenscope/optimise.py:capabilities`.
 - Ingestion time: `ledger_meta.last_ingest_at`, written by `tokenscope/observer.py:Observer._write` and `tokenscope/sdk.py:record_many`. Absent means unknown.
