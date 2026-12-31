@@ -334,8 +334,9 @@ def tests_errors(text):
     if len(runs) != 1 or not {'--shard=$SHARD', '--junitxml=$RUNNER_TEMP/report/$CELL.xml'} <= set(runs[0]):
         errors.append('test must run pytest once, for its shard, and write the report of its cell')
     errors += [f'pytest option {o!r} could leave tests out' for options in runs for o in options if not PYTEST_OPTION.fullmatch(o)]
-    if jobs['test'].get('env') != {'CELL': '${{ matrix.cell.name }}', 'SHARD': '${{ matrix.cell.shard }}'}:
-        errors.append('test must take its name and its shard from the plan')
+    if jobs['test'].get('env') != {'CELL': '${{ matrix.cell.name }}', 'SHARD': '${{ matrix.cell.shard }}',
+                                   'TOKENSCOPE_INVARIANT_SEEDS': "${{ github.event_name != 'pull_request' && '5' || '0' }}"}:
+        errors.append('test must take its name and its shard from the plan, and check the larger random homes outside pull requests')
     return errors
 
 
@@ -403,6 +404,7 @@ TESTS_MUTANTS = (
     ('runs-on: ${{ matrix.cell.os }}', 'runs-on: ubuntu-latest'),
     ('runs-on: ${{ matrix.cell.os }}', 'runs-on: macos-latest'),
     ('SHARD: ${{ matrix.cell.shard }}', 'SHARD: 1of2'),
+    ("&& '5' || '0'", "&& '0' || '0'"),
     ('plan: ${{ steps.plan.outputs.plan }}', 'plan: ${{ github.event.pull_request.body }}'),
     ('fetch-depth: 2', 'fetch-depth: 1'),
     ('          fetch-depth: 2\n', '          fetch-depth: 2\n          ref: main\n'),
