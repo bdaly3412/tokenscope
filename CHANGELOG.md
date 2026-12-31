@@ -71,6 +71,7 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 - Dashboard profiler: section navigation, a session explorer that compares two sessions call by call, and on-demand tool exposure in the standalone dashboard; matching section navigation in the Hermes tab and desktop page. See [docs/dashboard-redesign.md](docs/dashboard-redesign.md).
 
 ### Fixed
+- One report run while the computer's clock was ahead no longer removes calls for good or says for weeks that the data is new. Calls that such a clock took for expired are read again from the agent's files, where those still exist, and OpenCode sessions made in between are no longer left out.
 - An automatic update that is killed while the dashboard or the MCP server runs no longer blocks every later update and the plugin hooks for up to 6 hours.
 - `context` and the dashboard no longer drop a Claude Code chat without a word when its transcript cannot be read (#228). They took every call for a subagent's and said that no main call was recorded. The chat is now listed as not read, with the reason, and `check --max-context-pct` answers `unknown` for it.
 - `optimise` no longer names the wrong project as the largest when two Hermes profiles use the same session id (#227). It looked the project up by the id alone and left such sessions out of every project, also with `--project`.

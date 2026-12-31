@@ -270,6 +270,7 @@ def record_many(events, home=None):
 DAY = 86400
 FILE_DAYS = 90       # the longest range the dashboard offers
 FILE_IDS = {'claude-code': 'cc-', 'codex': 'cx-', 'opencode': 'oc-'}  # how the event ids of these calls begin
+CLOCK_SLACK = 3600   # seconds a noted time may be ahead of the clock before the clock of then is called wrong
 FILE_BATCH = 5000    # rows per transaction
 FILE_META = 'files'  # the ledger_meta entry, JSON: see file_meta
 FILE_SCHEMA = 5      # an earlier version, which gives these calls 7 days from the ingest, refuses a ledger of this schema
@@ -315,13 +316,24 @@ def _raised(meta, low):
     return max(low, floor[0]) if floor and max_ledger_bytes() <= floor[1] else low
 
 
+def read_then(t, now):
+    """The noted time of a read; None when it is unknown, or later than now because the clock was wrong then."""
+    return t if type(t) in (int, float) and t <= now + CLOCK_SLACK else None
+
+
+def _clock_was_ahead(meta, now):
+    """Whether an ingest ran with a clock ahead of now. It took calls for expired that are not, so not every file is in the ledger."""
+    return any(t is not None and read_then(t, now) is None for t in (meta.get('read') or {}).values())
+
+
 def file_state(home, agent, now=None):
     """(the time before which calls are not stored, whether an ingest has read every file of the agent under these settings)."""
-    keep, low = _file_window(time.time() if now is None else now)
+    now = time.time() if now is None else now
+    keep, low = _file_window(now)
     meta = {}
     with suppress(OSError, sqlite3.Error), reader(ledger_path(sources.hermes_home(home), agent)) as db:
         meta = file_meta(db) if db is not None else {}
-    return _raised(meta, low), meta.get('full') == _file_settings(keep)
+    return _raised(meta, low), meta.get('full') == _file_settings(keep) and not _clock_was_ahead(meta, now)
 
 
 def folder_id(home, agent, folder, create=False):
@@ -427,7 +439,7 @@ class _Files:
             del self.meta['floor']  # the clock has overtaken the cut, or a higher limit lifts it
         self.low = _raised(self.meta, self.low)
         settings = _file_settings(self.keep)
-        if self.meta.get('full') != settings:
+        if self.meta.get('full') != settings or _clock_was_ahead(self.meta, now):
             self.meta.pop('full', None)
         if self.meta.get('keep') != self.keep:  # another setting, or rows of an earlier version, which counted from the receipt
             before, others = self.meta.get('keep'), False
@@ -571,7 +583,7 @@ def record_files(agent, events, home=None, *, old=(), full=False, now=None, fold
         if folder is not None:
             name = folder_id(home, agent, folder, create=True)
             key = name and name.split(':')[0]  # what another key named can never be matched again
-            read = {k: t for k, t in (run.meta.get('read') or {}).items() if k.split(':')[0] == key}
+            read = {k: read_then(t, now) for k, t in (run.meta.get('read') or {}).items() if k.split(':')[0] == key}
             last = read.get(name)  # a shorter read brings the ledger up to date only when it leaves no gap after the last one
             whole = not unread and (full or since is not None and last is not None and since <= last)
             run.meta['read'] = {**read, name: now if whole else last} if name else {}

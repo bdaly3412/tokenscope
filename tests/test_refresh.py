@@ -65,6 +65,23 @@ def only(entries):
     return e
 
 
+@pytest.mark.parametrize('agent', AGENTS)
+def test_calls_a_report_dropped_while_the_clock_was_ahead_come_back(tmp_path, monkeypatch, no_pause, agent):
+    day, real = 86400, time.time
+    now, home = real(), tmp_path / 'home'
+    root = files(agent, tmp_path / agent, {'old': ago(60 * day), 'new': ago(7200)})
+    monkeypatch.setenv(VARIABLE[agent], str(root))
+    MODULE[agent].ingest(MODULE[agent].default_dir(), home)
+    assert len(stored(home, agent)) == 6
+    MODULE[agent].ingest(MODULE[agent].default_dir(), home, now=now + 60 * day, **({} if agent == 'codex' else {'changed': True}))
+    assert len(stored(home, agent)) == 3  # to that clock they were past their 90 days
+    assert only(refresh.update(home, on=False))['updated_at'] is None  # not "just now", for the next 60 days
+    e = only(refresh.update(home))
+    assert e['state'] == 'updated' and len(stored(home, agent)) == 6 and abs(e['updated_at'] - real()) < 60
+    files(agent, root, {'later': ago(3600)})
+    assert only(refresh.update(home))['state'] == 'updated' and len(stored(home, agent)) == 9
+
+
 # ---- new calls appear, with no ingest ----------------------------------------------------------------------------------
 
 @pytest.mark.parametrize('agent', AGENTS)
