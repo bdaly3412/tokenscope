@@ -144,7 +144,8 @@ def test_calls_the_history_never_saw_are_a_gap_as_far_as_calls_were_deleted(tmp_
     if case == 'a shorter time before':
         monkeypatch.setenv('TOKENSCOPE_RETENTION_SECONDS', str(DAY))
     ingest(capsys, 'codex', root, home)
-    monkeypatch.delenv('TOKENSCOPE_RETENTION_SECONDS', raising=False)
+    if case == 'a shorter time before':
+        monkeypatch.setenv('TOKENSCOPE_RETENTION_SECONDS', 'default')  # without it the ledger's own setting stays
     clock[0] = START + 30 * DAY
     if case == 'a live call beside them':
         live()

@@ -8,7 +8,7 @@ import os
 import re
 import sqlite3
 import time
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -230,20 +230,80 @@ def runtime_setting(name, default, minimum, maximum):
 MIN_LEDGER_BYTES = 512 * 1024  # below 400 KiB `admit` refuses the first call of a new ledger of schema 5
 
 
-def max_ledger_bytes():
-    return runtime_setting('TOKENSCOPE_MAX_BYTES', 64 * 1024**2, MIN_LEDGER_BYTES, 1024**4)
+DEFAULT_LEDGER_BYTES = 64 * 1024**2
+DEFAULT_RETENTION = 7 * 86400
+MAX_BYTES, RETENTION = 'TOKENSCOPE_MAX_BYTES', 'TOKENSCOPE_RETENTION_SECONDS'
+LEDGER_SETTINGS = {MAX_BYTES: (MIN_LEDGER_BYTES, 1024**4), RETENTION: (1, 3650 * 86400)}
+SETTINGS_META = 'settings'  # the ledger_meta entry, JSON {variable: [value, None for the default; where it came from]}
 
 
-def retention_window():
-    return runtime_setting('TOKENSCOPE_RETENTION_SECONDS', 7 * 86400, 1, 3650 * 86400)
+def ledger_setting(name, db=None):
+    """(value, where it comes from) of the size limit or the retention time; None stands for the default. The variable wins.
+    A process without it, such as a hook, goes by what ``connect_writer`` stored in the ledger ``db`` when another one had it."""
+    low, high = LEDGER_SETTINGS[name]
+    given = os.environ.get(name)
+    if given == 'default':  # how to go back, as an absent variable says nothing
+        return None, 'environment'
+    if given is not None:
+        with suppress(ValueError):
+            if low <= int(given) <= high:
+                return int(given), 'environment'
+        raise ValueError(f'{name} must be an integer between {low} and {high}, or `default`')
+    stored = _stored_settings(db).get(name) if db is not None else None
+    if type(stored) is list and len(stored) == 2 and (stored[0] is None or type(stored[0]) is int and low <= stored[0] <= high):
+        return stored[0], 'ledger_size' if stored[1] == 'ledger_size' else 'ledger'
+    return None, 'default'
+
+
+def max_ledger_bytes(db=None):
+    value = ledger_setting(MAX_BYTES, db)[0]
+    return DEFAULT_LEDGER_BYTES if value is None else value
+
+
+def retention_window(db=None):
+    value = ledger_setting(RETENTION, db)[0]
+    return DEFAULT_RETENTION if value is None else value
+
+
+def _stored_settings(db):
+    row = db.execute('SELECT value FROM ledger_meta WHERE name = ?', (SETTINGS_META,)).fetchone() if _has_table(db, 'ledger_meta') else None
+    try:
+        data = json.loads(row[0]) if row else {}
+    except (TypeError, ValueError):
+        return {}
+    return data if type(data) is dict else {}
+
+
+def _outgrown(db):
+    """The limit of a ledger that is too large for the default one while nothing says another: it was filled under a higher limit
+    that an earlier version did not store. Room for what it holds and at least a quarter more. None for any other ledger."""
+    pages, size = (db.execute(f'PRAGMA {k}').fetchone()[0] for k in ('page_count', 'page_size'))
+    need, limit = _budget(pages, size) + pages * size + HEALTH_RESERVE, DEFAULT_LEDGER_BYTES
+    if ledger_setting(MAX_BYTES, db)[1] != 'default' or need <= limit + 1024**2:  # a schema upgrade may take a full one a little over
+        return None
+    while limit < need * 1.25:
+        limit *= 2
+    return limit
+
+
+def _settings_to_store(db):
+    """The stored settings with those that this process was given."""
+    out = _stored_settings(db)
+    for name in LEDGER_SETTINGS:
+        value, source = ledger_setting(name, db)
+        if source == 'environment':
+            out[name] = [value, source]
+    if limit := _outgrown(db):
+        out[MAX_BYTES] = [limit, 'ledger_size']
+    return out
 
 
 def setting_errors():
     """What is wrong with the settings without which nothing is recorded: their names and ranges, never their values."""
     out = []
-    for setting in (max_ledger_bytes, retention_window):
+    for name in LEDGER_SETTINGS:
         try:
-            setting()
+            ledger_setting(name)
         except ValueError as error:
             out.append(str(error))
     return out
@@ -296,9 +356,13 @@ def admit(db, path, max_bytes, *, reserve=0):
     pages = db.execute('PRAGMA page_count').fetchone()[0]
     page_size = db.execute('PRAGMA page_size').fetchone()[0]
     growth = max(0, pages * page_size - Path(path).stat().st_size)
-    overhead = 96 * 1024 + (pages // 4096) * 32768
-    if ledger_bytes(path) + growth + pages * (page_size + 24) + overhead + reserve > max_bytes:
+    if ledger_bytes(path) + growth + _budget(pages, page_size) + reserve > max_bytes:
         raise LedgerFull('TokenScope ledger disk budget exhausted')
+
+
+def _budget(pages, page_size):
+    """The bytes that writing every page of a ledger once may take beside it."""
+    return pages * (page_size + 24) + 96 * 1024 + (pages // 4096) * 32768
 
 
 @contextmanager
@@ -340,7 +404,8 @@ def _switch_to_wal(db):
 
 
 def connect_writer(db_path, *, max_bytes=None, retention_seconds=None):
-    max_bytes = max_ledger_bytes() if max_bytes is None else max_bytes
+    """Open a ledger for writing, create or upgrade it, and store the settings this process was given (``ledger_setting``)."""
+    given, max_bytes = max_bytes, max_ledger_bytes() if max_bytes is None else max_bytes
     retention_seconds = retention_window() if retention_seconds is None else retention_seconds
     path = Path(db_path).resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -351,6 +416,8 @@ def connect_writer(db_path, *, max_bytes=None, retention_seconds=None):
         # First, before any pragma or write that could touch a ledger from a newer tokenscope.
         if (version := _ledger_version(db)) > LEDGER_SCHEMA_VERSION:
             _refuse_newer(path, version)
+        if given is None:
+            max_bytes = _outgrown(db) or max_ledger_bytes(db)
         mode = db.execute('PRAGMA journal_mode').fetchone()[0]
         if mode != 'wal':
             if ledger_bytes(path) + 256 * 1024 > max_bytes:
@@ -376,6 +443,9 @@ def connect_writer(db_path, *, max_bytes=None, retention_seconds=None):
             # it without the table, as before it existed: request rows still land, housekeeping skips the table
             # (maintain() checks for it), a fingerprint write fails into its own counters, and the next open
             # tries again.
+        if _has_table(db, 'ledger_meta') and _settings_to_store(db) != _stored_settings(db):
+            with writer_transaction(db):  # not gated by admit() either: a value of one row
+                set_meta(db, {SETTINGS_META: json.dumps(_settings_to_store(db))})
         ensure_request_index(db, path, max_bytes)
         return db
     except BaseException:
@@ -651,12 +721,10 @@ def record(db_path, hook, payload):
     """Synchronously insert one Hermes completion (mainly for import/tests)."""
     row = project(hook, payload)
     path = Path(db_path).resolve()
-    max_bytes = max_ledger_bytes()
-    retention_seconds = retention_window()
-    with closing(connect_writer(path, max_bytes=max_bytes, retention_seconds=retention_seconds)) as db, writer_transaction(db):
-        saved = insert(db, row, retention_seconds)
+    with closing(connect_writer(path)) as db, writer_transaction(db):
+        saved = insert(db, row, retention_window(db))
         if saved:
-            admit(db, path, max_bytes, reserve=HEALTH_RESERVE)
+            admit(db, path, max_ledger_bytes(db), reserve=HEALTH_RESERVE)
         return saved
 
 
@@ -673,12 +741,11 @@ def bind_task(db_path, hermes_task_id, task_id):
     if identifier(hermes_task_id) is None or task_name(task_id) is None:
         raise ValueError('invalid task identifier')
     path = Path(db_path).resolve()
-    max_bytes = max_ledger_bytes()
-    with closing(connect_writer(path, max_bytes=max_bytes)) as db, writer_transaction(db):
+    with closing(connect_writer(path)) as db, writer_transaction(db):
         db.execute('''INSERT INTO task_bindings VALUES (?, ?)
                       ON CONFLICT(hermes_task_id) DO UPDATE SET task_id = excluded.task_id''',
                    (hermes_task_id, task_id))
-        admit(db, path, max_bytes, reserve=HEALTH_RESERVE)
+        admit(db, path, max_ledger_bytes(db), reserve=HEALTH_RESERVE)
 
 
 # A usable start time, as `_timestamp` accepts it: a number in range. SQLite orders text and blobs after every number, so

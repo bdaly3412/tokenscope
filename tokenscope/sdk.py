@@ -21,9 +21,9 @@ from pathlib import Path
 
 from . import sources
 from .core import measurement_health as measurement_health
-from .core import (DATED, HEALTH_RESERVE, SETUP_COUNTS, SETUP_FIELDS, SETUP_WORDS, SPLIT_COLUMNS, TOKEN_FIELDS, LedgerFull, LedgerTooNew,
+from .core import (DATED, HEALTH_RESERVE, RETENTION, SETUP_COUNTS, SETUP_FIELDS, SETUP_WORDS, SPLIT_COLUMNS, TOKEN_FIELDS, LedgerFull, LedgerTooNew,
                    Request, _has_table, _integer, _ledger_version, _timestamp, admit, connect_writer, identifier, insert, insert_setup,
-                   maintain, max_ledger_bytes, model_id, prune, reader, retention_window, set_meta, study_mode, task_name, writer_transaction)
+                   ledger_setting, maintain, max_ledger_bytes, model_id, prune, reader, retention_window, set_meta, study_mode, task_name, writer_transaction)
 
 SCHEMA = 'tokenscope.usage.v1'
 IDENTIFIERS = ('event_id', 'request_id', 'provider', 'model', 'api_mode', 'session_id', 'turn_id', 'error_type',
@@ -238,10 +238,12 @@ def record_many(events, home=None):
             rejected.append((i, str(error)))
         else:
             by_agent.setdefault(e['agent'], []).append(_row(e))
-    written, retention, max_bytes = 0, retention_window(), max_ledger_bytes()
+    written = 0
+    max_ledger_bytes(), retention_window()  # an invalid one fails even when there is nothing to write
     for agent, rows in by_agent.items():
         path = ledger_path(home, agent)
-        with closing(connect_writer(path, max_bytes=max_bytes, retention_seconds=retention)) as db:
+        with closing(connect_writer(path)) as db:
+            retention, max_bytes = retention_window(db), max_ledger_bytes(db)
             with writer_transaction(db):
                 saved = described = 0
                 for row in _drop_twins(db, rows):
@@ -283,6 +285,7 @@ def file_meta(db):
     ``keep``: the seconds its rows are kept; ``from``: older calls existed and are not stored; ``floor``: [the same, because the
     ledger was full; the byte limit then]; ``filled``: calls older than that were given to the daily history; ``gone``: the time
     before which calls were, or may have been, deleted under other settings, by an earlier version or for a full ledger;
+    ``promised``: receipts that say more than ``keep`` were left so, as nobody had set a time;
     ``read``: {folder_id of each folder the calls came from: when an ingest last took in all it held, None when none has}."""
     if not _has_table(db, 'ledger_meta'):
         return {}
@@ -296,32 +299,33 @@ def file_meta(db):
     return data if data.get('schema', 0) >= FILE_SCHEMA else {k: v for k, v in data.items() if k not in ('full', 'keep')}
 
 
-def _file_window(now):
+def _file_window(now, db=None):
     """(seconds a call is kept, the time before which calls are not stored). By default whole UTC days, so that calls expire
-    once a day; TOKENSCOPE_RETENTION_SECONDS is taken as it is. Study mode keeps everything."""
-    explicit = 'TOKENSCOPE_RETENTION_SECONDS' in os.environ
-    keep = retention_window() if explicit else FILE_DAYS * DAY
+    once a day; TOKENSCOPE_RETENTION_SECONDS, or what the ledger ``db`` has of it, is taken as it is. Study mode keeps everything."""
+    given = ledger_setting(RETENTION, db)[0]
+    keep = FILE_DAYS * DAY if given is None else given
     low = now - keep
-    return keep, 0.0 if study_mode() else low if explicit else low - low % DAY
+    return keep, 0.0 if study_mode() else low if given is not None else low - low % DAY
 
 
-def _file_settings(keep):
-    return [0 if study_mode() else keep, max_ledger_bytes()]
+def _file_settings(keep, db):
+    return [0 if study_mode() else keep, max_ledger_bytes(db)]
 
 
-def _raised(meta, low):
+def _raised(meta, low, db):
     """``low``, or the later time a full ledger was cut to. A higher byte limit lifts that cut."""
     floor = meta.get('floor')
-    return max(low, floor[0]) if floor and max_ledger_bytes() <= floor[1] else low
+    return max(low, floor[0]) if floor and max_ledger_bytes(db) <= floor[1] else low
 
 
 def file_state(home, agent, now=None):
     """(the time before which calls are not stored, whether an ingest has read every file of the agent under these settings)."""
-    keep, low = _file_window(time.time() if now is None else now)
-    meta = {}
+    now = time.time() if now is None else now
     with suppress(OSError, sqlite3.Error), reader(ledger_path(sources.hermes_home(home), agent)) as db:
-        meta = file_meta(db) if db is not None else {}
-    return _raised(meta, low), meta.get('full') == _file_settings(keep)
+        if db is not None:
+            (keep, low), meta = _file_window(now, db), file_meta(db)
+            return _raised(meta, low, db), meta.get('full') == _file_settings(keep, db)
+    return _file_window(now)[1], False
 
 
 def folder_id(home, agent, folder, create=False):
@@ -418,38 +422,45 @@ class _Files:
     OURS = '((+event_id >= ? AND +event_id < ?) OR started_at < ?)'  # +: by the index on started_at
 
     def __init__(self, db, path, prefix, now):
-        self.db, self.path, self.now, self.max_bytes = db, path.resolve(), now, max_ledger_bytes()
+        self.db, self.path, self.now, self.max_bytes = db, path.resolve(), now, max_ledger_bytes(db)
         self.range, self.deleted = (prefix, prefix[:-1] + '.'), 0  # '.' follows '-'
-        self.keep, self.low = _file_window(now)
+        self.keep, self.low = _file_window(now, db)
         self.retain = self.keep + DAY  # an ingest deletes these rows, after adding them to the history; core.maintain only if none runs
         self.meta = {**file_meta(db), 'schema': _ledger_version(db)}
-        if self.meta.get('floor') and _raised(self.meta, self.low) == self.low:
+        if self.meta.get('floor') and _raised(self.meta, self.low, db) == self.low:
             del self.meta['floor']  # the clock has overtaken the cut, or a higher limit lifts it
-        self.low = _raised(self.meta, self.low)
-        settings = _file_settings(self.keep)
+        self.low = _raised(self.meta, self.low, db)
+        settings = _file_settings(self.keep, db)
         if self.meta.get('full') != settings:
             self.meta.pop('full', None)
-        if self.meta.get('keep') != self.keep:  # another setting, or rows of an earlier version, which counted from the receipt
+        given = ledger_setting(RETENTION, db)[1] != 'default'
+        if self.meta.get('keep') != self.keep or given and self.meta.get('promised'):  # another setting, or rows of an earlier version, which counted from the receipt
             before, others = self.meta.get('keep'), False
             if before is None:  # nothing says how the calls got here
                 others = db.execute('SELECT 1 FROM requests WHERE event_id < ? OR event_id >= ? LIMIT 1', self.range).fetchone()
                 used = db.execute("SELECT 1 FROM requests UNION ALL SELECT 1 FROM observer_health WHERE name = 'pruned' LIMIT 1").fetchone()
-                before = retention_window() if used else None
+                before = retention_window(db) if used else None
+            # Only a time that somebody set shortens what the receipts say: they may be of a longer one that was not stored.
+            said = '0' if given else 'coalesce((SELECT a.retain_until FROM request_receipts a WHERE a.event_id = r.event_id), 0)'
             with writer_transaction(db):
-                db.execute('INSERT OR REPLACE INTO request_receipts SELECT event_id, started_at + ? FROM requests '
+                db.execute(f'INSERT OR REPLACE INTO request_receipts SELECT event_id, max(started_at + ?, {said}) FROM requests r '
                            f'WHERE event_id >= ? AND event_id < ? AND {DATED}', (self.retain, *self.range))
                 if others:
                     set_meta(db, {LIVE_AT: repr(time.time())})
-            self.meta.update(keep=self.keep, gone=max(self.meta.get('gone', 0), 0 if before is None else now - before))
+            self.meta.update(keep=self.keep, promised=not given, gone=max(self.meta.get('gone', 0), 0 if before is None else now - before))
 
     def checkpoint(self):
         """Empty the write-ahead log, which counts against the byte limit. False while a reader holds it."""
         return not self.db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()[0]
 
-    def forget(self, before, live=0.0):
-        """Delete the files' calls from before that time, and those of other sources that are from before ``live`` as well.
+    def forget(self, before, live=None):
+        """Delete the files' calls from before that time, but not one whose receipt promises more than the settings do and is still
+        good. ``live``, for a full ledger: whatever the receipts say, and those of other sources from before ``live`` as well.
         Returns how many, None when the history could not take them in now."""
-        ids = self.db.execute(f'SELECT event_id FROM requests WHERE started_at < ? AND {self.OURS}', (before, *self.range, live)).fetchall()
+        due = '' if live is not None else (' AND NOT EXISTS (SELECT 1 FROM request_receipts a WHERE a.event_id = requests.event_id '
+                                           'AND a.retain_until > max(started_at + ?, ?))')
+        ids = self.db.execute(f'SELECT event_id FROM requests WHERE started_at < ? AND {self.OURS}{due}',
+                              (before, *self.range, live or 0.0, *((self.retain, self.now) if due else ()))).fetchall()
         if not ids:
             return 0
         self.checkpoint()
@@ -470,7 +481,7 @@ class _Files:
         if gone is None:
             return False
         if not gone:
-            live = self.now - retention_window()  # older calls of other sources are there only as twins (see add)
+            live = self.now - retention_window(self.db)  # older calls of other sources are there only as twins (see add)
             mine = (*self.range, live)
             count = self.db.execute(f'SELECT count(*) FROM requests WHERE {self.OURS}', mine).fetchone()[0]
             row = self.db.execute(f'SELECT started_at FROM requests WHERE {self.OURS} ORDER BY started_at LIMIT 1 OFFSET ?',
@@ -537,10 +548,10 @@ def record_files(agent, events, home=None, *, old=(), full=False, now=None, fold
             rows.append(_row(validate(event)))
         except ValueError as error:
             rejected.append((i, str(error)))
-    out = dict(written=0, rejected=rejected, unstored=0, full_from=None)
+    out = dict(written=0, rejected=rejected, unstored=0, full_from=None, max_bytes=None)
     if not rows and not old and not path.is_file():
         return out  # an agent that was never used gets no ledger
-    with closing(connect_writer(path, max_bytes=max_ledger_bytes(), retention_seconds=retention_window())) as db:
+    with closing(connect_writer(path)) as db:
         run = _Files(db, path, prefix, now)
         run.forget(run.low)
         if full and not run.meta.get('filled') and os.environ.get('TOKENSCOPE_HISTORY') != '0':
@@ -567,7 +578,7 @@ def record_files(agent, events, home=None, *, old=(), full=False, now=None, fold
         if old or run.deleted or run.meta.get('from'):
             run.meta['from'] = run.low
         if full:
-            run.meta['full'] = _file_settings(run.keep)
+            run.meta['full'] = _file_settings(run.keep, db)
         if folder is not None:
             name = folder_id(home, agent, folder, create=True)
             key = name and name.split(':')[0]  # what another key named can never be matched again
@@ -579,7 +590,7 @@ def record_files(agent, events, home=None, *, old=(), full=False, now=None, fold
         with suppress(OSError, sqlite3.Error):  # housekeeping only, as in record_many
             maintain(db, run.path, run.max_bytes)
     out.update(written=sum(t >= run.low for t in new), unstored=sum(e['started_at'] < run.low for e in events),
-               full_from=run.low if 'floor' in run.meta else None)
+               full_from=run.low if 'floor' in run.meta else None, max_bytes=run.max_bytes)
     return out
 
 
@@ -601,7 +612,7 @@ def ingest_files(agent, events, home, out, skipped, *, folder, since, dry_run, n
                duplicates=len(events) - done['unstored'] - done['written'] - len(bad))
     if done['full_from'] is not None:
         out['ledger_full'] = dict(stored_from=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(done['full_from'])),
-                                  max_bytes=max_ledger_bytes())
+                                  max_bytes=done['max_bytes'])
     return [e for i, e in enumerate(events) if i not in bad] if out['duplicates'] else []
 
 

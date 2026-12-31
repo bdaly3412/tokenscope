@@ -63,6 +63,8 @@ def _health(db_path, doctor=False, cross=True):
             result['journal_mode'] = db.execute('PRAGMA journal_mode').fetchone()[0]
             result['schema_version'] = db.execute('PRAGMA user_version').fetchone()[0]
             result['schema_supported'] = LEDGER_SCHEMA_VERSION  # above it: a newer tokenscope wrote this ledger
+            from .health import limits
+            result['limits'] = limits(db)
             result['integrity'] = ('ok' if [row[0] for row in db.execute('PRAGMA quick_check')] == ['ok']
                                    else 'failed')
             if result["integrity"] == "ok" and result["schema_version"] <= LEDGER_SCHEMA_VERSION:
@@ -216,8 +218,9 @@ def _doctor_extras(db_path):
     out, warnings = {'study_mode': core.study_mode()}, []
     if out['study_mode']:
         try:
-            used, ceiling = core.ledger_bytes(db_path), core.max_ledger_bytes()
-        except (OSError, ValueError):
+            with reader(db_path) as db:
+                used, ceiling = core.ledger_bytes(db_path), core.max_ledger_bytes(db)
+        except (OSError, sqlite3.Error, ValueError):
             used = ceiling = None
         share = f' ({used / ceiling:.0%} of the {ceiling:,}-byte ceiling TOKENSCOPE_MAX_BYTES)' if ceiling else ''
         warnings.append('TOKENSCOPE_STUDY=1: time-based pruning is OFF, the ledger grows until its size ceiling' + share
