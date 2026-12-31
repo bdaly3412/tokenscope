@@ -19,7 +19,7 @@ from contextlib import closing, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import core, sdk, sources
+from . import core, fanout, sdk, sources
 from .sources import _words, command_family, distinctive
 
 AGENT = 'claude-code'
@@ -86,6 +86,9 @@ def transcripts(claude_dir, skipped=None, suffixes=('.jsonl',)):
 MAX_LINE = 16 * 1024 * 1024  # characters; a longer transcript line is skipped without being held in memory
 
 
+_BLOB = '{"type":"api-request-blob","sessionId":"'
+
+
 def _lines(path, skipped, keep=None, opener=open):
     """JSON objects of one transcript, streamed (only lines containing a ``keep`` substring, if given). Corrupt, oversize or non-object lines are counted, never shown."""
     try:
@@ -98,6 +101,13 @@ def _lines(path, skipped, keep=None, opener=open):
                     continue
                 if not raw.strip():
                     continue
+                if raw.startswith(_BLOB) and raw.endswith('}\n'):
+                    # a stored request body, tens of megabytes of them: no report reads more than whose it is
+                    sid = raw[len(_BLOB):raw.find('"', len(_BLOB))]
+                    if '\\' not in sid:  # an escaped id is left to the parser
+                        if not keep:
+                            yield {'type': 'api-request-blob', 'sessionId': sid}
+                        continue
                 if keep and not any(k in raw for k in keep):
                     continue
                 try:
@@ -551,7 +561,7 @@ def load_tool_results(claude_dir, since=None, big_tokens=20_000, stats=None, rea
     ``read``, a set, receives the session ids whose lines were read. A file last written over a day before ``since``
     cannot hold a result of the window and is not opened."""
     stats = Counter() if stats is None else stats
-    out = []
+    paths = []
     for path in transcripts(claude_dir, stats):
         if since is not None:
             try:
@@ -559,69 +569,81 @@ def load_tool_results(claude_dir, since=None, big_tokens=20_000, stats=None, rea
                     continue
             except OSError:
                 pass  # opening it says what is wrong
-        ctx, uses, calls = {}, {}, set()  # ctx key -> [epoch, calls in epoch {epoch: n}]; tool_use id -> (name, path, family)
-        agent = path.stem if path.parent.name == 'subagents' else ''
-        pending, rows = {}, []  # ctx -> [(row, remaining ids, seen)]; (row, ctx, epoch, n_at_result)
-        for obj in _lines(path, stats):
-            kind, msg = obj.get('type'), obj.get('message')
-            key = (_s(obj.get('sessionId')) or 'unknown', agent)  # not obj['agentId']: some user lines of a subagent file lack it
-            st = ctx.setdefault(key, [0, Counter()])
-            if read is not None:
-                read.add(key[0])
-            if kind == 'system' and obj.get('subtype') == COMPACT or obj.get('isCompactSummary') is True:
-                st[0] += 1
-            elif kind == 'assistant' and type(msg) is dict:
-                content = msg.get('content')
-                blocks = [b for b in content if type(b) is dict] if isinstance(content, list) else []
-                for b in blocks:
-                    if b.get('type') == 'tool_use' and type(b.get('id')) is str:
-                        arg = b.get('input') if type(b.get('input')) is dict else {}
-                        name = _s(b.get('name')) or 'unknown'
-                        p = arg.get('file_path') if name == 'Read' else None
-                        fam = command_family(arg.get('command')) if name in SHELLS else None
-                        uses[b['id']] = (name, p.replace('\\', '/') if type(p) is str else None, fam)
-                call = (_s(msg.get('id')), _s(obj.get('requestId')))
-                if not ((_s(msg.get('model')) or '').startswith('<') or call == (None, None)) \
-                        and (key, call) not in calls:
-                    calls.add((key, call))
-                    st[1][st[0]] += 1
-                if pending.get(key):
-                    text = ' '.join(_s(b.get('text')) or _dump(b.get('input')) for b in blocks
-                                    if b.get('type') in ('text', 'tool_use')).replace('\\\\', '/').replace('\\', '/').lower()
-                    words = _words(text)
-                    for item in list(pending[key]):
-                        item[2] = True
-                        if item[1] & words:
-                            item[0]['unreferenced'] = False
-                            pending[key].remove(item)
-            elif kind == 'user' and type(msg) is dict and isinstance(msg.get('content'), list):
-                ts = _epoch(obj.get('timestamp'))
-                for b in msg['content']:
-                    if type(b) is not dict or b.get('type') != 'tool_result':
-                        continue
-                    text, images = _text(b.get('content'))
-                    stats['images'] += images
-                    name, p, fam = uses.get(_s(b.get('tool_use_id')), ('unknown', None, None))
-                    if since is not None and (ts or 0) < since:
-                        continue
-                    row = dict(session=f'{key[0]}:{key[1]}' if key[1] else key[0], tool=name, chars=len(text), ts=ts,
-                               later_calls=0, bounded=False, path=p)
-                    if fam is not None:
-                        row['family'] = fam
-                    if len(text) // 4 >= big_tokens:
-                        ids = set(distinctive(text))
-                        row['unreferenced'] = None
-                        if len(ids) >= 3:
-                            pending.setdefault(key, []).append([row, ids, False])
-                    rows.append((row, key, st[0], st[1][st[0]]))
-        for item in (i for items in pending.values() for i in items):
-            item[0]['unreferenced'] = None if not item[2] else True
-        for row, key, epoch, n in rows:
-            st = ctx[key]
-            row['later_calls'] = st[1][epoch] - n
-            row['bounded'] = st[0] > epoch
-            out.append(row)
+        paths.append(path)
+    out = []
+    for rows, seen, counted in fanout.each(_file_results, paths, since, big_tokens):
+        out += rows
+        stats.update(counted)
+        if read is not None:
+            read.update(seen)
     return out
+
+
+def _file_results(path, since, big_tokens):
+    """(tool results, session ids read, skip counts) of one transcript."""
+    stats, out, read = Counter(), [], set()
+    ctx, uses, calls = {}, {}, set()  # ctx key -> [epoch, calls in epoch {epoch: n}]; tool_use id -> (name, path, family)
+    agent = path.stem if path.parent.name == 'subagents' else ''
+    pending, rows = {}, []  # ctx -> [(row, remaining ids, seen)]; (row, ctx, epoch, n_at_result)
+    for obj in _lines(path, stats):
+        kind, msg = obj.get('type'), obj.get('message')
+        key = (_s(obj.get('sessionId')) or 'unknown', agent)  # not obj['agentId']: some user lines of a subagent file lack it
+        st = ctx.setdefault(key, [0, Counter()])
+        read.add(key[0])
+        if kind == 'system' and obj.get('subtype') == COMPACT or obj.get('isCompactSummary') is True:
+            st[0] += 1
+        elif kind == 'assistant' and type(msg) is dict:
+            content = msg.get('content')
+            blocks = [b for b in content if type(b) is dict] if isinstance(content, list) else []
+            for b in blocks:
+                if b.get('type') == 'tool_use' and type(b.get('id')) is str:
+                    arg = b.get('input') if type(b.get('input')) is dict else {}
+                    name = _s(b.get('name')) or 'unknown'
+                    p = arg.get('file_path') if name == 'Read' else None
+                    fam = command_family(arg.get('command')) if name in SHELLS else None
+                    uses[b['id']] = (name, p.replace('\\', '/') if type(p) is str else None, fam)
+            call = (_s(msg.get('id')), _s(obj.get('requestId')))
+            if not ((_s(msg.get('model')) or '').startswith('<') or call == (None, None)) \
+                    and (key, call) not in calls:
+                calls.add((key, call))
+                st[1][st[0]] += 1
+            if pending.get(key):
+                text = ' '.join(_s(b.get('text')) or _dump(b.get('input')) for b in blocks
+                                if b.get('type') in ('text', 'tool_use')).replace('\\\\', '/').replace('\\', '/').lower()
+                words = _words(text)
+                for item in list(pending[key]):
+                    item[2] = True
+                    if item[1] & words:
+                        item[0]['unreferenced'] = False
+                        pending[key].remove(item)
+        elif kind == 'user' and type(msg) is dict and isinstance(msg.get('content'), list):
+            ts = _epoch(obj.get('timestamp'))
+            for b in msg['content']:
+                if type(b) is not dict or b.get('type') != 'tool_result':
+                    continue
+                text, images = _text(b.get('content'))
+                stats['images'] += images
+                name, p, fam = uses.get(_s(b.get('tool_use_id')), ('unknown', None, None))
+                if since is not None and (ts or 0) < since:
+                    continue
+                row = dict(session=f'{key[0]}:{key[1]}' if key[1] else key[0], tool=name, chars=len(text), ts=ts,
+                           later_calls=0, bounded=False, path=p)
+                if fam is not None:
+                    row['family'] = fam
+                if len(text) // 4 >= big_tokens:
+                    ids = set(distinctive(text))
+                    row['unreferenced'] = None
+                    if len(ids) >= 3:
+                        pending.setdefault(key, []).append([row, ids, False])
+                rows.append((row, key, st[0], st[1][st[0]]))
+    for item in (i for items in pending.values() for i in items):
+        item[0]['unreferenced'] = None if not item[2] else True
+    for row, key, epoch, n in rows:
+        st = ctx[key]
+        row['later_calls'] = st[1][epoch] - n
+        row['bounded'] = st[0] > epoch
+        out.append(row)
+    return out, read, stats
 
 
 # --- what each context held and what was loaded into it (report time, in memory only) ------------------------------
@@ -758,58 +780,87 @@ def load_contexts(claude_dir, wanted):
     Attachment and `api-request` lines are internal to Claude Code. They were checked against versions 2.1.355 and 2.1.358,
     `nested_memory` was not; they are read defensively, and one in another shape is left out."""
     events, contexts, used = {}, {}, {}
-    for path in transcripts(claude_dir):
-        agent = path.stem if path.parent.name == 'subagents' else ''
-        stats, here, shapes, live, sent = Counter(), set(), {}, {}, None
-        keep = [*_CONTEXT_KEEP, '"user"']  # `_lines` looks at this list for every line: user text matters up to the first response
-        for obj in _lines(path, stats, keep):
-            sid = _s(obj.get('sessionId'))
-            if sid not in wanted:
-                continue
-            key = f'{sid}:{agent}' if agent else sid
-            here.add(key)
-            ctx = contexts.setdefault(key, new_context(sid))
-            kind, msg, ts = obj.get('type'), obj.get('message'), _epoch(obj.get('timestamp'))
-            start = ctx['start'] if '"user"' in keep else None
-            if kind == 'system' and obj.get('subtype') == COMPACT or obj.get('isCompactSummary') is True:
-                if ts is not None:
-                    ctx['compactions'].append(ts)
-            elif kind == 'api-request-shape' and type(obj.get('shape')) is dict:
-                shapes[_s(obj.get('shapeHash'))] = _shape(obj['shape'])
-            elif kind == 'api-request':
-                sent = (shapes.get(_s(obj.get('shapeHash'))), ts)
-            elif kind == 'attachment' and type(obj.get('attachment')) is dict:
-                att, got = obj['attachment'], _listed(obj['attachment'])
-                if got and ts is not None:
-                    ctx['loaded'].append((got[0], ts, *got[1:]))
-                    if start:
-                        start['chars'] += got[1]
-                elif att.get('type') == 'invoked_skills' and type(att.get('skills')) is list:
-                    used.setdefault(sid, set()).update(
-                        ('skills', s['name']) for s in att['skills'] if type(s) is dict and type(s.get('name')) is str)
-            elif kind in ('assistant', 'user') and type(msg) is dict:
-                _uses(obj, used.setdefault(sid, set()))
-                if kind == 'user' and start:
-                    content = msg.get('content')
-                    start['chars'] += len(_text(content)[0])
-                    start['sized'] &= type(content) is str or type(content) is list and all(
-                        type(b) is dict and b.get('type') == 'text' for b in content)
-                rid, mid = _s(obj.get('requestId')), _s(msg.get('id'))
-                if kind == 'assistant' and (rid or mid):
-                    events.setdefault(_event_id(rid, mid), set()).add(key)
-                    ctx['mixed'] |= obj.get('isSidechain') is True and not agent
-                    if (_s(msg.get('model')) or '').startswith('<'):
-                        continue  # written by Claude Code itself: no request stands behind it
-                    shape, at = sent or (None, None)
-                    if shape and at is not None:
-                        _define(ctx, live.setdefault(key, {}), shape, at)
-                    sent = None  # further lines of this response, or one without a recorded request
-                    if start and ts is not None:
-                        start['by'] = ts
-                        start['chars'] += sum(d['chars'] for d in ctx['defined'])
-                        start['missing'] = [] if shape else ['system prompt', 'tool definitions']
-                        keep.remove('"user"')
-        if any(stats[k] for k in ('corrupt_line', 'oversize_line', 'unreadable_file')):
-            for key in here:
-                contexts[key]['complete'] = False
+    for seen, found, named in fanout.each(_file_contexts, transcripts(claude_dir), wanted):
+        for event, keys in seen.items():
+            events.setdefault(event, set()).update(keys)
+        for sid, names in named.items():
+            used.setdefault(sid, set()).update(names)
+        for key, ctx in found.items():
+            _join(contexts, key, ctx)
+    return events, contexts, used
+
+
+def _join(contexts, key, new):
+    """Add one file's part of a context. Two files can hold the same one (a session resumed in another folder)."""
+    old = contexts.setdefault(key, new)
+    if old is new:
+        return
+    for k in ('compactions', 'loaded', 'changes'):
+        old[k] += new[k]
+    had, start = sum(d['chars'] for d in old['defined']), old['start']
+    old['defined'] += new['defined']
+    old['mixed'] |= new['mixed']
+    old['complete'] &= new['complete']
+    start['chars'] += new['start']['chars']
+    start['sized'] &= new['start']['sized']
+    if new['start']['by'] is not None:  # the first request's definitions include what earlier files defined
+        start.update(by=new['start']['by'], missing=new['start']['missing'], chars=start['chars'] + had)
+
+
+def _file_contexts(path, wanted):
+    """``load_contexts`` of one transcript."""
+    events, contexts, used = {}, {}, {}
+    agent = path.stem if path.parent.name == 'subagents' else ''
+    stats, here, shapes, live, sent = Counter(), set(), {}, {}, None
+    keep = [*_CONTEXT_KEEP, '"user"']  # `_lines` looks at this list for every line: user text matters up to the first response
+    for obj in _lines(path, stats, keep):
+        sid = _s(obj.get('sessionId'))
+        if sid not in wanted:
+            continue
+        key = f'{sid}:{agent}' if agent else sid
+        here.add(key)
+        ctx = contexts.setdefault(key, new_context(sid))
+        kind, msg, ts = obj.get('type'), obj.get('message'), _epoch(obj.get('timestamp'))
+        start = ctx['start'] if '"user"' in keep else None
+        if kind == 'system' and obj.get('subtype') == COMPACT or obj.get('isCompactSummary') is True:
+            if ts is not None:
+                ctx['compactions'].append(ts)
+        elif kind == 'api-request-shape' and type(obj.get('shape')) is dict:
+            shapes[_s(obj.get('shapeHash'))] = _shape(obj['shape'])
+        elif kind == 'api-request':
+            sent = (shapes.get(_s(obj.get('shapeHash'))), ts)
+        elif kind == 'attachment' and type(obj.get('attachment')) is dict:
+            att, got = obj['attachment'], _listed(obj['attachment'])
+            if got and ts is not None:
+                ctx['loaded'].append((got[0], ts, *got[1:]))
+                if start:
+                    start['chars'] += got[1]
+            elif att.get('type') == 'invoked_skills' and type(att.get('skills')) is list:
+                used.setdefault(sid, set()).update(
+                    ('skills', s['name']) for s in att['skills'] if type(s) is dict and type(s.get('name')) is str)
+        elif kind in ('assistant', 'user') and type(msg) is dict:
+            _uses(obj, used.setdefault(sid, set()))
+            if kind == 'user' and start:
+                content = msg.get('content')
+                start['chars'] += len(_text(content)[0])
+                start['sized'] &= type(content) is str or type(content) is list and all(
+                    type(b) is dict and b.get('type') == 'text' for b in content)
+            rid, mid = _s(obj.get('requestId')), _s(msg.get('id'))
+            if kind == 'assistant' and (rid or mid):
+                events.setdefault(_event_id(rid, mid), set()).add(key)
+                ctx['mixed'] |= obj.get('isSidechain') is True and not agent
+                if (_s(msg.get('model')) or '').startswith('<'):
+                    continue  # written by Claude Code itself: no request stands behind it
+                shape, at = sent or (None, None)
+                if shape and at is not None:
+                    _define(ctx, live.setdefault(key, {}), shape, at)
+                sent = None  # further lines of this response, or one without a recorded request
+                if start and ts is not None:
+                    start['by'] = ts
+                    start['chars'] += sum(d['chars'] for d in ctx['defined'])
+                    start['missing'] = [] if shape else ['system prompt', 'tool definitions']
+                    keep.remove('"user"')
+    if any(stats[k] for k in ('corrupt_line', 'oversize_line', 'unreadable_file')):
+        for key in here:
+            contexts[key]['complete'] = False
     return events, contexts, used

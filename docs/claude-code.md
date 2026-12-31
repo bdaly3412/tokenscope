@@ -13,6 +13,8 @@ tokenscope tools|waste --source hermes|claude-code|all [--claude-dir DIR]
 
 `--source all`, the default, reads transcripts only when the home has ingested Claude Code, or with `--claude-dir`. `--source claude-code` always reads them and reports Claude Code alone.
 
+From the command line, a report that has many megabytes of transcripts to read uses up to 8 processes on this machine. The result is the same as with one, and nothing is written to disk. Where processes cannot be started, one does the work.
+
 Transcripts: `--claude-dir`, else `$CLAUDE_CONFIG_DIR/projects`, else `~/.claude/projects` (a Claude config dir that
 contains `projects/` is accepted too). Every `*.jsonl` below it is read: `<project>/<session>.jsonl` and subagent files
 `<project>/<session>/subagents/agent-*.jsonl`. Default `--since`: everything still on disk (Claude Code prunes old

@@ -1350,6 +1350,10 @@ def main(argv=None, *, ingest_timeout=10.0):
 
 
 def _main(argv, ingest_timeout):
+    if argv is None:  # a real command line, not a host or a test calling in: it may start processes
+        from . import fanout
+
+        fanout.enable()
     argv = sys.argv[1:] if argv is None else list(argv)
     if argv[:1] == ['statusline']:  # runs on every Claude Code prompt: skip the ~80 ms full parser build
         from . import statusline
