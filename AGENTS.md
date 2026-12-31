@@ -19,7 +19,7 @@ Before changing code, open [docs/map/AGENTS.md](docs/map/AGENTS.md): which files
 | `schemas/` | JSON Schemas for `--json` output, checked by `tests/test_json_schemas.py` |
 | `tests/` | pytest suite; `requirements.txt` is hash-pinned |
 | `ci/`, `.github/` | hash-pinned lint and release-build requirements; workflows and `ci_proof.py`, which decides what CI runs. Design: [docs/ci.md](docs/ci.md) |
-| `scripts/` | release check, skill sync, package check, CI statistics, benchmarks of the CLI and dashboard |
+| `scripts/` | release check, skill sync, package check, README table and Quick start checks, CI statistics, benchmarks of the CLI and dashboard |
 | `benchmarks/` | experiment scripts and their JSON reports |
 | `docs/` | design and evidence notes; start at `docs/README.md`. Code map in `docs/map/` |
 
