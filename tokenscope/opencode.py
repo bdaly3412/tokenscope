@@ -99,8 +99,9 @@ def _uncovered(db):
     know, or messages that are gone."""
     if 'tokens_output' not in _columns(db, 'session_v2'):
         return 0
-    return db.execute("SELECT count(*) FROM session_v2 s WHERE s.tokens_output > 0 AND NOT EXISTS (SELECT 1 FROM "
-                      "session_message m WHERE m.session_id = s.id AND m.type = 'assistant')").fetchone()[0]
+    # One pass over the messages: a lookup for each session is quadratic where OpenCode has no index on session_id.
+    return db.execute("SELECT count(*) FROM session_v2 WHERE tokens_output > 0 AND id NOT IN (SELECT session_id FROM "
+                      "session_message WHERE type = 'assistant' AND session_id IS NOT NULL)").fetchone()[0]
 
 
 def _totals(db):

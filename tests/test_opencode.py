@@ -225,3 +225,17 @@ def test_non_finite_and_non_string_values_do_not_crash(tmp_path):
     r = rows(tmp_path / 'h')[0]
     assert (r['input_tokens'], r['output_tokens'], r['model'], r['provider']) == (None, 5, None, 'p')
     assert SECRET.encode() not in sdk.ledger_path(tmp_path / 'h', 'opencode').read_bytes()
+
+
+def test_sessions_without_messages_are_found_in_one_pass():
+    with sqlite3.connect(':memory:') as db:
+        db.execute('CREATE TABLE session_v2 (id text PRIMARY KEY, tokens_output integer)')
+        db.execute('CREATE TABLE session_message (session_id text, type text)')
+        db.executemany('INSERT INTO session_v2 VALUES (?, ?)', [('a', 1), ('b', 1), ('c', 0), ('d', 1)])
+        db.executemany('INSERT INTO session_message VALUES (?, ?)', [('a', 'assistant'), ('b', 'user'), (None, 'assistant')])
+        ran = []
+        db.set_trace_callback(ran.append)
+        assert opencode._uncovered(db) == 2
+        db.set_trace_callback(None)
+        plan = [r[3] for r in db.execute('EXPLAIN QUERY PLAN ' + ran[-1])]
+    assert not any('CORRELATED' in step for step in plan), plan
