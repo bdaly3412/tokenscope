@@ -31,7 +31,7 @@ Standalone mode defaults to **all sources** (the same as the CLI with no `--prof
 
 ## Layout
 
-See [design standards](../DESIGN.md) and [validation](dashboard-redesign.md).
+This is the page as shipped. A redesign is planned: see [the directions, the choice and the build plan](dashboard-redesign.md) and the [design standard](../DESIGN.md) it follows.
 
 - **Consumption** shows reported input plus output when both are complete. Reads are part of input. Select an agent in the source ranking to narrow the whole report. Use the day selector or a bar for exact UTC bucket values. The daily chart always includes at least seven calendar days. The overview uses rolling windows.
 - **Diagnosis** keeps urgent live hand-offs visible above consumption. Findings follow engine order by evidence, actionability and breadth. Expand **Why am I seeing this?** for alternatives, scope, trade-offs and verification. Related links open the corresponding report in the current scope. They do not identify individual causal calls.

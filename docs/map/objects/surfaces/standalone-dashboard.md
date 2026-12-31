@@ -38,6 +38,7 @@ It serves private usage data on a local port, so hardening is in the server, not
 
 - **Hits:** wheel packaging (`pyproject.toml:web/*`; a new file type also needs `tokenscope/webdash.py:TYPES`, a subfolder is not loaded); the `dashboard` [shared skill](agent-plugins.md), which describes the page.
 - **Does not hit:** `dashboard/dist/index.js:TokenScopePage` and `desktop/plugin.js:TokenScopePage`; `dashboard/plugin_api.py:router`, a separate HTTP layer with its own cache.
+- **Look at it:** `scripts/preview_dashboard.py:bundle` puts the page and one home's payloads in a single file. It replaces the script and style tags of `index.html` and the `location.search` lookup in `app.js` by exact text. `scripts/design_tokens.py:problems` checks the colours in [DESIGN.md](../../../../DESIGN.md).
 
 ## Surfaces
 
