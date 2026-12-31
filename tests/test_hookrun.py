@@ -10,7 +10,7 @@ from argparse import Namespace
 
 import pytest
 
-from tokenscope import cli, hookrun
+from tokenscope import cli, hookrun, sdk
 
 
 class _Proc:
@@ -83,6 +83,7 @@ def test_since_follows_the_last_success_not_the_last_start(spawned, monkeypatch,
 
 def test_child_records_ok_only_on_success(monkeypatch, tmp_path):
     monkeypatch.setenv('TOKENSCOPE_HOME', str(tmp_path))
+    monkeypatch.setattr(sdk, 'file_state', lambda home, agent: (0.0, True))  # the ledger took in every file before
     ran = []
     for rc in (2, 0):
         monkeypatch.setattr(cli, 'main', lambda argv, rc=rc, **kw: ran.append(argv) or rc)

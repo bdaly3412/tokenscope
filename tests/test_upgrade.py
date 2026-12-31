@@ -399,7 +399,7 @@ PRAGMA user_version = 4;
 '''
 
 
-def test_a_schema_4_ledger_gains_only_the_setup_table_and_its_calls_have_no_setup(tmp_path, monkeypatch):
+def test_a_schema_4_ledger_gains_only_the_setups_and_its_calls_have_no_setup(tmp_path, monkeypatch):
     path = tmp_path / 'ledger.sqlite3'
     _old_ledger(path, SCHEMA_FINGERPRINTS_TIMING, time.time())
     with closing(sqlite3.connect(path)) as db:
@@ -409,7 +409,7 @@ def test_a_schema_4_ledger_gains_only_the_setup_table_and_its_calls_have_no_setu
     core.connect_writer(path).close()
     assert ran == [5] and _version(path) == core.LEDGER_SCHEMA_VERSION and _snapshot(path) == before
     with core.reader(path) as db:
-        assert db.execute('SELECT count(*) FROM request_setup').fetchone()[0] == 0
+        assert tuple(db.execute('SELECT count(setup_id), (SELECT count(*) FROM setups) FROM requests').fetchone()) == (0, 0)
 
 
 def test_request_index_is_never_built_past_the_disk_budget_and_is_retried(tmp_path):

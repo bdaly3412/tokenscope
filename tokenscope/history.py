@@ -251,7 +251,7 @@ def _roll_day(db, src, day, old, sig, count, limit):
         return max(0, old['live'] - count), []
     where, args = ((f'NOT ({_DATED})', {}) if day == UNDATED else
                    (f'{_DATED} AND started_at >= :a AND started_at < :b', dict(a=day * DAY, b=(day + 1) * DAY)))
-    setup = '(SELECT s.setup FROM request_setup s WHERE s.event_id = requests.event_id)' if core._has_table(src, 'request_setup') else 'NULL'
+    setup = '(SELECT s.setup FROM setups s WHERE s.id = requests.setup_id)' if core._has_table(src, 'setups') else 'NULL'
     rows = [] if sig is None else [dict(r) for r in src.execute(
         f"SELECT {', '.join(_COLUMNS)}, {setup} AS setup FROM requests WHERE {where}", dict(args, limit=limit))]
     live = {hashlib.sha256(r['event_id'].encode('utf-8', 'surrogatepass')).digest()[:DIGEST]: r for r in rows}
@@ -380,8 +380,7 @@ def _roll(db, ledger, now, live=None):
         floor = max(meta.get('floor', 0), today - MAX_DAYS)
         sigs, counts, below = {}, {}, 0  # below: rows of days that are no longer kept
         try:
-            described = ('count((SELECT 1 FROM request_setup s WHERE s.event_id = requests.event_id))'
-                         if core._has_table(src, 'request_setup') else '0')
+            described = 'count(setup_id)' if core._has_table(src, 'setups') else '0'
             for day, *sig, setups in src.execute(f'SELECT {_DAY} AS d, {_SIG}, {described} FROM requests GROUP BY d', dict(limit=limit)):
                 sig += [setups] if setups else []  # a day without any looks as it did to earlier versions
                 if UNDATED < day < floor:

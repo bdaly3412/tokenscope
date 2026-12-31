@@ -26,7 +26,7 @@ Hermes hooks, CLI ingests and older releases share the file, so writes are short
 - Stream timing is a side table (`tokenscope/core.py:REQUEST_TIMING`), so older positional inserts still work.
 - Writes use `BEGIN IMMEDIATE` (`tokenscope/core.py:writer_transaction`) and wait only `tokenscope/core.py:WRITER_TIMEOUT` (50 ms) when busy.
 - Call `tokenscope/core.py:admit` inside the transaction, after the writes; it raises `tokenscope/core.py:LedgerFull` and rolls back. A few paths skip it on purpose (migrations in `tokenscope/core.py:connect_writer`).
-- Retention counts from receipt time, not call time (`tokenscope/core.py:insert`); `tokenscope/core.py:maintain` prunes a batch per call, keeping request rows under `tokenscope/core.py:study_mode` (fingerprints still expire). A pruned event ingested again is stored again.
+- Retention counts from receipt time, not call time (`tokenscope/core.py:insert`); `tokenscope/core.py:maintain` prunes a batch per call, keeping request rows under `tokenscope/core.py:study_mode` (fingerprints still expire). Rows go through `tokenscope/core.py:prune`. Calls read from an agent's files expire by their own time instead: `tokenscope/sdk.py:record_files`.
 - Tasks are computed at read time (`tokenscope/core.py:ATTRIBUTED`); `tokenscope/core.py:bind_task` therefore applies to past rows too.
 
 ## Connected to

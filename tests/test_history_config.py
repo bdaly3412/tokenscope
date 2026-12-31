@@ -114,7 +114,8 @@ WORK = dict(zip(AGENTS, (claude_code, codex_, opencode_, bot)))
 
 @pytest.fixture
 def home(tmp_path, monkeypatch):
-    """A home whose agents keep their files inside it, and nowhere else."""
+    """A home whose agents keep their files inside it, and nowhere else. It is T: an ingest stores no call older than 90 days."""
+    monkeypatch.setattr(time, 'time', lambda: float(T))
     for name, where in (('CLAUDE_CONFIG_DIR', 'claude'), ('CODEX_HOME', 'codex'), ('OPENCODE_DATA_DIR', 'opencode')):
         monkeypatch.setenv(name, str(tmp_path / where))
     return tmp_path
@@ -262,7 +263,7 @@ def test_several_agents_are_each_judged_by_themselves_as_with_profile(home):
 # ---- what is read, and what is not -------------------------------------------------------------------------------------
 
 def setups(home, agent):
-    return [json.loads(x) for x, in sql(sdk.ledger_path(home, agent), 'SELECT setup FROM request_setup')]
+    return [json.loads(x) for x, in sql(sdk.ledger_path(home, agent), 'SELECT setup FROM setups JOIN requests ON setup_id = id')]
 
 
 def test_claude_code_servers_instructions_and_mode_are_kept_as_a_count_a_keyed_hash_and_a_word(home):
@@ -302,7 +303,7 @@ def test_a_dry_run_makes_no_key(home):
 
 def test_reading_the_files_again_fills_in_the_setup_of_calls_an_earlier_version_recorded(home):
     ledger = work(home, 'claude-code')
-    sql(ledger, 'DELETE FROM request_setup')
+    sql(ledger, 'UPDATE requests SET setup_id = NULL')
     history.roll(ledger, now=T)
     assert only(ask(home))['settings']['agent_version']['before']['not_recorded'] == 100.0
     assert claudecode.ingest(home / 'claude' / 'projects', home)['written'] == 0
@@ -310,11 +311,21 @@ def test_reading_the_files_again_fills_in_the_setup_of_calls_an_earlier_version_
     assert only(ask(home))['answer'] == 'yes'
 
 
+def test_calls_too_old_for_the_ledger_leave_their_setup_in_the_history_only(home, monkeypatch):
+    later = T + 77 * DAY  # 90 days are kept: the first period is over, most of the second is not
+    monkeypatch.setattr(time, 'time', lambda: float(later))
+    WORK['claude-code'](home, (OLD, NEW))
+    ledger = sdk.ledger_path(home, 'claude-code')
+    assert {s['effort'] for s in setups(home, 'claude-code')} == {'medium'}
+    assert sql(ledger, 'SELECT sum(calls) FROM setups') == sql(ledger, 'SELECT count(*) FROM requests')
+    effort = only(ask(home, now=T))['settings']['effort']
+    assert (effort['before']['percent'], effort['after']['percent']) == ({'high': 100.0}, {'medium': 100.0})
+
+
 # ---- an SDK agent ------------------------------------------------------------------------------------------------------
 
-def test_an_sdk_agent_states_its_configuration_version_and_the_sdk_reports_as_the_command_does(home, capsys, monkeypatch):
+def test_an_sdk_agent_states_its_configuration_version_and_the_sdk_reports_as_the_command_does(home, capsys):
     ledger = work(home, 'bot', dict(version='1.2.3', config='sha-a1'), dict(version='1.2.3', config='sha-b2'))
-    monkeypatch.setattr(time, 'time', lambda: float(T))
     d = sdk.history(home, profile='agent:bot', days=DAYS, store=home / 'none.json')
     assert only(d)['answer'] == 'yes' and switches(d) == [('setting', 'config_version', 'sha-a1', 'sha-b2', 'between')]
     shown = json.loads(run(capsys, 'history', '--json', '--home', home, '--profile', 'agent:bot', '--days', DAYS, '--store', home / 'none.json'))
@@ -454,4 +465,4 @@ def test_the_ledger_drops_a_setup_with_its_call(home):
     sdk.record(dict(agent='bot', event_id='a', outcome='success', started_at=now, config_version='one'), home)
     sql(ledger, 'UPDATE request_receipts SET retain_until = 1')
     sdk.record(dict(agent='bot', event_id='b', outcome='success', started_at=now, config_version='two'), home)
-    assert sql(ledger, 'SELECT * FROM request_setup') == [('b', '{"config_version":"two"}')]
+    assert sql(ledger, 'SELECT setup, calls FROM setups') == [('{"config_version":"two"}', 1)]

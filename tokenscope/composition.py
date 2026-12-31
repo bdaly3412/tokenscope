@@ -43,7 +43,7 @@ LOADED = {'tools': 'deferred tool names', 'agents': 'agent type listing', 'mcp_s
           'skills': 'skill listing', 'memory_files': 'memory files'}
 ITEMS = ('components', 'repeated', 'cache_breaks', 'growth', 'never_used', 'large_unreferenced')
 SDK_ONLY = 'SDK and OTLP events carry token counts, not what was in the prompt'
-SDK_CONTEXT = 'SDK and OTLP events do not say which context of a session a call belongs to'
+SDK_CONTEXT = sources.SDK_CONTEXT
 INTERNAL = 'the transcript lines behind this are internal to Claude Code and may change between versions'
 
 

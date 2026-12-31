@@ -18,6 +18,12 @@ from tokenscope.core import record
 NOW = time.time()
 
 
+@pytest.fixture(autouse=True)
+def _fixtures_have_fixed_dates(monkeypatch):
+    """Their calls grow older than an ingest keeps."""
+    monkeypatch.setattr(sdk, 'FILE_DAYS', 3650)
+
+
 def event(**kw):
     return {'agent': 'tester', 'event_id': kw.pop('event_id', 'e1'), 'outcome': 'success', 'started_at': NOW - 60,
             'model': 'claude-sonnet-5-5', 'input_tokens': 1000, 'output_tokens': 10, 'cached_input_tokens': 300,
