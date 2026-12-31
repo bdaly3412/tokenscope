@@ -95,6 +95,13 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 - The desktop tab no longer cuts advice, limits and notes at 120 characters.
 - Both tabs name a ledger that could not be read. Usage said that no calls were recorded, and waste, windows and advice that there was nothing. `/recommendations` gains `unreadable_ledgers` when there is one.
 - Notices in the Hermes tab have their padding again, and long tool names no longer widen the findings past a narrow window.
+- A clock that was ahead once no longer stops the Claude Code and Codex hooks, or automatic updates, until it is that late again. They took the lock and the time of the last start from then for new ones. The last response of a transcript dated ahead of the clock is read too; it counted as still being written.
+- One id or name that is not valid Unicode no longer stops `ingest`: Claude Code and Codex wrote nothing at all, with a message about a wrong setting, and OpenCode skipped the whole database.
+- A running total in a Codex file that is too large to store no longer ends `ingest codex` with a traceback. That session counts as not compared.
+- `ingest opencode` no longer says that calls are missing when OpenCode finished one during the read. Messages and session totals are now read as of one moment.
+- The first line after a hole of NUL bytes in a transcript, as a power cut can leave, or after a byte order mark is read. It counted as `corrupt_line`, and its call was lost.
+- On Windows, an ingest no longer fails after it stored its calls because a report had the checkpoint open at that moment. It tries again for a second and else leaves the old checkpoint, so that the changed files are read once more.
+- `ingest codex` with a folder that is not there says `unreadable_dir 1`, as the other sources do, and no longer notes the agent as brought up to date.
 - The dashboard no longer shows figures from before an update after it. An answer that was still being computed when new usage was read in was kept for 30 seconds and shown, even when you had pressed Refresh.
 - The dashboard's usage sections no longer wait for the transcripts of another range. An answer that was being computed when you chose a longer range held the others up until all files of that range were read, although its own were read already.
 - The dashboard keeps the folder of each session from its first request on. It looked it up in the transcripts again for every section until a section that reads tool output had run.
