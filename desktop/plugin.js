@@ -76,10 +76,10 @@ const CSS = `
 .ts-ev div { display: flex; flex-direction: column; gap: 0.1rem; min-width: 0; }
 .ts-ev dd { font-weight: 600; overflow-wrap: anywhere; }
 .ts-ev dt { color: var(--ts-muted); font-size: 0.875rem; }
-.ts-rest { display: grid; margin-top: 1.5rem; border-top: 1px solid var(--ts-hair); }
+.ts-rest { display: grid; grid-template-columns: minmax(0, 1fr); margin-top: 1.5rem; border-top: 1px solid var(--ts-hair); }
 .ts-rest li { display: flex; gap: 0.75rem; padding-block: 0.9rem; border-bottom: 1px solid var(--ts-hair); }
 .ts-rest li > div { flex: 1; min-width: 0; }
-.ts-rest-title { font-size: 0.9375rem; font-weight: 600; line-height: 1.3; }
+.ts-rest-title { overflow-wrap: anywhere; font-size: 0.9375rem; font-weight: 600; line-height: 1.3; }
 .ts-sec > .ts-fine, .ts-first-sec > .ts-fine { margin-top: 0.25rem; }
 /* measured = filled, estimate = dashed outline: differ by shape and word, not colour */
 .ts-conf { flex: none; font-size: 0.8125rem; font-weight: 600; padding: 0.15rem 0.65rem; white-space: nowrap; }
@@ -213,9 +213,9 @@ const CSS = `
 .ts-h2 { scroll-margin-top: 1rem; }
 .ts-page .ts-table tbody tr:hover { background: var(--ts-raise); }
 /* findings with the same advice: one row, each with its own size */
-.ts-each { display: grid; }
+.ts-each { display: grid; margin-top: .5rem; }
 .ts-page .ts-each li { display: flex; align-items: flex-start; justify-content: space-between; gap: .25rem 1rem; padding-block: .25rem; border: 0; }
-.ts-each .ts-ev { flex: 1; min-width: 0; }
+.ts-page .ts-each .ts-ev { flex: 1; min-width: 0; margin-top: 0; }
 .ts-cmd { display: inline-block; margin-right: .5rem; }
 /* day by day: rows of bars that differ by place and label, not by colour */
 .ts-lanes { display: grid; gap: 1rem; }
