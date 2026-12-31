@@ -99,10 +99,14 @@ loaded later from a subfolder.
 
 Reports take a session's project from the `cwd` of its main transcript ([how](projects.md); `inferred`), read at report time for the sessions the ledger holds. Subagent calls carry their parent's session id in the ledger, so Claude Code has no child sessions there and R06 (delegation) does not apply.
 
+## Setup
+
+For [history](history.md#is-my-configuration-more-efficient), each call also gets how Claude Code was set up, as far as its transcript says: `version`, `effort` and the requested cache lifetime from the response line, the permission mode from the last line that named one, the number of MCP servers whose tools were offered, and a keyed hash of your own `CLAUDE.md` files. Subagent files do not hold the permission mode, and many do not hold the instructions: unknown there. The `CLAUDE.md` of a project and automatic memory are left out, because they change with the project or by themselves. Compaction settings are not in a transcript.
+
 ## Privacy
 
-Only token counts, model, session id and timestamps are written, to `<home>/tokenscope/agents/claude-code/`. Prompts,
-replies, tool inputs/outputs, file paths, command lines, file names and project directory names are never written;
+Only token counts, model, session id, timestamps and the [setup](#setup) are written, to `<home>/tokenscope/agents/claude-code/`. Prompts,
+replies, tool inputs/outputs, instructions, names of MCP servers, file paths, command lines, file names and project directory names are never written;
 `tools`/`waste` hold a Read path and Bash command in memory for one report and print basenames (waste) or families only.
 Unreadable or corrupt lines are skipped and counted; error messages carry no transcript content.
 
