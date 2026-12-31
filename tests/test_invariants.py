@@ -111,7 +111,8 @@ COUNT = {
     'cli sessions': _sessions, 'dashboard sessions': _sessions, 'mcp expensive_sessions': _sessions,
     'cli trend': lambda d: sum(b['calls'] or 0 for b in d['buckets']),
     'dashboard trend': lambda d: sum(b['calls'] or 0 for b in d['buckets']),
-    'cli latency': lambda d: d['total']['calls'] + d['total']['other_attempts'] + d['total']['failed_attempts']['attempts'],
+    'cli latency': lambda d: d['total']['calls'] + d['total']['other_attempts'] + d['total']['failed_attempts']['attempts'] + (
+        d.get('auxiliary_calls_left_out') or 0),
     'cli profile': lambda d: _with_left_out(d, d['calls']),
     'cli optimise': lambda d: _with_left_out(d['coverage'], d['coverage']['calls']),
     'cli history': lambda d: sum(x['calls'] or 0 for x in d['daily']),

@@ -288,3 +288,9 @@ def test_retry_without_first_chunk_not_clean_duration(tmp_path, first, status, e
     # Missing first chunks remain visible as missing, not measured zero or a retried TTFC.
     assert total['timing'][status] == 2 and total['retried_ttfc_s']['n'] == 0
     assert total['duration_s'] == {'n': 1, 'p50': 3.0, 'p95': 3.0}
+
+
+def test_the_text_says_how_many_auxiliary_calls_are_left_out():
+    row = dict(outcome='success', started_at=T0, ended_at=T0 + 5, first_chunk_at=None, timed=0, session_id='s', profile='default', model='m1')
+    assert 'auxiliary calls left out: 2 (' in latency.render(latency.report([row], {}, auxiliary=2))
+    assert 'auxiliary' not in latency.render(latency.report([row], {}, auxiliary=0))

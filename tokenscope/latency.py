@@ -140,8 +140,8 @@ def _order(key):
     return sizes.index(key[0]), ('cold', 'warm', 'unknown').index(key[1])
 
 
-def report(rows, meta, by='model', multipliers=None, days=None):
-    """rows: sources.load_latency_rows output (main calls)."""
+def report(rows, meta, by='model', multipliers=None, days=None, auxiliary=None):
+    """rows: sources.load_latency_rows output (main calls). auxiliary: how many others the window holds; None when not counted."""
     if by not in GROUPS:
         raise ValueError(f'by must be one of {GROUPS}')
     failed_ids = {(*session_key(r), r['request_id']) for r in rows
@@ -153,7 +153,7 @@ def report(rows, meta, by='model', multipliers=None, days=None):
     out = [dict(group=k, **_group(rs, meta, multipliers, failed_ids)) for k, rs in groups.items()]
     out.sort(key=lambda g: (-g['calls'], g['group']))
     total = _group(rows, meta, multipliers, failed_ids)
-    return dict(label=LABEL, by=by, days=days, groups=out, total=total,
+    return dict(label=LABEL, by=by, days=days, groups=out, total=total, auxiliary_calls_left_out=auxiliary,
                 thresholds=dict(min_reliable_n=MIN_RELIABLE_N, min_generation_s=MIN_GEN_S, warm_cache_share=WARM_SHARE),
                 notes=['time to first chunk = network + provider queueing + prefill, measured on the client; not '
                        'separable here',
@@ -179,6 +179,8 @@ def render(d):
              'prefill, client-side',
              f"timing: {t['ok']} ok, {t['retried']} retried (apart), {t['not_streamed']} not streamed, "
              f"{t['not_recorded']} not recorded (before 0.6 or no first_chunk_at), {t['invalid']} invalid"]
+    if d.get('auxiliary_calls_left_out'):
+        lines.append(f"auxiliary calls left out: {d['auxiliary_calls_left_out']:,} (such as a compaction; they have no timing)")
     for g in d['groups']:
         f, tp, fa = g['ttfc_s'], g['output_tokens_per_s'], g['failed_attempts']
         ttfc = ('TTFC no timing' if not f['n'] else

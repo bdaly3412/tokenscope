@@ -1,6 +1,7 @@
 """Read-only JSON CLI for a profile ledger."""
 
 import argparse
+import collections
 import contextlib
 import json
 import math
@@ -357,8 +358,9 @@ def _v2(args):
     elif args.command == 'latency':
         from . import latency
 
-        data = latency.report(sources.load_latency_rows(home, only, now - args.days * 86400), sources.load_sessions(home),
-                              args.by, mult, args.days)
+        left = collections.Counter()
+        rows = sources.load_latency_rows(home, only, now - args.days * 86400, left)
+        data = latency.report(rows, sources.load_sessions(home), args.by, mult, args.days, left['auxiliary'])
         text = latency.render(data)
     elif args.command == 'projects':
         data = attrib.projects_report(sources.load_attempts(home, only, since), sources.load_sessions(home),
