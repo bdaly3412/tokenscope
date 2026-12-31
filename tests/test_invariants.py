@@ -553,10 +553,10 @@ def test_6_no_count_of_rows_is_more_than_the_rows(home, seed, surface):
 
 # ---- 7. Different things stay different --------------------------------------------------------------------------------
 
-def mixed(change=lambda part, c: {}, ingested=INGESTED, subagents=False, priced=False):
+def mixed(change=lambda part, c: {}, ingested=INGESTED, subagents=False, priced=False, named=False):
     """Three pieces of work, two in the default profile and one in another. `change` gives two of them the same name for something.
     With `subagents`, each piece is the work of the subagents of one session. With `priced`, the models have prices, only the
-    state.db says which model a session used, and the last piece used the other one."""
+    state.db says which model a session used (with `named`, the calls do too), and the last piece used the other one."""
     other = {'model-a': 'model-b', 'model-b': 'model-a'}
 
     def build(h):
@@ -566,7 +566,7 @@ def mixed(change=lambda part, c: {}, ingested=INGESTED, subagents=False, priced=
         if subagents:
             parts = [[replace(c, parent=f'{c.session[:2]}-parent') for c in part] for part in parts]
         if priced:
-            parts = [[replace(c, named=False, model=other[c.model] if i == 2 else c.model) for c in part] for i, part in enumerate(parts)]
+            parts = [[replace(c, named=named, model=other[c.model] if i == 2 else c.model) for c in part] for i, part in enumerate(parts)]
             (h.home / 'tokenscope').mkdir()
             (h.home / 'tokenscope' / 'limits.json').write_text('{"multipliers": {"model-a": 5, "model-b": 0.5}}', encoding='utf-8')
         h.add('hermes', parts[0] + parts[1]).add('hermes', parts[2], profile='second')
@@ -600,6 +600,22 @@ def test_7_a_shared_name_changes_no_number(home, surface, same):
     assert not wrong, f'{surface} changes when two things have the same {same}: {", ".join(wrong[:4])}'
 
 
+# Reports that show what one ledger holds, or keep it that way.
+AS_RECORDED = {
+    **dict.fromkeys(('cli doctor', 'cli diagnose', 'cli cachebust'), 'one ledger as it is; `diagnose` takes a state.db with --state-db'),
+    'cli export': 'the rows as they are', 'dashboard sessions': 'the calls of a session as they are',
+    'cli history': 'the days hold the model that the ledger had, and a call without one has no multiplier',
+}
+
+
+@pytest.mark.parametrize('surface', [s for s in REPORTS if s not in AS_RECORDED])
+def test_7_it_does_not_matter_whether_the_call_or_the_state_db_names_the_model(home, surface):
+    same = 'session id of models with a price in two profiles'
+    unnamed, named = home(same, mixed(SAME[same], (), priced=True)), home('named', mixed(SAME[same], (), priced=True, named=True))
+    wrong = difference(plain(unnamed.once(surface)), plain(named.once(surface)))
+    assert not wrong, f'{surface} depends on who names the model: {", ".join(wrong[:6])}'
+
+
 def test_7_the_weights_of_a_shared_session_id_are_those_of_its_own_model(home):
     """`optimise` and `profile` lost the price of a model that only the state.db names when two profiles used one session id."""
     same = 'session id of models with a price in two profiles'
@@ -609,5 +625,5 @@ def test_7_the_weights_of_a_shared_session_id_are_those_of_its_own_model(home):
 
 
 def test_the_tables_name_only_surfaces_that_exist():
-    tables = dict(NOT_REPORTS=NOT_REPORTS, COUNT=COUNT, NO_COUNT=NO_COUNT, ONE_CALL=ONE_CALL, ONLY_HERE=ONLY_HERE, **FACTS)
+    tables = dict(NOT_REPORTS=NOT_REPORTS, COUNT=COUNT, NO_COUNT=NO_COUNT, AS_RECORDED=AS_RECORDED, ONE_CALL=ONE_CALL, ONLY_HERE=ONLY_HERE, **FACTS)
     assert {n: sorted(set(t) - set(SURFACES)) for n, t in tables.items()} == {n: [] for n in tables}

@@ -139,9 +139,10 @@ def _turn_cost(t, by_session, meta, mult, stats):
     hi = bisect_left(starts, t['end']) if t['end'] is not None else len(ts)
     spans, known, model = [], 0, None
     for r in ts[bisect_left(starts, t['ts']):hi]:
+        used = model_of(r, meta)
         if model is None and r['kind'] == 'main':
-            model = r.get('model')
-        f = price_factor(r.get('model'), mult)
+            model = used
+        f = price_factor(used, mult)
         if f is None:
             f, stats['assumed_multiplier_rows'] = 1.0, stats['assumed_multiplier_rows'] + 1
         if usage_known(r):

@@ -23,7 +23,7 @@ from . import capture, claims, compress, modelcaps, outcomes, projects, sources
 from .attrib import _weighted
 from .diagnose import DEFAULT_WEIGHTS, _multiplier, usage_known
 from .measure import (UNBOUNDED, answered, bounds, cache_write, claim_bounds, figure, from_transcript, model_of, session_key,
-                      silent_writers, tally)
+                      session_meta, shared_ids, silent_writers, tally)
 
 LEVER_KEYS = ('threshold_tokens', 'proactive_prune_tokens', 'idle_compact_after_seconds', 'target_ratio', 'protect_last_n')
 STORE = Path.home() / 'Documents' / 'TokenScope-Reports' / 'experiments.json'
@@ -1119,10 +1119,10 @@ def thaw(d):
 
 def project_mix(rows, meta, profiles, a, b):
     """{projects.Folders.stamp: percent of the main calls in a <= t < b}. '' stands for calls without a recorded project."""
-    n, folders = Counter(), projects.of(meta)
+    n, folders, shared = Counter(), projects.of(meta), shared_ids({session_key(r) for r in rows if r['session_id']})
     for r in rows:
         if r['kind'] == 'main' and r['profile'] in profiles and a <= r['started_at'] < b:
-            n[folders.stamp(folders.project(meta.get(r['session_id']) if r['session_id'] else None)) or ''] += 1
+            n[folders.stamp(folders.project(session_meta(meta, session_key(r), shared) if r['session_id'] else None)) or ''] += 1
     return {k: round(100 * v / sum(n.values()), 1) for k, v in sorted(n.items())}
 
 

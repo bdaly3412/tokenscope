@@ -202,21 +202,23 @@ def _evidence(rows, meta):
 ATTRIBUTION = 'scoped-v1'
 
 
-def preexisting(sid, lo, meta):
+def preexisting(sid, lo, meta, profile=None):
     """True when session `sid` (or any ancestor in its delegation chain) started before `lo`: it cannot belong to an
     attempt that started at `lo`. None when no start time is known for it (rows then count by time window only).
-    A Claude Code subagent id '<session>:<agent>' is looked up by its session part."""
+    A Claude Code subagent id '<session>:<agent>' is looked up by its session part. `profile`: whose session it is, when several
+    use the id; a parent is in the state.db that names it."""
     seen, cur, known = set(), sid, False
     while isinstance(cur, str) and cur not in seen:
         seen.add(cur)
-        m = meta.get(cur) or meta.get(cur.split(':', 1)[0])
+        part = cur.split(':', 1)[0]
+        m = meta.get((profile, cur)) or meta.get(cur) or meta.get((profile, part)) or meta.get(part)
         if not m:
             break
         if isinstance(m.get('started'), (int, float)):
             known = True
             if m['started'] < lo:
                 return True
-        cur = m.get('parent')
+        cur, profile = m.get('parent'), m.get('profile')
     return False if known else None
 
 
@@ -228,7 +230,7 @@ def scoped(rows, lo, hi, meta, key='session_id', ts='started_at'):
     for r in rows:
         if not (isinstance(r.get(ts), (int, float)) and lo <= r[ts] <= hi):
             continue
-        p = preexisting(r.get(key), lo, meta)
+        p = preexisting(r.get(key), lo, meta, r.get('profile'))
         if p:
             excluded.append(r)
             continue

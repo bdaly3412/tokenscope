@@ -370,7 +370,8 @@ def _v2(args):
             from . import roundtrip
 
             data['round_trips'] = roundtrip.public(roundtrip.analyse(
-                sources.load_requests(home, only, since, columns=roundtrip.COLUMNS), results, multipliers=mult))
+                sources.load_requests(home, only, since, columns=roundtrip.COLUMNS), results, multipliers=mult,
+                meta=sources.load_sessions(home, folders=False)))
             text += '\n\n' + roundtrip.render(data['round_trips'])
     elif args.command == 'whatif':
         from . import whatif
