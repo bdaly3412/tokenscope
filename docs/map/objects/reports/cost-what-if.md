@@ -6,7 +6,7 @@ verified: 2026-12-26 514bcda
 title: cost-what-if
 description: Offline estimates: policy replay, other models, routing, plus an unwired USD price sheet.
 files: [tokenscope/prices.py, tokenscope/whatif.py, tokenscope/counterfactual.py, tokenscope/routing.py, tokenscope/route_recommend.py]
-tests: [tests/test_whatif.py, tests/test_v051.py, tests/test_counterfactual.py, tests/test_routing.py, tests/test_route_recommend.py, tests/test_model_claims.py, tests/test_model_id.py, tests/test_integrity.py]
+tests: [tests/test_whatif.py, tests/test_v051.py, tests/test_counterfactual.py, tests/test_routing.py, tests/test_route_recommend.py, tests/test_model_claims.py, tests/test_model_id.py, tests/test_integrity.py, tests/test_capture_verdicts.py]
 ---
 
 # cost-what-if
@@ -24,6 +24,7 @@ An estimate must not look like a measurement: results are weighted proxy units w
 - `routing.py`: `route simulate`; policies may use only pre-call facts: `tokenscope/routing.py:simulate`, `tokenscope/routing.py:parse_policy`, `tokenscope/routing.py:HINDSIGHT`.
 - `route_recommend.py`: searches policies using `simulate` as the only evaluator; writes a policy file only with `--write`: `tokenscope/route_recommend.py:recommend`, `tokenscope/route_recommend.py:_write`.
 - Tasks whose model is not established count against every claim about one: `tokenscope/counterfactual.py:by_model`, `tokenscope/counterfactual.py:rate_ends` (routing uses both).
+- Calls known to be missing are set against a saving and against the model of a task: `tokenscope/capture.py:load`, `tokenscope/routing.py:gap_text`; the search itself does not see them, so a larger gap cannot lead it to a better answer.
 - A model without a configured multiplier has unknown cost, not 1.0: `tokenscope/counterfactual.py:price_factor`; routing refuses such a target.
 - `prices.py`: dated USD sheet, None never 0: `tokenscope/prices.py:SHEET`, `tokenscope/prices.py:quote_row`. **No module in the package imports it**; only tests do. It is a library, not a command.
 

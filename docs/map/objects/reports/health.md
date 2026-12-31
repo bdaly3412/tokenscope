@@ -6,7 +6,7 @@ verified: 2026-12-30 54e88ae
 title: health
 description: tokenscope health and the data_trust warning that reports carry.
 files: [tokenscope/health.py, tokenscope/capture.py]
-tests: [tests/test_health.py, tests/test_sdk.py, tests/test_data_line_inventory.py, tests/test_capture.py]
+tests: [tests/test_health.py, tests/test_sdk.py, tests/test_data_line_inventory.py, tests/test_capture.py, tests/test_capture_verdicts.py]
 ---
 
 # health
@@ -25,7 +25,7 @@ Reports need a cheap answer (one query per ledger); the full view may load more.
 - View: `tokenscope/health.py:view`, per ledger from `tokenscope/core.py:measurement_health`; capabilities from `tokenscope/optimise.py:capabilities`.
 - Ingestion time: `ledger_meta.last_ingest_at`, written by `tokenscope/observer.py:Observer._write` and `tokenscope/sdk.py:record_many`, `tokenscope/sdk.py:record_files`. Absent means unknown.
 - A window longer than the record, or with calls deleted from inside it (`tokenscope/core.py:deleted_until`): `tokenscope/health.py:_stored_from`, in `data_trust.stored_from` and the dashboard overview.
-- Whether all calls were recorded, apart from filled counters: `tokenscope/capture.py:check`, from the side table `tokenscope/capture.py:TABLE` that the Codex and OpenCode ingests fill (`tokenscope/capture.py:save`), and from what the ledger notes about calls it does not hold (`tokenscope/capture.py:_stored_from`). Comparisons take the amount from `tokenscope/capture.py:load` and the words beside a verdict from `tokenscope/capture.py:beside`.
+- Whether all calls were recorded, apart from filled counters: `tokenscope/capture.py:check`, from the side table `tokenscope/capture.py:TABLE` that the Codex and OpenCode ingests fill (`tokenscope/capture.py:save`), and from what the ledger notes about calls it does not hold (`tokenscope/capture.py:_stored_from`). Comparisons take the amount from `tokenscope/capture.py:load` (`check` also the cache writes, from `tokenscope/capture.py:writes`) and the words beside a verdict from `tokenscope/capture.py:beside`.
 - Whether TokenScope deleted calls of a compared period: `tokenscope/capture.py:deleted`, from the [history](history.md), and `tokenscope/capture.py:gone_before`.
 - Schema: `schemas/health.json:efficiency_conclusion`.
 
@@ -38,7 +38,7 @@ Reports need a cheap answer (one query per ledger); the full view may load more.
 
 ## If you change this
 
-- **Hits:** the `data_trust` object is repeated in each report schema under `schemas/`. A new blocker must match what the reports refuse. `tokenscope/capture.py:load` widens the verdicts of [history](history.md), [gates-outcomes](gates-outcomes.md) and [eval-and-experiments](../experiments/eval-and-experiments.md).
+- **Hits:** the `data_trust` object is repeated in each report schema under `schemas/`. A new blocker must match what the reports refuse. `tokenscope/capture.py:load` widens the verdicts of [history](history.md), [gates-outcomes](gates-outcomes.md), [cost-what-if](cost-what-if.md) and [eval-and-experiments](../experiments/eval-and-experiments.md).
 - **Hits:** `tokenscope/mcpserver.py:_trusted`, `tokenscope/share.py:_trust` (a new field or state needs `schemas/share.json`), and `health` output reaches the dashboards as `sections`.
 - **Does not hit:** `statusline`, hooks and the context alert do not call it.
 

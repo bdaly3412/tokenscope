@@ -73,7 +73,7 @@ RAW = {
     ('cachebust.py', 'report'): 'only pairs that reported both cache counters; the others are `cache_fields_missing`',
     ('cachebust.py', 'lost_prefix'): 'null when a counter it needs is missing; a write that is never reported adds nothing, so the loss is the least it can be',
     ('capture.py', 'check'): 'what the totals hold beyond the recorded calls; null when one gap has no known size',
-    ('capture.py', 'load'): 'the most a gap can have used, through measure.bounds; infinite without a size',
+    ('capture.py', '_missing'): 'the size of a gap at its most; None without a size, which load and writes take as infinite',
     ('capture.py', 'shortfall'): 'a total less its calls: a call that did not report counts as 0, so the rest is the most missing',
     ('capture.py', 'summary'): 'ingest: tokens known to be missing, printed as `at least`',
     ('claudecode.py', 'combine'): 'ingest: an unknown cache part stays null; it is 0 only in the check that the known ones fit in the prompt',

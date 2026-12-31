@@ -34,6 +34,12 @@ recorded session, counted from its first call even when `--days` excludes it). A
 follow such a call or a call the ledger lost, has no certain position. Where that decides its route or its cache, it is counted in
 `calls_of_unknown_position`, left out of the prices and set against the saving. `calls_not_in_ledger` counts main calls that
 Hermes counted in a session but the ledger lacks; if the policy could move a main call, no saving is established.
+`capture_gap_sessions` counts the sessions of the window whose source counted more use than their recorded calls hold
+([known gap](measurement.md#calls-that-were-never-recorded)). Which model, position and cache state those calls had is not known. So
+where the policy could move one, they are taken as free before and at their most after: nothing read from cache, on the dearest model
+the policy names, at the high end of the band. If a missing call could also stay on its model, the switch penalty can reach it there,
+so then the dearest configured multiplier counts. `capture_gap_simulated_at_most` is that amount (`null`: not known). The recorded calls of such a session have no certain
+position either. `change_pct` is then `null`, `actual_units` is a lower bound, and `saving_established` stays true only if the saving is larger than all of this.
 `profiles_not_recorded` names profiles in which Hermes counted calls and whose ledger has none: the result says nothing about them.
 
 **Hindsight is refused.** A router knows these only before it sends: kind, task, profile, model, prompt size, position.
@@ -105,8 +111,13 @@ the only file written is the one you name with `--write`.
   neither, so later passing tasks cannot make a target admissible. A task that joins to no call is placed by the time its result was recorded (in both without one); it can only
   widen the intervals. The holdout gate is reported, not required to verify (it
   is usually too thin), but if its Wilson upper bound for a target is below P the result is not recommended, with the reason
-  `holdout outcomes contradict the quality target`. It also refuses (`may contradict`) when rejected holdout tasks whose model
-  is not established could put the target's upper bound below it, and from a [damaged outcome store](measurement.md#claims).
+  `holdout outcomes contradict the quality target`. It also refuses (`may contradict`) when holdout tasks whose model
+  is not established (rejected on the target, or accepted on another model) could put the target's upper bound below it, and from a [damaged outcome store](measurement.md#claims).
+- **Calls known to be missing.** The policy is chosen as if nothing were missing, and then judged with the gaps of its window, in the
+  training window and in the holdout. A gap that could reverse the saving, or the quality evidence of a target, leaves the best candidate
+  `NOT RECOMMENDED`, with the reason, and nothing is written. A task with a gap that could change which model it ran on counts
+  against every target. An accepted one whose missing calls may lie on the other side of the cut is no evidence for a model. If only one target fails for this reason, leave it out with `--to` to
+  search the others. A larger gap can therefore never turn "not recommended" into "recommended".
 - **No recommendation** (exit 0): no admissible target or no rule that helps; the reasons are printed (for example
   `haiku: 3 recorded tasks, lower bound 0.44 < 0.80`).
 - **`--write FILE`** writes the recommended policy only when there is one, as JSON `route simulate` accepts. It refuses an

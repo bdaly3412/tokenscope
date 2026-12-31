@@ -178,25 +178,44 @@ def beside(home, profiles, since=None, summed=False):
     return dict(profiles={name: c['state'] for name, c in states.items()}, notes=notes)
 
 
-def load(home, rows=(), mult=None, hashed=False):
-    """{(profile, session id): (most weighted units missing, from, to)} for every session with a known gap; infinite when its
-    size is not known. The id is the one `rows` use, or its hash for a session without any (and with `hashed`, the history)."""
-    out, factor = {}, max([1.0, *(mult or {}).values()])  # which model made a missing call is not known: the dearest
+def _missing(home):
+    """(profile, id hash, input tokens missing at most or None, entry) of every session with a known gap."""
     for name, folder in sources.profile_dirs(Path(home), list(OWN_TOTALS)):
         try:
             with core.reader(folder / 'tokenscope' / 'ledger.sqlite3') as db:
                 gaps = [r for r in _stored(db) if _gap(r)] if db else []
         except (OSError, sqlite3.Error):
             continue
-        ids = {} if hashed or not gaps else {digest(s): s for s in {r['session_id'] for r in rows if r['profile'] == name} if s}
         for r in gaps:
             size = r['input_tokens']
             if size is not None:  # the counters are compared one by one, so their differences need not fit together
                 size = max(size, (r['cached_input_tokens'] or 0) + (r['cache_write_tokens'] or 0))
-            most = bounds(dict(r, input_tokens=size), DEFAULT_WEIGHTS, factor)[1]
-            out[name, ids.get(r['session'], r['session'])] = (most, -UNBOUNDED if r['first_at'] is None else r['first_at'],
-                                                             UNBOUNDED if r['last_at'] is None else r['last_at'])
+            yield name, r['session'], size, r
+
+
+def _span(r):
+    return -UNBOUNDED if r['first_at'] is None else r['first_at'], UNBOUNDED if r['last_at'] is None else r['last_at']
+
+
+def load(home, rows=(), mult=None, hashed=False, cold=False):
+    """{(profile, session id): (most weighted units missing, from, to)} for every session with a known gap; infinite when its
+    size is not known. The id is the one `rows` use, or its hash for a session without any (and with `hashed`, the history).
+    `cold`: as if none of it had been read from a cache, for a report that sends the calls to another model."""
+    out, ids, factor = {}, {}, max([1.0, *(mult or {}).values()])  # which model made a missing call is not known: the dearest
+    for name, session, size, r in _missing(home):
+        if name not in ids:
+            ids[name] = {} if hashed else {digest(s): s for s in {x['session_id'] for x in rows if x['profile'] == name} if s}
+        r = dict(r, input_tokens=size, **(dict(cached_input_tokens=None, cache_write_tokens=None) if cold else {}))
+        out[name, ids[name].get(session, session)] = (bounds(r, DEFAULT_WEIGHTS, factor)[1], *_span(r))
     return out
+
+
+def writes(home, silent=()):
+    """{(profile, id hash): (most tokens its missing calls wrote to cache, from, to)} for every session with a known gap. A 0 is
+    no evidence where a model of that ledger never reports its writes (`silent`: measure.silent_writers)."""
+    blind = {profile for profile, *_ in silent}
+    return {(name, session): (UNBOUNDED if size is None else size if r['cache_write_tokens'] is None or name in blind else r['cache_write_tokens'],
+                              *_span(r)) for name, session, size, r in _missing(home)}
 
 
 def deleted(home, profiles, since, meta=None, now=None):
@@ -258,3 +277,10 @@ def within(gaps, profiles, a, b):
     """{(profile, session id): most units} of the gaps that may lie in a <= t < b: when a missing call ran is not known, so a
     session that touches the period counts in full."""
     return {key: most for key, (most, first, last) in (gaps or {}).items() if key[0] in profiles and first < b and last >= a}
+
+
+def who(gaps):
+    """The ledgers and sessions behind these gaps, {(profile, session id): ...}, in words."""
+    names, n = sorted({p for p, _ in gaps}), len(gaps)
+    return (f"{' and '.join(names)} counted more use in {n:,} session{'s' if n > 1 else ''} than "
+            f"{'their' if len(names) > 1 else 'its'} recorded calls hold")

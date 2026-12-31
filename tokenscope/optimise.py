@@ -1300,7 +1300,7 @@ def r05_model_allocation(s):
                         limitations=['Usage share is not evidence of inefficiency', 'Weighted units are a proxy, not billing'], **common)]
     from . import counterfactual
     try:
-        cf = counterfactual.compare(s.joined_all, s.attempts, s.meta, s.mult, quality_target=None, resamples=500, damaged=s.damaged)
+        cf = counterfactual.compare(s.joined_all, s.attempts, s.meta, s.mult, quality_target=None, resamples=500, damaged=s.damaged, gaps=getattr(s, 'gaps', None))
     except Exception:  # noqa: BLE001 - counterfactual input errors leave the finding at 'collect evidence'
         cf = None
     cheaper = [b for b in (cf or {}).get('targets', []) if str(b.get('verdict', '')).startswith('cheaper per verified success')]
