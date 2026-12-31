@@ -1,0 +1,100 @@
+=== prompt ===
+Fix `wrap(text, width)` in solution.py, without using textwrap. Return lines of at most `width` characters, filling each
+line greedily with words separated by single spaces. Words are separated by whitespace. A word longer than `width` starts
+on a new line and is cut into `width`-sized pieces; following words may join the last piece. A blank line in the input
+(empty or only whitespace) separates paragraphs: keep exactly one empty line between paragraphs, none at the start or end.
+width below 1 raises ValueError. Text with no words gives an empty list.
+=== start ===
+def wrap(text, width):
+    lines, line = [], ''
+    for word in text.split():
+        if len(line) + len(word) < width:
+            line += ' ' + word
+        else:
+            lines.append(line)
+            line = word
+    return lines + [line]
+=== right ===
+def wrap(text, width):
+    if width < 1:
+        raise ValueError(width)
+    paragraphs, current = [], []
+    for row in text.split('\n'):
+        if row.split():
+            current += row.split()
+        elif current:
+            paragraphs.append(current)
+            current = []
+    if current:
+        paragraphs.append(current)
+    out = []
+    for words in paragraphs:
+        if out:
+            out.append('')
+        line = ''
+        for word in words:
+            if line and len(line) + 1 + len(word) <= width:
+                line += ' ' + word
+                continue
+            if line:
+                out.append(line)
+            while len(word) > width:
+                out.append(word[:width])
+                word = word[width:]
+            line = word
+        out.append(line)
+    return out
+=== right2 ===
+import re
+
+
+def fill(words, width):
+    lines = []
+    for word in words:
+        if lines and len(lines[-1]) + 1 + len(word) <= width:
+            lines[-1] += ' ' + word
+        else:
+            lines += [word[i:i + width] for i in range(0, len(word), width)]
+    return lines
+
+
+def wrap(text, width):
+    if width < 1:
+        raise ValueError(width)
+    blocks = [b.split() for b in re.split(r'\n[^\S\n]*(?=\n)', text)]
+    out = []
+    for words in filter(None, blocks):
+        out += ([''] if out else []) + fill(words, width)
+    return out
+=== wrong ===
+def wrap(text, width):
+    if width < 1:
+        raise ValueError(width)
+    out = []
+    for para in text.split('\n\n'):
+        line = ''
+        for word in para.split():
+            while len(word) > width:
+                if line:
+                    out.append(line)
+                    line = ''
+                out.append(word[:width])
+                word = word[width:]
+            if line and len(line) + 1 + len(word) <= width:
+                line += ' ' + word
+            else:
+                if line:
+                    out.append(line)
+                line = word
+        if line:
+            out += [line, '']
+    return out[:-1]
+=== check ===
+assert solution.wrap('aa bb cc', 5) == ['aa bb', 'cc']
+assert solution.wrap('abcdefg hi', 3) == ['abc', 'def', 'g', 'hi']
+assert solution.wrap('x abcdefg h', 5) == ['x', 'abcde', 'fg h']
+assert solution.wrap('a\nb\n \n\n\nc\n\n', 10) == ['a b', '', 'c']
+assert solution.wrap('\n\n a \n\n', 10) == ['a']
+assert solution.wrap('a\n \nc', 10) == ['a', '', 'c']
+assert solution.wrap('  \n ', 4) == []
+raises(ValueError, solution.wrap, 'a', 0)

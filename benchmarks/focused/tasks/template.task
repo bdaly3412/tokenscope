@@ -1,0 +1,58 @@
+=== prompt ===
+Fix `render(template, values)` in solution.py. `{{name}}` is replaced by str(values[name]); spaces inside the braces are
+ignored. A name is letters, digits and underscores, not starting with a digit. `\{{` produces a literal `{{` and is not a
+placeholder. A missing name raises KeyError; a `{{` that does not form a valid placeholder raises ValueError. Text that
+comes from a value is never expanded again. Single braces are ordinary text.
+=== start ===
+def render(template, values):
+    for k, v in values.items():
+        template = template.replace('{{' + k + '}}', str(v))
+    return template
+=== right ===
+import re
+
+TOKEN = re.compile(r'\\\{\{|\{\{(?: *([A-Za-z_][A-Za-z0-9_]*) *\}\})?')
+
+
+def render(template, values):
+    def one(m):
+        if m.group(0) == '\\{{':
+            return '{{'
+        if m.group(1) is None:
+            raise ValueError('bad placeholder')
+        return str(values[m.group(1)])
+
+    return TOKEN.sub(one, template)
+=== right2 ===
+def render(template, values):
+    out, i = [], 0
+    while i < len(template):
+        if template.startswith('\\{{', i):
+            out.append('{{')
+            i += 3
+        elif template.startswith('{{', i):
+            j = template.find('}}', i + 2)
+            name = template[i + 2:j].strip(' ') if j >= 0 else ''
+            if not name.isascii() or not name.isidentifier():
+                raise ValueError('bad placeholder')
+            out.append(str(values[name]))
+            i = j + 2
+        else:
+            out.append(template[i])
+            i += 1
+    return ''.join(out)
+=== wrong ===
+import re
+
+
+def render(template, values):
+    out = re.sub(r'(?<!\\)\{\{ *(\w+) *\}\}', lambda m: str(values[m.group(1)]), template)
+    return out.replace('\\{{', '{{')
+=== check ===
+assert solution.render('hi {{ name }}!', {'name': 'x'}) == 'hi x!'
+assert solution.render('{{a}}{{b}}', {'a': '{{b}}', 'b': 1}) == '{{b}}1'
+assert solution.render('\\{{a}} {x} }}', {}) == '{{a}} {x} }}'
+assert solution.render('{{v}}', {'v': '\\{{'}) == '\\{{'
+raises(KeyError, solution.render, '{{a}}', {})
+for bad in ('{{', '{{}}', '{{1a}}', '{{a b}}', '{{a}', 'x {{ a.b }}'):
+    raises(ValueError, solution.render, bad, {'a': 1})

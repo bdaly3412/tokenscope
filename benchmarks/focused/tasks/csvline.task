@@ -1,0 +1,81 @@
+=== prompt ===
+Fix `split(line)` in solution.py so it splits one CSV record into a list of strings, without using the csv module. Fields
+are separated by commas. A field may be wrapped in double quotes; inside quotes, commas are text and "" means one quote.
+Spaces are part of the field. An empty line is one empty field. A quote inside an unquoted field, text after a closing
+quote, and an unclosed quote are errors: raise ValueError.
+=== start ===
+def split(line):
+    return [f.strip('"') for f in line.split(',')]
+=== right ===
+def split(line):
+    out, i, n = [], 0, len(line)
+    while True:
+        if i < n and line[i] == '"':
+            i += 1
+            buf = []
+            while True:
+                if i >= n:
+                    raise ValueError('unclosed quote')
+                if line[i] == '"':
+                    if i + 1 < n and line[i + 1] == '"':
+                        buf.append('"')
+                        i += 2
+                        continue
+                    i += 1
+                    break
+                buf.append(line[i])
+                i += 1
+            if i < n and line[i] != ',':
+                raise ValueError('text after quote')
+            out.append(''.join(buf))
+        else:
+            j = line.find(',', i)
+            j = n if j < 0 else j
+            if '"' in line[i:j]:
+                raise ValueError('quote in field')
+            out.append(line[i:j])
+            i = j
+        if i >= n:
+            return out
+        i += 1
+=== right2 ===
+import re
+
+FIELD = re.compile(r'("(?:[^"]|"")*"|[^",]*)(,|\Z)')
+
+
+def split(line):
+    out, i = [], 0
+    while True:
+        m = FIELD.match(line, i)
+        if not m:
+            raise ValueError(line)
+        f = m.group(1)
+        out.append(f[1:-1].replace('""', '"') if f.startswith('"') else f)
+        if not m.group(2):
+            return out
+        i = m.end()
+=== wrong ===
+def split(line):
+    out, buf, quoted = [], '', False
+    for i, ch in enumerate(line):
+        if ch == '"':
+            if quoted and line[i - 1] == '"':
+                buf += '"'
+            quoted = not quoted
+        elif ch == ',' and not quoted:
+            out.append(buf)
+            buf = ''
+        else:
+            buf += ch
+    if quoted:
+        raise ValueError('unclosed')
+    return out + [buf]
+=== check ===
+assert solution.split('a,b,') == ['a', 'b', '']
+assert solution.split('') == ['']
+assert solution.split('"a,b","say ""hi""", c ') == ['a,b', 'say "hi"', ' c ']
+assert solution.split('"",x') == ['', 'x']
+assert solution.split('""""') == ['"']
+for bad in ('"abc', 'a"b', '"a"b', 'x,"y" ,z'):
+    raises(ValueError, solution.split, bad)

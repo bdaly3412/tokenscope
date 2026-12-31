@@ -1,0 +1,77 @@
+=== prompt ===
+Fix `order(deps)` in solution.py. `deps` maps a task name to the names it depends on. Return every name, including names
+that appear only as a dependency, so that each comes after its dependencies. Among the names that are ready at any point,
+always take the smallest first. A cycle, including a task depending on itself, raises ValueError. Do not change `deps`.
+=== start ===
+def order(deps):
+    out = []
+
+    def visit(n):
+        if n not in out:
+            for d in deps.get(n, []):
+                visit(d)
+            out.append(n)
+
+    for n in deps:
+        visit(n)
+    return out
+=== right ===
+import heapq
+
+
+def order(deps):
+    need = {}
+    for n, ds in deps.items():
+        need.setdefault(n, set()).update(ds)
+        for d in need[n]:
+            need.setdefault(d, set())
+    users = {n: [] for n in need}
+    for n, ds in need.items():
+        for d in ds:
+            users[d].append(n)
+    left = {n: len(ds) for n, ds in need.items()}
+    heap = [n for n, k in left.items() if not k]
+    heapq.heapify(heap)
+    out = []
+    while heap:
+        n = heapq.heappop(heap)
+        out.append(n)
+        for u in users[n]:
+            left[u] -= 1
+            if not left[u]:
+                heapq.heappush(heap, u)
+    if len(out) != len(need):
+        raise ValueError('cycle')
+    return out
+=== right2 ===
+def order(deps):
+    names = set(deps) | {d for ds in deps.values() for d in ds}
+    done, out = set(), []
+    while len(out) < len(names):
+        ready = [n for n in names - done if set(deps.get(n, ())) <= done]
+        if not ready:
+            raise ValueError('cycle')
+        out.append(min(ready))
+        done.add(out[-1])
+    return out
+=== wrong ===
+def order(deps):
+    names = set(deps) | {d for ds in deps.values() for d in ds}
+    done, out = set(), []
+    while len(out) < len(names):
+        ready = sorted(n for n in names - done if set(deps.get(n, ())) <= done)
+        if not ready:
+            raise ValueError('cycle')
+        out += ready
+        done.update(ready)
+    return out
+=== check ===
+assert solution.order({'c': ['a'], 'b': [], 'd': ['c']}) == ['a', 'b', 'c', 'd']
+assert solution.order({'b': ['a'], 'z': []}) == ['a', 'b', 'z']
+assert solution.order({'x': ['y', 'y']}) == ['y', 'x']
+assert solution.order({}) == []
+raises(ValueError, solution.order, {'a': ['a']})
+raises(ValueError, solution.order, {'a': ['b'], 'b': ['c'], 'c': ['a'], 'd': []})
+d = {'b': ['a']}
+solution.order(d)
+assert d == {'b': ['a']}
