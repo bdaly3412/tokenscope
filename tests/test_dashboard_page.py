@@ -383,12 +383,15 @@ def test_the_last_section_is_marked_at_the_end_of_the_page(demo_home):
 
 
 def test_the_lead_points_to_the_first_finding_that_has_evidence(demo_home):
+    from test_problems import about, payload
+
     def only(*found):
         def change(payloads):
-            payloads['optimise']['findings'] = list(found)
+            payloads['optimise'].update(payload(*found, days=14))
             payloads['recommendations']['recommendations'] = []
         return complete(show(demo_home, 14, change=change))['first']
-    strong, weak = finding('R05', dict(model='model-a'), 501_000), finding('R10', {}, 0, 'insufficient_evidence')
+    strong, weak = about('R05', 'x', ['s9'], model='model-a'), about('R10', 'x', level='insufficient_evidence', action='Record outcomes.')
+    strong['scope'].pop('tool')
     assert only(strong, weak) == 'Look at first: model-a carries most of the usage, and 1 more'
     assert only(strong).endswith('most of the usage') and only(weak) == only() == ''
 
