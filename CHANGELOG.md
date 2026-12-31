@@ -113,6 +113,7 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 - The `context-waste` skill no longer says that tool-level waste is not available for Codex.
 - `compress-experiment report` says in its text why it leaves runs out. After an upgrade every run of an experiment that 0.10.0 finished was called invalid, and only `--json` gave the reason.
 - `experiment report` no longer says to keep an experiment running that is stopped, for one that an earlier version started, and no longer names a day in the past until which both periods are stored.
+- `experiment report` said that some calls of the tasks reported no usage when every call had: the tasks may have begun before the ledger's record of their profile, so their cost has no upper end. It says that now.
 - `tokenscope experiment` takes `--home` and `--store` after the action too, as in `experiment list --home DIR`. It said `unrecognized arguments`.
 - `experiment start --lever model=NAME` says that the expected value must be a number and what to write instead. It said `could not convert string to float`, and took `nan`.
 - `compress-experiment report` no longer says `non-inferior within margin`, or recommends the cheaper arm, when no attempt passed in either arm (#329). It says so, and that the check command may be at fault.

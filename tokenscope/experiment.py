@@ -979,9 +979,12 @@ def _task_cost(before, after, either=(), doubt=(), strays=0, adrift=None, unplac
     elif any(t.get('stray') for t in [*before, *after]):
         out['reason'] = 'calls without a session id may belong to these tasks'
     elif not exact:
+        known = all(x[0] == x[2] for t in [*before, *after] for x in t['rowbounds'].values())
         out['reason'] = ('sessions of these tasks have use that their source counted and stored no call for'
                          if any(t.get('gap') for t in [*before, *after]) else 'auxiliary calls without a session id may belong to these tasks'
-                         if adrift and all(x[0] == x[2] for t in [*before, *after] for x in t['rowbounds'].values()) else 'some calls of these tasks reported no usage')
+                         if adrift and known else "these tasks may have run before the ledger's record of their profile began"
+                         if known and any(t.get('covered') in (False, outcomes.MAYBE) for t in [*before, *after]) else
+                         'some calls of these tasks reported no usage')
     return out
 
 
