@@ -697,3 +697,11 @@ def test_an_id_that_is_no_valid_text_costs_no_other_response(tmp_path, field):
     claudecode.ingest(proj, tmp_path / 'h')
     assert len(ledger(tmp_path / 'h')) == (1 if field == 'sessionId' else 2)
     claudecode.load_contexts(proj, {SID})
+
+
+@pytest.mark.parametrize('before', ('\0' * 4096, '\ufeff'))
+def test_a_line_after_a_hole_in_the_file_is_read(tmp_path, before):
+    """A power cut can leave a run of NUL bytes where the end of the file was; a resumed session appends after it."""
+    proj = write(tmp_path, [asst(0, 'm1', 'r1'), before + json.dumps(asst(1, 'm2', 'r2')), before, asst(2, 'm3', 'r3')])
+    out = claudecode.ingest(proj, tmp_path / 'h')
+    assert out['calls'] == 3 and out['skipped'] == {'corrupt_line': 1}  # the hole with nothing after it

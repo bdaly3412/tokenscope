@@ -88,6 +88,7 @@ MAX_LINE = 16 * 1024 * 1024  # characters; a longer transcript line is skipped w
 
 
 _BLOB = '{"type":"api-request-blob","sessionId":"'
+_HOLE = '\0\ufeff'  # before the first line after a power cut (the end of the file reads as NUL bytes), and a byte order mark
 
 
 def _lines(path, skipped, keep=None, opener=open):
@@ -112,7 +113,7 @@ def _lines(path, skipped, keep=None, opener=open):
                 if keep and not any(k in raw for k in keep):
                     continue
                 try:
-                    obj = json.loads(raw)
+                    obj = json.loads(raw.lstrip(_HOLE) if raw[0] in _HOLE else raw)
                 except (ValueError, RecursionError):
                     obj = None
                 if type(obj) is dict:
