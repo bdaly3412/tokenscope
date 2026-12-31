@@ -362,8 +362,9 @@ def _upgrade(events, home):
                        'w5': e['cache_write_5m_tokens'], 'w1': e['cache_write_1h_tokens']})
     if not params:
         return 0
-    changed, max_bytes = 0, sdk.max_ledger_bytes()
-    with closing(core.connect_writer(path, max_bytes=max_bytes, retention_seconds=sdk.retention_window())) as db:
+    changed = 0
+    with closing(core.connect_writer(path)) as db:
+        max_bytes = core.max_ledger_bytes(db)
         for i in range(0, len(params), _UPGRADE_BATCH):
             with core.writer_transaction(db):
                 for p in params[i:i + _UPGRADE_BATCH]:
@@ -427,12 +428,13 @@ def complete(events, home):
 
 
 def _complete(path, events):
-    changed, max_bytes = 0, sdk.max_ledger_bytes()
+    changed = 0
     select = (f"SELECT {', '.join('r.' + k for k in _STORED)}, t.first_chunk_at, t.finish_reason FROM requests r "
               'LEFT JOIN request_timing t ON t.event_id = r.event_id WHERE r.event_id = ?')
     columns = [k for k in _STORED if k not in ('outcome', 'started_at')]
     update = f"UPDATE requests SET {', '.join(k + ' = ?' for k in columns)} WHERE event_id = ?"
-    with closing(core.connect_writer(path, max_bytes=max_bytes, retention_seconds=sdk.retention_window())) as db:
+    with closing(core.connect_writer(path)) as db:
+        max_bytes = core.max_ledger_bytes(db)
         for i in range(0, len(events), _UPGRADE_BATCH):
             with core.writer_transaction(db):
                 wrote = 0

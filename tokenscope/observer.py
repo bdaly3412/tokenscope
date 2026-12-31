@@ -161,13 +161,18 @@ class Observer:
             return False
         return True
 
+    def _settle(self):
+        """Take the settings of the ledger where this process was given none; another one may have changed them."""
+        self._max_bytes, self._retention = max_ledger_bytes(self._db), retention_window(self._db)
+
     def _write(self, row):
         with self._lock:
             pending = self._counts.copy()
             errors = dict(self._errors)
         if self._db is None:
             self.db_path = Path(self.db_path).resolve()
-            self._db = connect_writer(self.db_path, max_bytes=self._max_bytes, retention_seconds=self._retention)
+            self._db = connect_writer(self.db_path)
+            self._settle()
             self._swept = False
         fingerprint, purge = type(row) is Fingerprint, type(row) is FingerprintPurge
         if purge:
@@ -231,7 +236,7 @@ class Observer:
             except LedgerTooNew:
                 self._too_new = True  # the ledger changes only when tokenscope is upgraded, which restarts Hermes
                 return True
-            except (OSError, sqlite3.Error) as error:
+            except (OSError, sqlite3.Error, ValueError) as error:  # ValueError: a setting that became invalid
                 busy = _busy(error)
                 if busy and row is None:
                     return False
@@ -292,6 +297,8 @@ class Observer:
         if self._db is None:
             return False
         wrote, self._wrote = self._wrote, False
+        with suppress(OSError, sqlite3.Error, ValueError):
+            self._settle()
         self._roll_history()
         if not self._swept:  # once per connection: timing rows an older release orphaned. Best effort and tried
             self._swept = True  # once, so a failing sweep can never hold back pruning or the size cap below

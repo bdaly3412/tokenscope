@@ -4,7 +4,7 @@ TokenScope writes projected Hermes request metadata to `tokenscope/ledger.sqlite
 
 ## Per-profile settings
 
-Export these variables in the environment that starts the **isolated pilot profile**. Restart its processes to change settings. No Hermes config write is required. Use the same disk limit in every process sharing a ledger; do not share the ledger between profiles. An invalid value disables that observer and logs the setting name without its value.
+Export these variables in the environment that starts the **isolated pilot profile**. Restart its processes to change settings. No Hermes config write is required. The disk limit and the retention time are [stored in the ledger](everyday-use.md#retention-and-limits) for processes without the variable; do not share the ledger between profiles. An invalid value disables that observer and logs the setting name without its value.
 
 | Variable | Default | Accepted range |
 | --- | ---: | ---: |

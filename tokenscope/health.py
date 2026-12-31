@@ -174,6 +174,34 @@ def todo(found):
     return out
 
 
+def limits(db):
+    """How long this ledger keeps its calls and how large it may get, for a process with the variables of this one, and where
+    each value comes from (core.ledger_setting). For an agent's own files the time is that of the calls read from them."""
+    out = {}
+    for key, name, default in (('retention_seconds', core.RETENTION, sdk.FILE_DAYS * DAY if sdk.file_meta(db) else core.DEFAULT_RETENTION),
+                               ('max_bytes', core.MAX_BYTES, core.DEFAULT_LEDGER_BYTES)):
+        try:
+            value, source = core.ledger_setting(name, db)
+        except ValueError:
+            out[key], out[f'{key}_from'] = None, 'invalid'
+        else:
+            out[key], out[f'{key}_from'] = default if value is None else value, source
+    return out
+
+
+FROM = {'default': 'default', 'environment': '{} here', 'ledger': '{} of an earlier run, stored in the ledger',
+        'ledger_size': 'from the size of the ledger, {} was not stored', 'invalid': '{} is invalid here, nothing is recorded'}
+
+
+def _limits_text(x):
+    if x is None:
+        return 'calls kept for: unknown; size limit: unknown'
+    keep, size = x['retention_seconds'], x['max_bytes']
+    kept = 'unknown' if keep is None else f'{keep / DAY:g} days' if keep >= DAY else f'{keep:,} seconds'
+    return (f"calls kept for: {kept} ({FROM[x['retention_seconds_from']].format(core.RETENTION)}); size limit: "
+            f"{'unknown' if size is None else f'{size:,} bytes'} ({FROM[x['max_bytes_from']].format(core.MAX_BYTES)})")
+
+
 def _entry(name, directory, now):
     """One ledger: core's retained-row evidence plus its record span."""
     path = _ledger(directory)
@@ -183,7 +211,7 @@ def _entry(name, directory, now):
     counters = out.pop('observer_counters')
     out = dict(name=name, **out, first_call_at=None, last_call_at=None, calls_last_24h=None, undated_calls=None,
                unknown_usage_calls=None,
-               dropped_events=counters['dropped'], duplicate_events=counters['duplicates'], pruned_rows=None, capture=None)
+               dropped_events=counters['dropped'], duplicate_events=counters['duplicates'], pruned_rows=None, capture=None, limits=None)
     if out['ledger'] != 'readable':
         return out
     try:
@@ -197,7 +225,7 @@ def _entry(name, directory, now):
             if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'observer_health'").fetchone():
                 row = db.execute("SELECT count FROM observer_health WHERE name = 'pruned'").fetchone()
                 out['pruned_rows'] = row[0] if row else None
-            out['capture'] = capture.check(db, name)
+            out['capture'], out['limits'] = capture.check(db, name), limits(db)
     except (OSError, sqlite3.Error):
         out['ledger'] = 'unavailable'
     return out
@@ -366,7 +394,7 @@ def _ledger_text(e):
              f"every call recorded: {_captured(e['capture'])}",
              f"dropped: {_count(e['dropped_events'], 'no count recorded')}; duplicates refused: "
              f"{_count(e['duplicate_events'], 'no count recorded')}; pruned by retention: "
-             f"{_count(e['pruned_rows'], 'no count recorded')}"])
+             f"{_count(e['pruned_rows'], 'no count recorded')}", _limits_text(e['limits'])])
 
 
 def _recent_text(d):
