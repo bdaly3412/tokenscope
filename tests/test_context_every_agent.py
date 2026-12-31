@@ -5,13 +5,14 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 import time
 from contextlib import closing
 from pathlib import Path
 
 import pytest
 
-from tokenscope import claudecode, core, dashboard_data as dd, mcpserver, sdk, sources
+from tokenscope import claudecode, core, dashboard_data as dd, gate, mcpserver, sdk, sources
 from tokenscope.cli import main
 
 NOW = time.time()
@@ -202,3 +203,48 @@ def test_an_open_page_updates_by_itself_without_moving_the_reader():
     out = json.loads(run.stdout)
     assert out == dict(painted=['paint', 'focus', 'paint', 'focus'], scrolled=[40, 40], asked=4, open=True)
     assert 'setInterval(pollContext' in js and "addEventListener('visibilitychange', pollContext)" in js
+
+
+def context_rule(home, limit=90, **kw):
+    (rule,) = gate.evaluate(home, None, dict(max_context_pct=limit), NOW, **kw)
+    return rule
+
+
+@pytest.mark.parametrize('agent', AGENTS)
+def test_check_judges_the_reading_context_gives(where, capsys, agent):
+    tmp_path, home = where
+    profile = agent(tmp_path, home, NOW - 120)  # the chat at 97%, then a subagent at 6%
+    breach = context_rule(home)
+    assert (breach['status'], breach['observed']) == ('breach', 97)  # the subagent's call does not satisfy it
+    assert f'profile {profile}, session {sources.sid8(CHAT)}' in breach['reason']
+    assert context_rule(home, 100)['status'] == 'ok'
+    assert main(['check', '--home', str(home), '--max-context-pct', '90', '--strict']) == 1
+    old = context_rule(home, 100, context_max_age_h=0.001)
+    assert old['status'] == 'unknown' and 'older than' in old['reason']
+
+
+@pytest.mark.parametrize('agent', AGENTS)
+def test_check_never_passes_an_old_reading(where, capsys, agent):
+    tmp_path, home = where
+    agent(tmp_path, home, NOW - 8 * 3600)
+    assert context_rule(home, 100)['status'] == 'unknown'
+    assert main(['check', '--home', str(home), '--max-context-pct', '100', '--strict']) == 4
+
+
+def test_a_subagent_cannot_trip_check(where, monkeypatch):
+    tmp_path, home = where
+    monkeypatch.setattr(sys.modules[__name__], 'MAIN', 16_000)
+    monkeypatch.setattr(sys.modules[__name__], 'SUB', 159_000)
+    for n, agent in enumerate(AGENTS):
+        agent(tmp_path, home, NOW - 600 + n)
+    rule = context_rule(home, 50)
+    assert (rule['status'], rule['observed']) == ('ok', 10)
+
+
+def test_check_judges_the_fullest_chat_and_is_not_ok_beside_an_unread_one(where):
+    tmp_path, home = where
+    codex(tmp_path, home, NOW - 300)  # 97%, older
+    record(home, 'opencode', CHAT, 1_000, NOW - 30)
+    rule = context_rule(home, 100)  # opencode has no session record here
+    assert rule['status'] == 'unknown' and rule['observed'] == 97 and 'agent:opencode' in rule['reason']
+    assert context_rule(home, 90)['status'] == 'breach'
