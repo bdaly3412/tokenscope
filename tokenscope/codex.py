@@ -54,6 +54,8 @@ def session_files(codex_dir, skipped):
     """``sessions/**`` and ``archived_sessions/*``, plain ``*.jsonl`` and ``*.jsonl.zst`` (links and escapes not
     followed). Codex compresses older rollouts where they are."""
     root = Path(codex_dir)
+    if not root.is_dir():
+        skipped['unreadable_dir'] += 1
     found = transcripts(root / 'sessions', skipped, ('.jsonl', '.jsonl.zst')) if (root / 'sessions').is_dir() else []
     if (root / 'archived_sessions').is_dir():
         found += [p for p in transcripts(root / 'archived_sessions', skipped, ('.jsonl', '.jsonl.zst'))

@@ -427,3 +427,17 @@ def test_a_checkpoint_that_another_process_reads_is_replaced_a_moment_later(tmp_
     assert out['written'] == 1 and not list((tmp_path / 'h').rglob('*.tmp'))
     again = codex.ingest(tmp_path / 'c', tmp_path / 'h')  # without a checkpoint the file is only read once more
     assert again['written'] == 0 and again.get('unchanged_files', 0) == (1 if times == 3 else 0)
+
+
+@pytest.mark.parametrize('kind', ('gone', 'a file'))
+def test_a_codex_folder_that_is_not_there_is_not_read_as_an_empty_one(tmp_path, kind):
+    write(tmp_path / 'c', [meta(), ctx(), use(1, 'r1')])
+    codex.ingest(tmp_path / 'c', tmp_path / 'h', now=T0 + 600)
+    (tmp_path / 'c').rename(tmp_path / 'away')
+    if kind == 'a file':
+        (tmp_path / 'c').write_text('')
+    out = codex.ingest(tmp_path / 'c', tmp_path / 'h', now=T0 + 900)
+    assert out['skipped'] == {'unreadable_dir': 1}  # as for Claude Code and OpenCode
+    assert sdk.last_read(tmp_path / 'h', 'codex', tmp_path / 'c') == T0 + 600  # not brought up to date
+    (tmp_path / 'empty').mkdir()
+    assert codex.ingest(tmp_path / 'empty', tmp_path / 'h')['skipped'] == {}  # Codex was never used: that is known
