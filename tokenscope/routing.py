@@ -432,7 +432,7 @@ def run(args):
     try:
         now = time.time()
         sim = simulate(rows, meta, mult, policy, now - args.days * 86400, band, not args.no_switch_penalty,
-                       lost=outcomes.lost_calls(all_rows, meta, args.profile, now), silent=outcomes.not_recorded(all_rows, meta, args.profile))
+                       lost=outcomes.lost_calls(all_rows, meta, args.profile, now, kept=outcomes.kept_from(home, now)), silent=outcomes.not_recorded(all_rows, meta, args.profile))
         sim['quality'] = quality_evidence(tasks, all_rows, meta, mult, sim['targets'], args.quality_target, args.profile,
                                           stats.get('damaged'))
     except (InputError, outcomes.InputError) as e:

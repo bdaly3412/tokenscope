@@ -127,7 +127,7 @@ def _inadmissible(t, ev, P):
     return f"{t}: {v['tasks']} recorded tasks, lower bound {v['wilson95'][0]:.2f} < {P:.2f}"
 
 
-def recommend(all_rows, meta, mult, tasks, args, now, damaged=None):
+def recommend(all_rows, meta, mult, tasks, args, now, damaged=None, kept=None):
     """all_rows: every attempt in the ledger of every profile, loaded once; filtered in memory."""
     band = parse_band(args.token_ratio)
     penalty = not args.no_switch_penalty
@@ -183,7 +183,7 @@ def recommend(all_rows, meta, mult, tasks, args, now, damaged=None):
         d['reasons'].append('no admissible target model: no recommendation')
         return d
     # whole ledger: calls after the cut are not missing
-    record = outcomes.count_main(rows), outcomes.lost_calls(all_rows, meta, args.profile, now), d['profiles_not_recorded']
+    record = outcomes.count_main(rows), outcomes.lost_calls(all_rows, meta, args.profile, now, kept=kept), d['profiles_not_recorded']
     ranked, chosen, best, total = search(train_rows, meta, mult, admissible, since, band, penalty, args.max_candidates, record)
     if total > args.max_candidates:
         d['reasons'].append(f'candidates truncated: {args.max_candidates} of {total} evaluated (round-robin across targets); raise --max-candidates')
@@ -327,7 +327,8 @@ def run(args):
         print(f'tokenscope route: could not read the ledger or state ({type(e).__name__})', file=sys.stderr)
         return 3
     try:
-        d = recommend(all_rows, meta, mult, tasks, args, time.time(), stats.get('damaged'))
+        now = time.time()
+        d = recommend(all_rows, meta, mult, tasks, args, now, stats.get('damaged'), outcomes.kept_from(home, now))
         if args.write:
             if d['recommended']:
                 _write(args.write, d['policy'], args.force)

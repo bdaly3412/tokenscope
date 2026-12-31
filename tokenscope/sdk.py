@@ -286,6 +286,7 @@ def file_meta(db):
     ``keep``: the seconds its rows are kept; ``from``: older calls existed and are not stored; ``floor``: [the same, because the
     ledger was full; the byte limit then]; ``filled``: calls older than that were given to the daily history; ``gone``: the time
     before which calls were, or may have been, deleted under other settings, by an earlier version or for a full ledger;
+    ``since``: the files were never all read, and the first shorter read began there;
     ``promised``: receipts that say more than ``keep`` were left so, as nobody had set a time;
     ``read``: {folder_id of each folder the calls came from: when an ingest last took in all it held, None when none has}."""
     if not _has_table(db, 'ledger_meta'):
@@ -590,6 +591,9 @@ def record_files(agent, events, home=None, *, old=(), full=False, now=None, fold
             run.meta['from'] = run.low
         if full:
             run.meta['full'] = _file_settings(run.keep, db)
+            run.meta.pop('since', None)
+        elif since is not None and not known:
+            run.meta['since'] = since
         if folder is not None:
             name = folder_id(home, agent, folder, create=True)
             key = name and name.split(':')[0]  # what another key named can never be matched again

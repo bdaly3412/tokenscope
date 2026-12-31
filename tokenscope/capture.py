@@ -10,9 +10,9 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-from . import core, sources
+from . import core, sdk, sources
 from .diagnose import DEFAULT_WEIGHTS
-from .history import MAX_DAYS, digest
+from .history import DAY, MAX_DAYS, UNDATED, Record, day_of, digest, kept_from, path_of
 from .measure import COUNTERS, UNBOUNDED, bounds
 
 # Beside the requests, like core.REQUEST_TIMING, so no schema step: a ledger without it was never compared. No input count means
@@ -90,20 +90,49 @@ def _stored(db):
     return [dict(r) for r in db.execute('SELECT * FROM session_capture')] if core._has_table(db, 'session_capture') else []
 
 
-def check(db, name, since=None):
+def _stored_from(db):
+    """(the time before which calls that were read are not all in this ledger, why); (None, None) when all are."""
+    meta = sdk.file_meta(db)
+    cut, why = meta.get('from'), 'ledger_full' if meta.get('floor') else 'expired'
+    if cut is None and 'full' not in meta and _pruned(db):  # deleted by an earlier version, and not read again since
+        cut = kept_from(db, time.time())
+    if meta.get('since', 0) > (cut or 0):
+        cut, why = meta['since'], 'not_read'
+    return (None, None) if cut is None else (cut, why)
+
+
+def check(db, name, since=None, summed=False):
     """Capture state of one ledger, for the sessions with calls from `since` on and those that may have lost some since:
-    known_gap | reconciled (every session was compared and nothing is missing) | not_checked (anything else)."""
+    known_gap | not_checked (not every session was compared) | partly_stored (all were, and nothing is missing from what was read,
+    but the ledger does not hold all of it: calls expired, it was full, or an ingest was told to begin later) | reconciled.
+    `summed`: for a report that reads the daily history, which keeps the sums of calls that are no longer stored."""
     if name not in OWN_TOTALS and not core._has_table(db, 'session_capture'):  # `--db` reads any ledger as `default`
-        return dict(state='not_checked', sessions=None, sessions_with_gap=None, sessions_not_checked=None, missing_tokens=None)
+        return dict(state='not_checked', sessions=None, sessions_with_gap=None, sessions_not_checked=None, sessions_partly_stored=None,
+                    stored_from=None, not_stored_because=None, missing_tokens=None)
     where, args = (' WHERE started_at >= ?', (since,)) if since is not None else ('', ())
     seen = {r[0] and digest(r[0]) for r in db.execute(f'SELECT DISTINCT session_id FROM requests{where}', args)}
     stored = {r['session']: r for r in _stored(db)}
-    gaps = {s: r for s, r in stored.items() if _gap(r) and (s in seen or since is None or r['last_at'] is None or r['last_at'] >= since)}
+    late = {s for s, r in stored.items() if since is None or r['last_at'] is None or r['last_at'] >= since}
+    gaps = {s: r for s, r in stored.items() if _gap(r) and (s in seen or s in late)}
+    cut, why = (None, None) if summed else _stored_from(db)
+    if cut is not None and since is not None and cut <= since:
+        cut = why = None
+    partly = {s for s in late if cut is not None and stored[s]['first_at'] is not None and stored[s]['first_at'] < cut}
     unchecked = len(seen - stored.keys())
     sized = all(r['input_tokens'] is not None for r in gaps.values())
-    return dict(state='known_gap' if gaps else 'reconciled' if seen and not unchecked else 'not_checked',
-                sessions=len(seen | gaps.keys()), sessions_with_gap=len(gaps), sessions_not_checked=unchecked,
+    return dict(state='known_gap' if gaps else 'not_checked' if unchecked or not (seen or partly) else 'partly_stored' if partly else 'reconciled',
+                sessions=len(seen | gaps.keys() | partly), sessions_with_gap=len(gaps), sessions_not_checked=unchecked,
+                sessions_partly_stored=len(partly), stored_from=cut if partly else None, not_stored_because=why if partly else None,
                 missing_tokens={k: sum(r[k] or 0 for r in gaps.values()) for k in COUNTERS} if sized else None)
+
+
+def not_stored(c):
+    """Which calls that were read the ledger does not hold, in words; None when it has them all."""
+    if not c['sessions_partly_stored']:
+        return None
+    what = f"calls from before {time.strftime('%Y-%m-%d', time.gmtime(c['stored_from']))} are "
+    return what + {'expired': 'no longer stored', 'ledger_full': 'not stored, because the ledger is full (TOKENSCOPE_MAX_BYTES)',
+                   'not_read': 'not stored, because `ingest` was told to begin there (--since)'}[c['not_stored_because']]
 
 
 def reason(name, c):
@@ -114,26 +143,28 @@ def reason(name, c):
                f"by {lost['input_tokens']:,} input and {lost['output_tokens']:,} output tokens"))
 
 
-def ledgers(home, only, since=None):
+def ledgers(home, only, since=None, summed=False):
     """{ledger name: check()} of the ledgers `only` names. One that cannot be read is left out: the report itself names it."""
     out = {}
     for name, folder in sources.profile_dirs(Path(home), sorted(only)) if only else ():
         try:
             with core.reader(folder / 'tokenscope' / 'ledger.sqlite3') as db:
                 if db is not None:
-                    out[name] = check(db, name, since)
+                    out[name] = check(db, name, since, summed)
         except (OSError, sqlite3.Error):
             continue
     return out
 
 
-def beside(home, profiles, since=None):
+def beside(home, profiles, since=None, summed=False):
     """What a verdict about these profiles says of their capture: {'profiles': {name: state}, 'notes': [...]}. A state that is
     not known withholds nothing by itself, so it is stated here."""
-    states, notes, silent = ledgers(home, profiles, since), [], []
+    states, notes, silent = ledgers(home, profiles, since, summed), [], []
     for name, c in states.items():
         if c['state'] == 'known_gap':
             notes.append(reason(name, c) + '. Set against the claim')
+        if said := not_stored(c):
+            notes.append(f'{name}: {said}')
         if name not in OWN_TOTALS:
             silent.append(name)
         elif c['sessions_not_checked']:
@@ -165,6 +196,46 @@ def load(home, rows=(), mult=None, hashed=False):
             out[name, ids.get(r['session'], r['session'])] = (most, -UNBOUNDED if r['first_at'] is None else r['first_at'],
                                                              UNBOUNDED if r['last_at'] is None else r['last_at'])
     return out
+
+
+def deleted(home, profiles, since, meta=None, now=None):
+    """{profile: [(from, to)]}: the times after `since` whose calls TokenScope has deleted, or may have: they expired, or the
+    ledger was full. Not the time before a record began, nor one of which the daily history shows that nothing went. Whole days,
+    as the history has them, but the last ends where calls are still kept."""
+    out, now = {}, time.time() if now is None else now
+    for name, folder in sources.profile_dirs(Path(home), sorted(profiles)):
+        ledger = folder / 'tokenscope' / 'ledger.sqlite3'
+        try:
+            with core.reader(ledger) as db:
+                if db is None:
+                    continue
+                first = db.execute(f'SELECT min(started_at) FROM requests WHERE {core.DATED}').fetchone()[0]
+                files, kept, stored = sdk.file_meta(db), kept_from(db, now), path_of(ledger).is_file()
+                if first is not None and max(first, kept) <= since or not (stored or files.get('from') or _pruned(db)):
+                    continue
+            rec = Record(name, folder, now, meta or {})
+        except (OSError, sqlite3.Error):
+            continue  # the report itself refuses a ledger that cannot be read
+        spans = [(d, d) for d, x in rec.days.items() if d != UNDATED and x['calls'] > x['live']]
+        spans += [(g['first'], g['last']) for g in rec.gaps if g['why'] in ('pruned', 'replaced')]
+        spans = [(a * DAY, kept if b == day_of(kept) else (b + 1) * DAY) for a, b in spans]
+        if files.get('from') and not (stored and files.get('filled')):  # calls that were never stored, and that no history has
+            spans.append((0, files['from']))
+        if rec.lost:
+            spans.append((0, kept))
+        if spans := sorted(s for s in spans if s[1] > since):
+            out[name] = spans
+    return out
+
+
+def _pruned(db):
+    return core._has_table(db, 'observer_health') and db.execute(
+        "SELECT 1 FROM observer_health WHERE name = 'pruned' AND count > 0").fetchone() is not None
+
+
+def gone_before(spans, profiles, a, b):
+    """The time up to which calls of a <= t < b are, or may be, among the `deleted` ones of these profiles; None when none are."""
+    return max((min(hi, b) for p in profiles for lo, hi in (spans or {}).get(p, ()) if lo < b and hi > a), default=None)
 
 
 def within(gaps, profiles, a, b):

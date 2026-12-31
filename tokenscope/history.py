@@ -353,8 +353,8 @@ def _roll_config(db, ledger, today):
             db.execute('INSERT OR REPLACE INTO config VALUES (?, ?, ?)', (today, key, value))
 
 
-def _kept_since(src, now):
-    """The last day of which rows may have expired by now. How long a row is kept was decided when it was written, perhaps by a
+def kept_from(src, now):
+    """The time before which calls may have expired by now. How long a row is kept was decided when it was written, perhaps by a
     process with other settings, so the shortest time that the rows still there show counts too. Calls read from an agent's files
     are kept for longer, and the ledger notes what else may have been deleted from it (sdk.file_meta)."""
     try:
@@ -368,10 +368,10 @@ def _kept_since(src, now):
     from . import sdk
     files, live = sdk.file_meta(src), 0
     if 'keep' not in files:
-        return day_of(max(now - keep, files.get('gone', 0)))
+        return max(now - keep, files.get('gone', 0))
     for value, in src.execute('SELECT value FROM ledger_meta WHERE name = ?', (sdk.LIVE_AT,)):
         live = float(value)  # no call of another source came later than this
-    return day_of(max(now - files['keep'], files['gone'], min(now - keep, live)))
+    return max(now - files['keep'], files['gone'], min(now - keep, live))
 
 
 def _roll(db, ledger, now, live=None):
@@ -427,7 +427,7 @@ def _roll(db, ledger, now, live=None):
         if unseen > 0:
             # an import may bring rows of any day; rows recorded as calls are made belong to the time since the last roll
             imported = _agent_of(ledger)[1].removeprefix('agent:') in sources.AGENT_READERS
-            _gap(db, 0 if then is None or imported else max(began - 1, 0), _kept_since(src, now), 'pruned', unseen)
+            _gap(db, 0 if then is None or imported else max(began - 1, 0), day_of(kept_from(src, now)), 'pruned', unseen)
         elif unseen < 0:
             _gap(db, began, today, 'replaced', -unseen)
         fresh = dropped - meta.get('dropped', 0)
@@ -556,7 +556,7 @@ class Record:
             db.row_factory = sqlite3.Row
             read = lambda sql: [dict(r) for r in db.execute(sql)]  # noqa: E731
             self.usage = [dict(r, profile=name) for r in read('SELECT * FROM usage')]
-            self.days = {r['day']: r for r in read('SELECT day, calls, compressions, rebuilt, kept, silent FROM day')}
+            self.days = {r['day']: r for r in read('SELECT day, calls, live, compressions, rebuilt, kept, silent FROM day')}
             self.sessions = {r['id']: r for r in read('SELECT * FROM session')}
             self.gaps, self.config = read('SELECT * FROM gap ORDER BY first, last'), read('SELECT * FROM config ORDER BY day')
             self.setup = read('SELECT * FROM setup ORDER BY day')
@@ -836,8 +836,9 @@ def _compare(home, records, wanted, live, mult, first, middle, last, now, short)
               for rec in records if rec.name in wanted for day, d in rec.days.items() if day != UNDATED
               for n, rebuild, silent in ((d['rebuilt'], True, False), (d['kept'], False, False), (d['silent'], None, True),
                                          (d['compressions'] - d['rebuilt'] - d['kept'] - d['silent'], None, False)) for _ in range(n)]
-    lost = outcomes.may_have_run(outcomes.lost_calls(rows, meta, now=now, named=wanted), rows, meta)
-    absent = {**outcomes.may_have_run(outcomes.without_rows(rows, meta, now=now, named=wanted), rows, meta), **lost}
+    held = outcomes.kept_from(home, now)
+    lost = outcomes.may_have_run(outcomes.lost_calls(rows, meta, now=now, named=wanted, kept=held), rows, meta)
+    absent = {**outcomes.may_have_run(outcomes.without_rows(rows, meta, now=now, named=wanted, kept=held), rows, meta), **lost}
     before, after, _ = ex._compare_profiles(rows, meta, mult, wanted, windows, modelcaps.load(home), lost, events, short)
     cost = ex.compare(before, after)
     quality = ex.quality(tasks, rows, meta, mult, wanted, windows, why or (None if tasks else 'no outcomes recorded'), absent, short)
@@ -908,7 +909,7 @@ def build(home, only=None, days=28, now=None, store=None, _read=None):
     starts = {r.name: r.start for r in chosen if r.start is not None}
     uncovered, silent = sources.change_coverage(starts, earlier, later, first * DAY)
     short = capture.load(home, mult=mult, hashed=True)  # {(profile, session hash): (most units its source counted beyond its calls, from, to)}
-    beside = capture.beside(home, wanted, first * DAY)
+    beside = capture.beside(home, wanted, first * DAY, summed=True)
     reasons, notes = [r.lost for r in records if r.lost], []  # any profile's: a session may have delegated to it
     if not earlier or not later:
         reasons.append('no calls are recorded in ' + ('either period' if not wanted else 'the earlier period' if later else 'the later period'))
