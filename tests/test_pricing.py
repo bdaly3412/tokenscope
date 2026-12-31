@@ -427,3 +427,42 @@ def test_a_suite_run_again_is_judged_at_one_set_of_prices(world):
         world.experiment('link', fid, '--eval', 'b', name)
     first, second = world.life(fid)['experiments']
     assert first['state'] == second['state'] == 'verified' and first['monitoring']['result'] == 'holds'
+
+
+# --- what makes a record whole, and two records different -------------------------------------------------------------
+
+@pytest.mark.parametrize('broken', [
+    lambda r: {k: v for k, v in r.items() if k != 'thresholds'}, lambda r: dict(r, rules='1'), lambda r: dict(r, readers=[]),
+    lambda r: dict(r, weights={k: v for k, v in r['weights'].items() if k != 'output'}), lambda r: dict(r, multipliers={'m': 0}),
+    lambda r: dict(r, thresholds=dict(r['thresholds'], extra='1')), lambda r: None])
+def test_a_record_that_is_not_whole_is_not_valid(broken):
+    rec = pricing.record({'m': 2.0}, ['default'])
+    assert pricing.valid(rec) and pricing.valid(dict(rec, more=1)) and not pricing.valid(broken(rec))
+
+
+def test_a_threshold_that_only_one_record_has_is_a_difference_and_a_reader_only_one_used_is_not():
+    a, b = pricing.record({}, ['default']), pricing.record({}, ['agent:codex'])
+    assert pricing.differences(a, b) == []
+    assert pricing.differences(a, dict(a, thresholds=dict(a['thresholds'], new=1))) == ['threshold new: none and 1']
+
+
+def attempts(multiplier=1.0, gap=False):
+    cost = dict(status='known', weighted=1000 * multiplier, input_tokens=1000, output_tokens=0, cache_read_tokens=0, cache_write_tokens=0,
+                models=['m'], failed_unknown_calls=0, **(dict(capture_gap=5.0) if gap else {}))
+    return [dict(cost=cost)]
+
+
+@pytest.mark.parametrize('runs, status', [
+    # no record at all: the stored tokens show the multipliers, but not what unseen use was priced with
+    ([('old', None, attempts()), ('older', None, attempts())], pricing.SAME),
+    ([('old', None, attempts(2.0)), ('older', None, attempts())], pricing.AGAIN),
+    ([('old', None, attempts(2.0, gap=True)), ('older', None, attempts(gap=True))], pricing.UNKNOWN)])
+def test_runs_without_any_record(runs, status):
+    assert pricing.align(runs)[0] == status
+
+
+def test_the_words_name_the_model_and_both_prices():
+    rec = lambda m: pricing.record({'m': m}, ['default'])
+    status, words, again = pricing.align([('base', rec(2.0), attempts(2.0)), ('head', rec(4.0), attempts(4.0))])
+    assert status == pricing.AGAIN and 'multipliers of head' in words and '(m: 2 and 4)' in words
+    assert [a[0]['cost']['weighted'] for a in again] == [4000, 4000]
