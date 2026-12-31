@@ -112,7 +112,7 @@ not who does the work. Handing a task to a separate agent is the other axis in [
 type needs, chosen once for the type and not per task.
 
 **Exposure.** `first_prompt_tokens` in the eval manifests: in every pair the focused arm's first prompt is smaller, and by at least 7,500 tokens
-on average. The report shows the averages but does not judge them. For information: which left-out tools the broad arm really called.
+on average. Both are declared as `conditions` in its experiment file. For information: which left-out tools the broad arm really called.
 
 **Why 7,500.** Arithmetic, not a measurement: with everything read from cache, an extra prefix costs 0.1 units per token and call. For runs of the
 batching pilot's size (13,200 units, 4.4 calls), about 7,500 extra tokens make the focused arm 20% cheaper if it behaves the same. For
@@ -151,8 +151,12 @@ instead of much larger tasks. Where this differs from the text above, this appli
 | Size | 36 tasks x 2 arms x 2 blocks = **144 runs**; the replacement rule for a baseline above 95% is dropped |
 | Verdicts | the report of `compress-experiment` (its quality rule is now the `guarded` rule) and its cost verdicts |
 | Early stop | none |
-| Exposure | every pair: the focused first prompt is smaller, by 7,500 tokens on average (`experiment.py` checks it) |
+| Exposure | every pair: the focused first prompt is smaller, by 7,500 tokens on average (`conditions` in `experiment.json`; without it the report gives no result and recommends nothing) |
 | Agent version | the one installed when the first comparison run starts, the same for every run |
+
+The conditions were added to `experiment.json` on 2026-12-31, **before any comparison run was made**, so the file's hash changed before
+it fixed anything. They are judged once after block 1 (72 runs) as well, from prompt sizes and never from passes or cost: if the
+focused arm did not load less, the other 72 runs are not started.
 
 It does **not** show that quality holds on harder work: large codebases, long tasks, or tasks that need skills or connected tools.
 36 is the smallest number that can show "no worse" at this margin, and only if `focused` loses no attempt that `broad` passed. One

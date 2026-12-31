@@ -14,6 +14,7 @@ sys.path.insert(0, str(BENCH))
 import calibrate  # noqa: E402
 import experiment  # noqa: E402
 import tasks  # noqa: E402
+from tokenscope import cli  # noqa: E402
 
 STAND_IN = '''#!{python}
 import datetime, json, os, sys
@@ -58,12 +59,23 @@ session = sys.argv[sys.argv.index('--session-id') + 1]
 name = Path.cwd().name.rsplit('-', 1)[0]
 task = tasks.load(name)
 tasks.write(task['right'], '.')
-prefix = 40000 if os.environ['TOKENSCOPE_ARM'] == 'broad' else 20000
+broad = os.environ['TOKENSCOPE_ARM'] == 'broad'
+prefix = 40000 if broad else 40000 - int(os.environ.get('FAKE_GAP', 20000))
+usage = dict(input_tokens=10, cache_read_input_tokens=prefix, cache_creation_input_tokens=90,
+             output_tokens=50 + 100 * len(name) + (2000 if broad else 0))  # focused is cheaper whatever its prompt
+seen = Path(os.environ['CLAUDE_CONFIG_DIR']) / ('seen-' + os.environ['TOKENSCOPE_ARM'] + '-' + name)
+block = seen.exists() + 0
+seen.parent.mkdir(parents=True, exist_ok=True)
+seen.write_text('')
+if not broad and os.environ.get('FAKE_ODD') == name + '.' + str(block):  # one focused attempt that differs
+    if os.environ['FAKE_KIND'] == 'larger':
+        usage['cache_read_input_tokens'] = 41000
+    else:
+        del usage['cache_read_input_tokens']
 line = dict(type='assistant', sessionId=session, requestId='req-' + session,
             timestamp=datetime.datetime.now(datetime.timezone.utc).isoformat().replace('+00:00', 'Z'),
             message=dict(id='msg-' + session, model='claude-sonnet-5-6', role='assistant',
-                         usage=dict(input_tokens=10, cache_read_input_tokens=prefix, cache_creation_input_tokens=90,
-                                    output_tokens=50 + 100 * len(name))))
+                         usage=usage))
 folder = Path(os.environ['CLAUDE_CONFIG_DIR']) / 'projects' / 'work'
 folder.mkdir(parents=True, exist_ok=True)
 (folder / (session + '.jsonl')).write_text(json.dumps(line) + '\\n', encoding='utf-8')
@@ -145,22 +157,61 @@ def test_the_committed_experiment_is_the_one_the_code_describes():
     assert len({tasks.load(n)['prompt'] for n in experiment.names()}) == 36
 
 
-@pytest.mark.skipif(sys.platform == 'win32', reason='the stand-in agent is a script with a shebang line')
-def test_experiment_end_to_end(tmp_path, monkeypatch, capsys):
+@pytest.fixture
+def stand_in(tmp_path, monkeypatch):
+    """The comparison with a stand-in for `claude`: returns run(*flags) -> (exit code, summary or None)."""
+    if sys.platform == 'win32':
+        pytest.skip('the stand-in agent is a script with a shebang line')
     bin_dir = tmp_path / 'bin'
     bin_dir.mkdir()
-    stand_in = bin_dir / 'claude'
-    stand_in.write_text(SCREEN_STAND_IN.format(python=sys.executable, bench=str(BENCH)), encoding='utf-8')
-    stand_in.chmod(0o755)
+    (bin_dir / 'claude').write_text(SCREEN_STAND_IN.format(python=sys.executable, bench=str(BENCH)), encoding='utf-8')
+    (bin_dir / 'claude').chmod(0o755)
     monkeypatch.setenv('PATH', f'{bin_dir}{os.pathsep}{os.environ["PATH"]}')
     monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path / 'claude'))
     monkeypatch.setenv('FOCUSED_STATE', str(tmp_path / 'state'))
     monkeypatch.setattr(experiment.tasks, 'validate', lambda name: [])  # covered above
     waits = []
-    assert experiment.main(['--confirm-spend'], sleep=waits.append) == 0, capsys.readouterr().out
-    assert waits == [600] * 3
-    out = json.loads((tmp_path / 'state' / 'experiment-summary.json').read_text())
+
+    def run(*flags):
+        code = experiment.main(['--confirm-spend', *flags], sleep=waits.append)
+        path = tmp_path / 'state' / 'experiment-summary.json'
+        return code, json.loads(path.read_text()) if path.exists() else None
+    run.waits, run.home = waits, tmp_path / 'state' / 'home'
+    return run
+
+
+def test_experiment_end_to_end(stand_in, capsys):
+    code, out = stand_in()
+    assert code == 0, capsys.readouterr().out
+    assert stand_in.waits == [600] * 3
     [c] = out['report']['comparisons']
     assert (c['paired_tasks'], c['paired_attempts'], c['verdict']) == (36, 72, 'non-inferior within margin')
-    assert c['recommended'] and c['cost_ratio']['verdict'] == 'saves'
+    assert c['recommended'] and c['cost_ratio']['verdict'] == 'saves' and not out['report']['no_result']
     assert out['first_prompt'] == dict(pairs=72, unknown=0, smaller=72, mean_gap=20000, ok=True)
+    capsys.readouterr()
+    assert cli.main(['compress-experiment', 'report', 'focused-146', '--home', str(stand_in.home)]) == 0
+    text = capsys.readouterr().out
+    assert 'recommendation for python-fix: focused' in text and 'no result about the treatment' not in text
+
+
+@pytest.mark.parametrize('env, blocks, why, first', [
+    (dict(FAKE_GAP='1000'), 1, 'the gap is too small: 1,000 tokens on average', dict(unknown=36, smaller=36, mean_gap=1000)),
+    (dict(FAKE_ODD='wrap.1', FAKE_KIND='larger'), 2, '1 the wrong way round', dict(unknown=0, smaller=71, mean_gap=19708)),
+    (dict(FAKE_ODD='wrap.1', FAKE_KIND='unknown'), 2, 'first prompt unknown for 1 of 72 pairs', dict(unknown=1, smaller=71, mean_gap=20000)),
+])
+def test_a_failed_exposure_check_gives_no_result(stand_in, monkeypatch, capsys, env, blocks, why, first):
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    code, out = stand_in()
+    text = capsys.readouterr().out
+    assert code == 1
+    assert len(list((stand_in.home / 'tokenscope' / 'eval').glob('focused-146.*.json'))) == 2 * blocks  # stopped after block 0, or not at all
+    assert out['report']['recommendations'] == {'python-fix': None} and not out['report']['comparisons'][0]['recommended']
+    assert out['first_prompt'] == dict(pairs=72, ok=False, **first)
+    if env.get('FAKE_KIND') == 'larger':  # the figures alone would have recommended it
+        assert out['report']['comparisons'][0]['cost_ratio']['verdict'] == 'saves'
+    assert cli.main(['compress-experiment', 'report', 'focused-146', '--home', str(stand_in.home)]) == 4
+    alone = capsys.readouterr().out
+    for t in (text[text.index('no result about the treatment'):], alone):
+        assert t.startswith('no result about the treatment') and why in t[:t.index('tokenscope compress-experiment report')]
+        assert 'no recommendation for python-fix' in t and 'recommendation for python-fix: focused' not in t

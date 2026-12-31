@@ -6,6 +6,9 @@ normal terminal, where Claude Code is signed in:
 
 It stops at the first fault and keeps every finished arm-block (36 runs); the same command goes on from there. An
 arm-block that was cut off cannot be resumed: --restart then begins the whole experiment again.
+
+After the first block (72 runs) it looks at the conditions of experiment.json, never at pass or cost. If the focused arm
+did not load less, it stops there. Without a result about the treatment it recommends nothing and exits 1.
 """
 import argparse
 import json
@@ -17,7 +20,7 @@ import time
 import tasks
 
 sys.path.insert(0, str(tasks.ROOT.parent.parent))
-from tokenscope import compressexp, evalharness  # noqa: E402
+from tokenscope import compressexp  # noqa: E402
 
 FILE = tasks.ROOT / 'experiment.json'
 SHARED_IDEA = {'refunds'}  # the same idea as `allocate`; the protocol counts such tasks as one
@@ -33,22 +36,19 @@ def definitions():
         dict(id=n, cmd=['python3', 'run_task.py', n], check=['python3', 'grade.py', n], timeout_s=900) for n in names()])
     experiment = dict(experiment='focused-146', suite='suite.json', baseline='broad',
                       arms=[dict(label='broad'), dict(label='focused')], blocks=2,
-                      task_types={n: 'python-fix' for n in names()}, margin=0.1, cooldown_s=600, target_saving=0.2)
+                      task_types={n: 'python-fix' for n in names()}, margin=0.1, cooldown_s=600, target_saving=0.2,
+                      conditions=[dict(arm='focused', measure='first_prompt_tokens', per='pair', below_baseline_by=1),
+                                  dict(arm='focused', measure='first_prompt_tokens', per='average', below_baseline_by=7500)])
     return suite, experiment
 
 
-def prompts(home, manifest):
-    """The exposure check of the protocol: in every pair the focused arm's first prompt is smaller, by 7,500 on average."""
-    first = {}
-    for s in manifest['schedule']:
-        for a in evalharness.load_manifest(home, s['run_id'])['attempts']:
-            first[s['arm'], s['block'], a['task']] = a['cost'].get('first_prompt_tokens')
-    gaps = [None if None in (v, first.get(('focused', *k[1:]))) else v - first['focused', k[1], k[2]]
-            for k, v in first.items() if k[0] == 'broad']
-    known = [g for g in gaps if g is not None]
-    mean = round(sum(known) / len(known)) if known else None
-    return dict(pairs=len(gaps), unknown=len(gaps) - len(known), smaller=sum(g > 0 for g in known), mean_gap=mean,
-                ok=bool(gaps) and len(known) == len(gaps) and min(known) > 0 and mean >= 7500)
+def prompts(report):
+    """The exposure check of the protocol as the report judged it: in every pair the focused arm's first prompt is smaller, by
+    7,500 on average."""
+    pair, average = (next(c for c in report['conditions'] if c['condition'].get('measure') == 'first_prompt_tokens' and c['condition']['per'] == per)
+                     for per in ('pair', 'average'))
+    return dict(pairs=pair['pairs'], unknown=pair['unknown'], smaller=pair['meeting'], mean_gap=None if average['mean'] is None else round(average['mean']),
+                ok=pair['state'] == average['state'] == 'met')
 
 
 def main(argv=None, sleep=time.sleep):
@@ -78,17 +78,19 @@ def main(argv=None, sleep=time.sleep):
     pinned.write_text(version, encoding='utf-8')
     home = state / 'home'
     try:
-        m = compressexp.run_experiment(home, FILE, True, a.restart, a.restart, False, sleep=sleep)
+        compressexp.run_experiment(home, FILE, True, a.restart, a.restart, False, sleep=sleep)
+    except compressexp.Stopped as ex:
+        print(ex)  # the report below says the same and replaces the summary of an earlier run
     except (compressexp.ExpError, FileExistsError) as ex:
         print(f'stopped: {ex}. An arm-block that was cut off cannot be resumed; --restart begins again.')
         return 1
-    report = compressexp.report(home, m['experiment'])
-    out = dict(report=report, first_prompt=prompts(home, m), agent_version=version)
+    report = compressexp.report(home, e['experiment'])
+    out = dict(report=report, first_prompt=prompts(report), agent_version=version)
     path = state / 'experiment-summary.json'
     path.write_text(json.dumps(out, indent=2) + '\n', encoding='utf-8')
     print(compressexp.render(report))
     print(f"first prompt: {json.dumps(out['first_prompt'])}\nsummary: {path}")
-    return 0
+    return 1 if report['no_result'] else 0
 
 
 if __name__ == '__main__':
