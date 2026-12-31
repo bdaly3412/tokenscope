@@ -62,7 +62,9 @@ def _root(sid, parents):
 def _multiplier(model, multipliers):
     """Longest matching substring key wins, so 'opus-5' beats 'opus' regardless of dict order. JSON files may say Infinity:
     nothing can be weighed with that, so it counts as not given."""
-    hits = [(len(k), m) for k, m in (multipliers or {}).items() if model and k in model and m != math.inf]
+    if not multipliers:  # most homes set none, and this runs several times per call
+        return 1.0
+    hits = [(len(k), m) for k, m in multipliers.items() if model and k in model and m != math.inf]
     return max(hits, key=lambda h: h[0])[1] if hits else 1.0
 
 
@@ -73,9 +75,8 @@ def weighted(row, weights, mult=1.0, ttl_split=False):
     if not usage_known(row):
         raise ValueError('a row of unknown usage has no one weighted cost: use measure.bounds')
     read, write = row['cached_input_tokens'], row['cache_write_tokens']
-    parts = {'uncached': row['input_tokens'] - read - write, 'cache_read': read,
-             'cache_write': write, 'output': row['output_tokens']}
-    out = {k: v * weights[k] * mult for k, v in parts.items()}
+    out = {'uncached': (row['input_tokens'] - read - write) * weights['uncached'] * mult, 'cache_read': read * weights['cache_read'] * mult,
+           'cache_write': write * weights['cache_write'] * mult, 'output': row['output_tokens'] * weights['output'] * mult}
     if ttl_split:
         five, hour = row.get('cache_write_5m_tokens'), row.get('cache_write_1h_tokens')
         if five is not None and hour is not None:

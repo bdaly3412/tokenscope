@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from tokenscope import core, health, statusline
+from tokenscope import attrib, core, health, statusline, summary
 
 NOW = time.time()
 OLD = 4000  # calls from before every window here
@@ -61,6 +61,15 @@ def test_the_data_line_of_a_window_reads_that_window(home, monkeypatch):
     monkeypatch.setattr(core, 'reader', reader)
     assert health.trust(home, since=NOW - 86400)['calls'] == 10
     assert count[0] < OLD
+
+
+@pytest.mark.parametrize('days', [1, 7])
+def test_a_summary_reads_the_calls_once(home, monkeypatch, days):
+    reads, real = [], summary.load_attempts
+    monkeypatch.setattr(summary, 'load_attempts', lambda *a, **k: reads.append(k) or real(*a, **k))
+    windows = summary.build(home, days=days, now=NOW)['windows']
+    assert len(reads) == 1
+    assert windows == attrib.windows_report(real(home, since=NOW - 7 * 86400), NOW)['routes']
 
 
 @pytest.mark.skipif(os.name == 'nt', reason='Path.as_uri writes the address there')
