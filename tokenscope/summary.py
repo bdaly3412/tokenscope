@@ -173,8 +173,8 @@ def render(d, name):
 def prompt_size(row):
     """Total prompt tokens of one call. The ledger's input_tokens is already uncached + cache_read + cache_write
     (core._usage), so this is NOT the uncached part; adding the cache columns again would double-count.
-    None when the call reported none: unknown, not 0."""
-    return row['input_tokens']
+    None when the call reported none, or 0: no prompt is empty, so a source that says 0 did not count it."""
+    return row['input_tokens'] or None
 
 
 def limits(home):

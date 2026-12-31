@@ -44,9 +44,10 @@ def test_compress_event_keeps_unknown_fields_unknown():
     assert d['rebuild_share'] is None and d['median_cache_write_after'] is None and d['n_with_after'] == 0
 
 
-def test_an_unreported_newest_call_makes_the_meter_unknown(tmp_path):
+@pytest.mark.parametrize('size', [None, 0])  # no prompt is empty: 0 is a provider that did not count, and read "0% ok"
+def test_an_unreported_newest_call_makes_the_meter_unknown(tmp_path, size):
     put(tmp_path, 1, T, 150_000)
-    put(tmp_path, 2, T + 60, None)  # an older reading must not be shown as the current one
+    put(tmp_path, 2, T + 60, size)  # an older reading must not be shown as the current one
     m = context_meter(tmp_path)
     assert m['status'] == 'unknown' and m['context_tokens'] is None and m['pct'] is None
     assert context_chats(tmp_path, now=T + 120) == []
