@@ -1718,7 +1718,10 @@ def _dispatch(args, parser, ingest_timeout, person):
     if args.command == 'cachebust' and args.action in ('on', 'off', 'status'):
         from . import cachebust
 
-        db = args.db or _default_db()
+        try:
+            db = args.db or _default_db()
+        except ValueError as error:
+            _leaf(parser, args).error(str(error))
         data_dir = db.parent  # the directory the plugin's register() reads: beside this profile's ledger
         out = {}
         if args.action != 'status':
