@@ -38,11 +38,11 @@ def _price(rows, meta, mult):
     """Each row priced once: (_wsum's total, its count of unknown rows, _span's interval)."""
     spans = [weighted_bounds(r, DEFAULT_WEIGHTS, mult, meta) for r in rows]
     ws = [s[0] for r, s in zip(rows, spans, strict=True) if usage_known(r)]  # a known row's interval is one point
-    return (sum(ws) if ws else None), len(rows) - len(ws), add(spans)
+    return (sum(ws) if ws or not rows else None), len(rows) - len(ws), add(spans)  # no call is 0, not unknown
 
 
 def _wsum(rows, meta, mult):
-    """(sum over rows with known usage or None when none is known, count of unknown rows)."""
+    """(sum over rows with known usage, None when there are rows and none is known; count of unknown rows)."""
     return _price(rows, meta, mult)[:2]
 
 
@@ -71,7 +71,8 @@ def _sums(rows):
             {k: len(rows) - len(v) for k, v in known.items()})
 
 
-def models_report(rows, meta, multipliers=None):
+def models_report(rows, meta, multipliers=None, recorded=True):
+    """`recorded`: whether these profiles have a ledger at all. No call in one is 0 units; without one the use is unknown."""
     groups = defaultdict(list)
     for r in rows:
         groups[_model(r, meta)].append(r)
@@ -91,7 +92,7 @@ def models_report(rows, meta, multipliers=None):
                         kinds={k: sum(r['kind'] == k for r in rs) for k in ('main', 'auxiliary')}))
     out.sort(key=heaviest)
     return {'label': LABEL, 'calls': len(rows), 'failed_calls': _failed(rows),
-            'weighted_bounds': public(total_span), 'weighted': None if total is None else round(total),
+            'weighted_bounds': public(total_span), 'weighted': None if total is None or not rows and not recorded else round(total),
             'weighted_unknown_rows': total_unknown, 'cache_read_share': _cache_share(rows), 'share_basis': 'known usage' if total_unknown else 'total', 'models': out}
 
 
@@ -191,7 +192,7 @@ def sessions_report(rows, meta, multipliers=None, top=10, tree=False, home_dir=N
     of = {key: (shown.get(p.id, p.name), folders.public(p)) for key, p in found.items()}
     # calls that name no session belong to none of the rows below; they are part of the total all the same
     loose = [r for r in rows if not r['session_id']]
-    w, w_unknown = _wsum(loose, meta, multipliers) if loose else (0, 0)
+    w, w_unknown = _wsum(loose, meta, multipliers)
     unattributed = dict(calls=len(loose), weighted=None if w is None else round(w), weighted_unknown_rows=w_unknown,
                         weighted_bounds=public(_span(loose, meta, multipliers)))
     if tree:
@@ -297,7 +298,7 @@ def trend_report(rows, meta, days=14, now=0, multipliers=None, local=False, *, c
             continue
         sums, unreported = _sums(rs)
         unreported = {k: unreported[k] for k in ('input_tokens', 'output_tokens') if unreported[k]}
-        w, w_unknown, span = priced[d] = _price(rs, meta, multipliers) if rs else (0, 0, (0, 0))
+        w, w_unknown, span = priced[d] = _price(rs, meta, multipliers)
         out.append(dict(day=d.isoformat(), covered=True, calls=len(rs), failed_calls=_failed(rs),
                         weighted_bounds=public((span[0], UNBOUNDED) if missing else span),
                         weighted=None if w is None else round(w), weighted_unknown_rows=w_unknown,

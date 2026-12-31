@@ -70,7 +70,7 @@ def _breakdown(home, only, days, now, pad=0, *, folders=True):
 def models(home, only=None, days=7, now=None):
     rows, meta, mult, now = _breakdown(home, only, days, now, folders=False)
     # `weights`: how weighted units are formed, so the page can explain the metric without hard-coding it
-    d = dict(breakdown.models_report(rows, meta, mult), days=days, weights=dict(DEFAULT_WEIGHTS), model_multipliers=bool(mult))
+    d = dict(breakdown.models_report(rows, meta, mult, recorded=bool(rows or sources.profile_starts(home, _only(only)))), days=days, weights=dict(DEFAULT_WEIGHTS), model_multipliers=bool(mult))
     return incomplete(d, sources.unreadable(home, _only(only)))
 
 

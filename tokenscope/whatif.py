@@ -99,7 +99,7 @@ def _delta(sessions, results, weights, mult, meta, refetch, summary, **policy):
 
 
 def whatif(rows, results, meta, days, weights=None, multipliers=None, summary=4000, refetch=0.10, rewrite_base=False,
-           read=None):
+           read=None, recorded=True):
     """Unknown usage is never summed as 0: a row whose usage is unknown (diagnose.usage_known) is left out and counted,
     and a main session with any such call is left out whole (the replay needs every prompt size in order). A profile
     with no row left has weighted units None (unknown). `read` (``sources.load_outputs``) says whose tool output was read: a
@@ -109,6 +109,7 @@ def whatif(rows, results, meta, days, weights=None, multipliers=None, summary=40
     cov = output_coverage(rows, read) if read else dict(status='checked', not_checked=[])
     blind = {p for p in cov['not_checked'] if output_coverage([r for r in rows if r['profile'] == p], read)['status'] == 'not_checked'}
     profiles = {r['profile'] for r in rows}
+    quiet = recorded and not rows  # no call in a ledger is 0; without a ledger (`recorded`) the use is unknown
     unknown = [r for r in rows if not usage_known(r)]
     lost = [r for r in unknown if r['kind'] == 'main' and r['session_id']]
     gone = {session_key(r) for r in lost}
@@ -144,7 +145,7 @@ def whatif(rows, results, meta, days, weights=None, multipliers=None, summary=40
         d = _delta(mains, res, weights, multipliers, meta, refetch, summary, rewrite_base=rewrite_base, **kw)
         out.append(dict(policy=name, by_profile={p: round(d.get(p, 0)) if p in base and p not in dark else None
                                                  for p in sorted(profiles)},
-                        total=round(sum(d.values())) if base and not dark else None))
+                        total=round(sum(d.values())) if (base or quiet) and not dark else None))
     one_m, unnamed = defaultdict(float), set()
     for calls in mains.values():
         big = _one_m(calls, meta)
@@ -175,7 +176,7 @@ def whatif(rows, results, meta, days, weights=None, multipliers=None, summary=40
                              f'clip/mask refetch penalty = {refetch:.0%} of removed tokens written + read once; no cache-prefix '
                              'invalidation or quality effect modelled (biases toward lower simulated use); only main calls change'),
                 baseline=dict(by_profile={p: round(base[p]) if p in base else None for p in sorted(profiles)},
-                              total=round(sum(base.values())) if base else None),
+                              total=round(sum(base.values())) if base or quiet else None),
                 left_out=left_out,
                 policies=out,
                 one_m_below_160k=dict(by_profile={p: None if p in unnamed else round(one_m[p]) for p in sorted({*one_m, *unnamed})},

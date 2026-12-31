@@ -101,11 +101,14 @@ def _agg(home, only, days, now):
     meta = sources.load_sessions(home, only, folders=False)
     mult = sources.load_config(home).get('multipliers')
     w, w_unknown, span = breakdown._price(rows, meta, mult)
+    starts = sources.profile_starts(home, only)
+    if not rows and not starts:  # an agent nothing was ever recorded for: unknown, where a quiet one has 0
+        w = None
     sums, unknown = breakdown._sums(rows)
     lat = [r['ended_at'] - r['started_at'] for r in rows if answered(r) and r['ended_at'] is not None and r['ended_at'] >= r['started_at']]
     out = dict(calls=len(rows), failed_calls=breakdown._failed(rows), weighted=None if w is None else round(w),
                 weighted_bounds=public(span), unknown_usage_calls=w_unknown, **sums,
-                unrecorded_profiles=_agents(sources.unrecorded(sources.profile_starts(home, only), {r['profile'] for r in rows}, since)),
+                unrecorded_profiles=_agents(sources.unrecorded(starts, {r['profile'] for r in rows}, since)),
                 unknown_rows=unknown, cache_read_share=breakdown._cache_share(rows), latency_p50_s=breakdown._pct(lat, 0.5))
     return incomplete(out, _agents(sources.unreadable(home, only, since)))
 

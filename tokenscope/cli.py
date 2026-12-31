@@ -393,7 +393,8 @@ def _v2(args):
         rows = sources.load_requests(home, only, since)
         results, read = sources.load_outputs(home, only, since)
         data = whatif.whatif(rows, results, sources.load_sessions(home, folders=False), args.days, multipliers=mult,
-                             summary=args.summary_tokens, refetch=args.refetch, rewrite_base=args.rewrite_base, read=read)
+                             summary=args.summary_tokens, refetch=args.refetch, rewrite_base=args.rewrite_base, read=read,
+                             recorded=bool(rows or sources.profile_starts(home, only)))
         text = whatif.render(data)
     elif args.command == 'compress-audit':
         from . import compress
@@ -406,7 +407,8 @@ def _v2(args):
         rows = sources.load_attempts(home, only, now - (args.days + 1) * 86400)
         meta = sources.load_sessions(home, rows=rows, folders=args.command == 'sessions')
         if args.command == 'models':
-            data = bd.models_report([r for r in rows if r['started_at'] >= since], meta, mult)
+            data = bd.models_report([r for r in rows if r['started_at'] >= since], meta, mult,
+                                    recorded=bool(rows or sources.profile_starts(home, only)))
         elif args.command == 'sessions':
             data = bd.sessions_report([r for r in rows if r['started_at'] >= since], meta, mult, args.top, args.tree)
         else:

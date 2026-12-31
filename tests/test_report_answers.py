@@ -86,3 +86,16 @@ def test_calls_without_a_cache_split_are_not_unknown_where_a_limit_is_known(tmp_
     assert 'between 1,500 and 1,750 weighted units' in said(capsys, 'today', '--home', tmp_path)
     text = said(capsys, 'windows', '--home', tmp_path, '--limit-5h', 1000)
     assert 'used between 1,500 and 1,750 (1 calls with unknown usage) limit 1000 pct at least 150.0%' in text
+
+
+# --- a window without calls, and calls that are left out ------------------------------------------------------------
+
+def test_no_calls_is_0_units_in_models_as_in_today(tmp_path, capsys):
+    now = time.time()
+    call(tmp_path / 'tokenscope' / 'ledger.sqlite3', 1, 's', now - 5 * DAY, now - 5 * DAY + 1, 1000, model='m')
+    for name in (['models', '--days', 1], ['today']):
+        assert '0 calls, 0 weighted units' in said(capsys, *name, '--home', tmp_path), name
+    d = json.loads(said(capsys, 'models', '--days', 1, '--home', tmp_path, '--json'))
+    assert (d['calls'], d['weighted'], d['weighted_bounds']) == (0, 0, [0, 0])
+    w = json.loads(said(capsys, 'whatif', '--days', 1, '--home', tmp_path, '--json'))
+    assert w['baseline']['total'] == 0 and {p['total'] for p in w['policies'] if p['policy'].startswith('compress')} == {0}

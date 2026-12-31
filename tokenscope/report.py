@@ -311,7 +311,7 @@ def build(home, only=None, days=14, now=None, multipliers=None, include_session_
     # the KPIs, models and sessions cover the same calendar span as the chart: from UTC midnight of its first day
     first_day = datetime.datetime.fromisoformat(trend['buckets'][0]['day']).replace(tzinfo=UTC).timestamp()
     recent = [r for r in rows if r['started_at'] >= first_day]
-    models = bd.models_report(recent, meta, mult)
+    models = bd.models_report(recent, meta, mult, recorded=start is not None)
     sess = bd.sessions_report(recent, meta, mult, 10**9)
     ids = {sources.sid8(r['session_id']): r['session_id'] for r in recent if r['session_id']}
     b = trend['buckets']
