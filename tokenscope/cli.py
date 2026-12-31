@@ -255,7 +255,7 @@ def _context_text(data):
 def _v2(args):
     import time
 
-    from . import attrib, sources, summary
+    from . import attrib, projects, sources, summary
 
     home, only, now = sources.hermes_home(args.home), args.profile, time.time()
     if not any((d / 'tokenscope' / 'ledger.sqlite3').is_file() for _, d in sources.profile_dirs(home, only)):
@@ -346,7 +346,7 @@ def _v2(args):
             q['verdict'] = 'record incomplete'
         from . import health
 
-        data, text = health.stamp(data, anomalies.render(data), home, only, oldest, told=bool(lost))
+        data, text = health.stamp(data, anomalies.render(data), home, only, oldest, told=bool(lost), window=since)
         if lost:
             data, text = incomplete(data, lost), f"INCOMPLETE: the ledger of {', '.join(lost)} could not be read and was not assessed\n{text}"
         print(json.dumps(data, indent=2) if args.json else text)
@@ -370,7 +370,8 @@ def _v2(args):
                            f"{figure(data['total']['weighted'], data['total']['unknown_usage_rows'])}"]
                           if data['total_projects'] > len(data['projects']) else []) +
                          ([f"unmatched sessions: {data['unmatched_sessions']} (ledger rows whose session is not in any "
-                           'state.db, so no project)'] if data['unmatched_sessions'] else []) + ['delegation trees (hub + children):'] +
+                           'state.db, so no project)'] if data['unmatched_sessions'] else []) +
+                         projects.notes(data) + ['delegation trees (hub + children):'] +
                          [f"  tree {t['tree']}  sessions {t['sessions']}  weighted {figure(t['weighted'], t['unknown_usage_rows'])}"
                           + _left_out(t['unknown_usage_rows']) for t in data['delegation_trees']])
     elif args.command == 'waste':
@@ -1014,8 +1015,8 @@ def build_parser():
     ck.add_argument('--json', action='store_true')
     ck.add_argument('--strict', action='store_true',
                     help='exit 4 when nothing breached but a rule is unknown (too little history, or something could not be measured)')
-    ck.add_argument('--context-max-age-hours', type=_positive, default=24,
-                    help='context rule is unknown when the latest main call is older than this (default 24)')
+    ck.add_argument('--context-max-age-hours', type=_positive, default=6,
+                    help='context rule is unknown when the latest main call is older than this (default 6, when `context` calls it idle)')
     ck.add_argument('--profile', action='append', help='only these profiles (default: all)')
     ck.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
     for flag, what in (('max-5h', 'weighted units per rolling 5h'), ('max-day', 'weighted units per rolling day'),
@@ -1410,7 +1411,11 @@ def _main(argv, ingest_timeout):
         _roll_history(args)
         previous, core.WRITER_TIMEOUT = core.WRITER_TIMEOUT, ingest_timeout  # a person is waiting: outwait a background ingest
         try:
-            return _ingest(args)
+            code = _ingest(args)
+            if not code and not getattr(args, 'dry_run', False):  # the first calls of a home: reports can name their projects from now on
+                from . import projects, sources
+                projects.make_key(sources.hermes_home(args.home))
+            return code
         finally:
             core.WRITER_TIMEOUT = previous
     if args.command == 'otlp-receiver':

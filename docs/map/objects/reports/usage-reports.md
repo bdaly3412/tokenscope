@@ -5,8 +5,8 @@ status: verified
 verified: 2026-12-26 514bcda
 title: usage-reports
 description: Weighted-unit breakdowns: today, week, models, sessions, trend, projects, waste, windows, diagnose, HTML.
-files: [tokenscope/breakdown.py, tokenscope/summary.py, tokenscope/attrib.py, tokenscope/diagnose.py, tokenscope/report.py]
-tests: [tests/test_breakdown.py, tests/test_v2.py, tests/test_v051.py, tests/test_diagnose.py, tests/test_report.py, tests/test_json_schemas.py, tests/test_scan_cache.py]
+files: [tokenscope/breakdown.py, tokenscope/summary.py, tokenscope/attrib.py, tokenscope/diagnose.py, tokenscope/report.py, tokenscope/projects.py]
+tests: [tests/test_breakdown.py, tests/test_v2.py, tests/test_v051.py, tests/test_diagnose.py, tests/test_report.py, tests/test_json_schemas.py, tests/test_scan_cache.py, tests/test_projects.py]
 ---
 
 # usage-reports
@@ -21,6 +21,7 @@ One formula and one usage rule, so reports agree. Weighted units are a proxy, no
 
 - `diagnose.py`: the formula and the `diagnose` command: `tokenscope/diagnose.py:weighted`, `tokenscope/diagnose.py:diagnose`. When a row counts as known: [measurement](measurement.md).
 - `attrib.py`: tools, projects and delegation trees, waste, 5h/week windows: `tokenscope/attrib.py:tools_report`, `tokenscope/attrib.py:projects_report`, `tokenscope/attrib.py:waste_report`, `tokenscope/attrib.py:windows_report`.
+- `projects.py`: the project of a session, its keyed identifier and label: `tokenscope/projects.py:Folders`, `tokenscope/projects.py:labels`, `tokenscope/projects.py:match`. Rules: `docs/projects.md`.
 - `breakdown.py`: models, sessions, daily trend: `tokenscope/breakdown.py:models_report`, `tokenscope/breakdown.py:sessions_report`, `tokenscope/breakdown.py:trend_report`.
 - `summary.py`: today/week, context meter, digest metrics: `tokenscope/summary.py:build`, `tokenscope/summary.py:context_meter`, `tokenscope/summary.py:digest_metrics`.
 - `report.py`: one self-contained HTML file (the only writer here, at `--out`), escaped, no JavaScript; session ids and project names are opt-in: `tokenscope/report.py:build`.
@@ -39,6 +40,7 @@ One formula and one usage rule, so reports agree. Weighted units are a proxy, no
 ## If you change this
 
 - **Hits:** `weighted`: nearly every report card ([gates](gates-outcomes.md), [what-if](cost-what-if.md), [profiler](profiler.md), [export](export-share.md), [experiments](../experiments/eval-and-experiments.md), [cache](cache-analysis.md)). `attrib` (weighted totals, windows, waste): also `check`, budgets, outcomes, anomalies, latency, experiment, eval, whatif, round trips, profile, optimise, breakdown, summary, CLI and the dashboard. `breakdown`: `report`, profiler, recommendations, MCP, dashboard. `summary`: alerts, `check`, `optimise`, `profile`, dashboard, `scripts/tokenscope_digest.py`.
+- **Hits:** `projects.py`: another folder or spelling for a project needs a new `tokenscope/projects.py:SCHEME`; stored identifiers ([history](history.md), `tokenscope/experiment.py:kept`) then match none.
 - **Does not hit:** the text renderers `tokenscope/summary.py:render` and `tokenscope/breakdown.py:render_models` do not reach the HTML of `tokenscope/report.py:build`. `tokenscope/prices.py:reprice_row` (USD) does not use these weights.
 
 ## Surfaces

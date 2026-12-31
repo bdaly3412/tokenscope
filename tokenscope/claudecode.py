@@ -1,6 +1,6 @@
 """Read-only Claude Code transcript source (docs/claude-code.md).
 
-Usage rows: one ``tokenscope.usage.v1`` event per API response, written through ``sdk.record_many`` as agent
+Usage rows: one ``tokenscope.usage.v1`` event per API response, written through ``sdk.record_files`` as agent
 ``claude-code`` (idempotent on ``event_id``). Tool results: ``load_tool_results`` has the shape of
 ``sources.load_tool_results`` and is computed at report time, never stored. Invariants: transcripts are only read;
 no prompt, reply, tool content, path, command line or file name is written anywhere (a Read path and Bash family
@@ -255,22 +255,17 @@ def ingest(claude_dir, home=None, since_days=None, dry_run=False, now=None):
             events.append(e)
         except ValueError:
             skipped['rejected_invalid'] += 1
-    calls, written, rejected, upgraded, issues = len(events), 0, 0, 0, []
-    if events and not dry_run:
-        written, bad = sdk.record_many(events, home)
-        rejected = len(bad)
-        skipped['rejected_invalid'] += rejected
-        if calls - written - rejected > 0:  # some were already stored: complete any that were stored mid-stream
-            rejected_at = {i for i, _ in bad}
-            try:
-                upgraded = _upgrade([e for i, e in enumerate(events) if i not in rejected_at], home)
-            except (OSError, sqlite3.Error) as exc:  # the new rows are committed; report, don't fail
-                upgraded = None
-                issues.append(f'upgrade skipped: {type(exc).__name__}')
+    out, upgraded, issues = {}, 0, []
+    stored = sdk.ingest_files(AGENT, events, home, out, skipped, full=since is None, dry_run=dry_run, now=now)
+    if stored:  # some were already stored: complete any that were stored mid-stream
+        try:
+            upgraded = _upgrade(stored, home)
+        except (OSError, sqlite3.Error) as exc:  # the new rows are committed; report, don't fail
+            upgraded = None
+            issues.append(f'upgrade skipped: {type(exc).__name__}')
     merged = skipped.pop('merged_repeat_lines', 0)  # repeated lines of one response: informational, not skipped calls
     skipped = {k: v for k, v in sorted(skipped.items()) if v}
-    return {'files': len(files), 'calls': calls, 'merged_lines': merged, 'written': written,
-            'duplicates': 0 if dry_run else calls - written - rejected, 'upgraded': upgraded, 'skipped': skipped,
+    return {'files': len(files), 'merged_lines': merged, **out, 'upgraded': upgraded, 'skipped': skipped,
             'dry_run': dry_run, **({'issues': issues} if issues else {})}
 
 
@@ -414,14 +409,23 @@ def _complete(path, events):
 _MAIN = {}  # (directory, session id) -> (transcript path, (size, mtime), ids): a poll re-reads only a file that changed
 
 
+_GONE = {}  # (directory, session id) -> when its transcript was last not found
+GONE_S = 60  # a poll does not list the whole folder again for this long; a transcript that appears is seen after it
+
+
 def main_calls(claude_dir, sid):
     """Event ids and request hashes of the responses in the session's own transcript, not in its subagents' files, or
     None when that transcript is not there."""
     key = (str(claude_dir), sid)
     path, stamp, ids = _MAIN.get(key, (None, None, None))
     if path is None:
+        if time.monotonic() - _GONE.get(key, -GONE_S) < GONE_S:
+            return None
         path = next((p for p in transcripts(claude_dir) if p.stem == sid and p.parent.name != 'subagents'), None)
         if path is None:
+            if len(_GONE) >= 1024:
+                _GONE.clear()
+            _GONE[key] = time.monotonic()
             return None
     try:
         st = path.stat()
@@ -475,7 +479,7 @@ def run(args):
     else:
         skips = ', '.join(f'{k} {v}' for k, v in out['skipped'].items()) or 'none'
         print(f"files {out['files']}, calls {out['calls']}, written {out['written']}, "
-              f"duplicates {out['duplicates']}, skipped: {skips}" + (' (dry run: nothing written)' if args.dry_run else ''))
+              f"duplicates {out['duplicates']}, skipped: {skips}" + (' (dry run: nothing written)' if args.dry_run else '') + sdk.full_text(out))
     return 0
 
 
@@ -587,11 +591,25 @@ _LISTINGS = {'deferred_tools_delta': ('tools', 'addedNames', 'addedLines'),
              'mcp_instructions_delta': ('mcp_servers', 'addedNames', 'addedBlocks')}
 _SKILL_LINE = re.compile(r'- ([A-Za-z0-9_.:-]{1,200})(?:: |$)')
 _COMMAND = re.compile(r'<command-name>/?([A-Za-z0-9_.:-]{1,200})</command-name>')
-_CONTEXT_KEEP = ('"assistant"', '"attachment"', COMPACT, 'isCompactSummary', '<command-name>')
+_CONTEXT_KEEP = ('"assistant"', '"attachment"', COMPACT, 'isCompactSummary', '<command-name>', '"api-request"', '"api-request-shape"')
+# Attachments whose text goes to the model but is no listing. Type -> field.
+_NOTES = {'sandbox_instructions': 'content', 'auto_mode_rules': 'text', 'model': 'text', 'session_context': 'context',
+          'hook_additional_context': 'content'}
 
 
 def _strs(v):
     return [x for x in v if type(x) is str] if type(v) is list else []
+
+
+def listed_names(text):
+    """{name: characters} of a `- name: description` listing; lines without a name belong to the one above."""
+    sizes, name = {}, None
+    for line in text.split('\n'):
+        hit = _SKILL_LINE.match(line)
+        name = hit.group(1) if hit else name
+        if name is not None:
+            sizes[name] = sizes.get(name, 0) + len(line) + 1
+    return sizes
 
 
 def _listed(att):
@@ -604,13 +622,7 @@ def _listed(att):
         paired = len(names) == len(texts)
         return what, sum(map(len, texts or names)), {n: len(texts[i]) if paired else None for i, n in enumerate(names)}
     if kind == 'skill_listing' and _s(att.get('content')):
-        sizes, name = {}, None
-        for line in att['content'].split('\n'):
-            hit = _SKILL_LINE.match(line)
-            name = hit.group(1) if hit else name
-            if name is not None:
-                sizes[name] = sizes.get(name, 0) + len(line) + 1
-        return 'skills', len(att['content']), sizes
+        return 'skills', len(att['content']), listed_names(att['content'])
     if kind == 'instructions':  # the CLAUDE.md and memory files a session starts with
         files = att.get('files')
         size = sum(len(_s(f.get('content')) or '') for f in files if type(f) is dict) if type(files) is list else 0
@@ -619,7 +631,55 @@ def _listed(att):
         inner = att.get('content')
         text = _s(inner.get('content')) if type(inner) is dict else _s(inner)
         return ('memory_files', len(text), {}) if text else None
+    if kind in _NOTES:
+        note = att.get(_NOTES[kind])
+        size = sum(map(len, [note] if type(note) is str else _strs(note)))
+        return ('instructions', size, {}) if size else None
     return None
+
+
+def new_context(session):
+    """What a session file says about one context, for `composition`. Sizes are characters.
+
+    - ``loaded`` [(kind, ts, chars, {name: chars})]: listings and instructions that entered as text.
+    - ``defined`` [dict(component, name, chars, ts, until, lasting)]: system prompt blocks and tool definitions, sent from
+      ``ts`` and, when they were taken out again, up to ``until``. ``lasting``: a compaction does not remove it.
+    - ``changes`` [(ts, cause, tool diff or None)]: a recorded change of the system prompt or the tools between requests.
+    - ``start``: what the first request held. ``chars`` of everything recorded, ``sized`` False when a part has no recorded
+      size, ``by`` the time of its response (None until it is seen), ``missing`` the parts the source does not record."""
+    return dict(session=session, compactions=[], loaded=[], defined=[], changes=[], mixed=False, complete=True,
+                start=dict(chars=0, sized=True, by=None, missing=[]))
+
+
+def digest(text):
+    return hashlib.sha256(text.encode('utf-8', 'replace')).digest()
+
+
+def _shape(shape):
+    """{component: {(name, digest): characters}} of a recorded request's system prompt and tools. A deferred tool is not in
+    the prompt until it is looked up, and a cache marker is not content."""
+    system, tools = shape.get('system'), shape.get('tools')
+    texts = [system] if type(system) is str else [_s(b.get('text')) or '' for b in system if type(b) is dict] if type(system) is list else []
+    out = {'system prompt': {(None, digest(t)): len(t) for t in texts if t}, 'tool definitions': {}}
+    for t in tools if type(tools) is list else ():
+        if type(t) is dict and t.get('defer_loading') is not True:
+            text = json.dumps({k: v for k, v in t.items() if k != 'cache_control'}, separators=(',', ':'), ensure_ascii=False)
+            out['tool definitions'][_s(t.get('name')) or 'unknown', digest(text)] = len(text)
+    return out
+
+
+def _define(ctx, live, shape, ts):
+    """Bring ``ctx['defined']`` up to the shape of the request sent at ``ts``. ``live``: what the one before held."""
+    for component, cause in (('system prompt', 'system_prompt'), ('tool definitions', 'tool_set')):
+        had, has = live.get(component), shape[component]
+        if had is not None and had.keys() != has.keys():
+            old, new = ({n for n, _ in x} for x in (had, has))
+            ctx['changes'].append((ts, cause, dict(added=sorted(new - old), removed=sorted(old - new)) if cause == 'tool_set' else None))
+        for key in (had or {}).keys() - has.keys():
+            had[key]['until'] = ts
+        live[component] = {k: (had or {}).get(k) or dict(component=component, name=k[0], chars=n, ts=ts, until=None, lasting=True)
+                           for k, n in has.items()}
+        ctx['defined'] += [d for k, d in live[component].items() if k not in (had or {})]
 
 
 def _uses(obj, used):
@@ -650,41 +710,64 @@ def load_contexts(claude_dir, wanted):
 
     - ``events`` {event_id: contexts whose file holds that response}. The ledger gives a subagent's calls its parent's
       session id; this says which calls belong together. A branched session's file also holds its parent's.
-    - ``contexts`` {'<sessionId>' or '<sessionId>:<agent file>': dict(session, compactions=[ts], loaded=[(kind, ts, chars,
-      {name: chars})], mixed, complete)}. ``mixed``: an older transcript that keeps subagent lines in the main file.
-      ``complete`` is False when a line could not be read, so a use may have been missed.
+    - ``contexts`` {'<sessionId>' or '<sessionId>:<agent file>': ``new_context``}. ``mixed``: an older transcript that keeps
+      subagent lines in the main file. ``complete`` is False when a line could not be read, so a use may have been missed.
     - ``used`` {sessionId: {(kind, name)}}.
 
-    Attachment lines are internal to Claude Code. All kinds but `nested_memory` were checked against one session of
-    version 2.1.358; they are read defensively, and one in another shape is left out."""
+    Attachment and `api-request` lines are internal to Claude Code. They were checked against versions 2.1.355 and 2.1.358,
+    `nested_memory` was not; they are read defensively, and one in another shape is left out."""
     events, contexts, used = {}, {}, {}
     for path in transcripts(claude_dir):
         agent = path.stem if path.parent.name == 'subagents' else ''
-        stats, here = Counter(), set()
-        for obj in _lines(path, stats, _CONTEXT_KEEP):
+        stats, here, shapes, live, sent = Counter(), set(), {}, {}, None
+        keep = [*_CONTEXT_KEEP, '"user"']  # `_lines` looks at this list for every line: user text matters up to the first response
+        for obj in _lines(path, stats, keep):
             sid = _s(obj.get('sessionId'))
             if sid not in wanted:
                 continue
             key = f'{sid}:{agent}' if agent else sid
             here.add(key)
-            ctx = contexts.setdefault(key, dict(session=sid, compactions=[], loaded=[], mixed=False, complete=True))
+            ctx = contexts.setdefault(key, new_context(sid))
             kind, msg, ts = obj.get('type'), obj.get('message'), _epoch(obj.get('timestamp'))
+            start = ctx['start'] if '"user"' in keep else None
             if kind == 'system' and obj.get('subtype') == COMPACT or obj.get('isCompactSummary') is True:
                 if ts is not None:
                     ctx['compactions'].append(ts)
+            elif kind == 'api-request-shape' and type(obj.get('shape')) is dict:
+                shapes[_s(obj.get('shapeHash'))] = _shape(obj['shape'])
+            elif kind == 'api-request':
+                sent = (shapes.get(_s(obj.get('shapeHash'))), ts)
             elif kind == 'attachment' and type(obj.get('attachment')) is dict:
                 att, got = obj['attachment'], _listed(obj['attachment'])
                 if got and ts is not None:
                     ctx['loaded'].append((got[0], ts, *got[1:]))
+                    if start:
+                        start['chars'] += got[1]
                 elif att.get('type') == 'invoked_skills' and type(att.get('skills')) is list:
                     used.setdefault(sid, set()).update(
                         ('skills', s['name']) for s in att['skills'] if type(s) is dict and type(s.get('name')) is str)
             elif kind in ('assistant', 'user') and type(msg) is dict:
                 _uses(obj, used.setdefault(sid, set()))
+                if kind == 'user' and start:
+                    content = msg.get('content')
+                    start['chars'] += len(_text(content)[0])
+                    start['sized'] &= type(content) is str or type(content) is list and all(
+                        type(b) is dict and b.get('type') == 'text' for b in content)
                 rid, mid = _s(obj.get('requestId')), _s(msg.get('id'))
                 if kind == 'assistant' and (rid or mid):
                     events.setdefault(_event_id(rid, mid), set()).add(key)
                     ctx['mixed'] |= obj.get('isSidechain') is True and not agent
+                    if (_s(msg.get('model')) or '').startswith('<'):
+                        continue  # written by Claude Code itself: no request stands behind it
+                    shape, at = sent or (None, None)
+                    if shape and at is not None:
+                        _define(ctx, live.setdefault(key, {}), shape, at)
+                    sent = None  # further lines of this response, or one without a recorded request
+                    if start and ts is not None:
+                        start['by'] = ts
+                        start['chars'] += sum(d['chars'] for d in ctx['defined'])
+                        start['missing'] = [] if shape else ['system prompt', 'tool definitions']
+                        keep.remove('"user"')
         if any(stats[k] for k in ('corrupt_line', 'oversize_line', 'unreadable_file')):
             for key in here:
                 contexts[key]['complete'] = False

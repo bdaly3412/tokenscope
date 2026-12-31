@@ -20,9 +20,10 @@ tokenscope ingest opencode --since 7        # only calls from the last 7 days
 | --- | --- |
 | `session_part` rows of type `tool`, and `type: "tool"` items in an assistant message's `content` | tool name, call id, size of `state.output` or of the text in `state.content` (the error message for a failed tool), in characters; tokens are estimated as chars/4 |
 | `session_part` rows of type `text`, and text in `content` | whether a large result was referred to later |
+| `instruction_state`, `instruction_blob` and `system` messages | [`composition`](composition.md): sizes of the recorded instructions, and the names of skills, MCP servers and tools behind `execute` |
 | `state.input` of `read` (`path` or `filePath`) and `shell` or `bash` (`command`) | R02 repeated reads; the command family from the fixed allow-list |
 | `session_message` order, rows of type `compaction` | model calls after a result, compaction boundary |
-| `session_v2` or `session`: `directory`, `parent_id` | project (base name, `inferred`) and the child session's parent |
+| `session_v2` or `session`: `directory`, `parent_id` | [project](projects.md) (`inferred`) and the child session's parent |
 
 A missing table or column leaves that capability unavailable; an output whose size cannot be told makes tool attribution `partial`, never 0.
 
@@ -37,6 +38,8 @@ A missing table or column leaves that capability unavailable; an output whose si
 Prompts, replies, tool calls and their output, error messages, titles, directories and paths. Rows hold identifiers (model, provider, session id), timestamps and token counts.
 
 ## Running it again
+
+Calls are kept for [90 days, counted from the call](sdk.md#calls-read-from-an-agents-own-files), so running it again changes no total.
 
 A message already stored is completed, never rewritten: a count the row did not know is filled and `output_tokens` can only grow; a known value is never lowered or erased, and where two copies disagree the stored one stays (`upgraded` counts changed rows).
 

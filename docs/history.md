@@ -7,7 +7,7 @@ tokenscope history --json          # schemas/history.json
 tokenscope history update          # bring the daily aggregates up to date now
 ```
 
-The ledger keeps each call for 7 days. Before calls expire, TokenScope adds them to a small file of daily sums, and `history` compares two periods from it. The answer is **yes**, **no** or **cannot tell**, with the reasons. It is an association, not proof, and weighted units are not money.
+The ledger keeps each call for 7 days, or 90 when it was ingested from an agent's files. Before calls expire, TokenScope adds them to a small file of daily sums, and `history` compares two periods from it. The answer is **yes**, **no** or **cannot tell**, with the reasons. It is an association, not proof, and weighted units are not money.
 
 ## When it says yes or no
 
@@ -16,7 +16,7 @@ The verdict is the one [`experiment report`](experiments.md) would give for the 
 It is also "cannot tell" when:
 
 - a day in either period was not wholly recorded, for any profile with calls in them. No change figure is given then;
-- the models or the projects shifted by more than 15 points, or the project of many calls is not known: that is different work;
+- the models or the projects shifted by more than 15 points, or the project of many calls is not known (not recorded, or [stored by an older version](projects.md#results-from-before-this)): that may be different work;
 - a history file cannot be used.
 
 Settings, models and profiles that changed on the way are listed under "What changed". That does not say they caused anything.
@@ -38,7 +38,7 @@ A day is written again from its rows while they all exist, so late calls and com
 
 **Limits.** 400 days and 32 MB per ledger. Above 32 MB, the call hashes of days over 35 days old with no rows left in the ledger go first, oldest first. If that is not enough, or after 400 days, the oldest whole days are deleted and then read "not recorded", not 0. In a synthetic test, 400 days of 5,000 calls in 50 sessions took 22 MB, 14 MB of it hashes. A day with over 5,000 groups keeps its sums but no sessions, and cannot be compared. A comparison reads at most 300,000 calls.
 
-**Privacy.** No prompts, paths, task text or ids are stored. Session ids, call ids and project names are stored as short SHA-256 hashes without a key: someone who can guess a project name can check the guess. Model names and the allowlisted Hermes settings are stored as they are. 
+**Privacy.** No prompts, paths, task text or ids are stored. Session ids and call ids are stored as short SHA-256 hashes without a key. Projects are stored as hashes made with a [key that stays in the home](projects.md#the-key); entries from before that are unkeyed hashes of a folder name, which a guess can confirm. Model names and the allowlisted Hermes settings are stored as they are.
 
 **To keep none,** set `TOKENSCOPE_HISTORY=0` where your agents and ingests run, then delete the file. Without the setting it is made again from the calls still in the ledger. `history update` by hand still writes.
 

@@ -6,7 +6,7 @@ verified: 2026-12-26 514bcda
 title: codex
 description: Ingest OpenAI Codex session files, with a checkpoint
 files: [tokenscope/codex.py]
-tests: [tests/test_codex.py, tests/test_agent_profiling.py]
+tests: [tests/test_codex.py, tests/test_agent_profiling.py, tests/test_composition_sources.py]
 ---
 
 # codex
@@ -27,8 +27,9 @@ Histories are large and forked or archived copies repeat responses, so unchanged
 - `.zst` needs Python 3.14, else counted `zst_unsupported` (`tokenscope/codex.py:ingest`).
 - Checkpoint `codex-checkpoint.json` sits beside the agent ledger: path hash to size and mtime (`tokenscope/codex.py:_checkpoint_path`, `tokenscope/codex.py:_key`).
 - It is saved only when not a dry run and there is no `--since` (`tokenscope/codex.py:ingest`). The hook passes `--since` after its first success (`tokenscope/hookrun.py:_child_command`), so later hook runs never advance it and re-read every file not already in it.
-- The checkpoint outlives the ledger rows: after deleting or pruning rows, only `--full` rereads unchanged files.
+- The checkpoint is used only while the ledger notes a full read under the settings of now (`tokenscope/sdk.py:file_state`), so a deleted or older ledger is filled again.
 - Report time, nothing stored: `tokenscope/codex.py:load_tool_results` and `tokenscope/codex.py:session_meta`, only for thread ids the ledger holds (`tokenscope/sources.py:agent_sessions`).
+- `tokenscope/codex.py:load_contexts` sizes base instructions, tools and listings for [composition](../reports/composition.md); a later `additional_tools` line adds to the prompt, it does not replace the first.
 - A re-read fills stored rows through `tokenscope/claudecode.py:complete`.
 - Limits are read at run time, never stored (`tokenscope/codex.py:load_limits`).
 

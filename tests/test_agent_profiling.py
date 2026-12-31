@@ -11,13 +11,19 @@ from pathlib import Path
 
 import pytest
 
-from tokenscope import attrib, claudecode, codex, experiment, opencode, optimise, sdk, sources, tasks
+from tokenscope import claudecode, codex, experiment, opencode, optimise, projects, sdk, sources, tasks
 
 FIXTURES = Path(__file__).parent / 'fixtures' / 'agents'
 TRUTH = json.loads((FIXTURES / 'truth.json').read_text(encoding='utf-8'))
 SECRET = 'SECRETMARKER-4711'
 NOW = 1796119200 + 3600  # an hour after the fixtures' 2026-12-01T10:00:00Z
 TOKENS = ('input_tokens', 'cached_input_tokens', 'cache_write_tokens', 'output_tokens', 'reasoning_tokens')
+
+
+@pytest.fixture(autouse=True)
+def _fixtures_have_fixed_dates(monkeypatch):
+    """Their calls grow older than an ingest keeps."""
+    monkeypatch.setattr(sdk, 'FILE_DAYS', 3650)
 
 
 def make_opencode(root, version='2.3'):
@@ -70,7 +76,7 @@ def test_fixture_reconciles_with_hand_kept_truth(tmp_path, name):
     got = [[r['session'], r['tool'], r['chars'], r['later_calls'], r['bounded']] for r in tool_rows(agent, root, home)]
     assert sorted(got) == sorted(truth['results'])
     meta = sources.load_sessions(home, dirs={agent: root})
-    assert {attrib.project_key(m, Path.home()).lower() for m in meta.values()} == {truth['project']}
+    assert {projects.of(meta).project(m).name.lower() for m in meta.values()} == {truth['project']}
     assert {sid: meta[sid]['parent'] for sid in truth.get('parents', {})} == truth.get('parents', {})
 
 
