@@ -698,7 +698,7 @@ def past_days(home, only, rows, starts, first, now, meta=None, mult=None):
             if why:
                 break
             day -= 1
-        if why and rec.start < day * DAY:  # not just the start of the record, which every report shows
+        if why and rec.start is not None and rec.start < day * DAY:  # not just the start of the record, which every report shows
             ends[name] = f'{day_text(day)}: {why[0]}'
         if day == last:
             continue
