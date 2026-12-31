@@ -564,10 +564,15 @@ function pick(i) {
 function usualLine(day) {
   if (tl.unusual === undefined) return 'Reading your baseline\u2026';
   const found = tl.unusual && (tl.unusual.days || []).find((x) => x.day === day), all = found ? Object.entries(found.metrics) : [];
-  const why = all.length ? all[0][1].reason : null;
+  const why = all.length ? all[0][1].reason : tl.unusual?.excluded?.partial_start_day === day ? 'only part of it is recorded' : null;
   const off = all.filter(([, m]) => m.flagged);
-  if (off.length) return off.map(([k, m]) => `Unusually ${m.direction || 'different'} ${titled(k)}: ${fmt(k, m.value)}, usually ${fmt(k, m.baseline_median) ?? 'unknown'}.`).join(' ');
-  return (found && found.judged) || all.some(([, m]) => m.score != null) ? 'Within the usual range.' : tl.unusual ? `Could not be judged${why ? ': ' + why : ''}.` : 'The baseline could not be loaded.';
+  // A flat or zero baseline gives no score, and the value was judged all the same.
+  const [open, known] = [true, false].map((want) => all.filter(([, m]) => (m.score == null && !m.flagged && !/baseline$/.test(m.reason || '')) === want));
+  const rest = open.length ? ` Not judged: ${open.map(([k, m]) => titled(k) + (m.reason ? ` (${m.reason})` : '')).join(', ')}.` : '';
+  if (off.length) return off.map(([k, m]) => `Unusually ${m.direction || 'different'} ${titled(k)}: ${fmt(k, m.value)}, usually ${fmt(k, m.baseline_median) ?? 'unknown'}.`).join(' ') + rest;
+  if ((found && found.judged) || all.some(([, m]) => m.score != null)) return `${rest && known.length ? upper(known.map(([k]) => titled(k)).join(' and ')) + ' within' : 'Within'} the usual range.${rest}`;
+  if (tl.unusual && !found && day === tl.d.buckets[tl.d.buckets.length - 1].day) return 'Today is judged when it has ended.';
+  return tl.unusual ? `Could not be judged${why ? ': ' + why : ''}.` : 'The baseline could not be loaded.';
 }
 function readDay() {
   const bs = tl.d.buckets, b = bs[tl.day], c = b.cache || {}, last = tl.day === bs.length - 1;

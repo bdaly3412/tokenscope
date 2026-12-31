@@ -178,6 +178,29 @@ def test_incomplete_calls_count_what_they_did_report(tmp_path):
     assert 'at least 47K' in texts['sec-usage'] and 'add nothing' not in texts['sec-usage']
 
 
+def test_the_day_panel_says_what_was_not_judged_and_why(tmp_path):
+    """Today has no baseline entry, so the panel said "Could not be judged." and no more. A day of which only the number of calls was
+    judged was "Within the usual range." right under its weighted units."""
+    home = home_of(tmp_path, [event('codex', 100 * d + i, d * DAY + 60 + i, session=f's{d}') for d in range(12) for i in range(2)])
+
+    def panel(change=None):
+        return show(home, 7, change=change)['texts']['menu']['sec-trend'].split('Against your own baseline')[1]
+    assert panel().startswith('Today is judged when it has ended.')
+
+    def moved(got):  # yesterday's entry, under the day the panel shows
+        def change(payloads):
+            days = payloads['anomalies']['days']
+            days[-1].update(day=payloads['trend']['buckets'][-1]['day'], judged=True, metrics=got)
+        return change
+    usual, unknown = (dict(value=2, baseline_median=2, score=0.1, flagged=False, reason=None),
+                      dict(value=None, baseline_median=None, score=None, flagged=False, reason='too uncertain: unknown usage'))
+    assert panel(moved(dict(calls=usual))).startswith('Within the usual range.')
+    text = panel(moved(dict(weighted_units=unknown, calls=usual)))
+    assert text.startswith('Calls within the usual range. Not judged: weighted units (too uncertain: unknown usage).')
+    text = panel(moved(dict(weighted_units=unknown, calls=dict(usual, value=40, flagged=True, direction='high'))))
+    assert text.startswith('Unusually high calls: 40, usually 2. Not judged: weighted units (too uncertain: unknown usage).')
+
+
 def test_outcomes_the_page_does_not_read_are_not_said_to_be_missing(demo_home):
     """The demo records 28 outcomes. The page leaves that store out, and said "0 recorded outcomes" and "Record outcomes"."""
     page = ' '.join(complete(show(demo_home, 14)).values())
