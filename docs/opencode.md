@@ -59,3 +59,7 @@ A message already stored is completed, never rewritten: a count the row did not 
 | `error.type`, `error.status` | outcome `failure` with `error_type` and `status_code` |
 
 `event_id` is `oc-` + a hash of the session and message id, so re-ingesting counts a message once, even when the same message appears in both `opencode.db` and a channel database. Values that break the ledger rules are skipped as `rejected_invalid`.
+
+## Keeping the ledger fresh
+
+Run `tokenscope ingest opencode` (or `tokenscope ingest all`) yourself or from a scheduler. `tokenscope hook` covers Claude Code and Codex only. OpenCode can run plugins on events such as `session.idle` ([plugin docs](https://opencode.ai/docs/plugins)), but TokenScope ships no OpenCode plugin and none has been tested.

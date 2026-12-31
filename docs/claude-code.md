@@ -11,6 +11,8 @@ tokenscope ingest claude-code [--claude-dir DIR] [--since DAYS] [--dry-run] [--j
 tokenscope tools|waste --source hermes|claude-code|all [--claude-dir DIR]
 ```
 
+`--source all` reads transcripts only when the home has ingested Claude Code, or with `--claude-dir`. `--source claude-code` always reads them.
+
 Transcripts: `--claude-dir`, else `$CLAUDE_CONFIG_DIR/projects`, else `~/.claude/projects` (a Claude config dir that
 contains `projects/` is accepted too). Every `*.jsonl` below it is read: `<project>/<session>.jsonl` and subagent files
 `<project>/<session>/subagents/agent-*.jsonl`. Default `--since`: everything still on disk (Claude Code prunes old
