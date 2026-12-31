@@ -250,6 +250,7 @@ def trend_report(rows, meta, days=14, now=0, multipliers=None, local=False, *, c
     if starts is not None:
         covered_from = min(starts.values(), default=None)
     first = None if covered_from is None else _day(covered_from, local)
+    dawn = {d: _midnight(d, local) for d in dates}
     begins = {p: _day(t, local) for p, t in (starts or {}).items()}
     by = {d: [] for d in dates}
     for r in rows:
@@ -257,10 +258,12 @@ def trend_report(rows, meta, days=14, now=0, multipliers=None, local=False, *, c
             by[_day(r['started_at'], local)].append(r)
     out, priced, mute = [], {}, silent_writers(rows) if detail else ()
     for d in dates:
-        rs, missing = by[d], sorted(p for p, begin in begins.items() if begin > d)
+        # on the day a record starts, the profile is recorded from its first call on, but not when that is no call: then others were deleted
+        rs, missing = by[d], sorted(p for p, begin in begins.items() if begin > d or begin == d and starts[p] > dawn[d] and starts[p] != min(
+            (r['started_at'] for r in by[d] if r.get('profile') == p), default=None))
         if seen is not None and rs:
             seen[d.isoformat()] = {r.get('profile') for r in rs}
-        if not rs and (first is None or d < first or missing):
+        if not rs and (first is None or d < first or d == first and covered_from > dawn[d] or missing):
             out.append(dict(day=d.isoformat(), covered=False, calls=None, failed_calls=None, weighted_bounds=None, weighted=None, weighted_unknown_rows=None,
                             input_tokens=None, output_tokens=None, cache_read_share=None,
                             **({'unrecorded_profiles': missing} if missing else {})))

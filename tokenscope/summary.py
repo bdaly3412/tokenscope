@@ -284,7 +284,7 @@ def digest_metrics(home, only, days, now):
             daily.append(day[d])
         elif day_calls.get(d):
             daily.append(None)
-        elif first_covered is None or d < first_covered:
+        elif first_covered is None or d <= first_covered:  # a record starts within that day
             daily.append(None)
             uncovered += 1
         else:

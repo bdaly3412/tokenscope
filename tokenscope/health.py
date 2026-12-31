@@ -33,19 +33,24 @@ def _ledger(directory):
 
 
 def _stored_from(db, since, now):
-    """The time from which the calls of this ledger are stored, when that is more than a day after ``since``; else None. It is
-    the first row's, or earlier where rows are known to be deleted only from before some time: a quiet week is not a gap."""
+    """(the time from which all calls of this ledger are stored, whether it holds some from more than a day before that), when
+    ``since`` is earlier; else None. A day of grace, unless calls that began after ``since`` are known to be deleted. It is the first
+    row's, later where newer calls went before it, or earlier where rows go only from before some time: a quiet week is not a gap."""
     first = db.execute(f"SELECT min(started_at) FROM requests WHERE {core.dated()}").fetchone()[0]
-    if first is None or first <= since + DAY:
+    if first is None:
+        return None
+    gone, noted = core.deleted_until(db) or (None, False)
+    if gone is not None and first < gone:  # older calls outlived newer ones
+        return (gone, first < gone - DAY) if gone > since + (0 if noted else DAY) else None
+    if first <= since + DAY:
         return None
     known = sdk.file_meta(db).get('from')
-    if known is None and core._has_table(db, 'request_receipts') and core._has_table(db, 'observer_health') and db.execute(
-            "SELECT 1 FROM observer_health WHERE name = 'pruned' AND count > 0").fetchone():
+    if known is None and gone is not None and core._has_table(db, 'request_receipts'):
         row = db.execute(f'''SELECT a.retain_until - r.started_at FROM request_receipts a JOIN requests r USING (event_id)
             WHERE {core.dated()} ORDER BY a.retain_until LIMIT 1''').fetchone()
         known = now - row[0] if row else None
     start = first if known is None else min(first, known)
-    return start if start > since + DAY else None
+    return (start, False) if start > since + DAY else None
 
 
 def trust(home, only=None, since=None, window=None):
@@ -53,9 +58,10 @@ def trust(home, only=None, since=None, window=None):
     ``since`` is), those and the calls of the window (all dated ones without ``since``) with unusable usage, events the
     observer dropped (lifetime; None when no ledger recorded a count) and ledgers that cannot be read or are too new.
     Drops are a reason only when some may fall in the window: the last one is later than ``since``, or undated. ``stored_from``
-    names the ledgers that hold only a part of the window, which starts at ``window`` where the report reads further back.
+    names the ledgers that hold only a part of the window, which starts at ``window`` where the report reads further back, and from
+    when they hold all of it.
     ``capture`` says per ledger whether every call was recorded (capture.check): a known gap is a reason, not_checked is not."""
-    captured, gaps = {}, []
+    captured, gaps, holes = {}, [], {}
     calls, undated, unknown, dropped, late, lost, newer, short, full = 0, 0, 0, None, False, [], [], {}, set()
     window = since if window is None else window
     dated = core.dated() + (' AND started_at >= ?' if since is not None else '')
@@ -75,9 +81,10 @@ def trust(home, only=None, since=None, window=None):
                 if state['state'] == 'known_gap':
                     gaps.append(capture.reason(name, state))
                 calls, undated, unknown = calls + n, undated + loose, unknown + bad + loose_bad
-                start = None if window is None else _stored_from(db, window, time.time())
+                start, older = window is not None and _stored_from(db, window, time.time()) or (None, False)
                 if start is not None:
                     short[name] = start
+                    holes.update({name: start} if older else {})
                     full |= {name} if sdk.file_meta(db).get('floor') else set()
                 if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'observer_health'").fetchone():
                     row = db.execute("SELECT count FROM observer_health WHERE name = 'dropped'").fetchone()
@@ -95,10 +102,12 @@ def trust(home, only=None, since=None, window=None):
     if undated:
         reasons.append(f"{undated:,} {'call has' if undated == 1 else 'calls have'} no usable start time, so "
                        f"{'it is' if undated == 1 else 'they are'} in no period")
-    if short:
-        day = lambda t: time.strftime('%Y-%m-%d', time.gmtime(t))  # noqa: E731
+    day = lambda t: time.strftime('%Y-%m-%d', time.gmtime(t))  # noqa: E731
+    if short.keys() - holes:
         reasons.append(f'the window starts {day(max(0, window))}, but calls are stored only from ' + ', '.join(
-            f"{day(t)} ({name}{', whose ledger is full' if name in full else ''})" for name, t in short.items()))
+            f"{day(t)} ({name}{', whose ledger is full' if name in full else ''})" for name, t in short.items() if name not in holes))
+    if holes:
+        reasons.append('calls that began in this window were deleted: the record is whole only from ' + ', '.join(f'{day(t)} ({name})' for name, t in holes.items()))
     if unknown:
         reasons.append(f'{unknown:,} of {calls + undated:,} calls have missing or contradictory usage')
     if late:
