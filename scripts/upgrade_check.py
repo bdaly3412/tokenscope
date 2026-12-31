@@ -225,12 +225,16 @@ def main(argv=None):
         here = rows(run.home)
         run.check(len(here) == calls - 17, f'{calls - len(here)} rows expired instead of 17')
 
-        # The checkout, on the home as the release left it: reports change no row.
+        # The checkout, on the home as the release left it. A report may read the agents' new files (#200), so it may
+        # bring an expired call back, but must not lose or change a kept one, or show one the release never saw.
         for command in (*REPORTS, *BOTH, *NEW):
             # A home without Hermes has no state for some reports: they may refuse, but never with a traceback.
             run(new, command, ok=None)
         run.doctor(new)
-        run.check(rows(run.home) == here, 'a report changed the ledger')
+        seen = rows(run.home)
+        run.check(all(k in seen and row.items() <= seen[k].items() for k, row in kept(here, now).items())
+                  and seen.keys() <= stored.keys(),
+                  'a report lost, changed or added a call')
 
         # Then it reads the files, twice over: every kept call is there once, and no other.
         for command in ('init', 'ingest claude-code', 'ingest codex', 'hook claude-code'):
