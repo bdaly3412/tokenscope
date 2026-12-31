@@ -122,3 +122,62 @@ def test_reader_processes_follow_the_cpus_of_the_process(monkeypatch):
     monkeypatch.delattr(os, 'process_cpu_count')
     monkeypatch.setattr(os, 'sched_getaffinity', lambda pid: {0, 1, 2}, raising=False)
     assert fanout.cpus() == 3
+
+
+def test_the_folder_of_a_session_is_read_once_from_the_first_request_on(home, monkeypatch):
+    root, reads, real = claudecode.default_dir(None), [], claudecode._cwd
+    monkeypatch.setattr(claudecode, '_cwd', lambda path: reads.append(path.stem) or real(path))
+    monkeypatch.setattr(sources, 'SCAN_TTL', 30)
+    sources.scan_cache_clear()
+    first = claudecode.session_meta(root, {'one', 'two', 'three'})
+    assert claudecode.session_meta(root, {'one', 'two', 'three'}) == first and first['one']['cwd'] == '/w/one'
+    assert sorted(reads) == ['one', 'three', 'two']
+
+
+def test_an_answer_whose_files_are_all_read_does_not_wait_for_the_files_of_another(home, monkeypatch):
+    root = claudecode.default_dir(None)
+    monkeypatch.setattr(sources, 'SCAN_TTL', 30)
+    sources.scan_cache_clear()
+    rows, got, taken, done = claudecode.load_tool_results(root), [], threading.Event(), threading.Event()
+
+    def reader():  # another range is being read, by a request that has no turn yet
+        with fanout.ONE:
+            taken.set()
+            done.wait(30)
+
+    threads = [threading.Thread(target=reader), threading.Thread(target=lambda: got.append(claudecode.load_tool_results(root)))]
+    threads[0].start()
+    taken.wait(30)
+    threads[1].start()
+    threads[1].join(5)
+    waited = threads[1].is_alive()
+    done.set()
+    [t.join() for t in threads]
+    assert got == [rows] and not waited
+
+
+def test_an_answer_begun_before_an_update_is_not_served_after_it(home, tmp_path, monkeypatch):
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path / 'home'))
+    service, real = webdash.Service(home, ingest=True), webdash.ROUTES['models'][1]
+    read, go_on, old = threading.Event(), threading.Event(), []
+
+    def slow(*a):
+        out = real(*a)
+        read.set()
+        go_on.wait(30)
+        return out
+
+    try:
+        with mock.patch.dict(webdash.ROUTES, models=(7, slow, True)):
+            thread = threading.Thread(target=lambda: old.append(service.handle('models', {})[1]['calls']))
+            thread.start()
+            read.wait(30)
+            write(tmp_path / 'claude' / 'projects' / 'p' / 'four.jsonl', 'four', 2)
+            states = [u['state'] for u in service.update(force=True)['updates']]
+            go_on.set()
+            thread.join()
+        assert states == ['updated'] and old == [9]
+        assert service.handle('models', {})[1]['calls'] == 11
+    finally:
+        go_on.set()
+        service.close()

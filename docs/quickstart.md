@@ -26,11 +26,13 @@ directories explicitly; leave those flags off normally:
 ```text
 $ tokenscope init --home home2 --claude-dir userhome/.claude/projects --codex-dir userhome/.codex --opencode-dir userhome/.local/share/opencode
 hermes      not found
-claude-code found in userhome\.claude\projects, 40 new, 40 requests in its ledger
-codex       found in userhome\.codex, 240 new, 240 requests in its ledger
-opencode    found in userhome\.local\share\opencode, 20 new, 20 requests in its ledger
+claude-code found in userhome/.claude/projects, 40 new, 40 requests in its ledger
+codex       found in userhome/.codex, 240 new, 240 requests in its ledger
+opencode    found in userhome/.local/share/opencode, 20 new, 20 requests in its ledger
 
-First thing to look at  [INVESTIGATE]  R01-8b4e2a
+DATA PARTIAL: the window starts 2026-12-24, but calls are stored only from 2026-12-30 (agent:claude-code), 2026-12-30 (agent:codex), 2026-12-30 (agent:opencode); 240 of 300 calls have missing or contradictory usage. See `tokenscope health`.
+
+First thing to look at  [INVESTIGATE]  R01-4fb878
   Large results from Bash
   estimated context exposure tokens: up to 2.4M (77.8% of window)
   Evidence: observed
