@@ -31,3 +31,10 @@ def test_new_command_help_renders(command):
     run = subprocess.run([sys.executable, '-m', 'tokenscope', *command, '--help'],
                          capture_output=True, text=True, timeout=10)
     assert run.returncode == 0 and run.stderr == '' and '--home' in run.stdout
+
+
+@pytest.mark.parametrize('command', [['today'], ['doctor'], ['alert'], ['ingest', 'codex'], ['statusline']])
+def test_home_help_names_the_variable_that_wins(command):
+    run = subprocess.run([sys.executable, '-m', 'tokenscope', *command, '--help'], capture_output=True, text=True,
+                         timeout=10, env={**os.environ, 'COLUMNS': '200'})
+    assert run.returncode == 0 and 'default: TOKENSCOPE_HOME' in run.stdout

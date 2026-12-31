@@ -236,7 +236,8 @@ def main(argv=None):
                   and seen.keys() <= stored.keys(),
                   'a report lost, changed or added a call')
 
-        # Then it reads the files, twice over: every kept call is there once, and no other.
+        # Then it reads the files, twice over: every kept call is there once. An older one may stay as long as the release
+        # said it would (#232), but one that had expired does not come back.
         for command in ('init', 'ingest claude-code', 'ingest codex', 'hook claude-code'):
             run(new, command)
         state = run.home / 'tokenscope' / 'hooks'
@@ -246,7 +247,7 @@ def main(argv=None):
             time.sleep(0.1)
         run.check((state / 'claude-code.ok').exists(), 'the hook\'s ingest did not succeed')
         after = rows(run.home)
-        lost, more = len(want.keys() - after.keys()), len(after.keys() - want.keys())
+        lost, more = len(want.keys() - after.keys()), len(after.keys() - want.keys() - here.keys())
         run.check(not lost, f'after ingest: {lost} calls are gone')
         run.check(not more, f'after ingest: {more} calls that should not be there')
         # a row that expired and was read again now holds a hash of the request id (#136), which the release did not

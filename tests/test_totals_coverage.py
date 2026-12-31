@@ -2,6 +2,7 @@
 from the CLI, and every expected number is worked out by hand from the synthetic population.
 """
 import json
+import sqlite3
 import time
 
 import pytest
@@ -49,6 +50,31 @@ def test_optimise_cache_read_share_uses_only_calls_that_reported_it(tmp_path, ca
     led.write()
     o = cli(capsys, 'optimise', '--home', home, '--json')['observed']
     assert o['cache_read_share_of_input'] == 0.8 and o['unweighed_calls'] == 1
+
+
+def test_optimise_and_its_data_line_count_the_same_calls_of_unknown_usage(tmp_path, capsys):
+    """#236: "14 of 56 calls have missing or contradictory usage" and, further down, "0 calls with unknown usage"."""
+    home, t = tmp_path / 'h', time.time() - 600
+    led = Ledger(home)
+    led.ok('s', t, usage(1000, read=800))
+    led.ok('s', t + 1, dict(prompt_tokens=1000, input_tokens=1000, output_tokens=0))  # no cache counters
+    led.ok('s', t + 2, usage(1000, read=800))
+    led.ok('s', t + 3, None)
+    led.write()
+    with sqlite3.connect(home / 'tokenscope' / 'ledger.sqlite3') as db:
+        db.execute('UPDATE requests SET cached_input_tokens = 2000 WHERE started_at = ?', (t + 2,))  # more than the input
+        a, *names = [c[1] for c in db.execute('PRAGMA table_info(requests)')]
+        assert a == 'event_id'
+        db.execute(f"INSERT INTO requests SELECT 'failed', {', '.join(names)} FROM requests WHERE started_at = ?", (t + 3,))
+        db.execute("UPDATE requests SET outcome = 'failed' WHERE event_id = 'failed'")
+    d = cli(capsys, 'optimise', '--home', home, '--json')
+    c = d['coverage']
+    assert (c['calls'], c['unknown_usage_calls'], c['unknown_usage_calls_left_out'], c['unknown_token_calls']) == (4, 3, 1, 1)
+    assert d['data_trust']['unknown_usage_calls'] == 4 and d['observed']['unknown_usage_calls'] == d['observed']['unweighed_calls'] == 3
+    out = text(capsys, 'optimise', '--home', home)
+    assert '4 of 5 calls have missing or contradictory usage' in out
+    assert '4 calls with missing or contradictory usage (1 of them among the attempts left out)' in out and 'unknown usage' not in out
+    assert 'at least 3,000 input tokens' in out  # the counters that are known are still summed, and one call has none
 
 
 # ---- 2. reports about answers name what they leave out --------------------------------------------------------------

@@ -69,4 +69,4 @@ A message already stored is completed, never rewritten: a count the row did not 
 
 ## Keeping the ledger fresh
 
-Run `tokenscope ingest opencode` (or `tokenscope ingest all`) yourself or from a scheduler. `tokenscope hook` covers Claude Code and Codex only. OpenCode can run plugins on events such as `session.idle` ([plugin docs](https://opencode.ai/docs/plugins)), but TokenScope ships no OpenCode plugin and none has been tested.
+Once ingested, reports first read what is new ([automatic update](commands.md#automatic-update)). In scripts, run `tokenscope ingest opencode`. `tokenscope hook` covers Claude Code and Codex only. OpenCode can run plugins on events such as `session.idle` ([plugin docs](https://opencode.ai/docs/plugins)), but TokenScope ships no OpenCode plugin and none has been tested.

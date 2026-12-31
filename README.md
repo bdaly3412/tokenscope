@@ -193,7 +193,7 @@ Missing yours? [Request an integration](https://github.com/bdaly3412/tokenscope/
 | `history`† | Is my agent more efficient than last month? |
 | `sessions`, `models`, `projects` | Which work used the most? |
 | `tools`, `waste` | Which results are large, re-sent or read repeatedly? |
-| `context` | How full is the latest Hermes chat? |
+| `context` | How full is the latest chat? (Hermes only in the latest release; `main`† adds the other agents) |
 | `outcomes`, `experiment`, `eval` | Did it get cheaper per success? |
 | `check` | Is usage within budget? (exit codes for CI and cron) |
 | `dashboard`, `report`, `export` | A local web page, offline HTML, or CSV, JSONL and OTLP/JSON |
@@ -263,7 +263,7 @@ Treat ledgers and exports as private: model names and timings still show how you
 
 ## Where this is going
 
-The aim is performance engineering for agents: profile, change, verify and keep what works, with task success in every efficiency measure. `main`† adds [one task measured across agents](docs/v2-attribution.md#tasks-across-agents), tool-output findings for Codex and OpenCode, and [following a finding](docs/recommendations.md#following-a-finding) to a verified or rejected result. TokenScope changes nothing itself: you make the change and you revert it. Sources still differ in what they support. See the [roadmap](ROADMAP.md) and the [1.0 issue](https://github.com/bdaly3412/tokenscope/issues/147).
+The aim is performance engineering for agents: profile, change, verify and keep what works, with task success in every efficiency measure. `main`† adds [one task measured across agents](docs/v2-attribution.md#tasks-across-agents), and [following a finding](docs/recommendations.md#following-a-finding) to a verified or rejected result. TokenScope changes nothing itself: you make the change and you revert it. Sources still differ in what they support. See the [roadmap](ROADMAP.md) and the [1.0 issue](https://github.com/bdaly3412/tokenscope/issues/147).
 
 ## Contributing
 

@@ -403,3 +403,10 @@ def test_doctor_checks_every_ledger_of_the_home(tmp_path, capsys, monkeypatch):
     assert code == 1 and out['db_path'] == str(agent) and out['integrity'] == 'not_checked'
     assert [e['damaged'] for e in out['ledgers']] == [False, True]
     assert any('agent:claude-code' in warning for warning in out['warnings'])
+    assert [e['reason'] for e in out['ledgers']] == [None, 'it cannot be read'] and 'reason' not in {*out} - {'ledgers'}
+    with closing(sqlite3.connect(other)) as db:
+        db.execute('PRAGMA journal_mode=DELETE')
+    code, out = doctor()
+    assert code == 1 and any('alpha' in w and 'not in WAL mode' in w for w in out['warnings'])
+    assert main(['--db', str(other), 'doctor']) == 1  # and one ledger by name
+    capsys.readouterr()

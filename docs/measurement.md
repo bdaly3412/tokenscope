@@ -89,7 +89,7 @@ Outside the contract, on purpose: source readers and `export` (they pass on each
 
 ## Identity
 
-A session is `(profile, session id)`. Ids are not assumed unique across profiles. Delegation and task outcomes are recorded with the bare id, so when several profiles share one, TokenScope does not guess: those sessions stay out of delegation trees and those tasks are unjoined. Project and model come from the session's own `state.db` when an id is shared.
+A session is `(profile, session id)`. Ids are not assumed unique across profiles. Project, model and parent come from the session's own `state.db` when several profiles share an id, and the parent is the session of that `state.db`. A shared id that its own `state.db` does not have is in no project and is a delegation tree of its own. Task outcomes are recorded with the bare id, so there TokenScope does not guess: those tasks are unjoined.
 
 A ledger that exists but cannot be read is named in `unreadable_ledgers`. Totals are then lower bounds, `check` cannot answer `ok`, and `outcomes`, `experiment report`, `counterfactual` and `route` refuse to conclude.
 
@@ -232,6 +232,7 @@ The interval formula follows from linearity, as described above; there is no mac
 | missing counters, contradictory cache rows | retained rows | anything about calls that never reached the ledger |
 | calls without a usable start time | retained rows whose start time is missing, not a number, negative or out of range | that they fall outside your window: they may belong to any period |
 | dropped, duplicates refused, pruned | counts the observer saved; `null` means no count was recorded | zero |
+| how long calls are kept, size limit | what a process with your environment applies: its variable, else the value stored in the ledger, else the default | that a process with another value of the variable does the same |
 | possible double counting | rows that match at least one other row in the [overlap check](source-overlap.md), each counted once. With one agent selected, only its rows, wherever the other row is | proof either way |
 | every call recorded | the [capture state](#calls-that-were-never-recorded) of the ledger, and what is missing | with `not checked`: that calls are missing, or that none are |
 | capabilities | what `optimise` can read in the window | what a source can never provide |

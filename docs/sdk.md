@@ -30,7 +30,7 @@ One JSON object per LLM call. Unknown keys are rejected. A missing field is stor
 | `config_version` | no | Your own name for the configuration this call ran with, such as a commit id. [History](#history) uses it |
 | `agent_version`, `effort`, `permission_mode`, `sandbox`, `mode`, `cache_ttl`, `instructions` | no | Other parts of the setup, in your own words. Identifiers of at most 64 characters: send a hash of instructions, not the text |
 | `mcp_servers`, `context_window` | no | Integers: how many MCP servers were there, and the size of the context window |
-| `project` | no | Identifier of the project the session worked on. Without it history cannot tell whether the work was the same |
+| `project` | no | Identifier of the project the session worked on. Reports [show it](projects.md#when-the-source-names-the-project). Without it neither `history` nor `experiment report` can tell whether the work was the same |
 
 The last four rows are new: versions before them reject an event that has them.
 
@@ -48,9 +48,11 @@ Events you record are kept as in Hermes ledgers (`TOKENSCOPE_RETENTION_SECONDS`,
 
 - A call is kept for 90 days, the longest range the dashboard offers, counted **from the call**, not from the ingest. Whole UTC days are kept, so calls expire once a day. An older call is not stored at any run; `skipped.older_than_kept` counts it.
 - A stored call stays for its 90 days even if the agent deletes its file earlier.
-- `TOKENSCOPE_RETENTION_SECONDS`, when set, replaces the 90 days, exactly. A longer time brings back the calls the files still hold, a shorter one deletes at the next ingest. `TOKENSCOPE_STUDY=1` deletes nothing. Set them for every process that ingests, plugins included.
+- `TOKENSCOPE_RETENTION_SECONDS`, when set, replaces the 90 days, exactly. A longer time brings back the calls the files still hold, a shorter one deletes at the next ingest. The ledger [stores the value](everyday-use.md#retention-and-limits), so an ingest without the variable, such as a plugin's, keeps to it.
+- `TOKENSCOPE_STUDY=1` deletes nothing. It is not stored: set it for every process that ingests, plugins included.
+- A ledger that 0.10.0 filled under a longer time does not say so, but the receipts of its calls do. Those calls stay until then, unless you set a time.
 - The first full ingest passes calls of up to 400 days through the ledger to the [daily history](history.md). Calls are always added to the history before they are deleted.
-- **At the byte limit the newest calls stay.** The oldest eighth is deleted, nothing older is stored from then on, and every ingest and every report whose window reaches further back says so. A lower limit does the same at the next ingest with new calls. A higher `TOKENSCOPE_MAX_BYTES` brings the calls back. In study mode the ingest fails instead.
+- **At the byte limit the newest calls stay.** The oldest eighth is deleted, nothing older is stored from then on, and every ingest and every report whose window reaches further back says so. A lower limit does the same at the next ingest with new calls. A higher `TOKENSCOPE_MAX_BYTES` brings the calls back. The limit is stored in the ledger as well. In study mode the ingest fails instead.
 
 A call takes about 0.4 KB, and SQLite's write-ahead log is reserved for, so the default 64 MiB holds about 75,000 to 80,000 calls: 90 days at up to 800 calls a day, or about 38 days at 2,000 (measured on synthetic data). `TOKENSCOPE_MAX_BYTES=201326592` (192 MiB) is enough for 90 days at 2,000 a day.
 
@@ -64,7 +66,7 @@ If the same agent is also recorded by `ingest claude-code` or `ingest otlp`, sen
 
 ## Privacy
 
-Only identifiers, numbers and timestamps are stored. Strings that are not identifiers (spaces, URLs, over 256 characters) and unknown keys are rejected, and a rejection message never repeats the value. The setup fields and `project` are stored as sent. There are no fields for prompts, responses, account ids or money (weighted units are a proxy, not cost). Validation is by shape, not meaning: an identifier may contain `@`, `:` and `/`, so an email or a key-shaped string sent in `session_id` or `model` would be stored as given, as would one in a setup field. Send opaque ids there, never an email, account id or secret.
+Only identifiers, numbers and timestamps are stored. Strings that are not identifiers (spaces, URLs, over 256 characters) and unknown keys are rejected, and a rejection message never repeats the value. The setup fields and `project` are stored as sent, and reports on this machine show the project; `share` and `export` do not. There are no fields for prompts, responses, account ids or money (weighted units are a proxy, not cost). Validation is by shape, not meaning: an identifier may contain `@`, `:` and `/`, so an email or a key-shaped string sent in `session_id` or `model` would be stored as given, as would one in a setup field. Send opaque ids there, never an email, account id or secret.
 
 ## Python
 

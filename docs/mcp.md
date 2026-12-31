@@ -1,6 +1,6 @@
 # MCP server (`tokenscope mcp`)
 
-Status: **unreleased**. An MCP server that lets Claude Code, Codex or any MCP client ask TokenScope about your own token usage. It speaks JSON-RPC 2.0 over stdio (newline-delimited, protocol revision 2025-06-18; it also accepts 2024-11-05; 2025-03-26 is not offered because it allows JSON-RPC batches, which are not supported). Standard library only.
+An MCP server that lets Claude Code, Codex or any MCP client ask TokenScope about your own token usage. It speaks JSON-RPC 2.0 over stdio (newline-delimited, protocol revision 2025-06-18; it also accepts 2024-11-05; 2025-03-26 is not offered because it allows JSON-RPC batches, which are not supported). Standard library only.
 
 ## Set up
 

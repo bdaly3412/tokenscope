@@ -60,7 +60,7 @@ shown as `at least N` means some ledgers could not be read.
 | `--dry-run` | Report what is on disk and already in each ledger; write nothing. |
 | `--since DAYS` | Only ingest calls from the last N days. |
 | `--json` | One JSON object (`tokenscope.init.v1`) and nothing else on stdout. |
-| `--home PATH` | Hermes home, as for the other commands. |
+| `--home PATH` | Where the ledgers are kept, as for the other commands. |
 | `--claude-dir PATH`, `--codex-dir PATH`, `--opencode-dir PATH` | Where to look instead of the defaults. |
 
 In `--json`, each agent has `calls` (requests read from its files this run), `ingested` (new rows written; `null`

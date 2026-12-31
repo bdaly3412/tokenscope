@@ -213,7 +213,8 @@
         "dropped_events",
         "duplicate_events",
         "pruned_rows",
-        "capture"
+        "capture",
+        "limits"
       ],
       "additionalProperties": false,
       "properties": {
@@ -392,6 +393,54 @@
                 "type": "integer",
                 "minimum": 0
               }
+            }
+          }
+        },
+        "limits": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "What a process with the variables of this one applies. null when the ledger could not be read. The _from fields say where a value comes from: a variable of this process, one of an earlier run that the ledger stores, the size of a ledger that was filled under a higher limit, or the default. invalid: the variable has a value that is not accepted.",
+          "required": [
+            "retention_seconds",
+            "retention_seconds_from",
+            "max_bytes",
+            "max_bytes_from"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "retention_seconds": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1
+            },
+            "retention_seconds_from": {
+              "enum": [
+                "environment",
+                "ledger",
+                "ledger_size",
+                "default",
+                "invalid"
+              ]
+            },
+            "max_bytes": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1
+            },
+            "max_bytes_from": {
+              "enum": [
+                "environment",
+                "ledger",
+                "ledger_size",
+                "default",
+                "invalid"
+              ]
             }
           }
         }

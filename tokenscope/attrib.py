@@ -72,19 +72,24 @@ def task_bounds(row, weights, multipliers=None, meta=None):
     return lo, hi, claim_bounds(row, weights, mult)[1]
 
 
-def _root(sid, meta):
-    seen = set()
-    while sid not in seen and meta.get(sid) and meta[sid]['parent']:
-        seen.add(sid)
-        sid = meta[sid]['parent']
-    return sid
-
-
 def tree_ids(keys, meta):
-    """{session key: delegation-tree id} for (profile, session id) keys. Parents are recorded by bare session id, so an id
-    used by more than one profile cannot be placed in a tree: each such session stays a tree of its own."""
+    """{session key: delegation-tree id} for (profile, session id) keys. The id of a tree is the bare id of its first session, or
+    (profile, id) where several profiles have a session of that id. Then a parent is the one in the state.db that names it, and
+    a session whose own state.db says nothing of it stays a tree of its own: work of two profiles is never put together by an id."""
     shared = shared_ids(keys)
-    return {k: k if k[1] in shared else _root(k[1], meta) for k in keys}
+    several = shared | shared_ids(k for k in meta if isinstance(k, tuple))
+    name = lambda key: key if key[1] in several else key[1]  # noqa: E731
+    out = {}
+    for start in keys:
+        key, m, seen = start, session_meta(meta, start, shared), set()
+        while m and m.get('parent') and name(key) not in seen:
+            seen.add(name(key))
+            up = m.get('profile'), m['parent']
+            if up[0] is None and up[1] in several:  # the entry was merged from two profiles: whose parent it is, is not known
+                break
+            key, m = up, session_meta(meta, up, several)
+        out[start] = name(key)
+    return out
 
 
 def projects_report(rows, meta, weights=None, home_dir=None, top=8, multipliers=None):

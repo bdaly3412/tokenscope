@@ -11,7 +11,7 @@ from statistics import median
 
 from .attrib import _weighted_total
 from .diagnose import DEFAULT_WEIGHTS, _multiplier, usage_known
-from .measure import cache_write, session_key, silent_writers
+from .measure import cache_write, model_of, session_key, silent_writers
 from .sources import not_checked_text, output_coverage
 
 BASE_CUTS = (5_000, 10_000, 15_000)
@@ -62,7 +62,6 @@ def _delta(sessions, results, weights, mult, meta, refetch, summary, **policy):
     clip, mask, only = policy.pop('clip', None), policy.pop('mask', None), policy.pop('only', None)
     by = defaultdict(float)
     for key, calls in sessions.items():
-        sid = key[1]
         starts = [c['started_at'] or 0 for c in calls]
         events, pen = [], []
         for r in _results_of(results, key):
@@ -79,8 +78,7 @@ def _delta(sessions, results, weights, mult, meta, refetch, summary, **policy):
             by[c['profile']] += (_weighted_total(dict(s, output_tokens=_n(s, 'output_tokens') + extra), weights, mult, meta)
                                  - _weighted_total(c, weights, mult, meta))
         for j, x in pen:  # a share of clipped results is fetched again: one cache write + one later read
-            m = calls[j]['model'] or (meta.get(sid) or {}).get('model')
-            by[calls[j]['profile']] += x * refetch * (weights['cache_write'] + weights['cache_read']) * _multiplier(m, mult)
+            by[calls[j]['profile']] += x * refetch * (weights['cache_write'] + weights['cache_read']) * _multiplier(model_of(calls[j], meta), mult)
     return by
 
 
@@ -132,17 +130,17 @@ def whatif(rows, results, meta, days, weights=None, multipliers=None, summary=40
                                                  for p in sorted(profiles)},
                         total=round(sum(d.values())) if base and not dark else None))
     one_m = defaultdict(float)
-    for (_, sid), calls in mains.items():
-        model = (meta.get(sid) or {}).get('model') or calls[0]['model'] or ''
+    for calls in mains.values():
+        model = model_of(dict(calls[0], model=None), meta) or calls[0]['model'] or ''  # state.db says which variant (`[1m]`)
         if '[1m]' in model.lower() and max(_n(c, 'input_tokens') for c in calls) < ONE_M_CAP:
             for c in calls:
                 one_m[c['profile']] += _weighted_total(c, weights, multipliers, meta)
     bases, cut = defaultdict(list), defaultdict(lambda: defaultdict(float))
-    for (_, sid), calls in mains.items():
+    for calls in mains.values():
         p = calls[0]['profile']
         bases[p].append(min(_n(c, 'cached_input_tokens') + _n(c, 'cache_write_tokens') for c in calls[:5]))
         for c in calls:
-            m = _multiplier(c['model'] or (meta.get(sid) or {}).get('model'), multipliers)
+            m = _multiplier(model_of(c, meta), multipliers)
             for x in BASE_CUTS:  # the reduced tokens are priced as cache read; nothing else is charged (upper bound)
                 cut[p][x] -= min(x, _n(c, 'cached_input_tokens')) * weights['cache_read'] * m
     base_prompt = {p: dict(sessions=len(v), median_base=round(median(v)), delta={str(x): round(cut[p][x]) for x in BASE_CUTS})

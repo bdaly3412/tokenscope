@@ -316,6 +316,7 @@ FACTS = {
     'calls of unknown usage': {
         'cli models': lambda d: d['weighted_unknown_rows'], 'cli week': lambda d: d['unknown_usage_calls'],
         'cli projects': lambda d: d['total']['unknown_usage_rows'], 'cli report': _html('unknown usage'),
+        'cli optimise': lambda d: d['coverage']['unknown_usage_calls'] + d['coverage']['unknown_usage_calls_left_out'],
         'dashboard overview': lambda d: d['week']['unknown_usage_calls'], 'dashboard models': lambda d: d['weighted_unknown_rows'],
         'dashboard trust': lambda d: d['data_trust']['unknown_usage_calls'], 'mcp usage_summary': lambda d: d['totals']['unknown_usage_calls']},
     'tool results': {
@@ -399,6 +400,7 @@ ALLOWED = [
     (INGESTED, r'prompt_start', None, 'Hermes does not record what a session starts with (`support.prompt_start.reason`)'),
     (('codex', 'opencode'), r'capture\.(sessions|missing_tokens)', None,
      'only these two keep a total of their own to compare the calls with; the others are always `not_checked` (docs/measurement.md)'),
+    (INGESTED, r'limits\.retention_seconds$', None, 'calls read from an agent\'s files are kept for 90 days, others for 7 (docs/sdk.md)'),
     (INGESTED, r'(^|\.)main$', None, 'the main chat is the one of the default Hermes profile'),
 ]
 
@@ -551,12 +553,22 @@ def test_6_no_count_of_rows_is_more_than_the_rows(home, seed, surface):
 
 # ---- 7. Different things stay different --------------------------------------------------------------------------------
 
-def mixed(change=lambda part, c: {}, ingested=INGESTED):
-    """Three pieces of work, two in the default profile and one in another. `change` gives two of them the same name for something."""
+def mixed(change=lambda part, c: {}, ingested=INGESTED, subagents=False, priced=False):
+    """Three pieces of work, two in the default profile and one in another. `change` gives two of them the same name for something.
+    With `subagents`, each piece is the work of the subagents of one session. With `priced`, the models have prices, only the
+    state.db says which model a session used, and the last piece used the other one."""
+    other = {'model-a': 'model-b', 'model-b': 'model-a'}
+
     def build(h):
         parts = [[replace(c, session=f's{i}-{c.session}', cwd=f'/work/{i}/{"abc"[i]}-project', n=c.n + 100 * i, at=c.at + i)
                   for c in scenario(4 + i, sessions=2)] for i in range(3)]
         parts = [[replace(c, **change(i, c)) for c in part] for i, part in enumerate(parts)]
+        if subagents:
+            parts = [[replace(c, parent=f'{c.session[:2]}-parent') for c in part] for part in parts]
+        if priced:
+            parts = [[replace(c, named=False, model=other[c.model] if i == 2 else c.model) for c in part] for i, part in enumerate(parts)]
+            (h.home / 'tokenscope').mkdir()
+            (h.home / 'tokenscope' / 'limits.json').write_text('{"multipliers": {"model-a": 5, "model-b": 0.5}}', encoding='utf-8')
         h.add('hermes', parts[0] + parts[1]).add('hermes', parts[2], profile='second')
         for agent in ingested:
             h.add(agent, sum(parts, []))
@@ -570,6 +582,8 @@ SAME = {
     'folder name but for its case': lambda i, c: dict(cwd=f'/work/{("project", "Project")[i]}') if i < 2 else {},
     'session id in two profiles': lambda i, c: dict(session=f's0-session-4-{c.session[-1]}') if i == 2 else {},
 }
+for what in ('session id of subagents in two profiles', 'session id of models with a price in two profiles'):
+    SAME[what] = SAME['session id in two profiles']
 if os.name == 'nt':
     del SAME['folder name but for its case']  # one folder there
 
@@ -579,9 +593,19 @@ if os.name == 'nt':
 def test_7_a_shared_name_changes_no_number(home, surface, same):
     """The numbers of a report must not depend on what two different folders or sessions are called."""
     ingested = () if same.startswith('session') else INGESTED  # they have no profiles: there, one id is one session
-    different, alike = home(f'different {ingested}', mixed(ingested=ingested)), home(same, mixed(SAME[same], ingested))
+    subagents, priced = 'subagents' in same, 'price' in same
+    different = home(f'different {ingested} {subagents} {priced}', mixed(ingested=ingested, subagents=subagents, priced=priced))
+    alike = home(same, mixed(SAME[same], ingested, subagents, priced))
     wrong = difference(plain(different.once(surface)), plain(alike.once(surface)))
     assert not wrong, f'{surface} changes when two things have the same {same}: {", ".join(wrong[:4])}'
+
+
+def test_7_the_weights_of_a_shared_session_id_are_those_of_its_own_model(home):
+    """`optimise` and `profile` lost the price of a model that only the state.db names when two profiles used one session id."""
+    same = 'session id of models with a price in two profiles'
+    h = home(same, mixed(SAME[same], (), priced=True))
+    answers = {s: round(read(h.once(s))) for s, read in FACTS['weighted units'].items() if s not in ('cli windows', 'dashboard windows')}
+    assert max(answers.values()) - min(answers.values()) <= 8, answers  # sums of rounded days
 
 
 def test_the_tables_name_only_surfaces_that_exist():
