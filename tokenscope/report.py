@@ -13,6 +13,7 @@ from pathlib import Path
 
 from . import breakdown as bd, export, health, sources
 from .attrib import NO_PROJECT
+from .measure import share_text
 
 UTC = datetime.timezone.utc
 CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'"
@@ -59,7 +60,7 @@ def _n(v):
 
 
 def _pct(v):
-    return 'unknown' if v is None else f'{v:.0%}'
+    return share_text(v)
 
 
 def _s(v):
@@ -332,7 +333,7 @@ def build(home, only=None, days=14, now=None, multipliers=None, include_session_
             ('Profiles', f'<details><summary>{len(names)} profile{"" if len(names) == 1 else "s"}</summary>'
                          f'{e(", ".join(names))}</details>')]
     meta_dl = ''.join(f'<dt>{e(k)}</dt><dd>{v}</dd>' for k, v in info)
-    mrows = [[m['model'], f"{m['calls']:,}", _n(m['weighted']), 'unknown' if m['share_pct'] is None else f"{m['share_pct']}%",
+    mrows = [[m['model'], f"{m['calls']:,}", _n(m['weighted']), share_text(None if m['share_pct'] is None else m['share_pct'] / 100, 1),
               m['weighted_unknown_rows'], _pct(m['cache_read_share']), _n(m['avg_prompt_tokens']), _s(m['latency_p50_s']),
               _s(m['latency_p95_s'])] for m in models['models']]
     trows = [[d['day'], ('not covered by the ledger \u2014 unknown', 5)] if not d['covered'] else

@@ -15,7 +15,7 @@ from pathlib import Path
 
 from . import breakdown, dashboard_data as dd, health, refresh, sources
 from .attrib import waste_size
-from .measure import answered, figure, incomplete, public, span_text
+from .measure import answered, figure, incomplete, public, share_text, span_text
 from .optimise import clean
 
 SUPPORTED = ('2025-06-18', '2024-11-05')  # 2025-03-26 allowed JSON-RPC batches, which this server does not answer
@@ -126,7 +126,7 @@ def _units(d):
 
 
 def _pct(v):
-    return 'unknown' if v is None else f'{v * 100:.0f}%'
+    return share_text(v)
 
 
 def _new(d):

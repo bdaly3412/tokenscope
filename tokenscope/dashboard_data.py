@@ -5,7 +5,7 @@ import time
 
 from . import attrib, breakdown, health, roundtrip, sources, summary
 from .diagnose import DEFAULT_WEIGHTS, LABEL
-from .measure import UNBOUNDED, incomplete, least_share
+from .measure import UNBOUNDED, incomplete, least_share, percent
 
 MAX_RECS = 5
 TOP_SESSIONS = 10
@@ -30,13 +30,13 @@ def to_100(rows, truncated=False):
     remainder an 'other' row; otherwise rounding drift (+-1..2) is absorbed by the largest row. No weight at all
     (sum 0) or no rows stays as is, never 'other 100%'."""
     rows = [list(r) for r in rows]
-    rest = 100 - sum(p for _, p in rows)
+    rest = round(100 - sum(p for _, p in rows), 9)  # shares next to 0 and 100 have decimals
     if not rows or not sum(p for _, p in rows):
         return rows
     if truncated and rest >= 1:
         return rows + [['other', rest]]
     big = max(range(len(rows)), key=lambda k: rows[k][1])
-    rows[big][1] += rest
+    rows[big][1] = round(rows[big][1] + rest, 9) if rest else rows[big][1]
     return rows
 
 
@@ -47,7 +47,7 @@ def overview(home, only=None, days=7, now=None):
 
     def pick(d):  # by_project -> [[name, pct of weighted]], the same shape as by_model / by_profile
         total = d['weighted'] or 1
-        return {k: to_100([[n, round(100 * w / total)] for n, w in d[k]] if k == 'by_project' else d[k], d['truncated'][k] or (k == 'by_project' and sum(w for _, w in d[k]) < (d['weighted'] or 0)))  # left-out weight = cut
+        return {k: to_100([[n, percent(w, total)] for n, w in d[k]] if k == 'by_project' else d[k], d['truncated'][k] or (k == 'by_project' and sum(w for _, w in d[k]) < (d['weighted'] or 0)))  # left-out weight = cut
                 if k.startswith('by_') else d.get(k, []) if k.endswith('_profiles') else d[k] for k in keep}
 
     # The 24-hour filter requests identical windows. Build once so both comparisons share the same snapshot.

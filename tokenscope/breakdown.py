@@ -11,8 +11,8 @@ from . import projects
 from .attrib import tree_ids, weighted_bounds, weighted_or_none
 from .diagnose import DEFAULT_WEIGHTS, LABEL, _multiplier
 from .measure import cache_read_share as _cache_share  # over the calls that reported both; used by mcpserver too
-from .measure import (UNBOUNDED, add, answered, cache_write, figure, model_of, pct_range, pct_range_text, public, session_key,
-                      session_meta, shared_ids, silent_writers, span_text, tally, usage_known)
+from .measure import (UNBOUNDED, add, answered, cache_write, figure, model_of, pct_range, pct_range_text, percent, public, session_key,
+                      session_meta, share_text, shared_ids, silent_writers, span_text, tally, usage_known)
 from .sources import change_coverage, sid8
 
 REBUILD_MIN = 30_000  # cache-write tokens that count as a rebuild (diagnose's rebuild_min)
@@ -85,7 +85,7 @@ def models_report(rows, meta, multipliers=None):
                if answered(r) and r['ended_at'] is not None and r['started_at'] is not None and r['ended_at'] >= r['started_at']]
         out.append(dict(model=name, calls=len(rs), failed_calls=_failed(rs), weighted_bounds=public(span), **sums, unknown_rows=unknown, cache_read_share=_cache_share(rs),
                         weighted=None if w is None else round(w), weighted_unknown_rows=w_unknown,
-                        share_pct=round(100 * w / total, 1) if w is not None and total else None,
+                        share_pct=percent(w, total, 1) if w is not None and total else None,
                         avg_prompt_tokens=round(sum(inputs) / len(inputs)) if inputs else None,
                         latency_p50_s=_pct(lat, 0.5), latency_p95_s=_pct(lat, 0.95),
                         kinds={k: sum(r['kind'] == k for r in rs) for k in ('main', 'auxiliary')}))
@@ -334,10 +334,6 @@ def _field(d, key):
     return figure(d[key], (d.get('unknown_rows') or {}).get(key))
 
 
-def _share(v):
-    return 'unknown' if v is None else f'{v:.0%}'
-
-
 def _wt(m):
     """A point only when the interval is one: otherwise 'at least N' or 'between N and M'."""
     if m.get('weighted_bounds') and (m.get('weighted_unknown_rows') or m.get('unrecorded_profiles')):
@@ -351,8 +347,8 @@ def render_models(d):
         f"{m['model']:<28} calls {m['calls']:>6,} (main {m['kinds']['main']}, aux {m['kinds']['auxiliary']})  "
         f"in {_field(m, 'input_tokens')}  out {_field(m, 'output_tokens')}  cached {_field(m, 'cached_input_tokens')}  "
         f"cache-write {_field(m, 'cache_write_tokens')}  reasoning {_n(m['reasoning_tokens'])} "
-        f"(unknown rows {m['unknown_rows']['reasoning_tokens']})  cache-read {_share(m['cache_read_share'])}  "
-        f"weighted {_wt(m)} ({'unknown' if m['share_pct'] is None else str(m['share_pct']) + '%'})  avg prompt {_n(m['avg_prompt_tokens'])}  "
+        f"(unknown rows {m['unknown_rows']['reasoning_tokens']})  cache-read {share_text(m['cache_read_share'])}  "
+        f"weighted {_wt(m)} ({share_text(None if m['share_pct'] is None else m['share_pct'] / 100, 1)})  avg prompt {_n(m['avg_prompt_tokens'])}  "
         f"p50 {_n(m['latency_p50_s'])}s p95 {_n(m['latency_p95_s'])}s" for m in d['models']])
 
 
@@ -388,6 +384,6 @@ def render_trend(d):
     return '\n'.join([f"trend ({d['label']}), {d['days']} days ({d['timezone']}){chg}", _printable(d['sparkline'])] + [
         f"{b['day']}  not covered by the ledger (unknown)" if not b['covered'] else
         f"{b['day']}  calls {b['calls']:>5,}  weighted {_wt(b):>10}  in {_field(b, 'input_tokens')}  "
-        f"out {_field(b, 'output_tokens')}  cache-read {_share(b['cache_read_share'])}"
+        f"out {_field(b, 'output_tokens')}  cache-read {share_text(b['cache_read_share'])}"
         + (f"  ({', '.join(b['unrecorded_profiles'])} not recorded yet)" if b.get('unrecorded_profiles') else '')
         for b in d['buckets']])

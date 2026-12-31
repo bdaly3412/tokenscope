@@ -23,7 +23,7 @@ from pathlib import Path
 
 from . import anomalies, attrib, breakdown, capture, hermesconfig, latency, measure, modelcaps, outcomes, profile, projects, roundtrip, sources, summary
 from .diagnose import DEFAULT_WEIGHTS, LABEL, tokens_known
-from .measure import answered, figure, separate_sessions, session_meta, shared_ids
+from .measure import answered, figure, separate_sessions, session_meta, share_text, shared_ids
 
 SCHEMA = 'tokenscope.recommendations.v1'
 # Evidence levels, strongest first. 'experimentally_verified' needs a completed paired experiment with a predeclared
@@ -2295,7 +2295,7 @@ def _n(v):
 
 
 def _pct(v):
-    return 'unknown' if v is None else f'{100 * v:.1f}%'
+    return share_text(v, 1)
 
 
 _LEVEL_TEXT = {'experimentally_verified': 'experimentally verified', 'observed': 'observed', 'inferred': 'inferred (cause not verified)',
