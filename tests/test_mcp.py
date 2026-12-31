@@ -108,6 +108,28 @@ def test_agent_scoping_and_unknowns(home):
     assert [u['agent'] for u in ctx['unread']] == ['codex']
 
 
+def test_agents_recorded_through_the_sdk_are_named_beside_the_four_known_ones(tmp_path):
+    """Their calls were in the total of `usage_summary`, but no agent had them, and `compare_agents` said that nothing was recorded."""
+    sdk.record_many([dict(agent='bot', event_id=f'e{n}', session_id='s', model='m', outcome='success', started_at=time.time() - 600 + n,
+                          input_tokens=100, output_tokens=5, cached_input_tokens=0, cache_write_tokens=0) for n in range(3)], tmp_path)
+    use = call(tmp_path, 'usage_summary', days=3)['structuredContent']
+    assert sum(a['calls'] for a in use['by_agent'].values()) == use['totals']['calls'] == 3 == use['by_agent']['bot']['calls']
+    res = call(tmp_path, 'compare_agents', days=3)
+    bot = res['structuredContent']['agents']['bot']
+    assert (bot['calls'], bot['weighted'], bot['has_data']) == (3, 375, True) and 'SDK' in bot['caveat']
+    assert 'bot 3 calls, 375 units' in res['content'][0]['text']
+
+
+def test_a_model_and_a_day_carry_the_bounds_the_text_gives(tmp_path):
+    """`by_model` and `by_day` had `weighted: null` where the text and the commands say "between" or "at least"."""
+    sdk.record_many([dict(agent='codex', event_id=f'e{n}', session_id='s', model='m', outcome='success', started_at=time.time() - 600 + n,
+                          input_tokens=1000, output_tokens=5, cached_input_tokens=400) for n in range(3)], tmp_path)  # writes never reported
+    d = call(tmp_path, 'usage_summary', days=3)['structuredContent']
+    want = d['totals']['weighted_bounds']
+    assert want[0] > 0 and d['by_model'][0]['weighted'] is None and d['by_model'][0]['weighted_bounds'] == want
+    assert [sum(b['weighted_bounds'][i] for b in d['by_day'] if b['weighted_bounds']) for i in (0, 1)] == want
+
+
 def test_empty_home_is_unknown_not_error(tmp_path):
     res = call(tmp_path, 'compare_agents')
     assert res['isError'] is False

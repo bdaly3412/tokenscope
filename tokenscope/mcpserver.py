@@ -35,6 +35,7 @@ CAVEATS = {
     'codex': 'Read from Codex session files: no request timing, so no latency; cache writes are unknown on some builds.',
     'opencode': 'Read from the OpenCode database: token totals are a lower bound.',
 }
+SDK_CAVEAT = 'Recorded by the agent itself through the SDK or OTLP: only what it sends is known.'
 
 _DAYS = {'type': 'integer', 'minimum': 1, 'maximum': 90, 'default': 7, 'description': 'How many days back to look (1-90).'}
 # Tools that also read transcripts / tool results (the slow scan) look back at most 30 days.
@@ -69,7 +70,7 @@ TOOLS = [
           'Use when the user asks about prompt caching: cache-read share of input, cache-write tokens, per day and per '
           'model, and idle-gap cache rebuilds.', {'days': _DAYS30, 'agent': _AGENT}),
     _tool('compare_agents', 'Compare agents',
-          'Use when the user asks how Hermes, Claude Code, Codex and OpenCode compare: calls, weighted tokens, cache share, '
+          'Use when the user asks how Hermes, Claude Code, Codex, OpenCode and agents recorded through the SDK compare: calls, weighted tokens, cache share, '
           'unknown counts and what each source can and cannot measure (for example no latency from transcripts).',
           {'days': _DAYS}),
 ]
@@ -113,8 +114,10 @@ def _agg(home, only, days, now):
     return incomplete(out, _agents(sources.unreadable(home, only, since)))
 
 
-def _by_agent(home, days, now, names=COMPARED):
-    return {a: _agg(home, _only(home, a), days, now) for a in names}
+def _by_agent(home, days, now):
+    """The four known agents, each also when nothing is recorded for it, then every agent recorded through the SDK."""
+    others = [n[6:] for n, _ in sources.profile_dirs(home) if n.startswith('agent:') and n[6:] not in COMPARED]
+    return {a: _agg(home, _only(home, a), days, now) for a in (*COMPARED, *others)}
 
 
 def _num(v):
@@ -147,11 +150,11 @@ def usage_summary(home, a, now):
     total = _agg(home, only, a['days'], now)
     models = dd.models(home, only, a['days'], now)['models'][:10]
     trend = dd.trend(home, only, a['days'], now)
-    days = [{k: b[k] for k in ('day', 'covered', 'calls', 'weighted', 'weighted_unknown_rows', 'input_tokens', 'output_tokens')}
+    days = [{k: b[k] for k in ('day', 'covered', 'calls', 'weighted', 'weighted_bounds', 'weighted_unknown_rows', 'input_tokens', 'output_tokens')}
             | {'unrecorded_profiles': _agents(b.get('unrecorded_profiles', ()))} for b in trend['buckets']]
     out = dict(days=a['days'], agent=a['agent'], note=NOTE, totals=total,
                by_agent=_by_agent(home, a['days'], now) if a['agent'] == 'all' else None,
-               by_model=[{k: m[k] for k in ('model', 'calls', 'weighted', 'weighted_unknown_rows', 'share_pct', 'input_tokens', 'output_tokens')} for m in models],
+               by_model=[{k: m[k] for k in ('model', 'calls', 'weighted', 'weighted_bounds', 'weighted_unknown_rows', 'share_pct', 'input_tokens', 'output_tokens')} for m in models],
                by_day=days)
     text = (f"Last {a['days']} days ({a['agent']}): {total['calls']:,} calls, {_units(total)} weighted units "
             f"({total['unknown_usage_calls']} calls with unknown usage). " +
@@ -260,7 +263,7 @@ def cache_efficiency(home, a, now):
 def compare_agents(home, a, now):
     agents = {}
     for name, v in _by_agent(home, a['days'], now).items():
-        agents[name] = dict(v, latency_available=v['latency_p50_s'] is not None, caveat=CAVEATS[name],
+        agents[name] = dict(v, latency_available=v['latency_p50_s'] is not None, caveat=CAVEATS.get(name, SDK_CAVEAT),
                             has_data=v['calls'] > 0)
     out = dict(days=a['days'], note=NOTE + ' Agents report different fields, so compare shares, not absolute totals.', agents=agents)
     text = (f"Last {a['days']} days: " + '; '.join(f"{n} {v['calls']:,} calls, {_units(v)} units, cache {_pct(v['cache_read_share'])}"

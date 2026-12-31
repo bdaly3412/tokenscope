@@ -26,12 +26,12 @@ All tools take `days` (1-90, default 7; `context_waste`, `recommendations` and `
 
 | Tool | Use it when you ask | Returns |
 | --- | --- | --- |
-| `usage_summary` | how many tokens, and where | totals, per day, per model (top 10), per agent; calls with unknown usage |
+| `usage_summary` | how many tokens, and where | totals, per day, per model (top 10), per agent, one recorded through the SDK included; calls with unknown usage |
 | `expensive_sessions` (`limit` 1-50, default 10) | which sessions used the most | session id (8 hex), agent, model, calls, weighted units, peak prompt size, cache rebuilds, duration; `unattributed`: the calls that name no session |
 | `context_waste` | why context fills up | repeated reads, very large tool results, idle-gap cache rebuilds (counts and token estimates), plus the [context status](context-alert.md#context-status) of each agent's latest main chat |
 | `recommendations` | what to change | the `optimise` problems with their findings: how they are related, evidence level, impact, risk, limitations, how to verify |
 | `cache_efficiency` | how well caching works | cache-read share, cache-write tokens, per day and model, idle rebuilds |
-| `compare_agents` | how Hermes, Claude Code, Codex and OpenCode compare | calls, weighted units, cache share, unknown counts and what each source cannot measure |
+| `compare_agents` | how Hermes, Claude Code, Codex, OpenCode and agents recorded through the SDK compare | calls, weighted units, cache share, unknown counts and what each source cannot measure |
 
 Weighted units are a proxy for token load, not billing; no dollar or savings figure is ever returned. Missing usage stays `null` and is counted as unknown, never as zero. Claude Code and Codex are read from transcripts, so they have no latency (`latency_available: false`), and some of their token fields can be unknown. OpenCode records call times, and its token totals are a lower bound.
 
