@@ -236,3 +236,75 @@ def test_another_model_version_or_many_faults_stop_after_the_first_arm_block(sta
     assert code == 1 and why in text and 'stopped after 1 of 4 arm-blocks' in text
     assert len(list((stand_in.home / 'tokenscope' / 'eval').glob('focused-146.*.json'))) == 1
     assert out['report']['no_result'] and out['report']['recommendations'] == {'python-fix': None}
+
+
+def fake_runs(monkeypatch, after=lambda n: None):
+    """Arm-blocks that cost no time: every attempt is answered and passes. `after(n)` is called when the nth is stored."""
+    from tokenscope import compressexp as cx, evalharness as ev
+    made = []
+
+    def run_suite(home, sp, label, run_id, extra_env, version_cmd, **kw):
+        t = 1_700_000_000 + 10_000 * len(made)
+        made.append(run_id)
+        attempts = [dict(task=n, attempt=1, passed=True, reason='passed', started_at=t + 60.0 * i, ended_at=t + 60.0 * i + 50, exit_code=0,
+                         agent_version=ev.agent_version(version_cmd, BENCH, dict(os.environ)), fault=False, cost=dict(
+                             status='known', weighted=(9000.0 if label == 'broad' else 5000.0) + 37 * i, ttfc_s=[], calls=1, failed_calls=0, models=['claude-sonnet-5-6'],
+                             first_prompt_tokens=40000 if label == 'broad' else 20000)) for i, n in enumerate(experiment.names())]
+        m = dict(version=1, run_id=run_id, suite='focused-146', suite_sha256=ev.suite_hash(ev.load_suite(sp)), label=label, attribution=ev.ATTRIBUTION,
+                 env={k: cx.hashlib.sha256(v.encode()).hexdigest() for k, v in extra_env.items()}, started_at=t, ended_at=t, started='x', ended='y',
+                 pricing=ev.pricing.record({}, ['agent:claude-code']), attempts=attempts)
+        ev.eval_dir(home).mkdir(parents=True, exist_ok=True)
+        (ev.eval_dir(home) / f'{run_id}.json').write_text(json.dumps(m), encoding='utf-8')
+        after(len(made))
+    monkeypatch.setattr(ev, 'run_suite', run_suite)
+    monkeypatch.setattr(ev, 'VERSION_PAUSE', 0)
+    return made
+
+
+def claude_says(tmp_path, text):
+    (tmp_path / 'bin' / 'claude').write_text(f'#!/bin/sh\n{text}\n', encoding='utf-8')
+
+
+def test_a_note_cut_off_by_a_full_disk_does_not_lose_the_finished_runs(stand_in, tmp_path, monkeypatch, capsys):
+    """The version was also kept in a file of its own, written at every start. Empty, it read as another version: only --restart
+    was left, which throws the finished runs away."""
+    made = fake_runs(monkeypatch, after=lambda n: n == 2 and (_ for _ in ()).throw(KeyboardInterrupt()))
+    claude_says(tmp_path, 'echo 1.0')
+    with pytest.raises(KeyboardInterrupt):
+        stand_in()
+    (tmp_path / 'state' / 'experiment-version').write_text('')
+    code, out = stand_in()
+    assert code == 0, capsys.readouterr().out
+    assert len(made) == 4 and out['agent_version'] == '1.0' and out['report']['recommendations']['python-fix']
+
+
+def test_the_report_can_be_made_again_after_an_update_and_an_unfinished_experiment_cannot_go_on(stand_in, tmp_path, monkeypatch, capsys):
+    made = fake_runs(monkeypatch, after=lambda n: n == 2 and (_ for _ in ()).throw(KeyboardInterrupt()))
+    claude_says(tmp_path, 'echo 1.0')
+    with pytest.raises(KeyboardInterrupt):
+        stand_in()
+    claude_says(tmp_path, 'echo 1.1')
+    assert stand_in()[0] == 1 and len(made) == 2
+    text = capsys.readouterr().out
+    assert 'the agent is version 1.1; this experiment started with 1.0' in text and '--restart' not in text  # going back to 1.0 loses nothing
+    claude_says(tmp_path, 'echo 1.0')
+    assert stand_in()[0] == 0 and len(made) == 4
+    claude_says(tmp_path, 'echo 1.1')
+    (tmp_path / 'state' / 'experiment-summary.json').unlink()
+    code, out = stand_in()
+    assert code == 0 and len(made) == 4 and out['agent_version'] == '1.0'
+
+
+def test_a_version_command_that_fails_starts_nothing_and_says_so(stand_in, tmp_path, monkeypatch, capsys):
+    made = fake_runs(monkeypatch)
+    claude_says(tmp_path, 'exit 1')
+    assert stand_in() == (1, None) and not made and 'version cannot be read' in capsys.readouterr().out
+
+
+def test_only_a_run_that_was_cut_off_is_told_to_restart(stand_in, tmp_path, monkeypatch, capsys):
+    from tokenscope import outcomes
+    outcomes.record_outcome(stand_in.home, 'focused-146.broad.b0.allocate.1', True, kind='eval', start=1.0, end=2.0,
+                            labels=dict(suite='focused-146', run='focused-146.broad.b0', task='allocate', attempt='1', config='broad'))
+    claude_says(tmp_path, 'echo 1.0')
+    assert stand_in() == (1, None)
+    assert 'focused-146.broad.b0 was cut off' in capsys.readouterr().out

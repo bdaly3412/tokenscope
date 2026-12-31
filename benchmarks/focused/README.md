@@ -53,6 +53,9 @@ Leave the terminal open: it prints little until the end, and waits ten minutes b
 cold cache. The same command continues after a stop between arm-blocks; one cut off inside a block needs `--restart`,
 which runs all 144 again. The summary is `experiment-summary.json`.
 
+Run it from a checkout that nothing else changes until the end: every attempt loads the scripts, the tasks and TokenScope from there. If TokenScope's rules for
+cost changed in between, the command starts no more runs. A Claude Code that updates itself during the runs ends them too, so turn that off first.
+
 `experiment.json` declares what has to hold: in every pair the focused first prompt is smaller, by 7,500 tokens on average; one model; one
 Claude Code version, so do not update it before the end; at most 3% of the runs stopped by a machine or provider fault. Model, version and
 faults are judged after every 36 runs, the prompts after 72, and all of it at the end. If something fails or is unknown, no more runs
