@@ -1,0 +1,79 @@
+=== prompt ===
+Fix `path(edges, start, goal)` in solution.py. `edges` is a list of (a, b, cost) one-way edges with non-negative costs;
+there may be several between two nodes. Return (total_cost, [start, ..., goal]) for a cheapest route, (0, [start]) when
+start equals goal, and None when there is no route. A negative cost anywhere raises ValueError.
+=== start ===
+def path(edges, start, goal):
+    graph = {}
+    for a, b, cost in edges:
+        graph.setdefault(a, {})[b] = cost
+        graph.setdefault(b, {})[a] = cost
+    node, total, route = start, 0, [start]
+    while node != goal:
+        nxt = min(graph[node], key=graph[node].get)
+        total += graph[node].pop(nxt)
+        route.append(nxt)
+        node = nxt
+    return total, route
+=== right ===
+import heapq
+import itertools
+
+
+def path(edges, start, goal):
+    graph = {}
+    for a, b, cost in edges:
+        if cost < 0:
+            raise ValueError(cost)
+        graph.setdefault(a, []).append((b, cost))
+    tie = itertools.count()
+    queue, seen = [(0, next(tie), start, [start])], set()
+    while queue:
+        total, _, node, route = heapq.heappop(queue)
+        if node == goal:
+            return total, route
+        if node not in seen:
+            seen.add(node)
+            for b, cost in graph.get(node, ()):
+                heapq.heappush(queue, (total + cost, next(tie), b, route + [b]))
+    return None
+=== right2 ===
+def path(edges, start, goal):
+    if any(c < 0 for _, _, c in edges):
+        raise ValueError('negative cost')
+    best = {start: (0, [start])}
+    changed = True
+    while changed:
+        changed = False
+        for a, b, c in edges:
+            if a in best and (b not in best or best[a][0] + c < best[b][0]):
+                best[b] = (best[a][0] + c, best[a][1] + [b])
+                changed = True
+    return best.get(goal)
+=== wrong ===
+import heapq
+
+
+def path(edges, start, goal):
+    graph = {}
+    for a, b, cost in edges:
+        graph.setdefault(a, {})[b] = cost
+    queue, seen = [(0, [start])], set()
+    while queue:
+        total, route = heapq.heappop(queue)
+        node = route[-1]
+        if node == goal:
+            return total, route
+        if node not in seen:
+            seen.add(node)
+            for b, cost in graph.get(node, {}).items():
+                heapq.heappush(queue, (total + cost, route + [b]))
+    return None
+=== check ===
+edges = [('a', 'b', 5), ('a', 'c', 1), ('c', 'b', 1), ('b', 'd', 1), ('a', 'b', 9)]
+assert solution.path(edges, 'a', 'd') == (3, ['a', 'c', 'b', 'd'])
+assert solution.path([('a', 'b', 1), ('a', 'b', 4)], 'a', 'b') == (1, ['a', 'b'])
+assert solution.path(edges, 'd', 'a') is None and solution.path(edges, 'z', 'a') is None
+assert solution.path(edges, 'a', 'a') == (0, ['a']) and solution.path([], 'q', 'q') == (0, ['q'])
+assert solution.path([(1, 2, 0), (2, 1, 0), (2, 3, 0)], 1, 3) == (0, [1, 2, 3])
+raises(ValueError, solution.path, [('a', 'b', 1), ('x', 'y', -1)], 'a', 'b')

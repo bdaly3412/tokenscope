@@ -1,0 +1,69 @@
+=== prompt ===
+Fix `to13(isbn)` in solution.py. It takes an ISBN-10 or ISBN-13 and returns the 13 digits without separators. Single
+hyphens or spaces between characters are allowed; leading, trailing or doubled separators are not. An ISBN-10 has nine
+digits and a check character (a digit, or X or x for ten) with 10*d1 + 9*d2 + ... + 1*d10 divisible by 11; it converts to
+978 + the nine digits + a new check digit. An ISBN-13 starts with 978 or 979 and its digits weighted 1,3,1,3,... sum to a
+multiple of 10. Anything else raises ValueError.
+=== start ===
+def to13(isbn):
+    digits = isbn.replace('-', '')
+    if len(digits) == 10:
+        body = '978' + digits[:9]
+        total = sum(int(d) * (1 if i % 2 else 3) for i, d in enumerate(body))
+        return body + str(10 - total % 10)
+    return digits
+=== right ===
+import re
+
+
+def check13(body):
+    return str(-sum(int(d) * (3 if i % 2 else 1) for i, d in enumerate(body)) % 10)
+
+
+def to13(isbn):
+    if not re.fullmatch(r'[0-9Xx]([- ]?[0-9Xx])*', isbn):
+        raise ValueError(isbn)
+    s = isbn.replace('-', '').replace(' ', '').upper()
+    if re.fullmatch(r'[0-9]{9}[0-9X]', s):
+        if sum((10 - i) * (10 if d == 'X' else int(d)) for i, d in enumerate(s)) % 11:
+            raise ValueError(isbn)
+        return '978' + s[:9] + check13('978' + s[:9])
+    if re.fullmatch(r'97[89][0-9]{10}', s) and check13(s[:12]) == s[12]:
+        return s
+    raise ValueError(isbn)
+=== right2 ===
+DIGITS = '0123456789'
+
+
+def to13(isbn):
+    parts = isbn.replace(' ', '-').split('-')
+    if not all(parts):
+        raise ValueError('separator')
+    s = ''.join(parts)
+    total = lambda t: sum(int(d) * w for d, w in zip(t, [1, 3] * 7))
+    if len(s) == 10 and set(s[:9]) <= set(DIGITS) and s[9] in DIGITS + 'Xx':
+        values = [int(d) for d in s[:9]] + [10 if s[9] in 'Xx' else int(s[9])]
+        if sum(v * w for v, w in zip(values, range(10, 0, -1))) % 11 == 0:
+            body = '978' + s[:9]
+            return body + DIGITS[-total(body) % 10]
+    elif len(s) == 13 and set(s) <= set(DIGITS) and s[:3] in ('978', '979') and total(s) % 10 == 0:
+        return s
+    raise ValueError(isbn)
+=== wrong ===
+def to13(isbn):
+    s = isbn.replace('-', '').replace(' ', '').upper()
+    check = lambda body: str(-sum(int(d) * (3 if i % 2 else 1) for i, d in enumerate(body)) % 10)
+    if len(s) == 10:
+        if sum((10 - i) * (10 if d == 'X' else int(d)) for i, d in enumerate(s)) % 11:
+            raise ValueError(isbn)
+        return '978' + s[:9] + check('978' + s[:9])
+    if len(s) == 13 and check(s[:12]) == s[12]:
+        return s
+    raise ValueError(isbn)
+=== check ===
+assert solution.to13('0-306-40615-2') == '9780306406157' and solution.to13('080442957x') == '9780804429573'
+assert solution.to13('978 0 306 40615 7') == '9780306406157' and solution.to13('9791090636071') == '9791090636071'
+assert solution.to13('0000000000') == '9780000000002'
+for bad in ('', '0306406153', '9780306406158', '-0306406152', '0306406152 ', '0--306406152', '03064X6152',
+            '9771234567003', '030640615', '0_306406152'):
+    raises(ValueError, solution.to13, bad)

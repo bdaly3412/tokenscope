@@ -1,0 +1,44 @@
+=== prompt ===
+Fix `natural(names)` in solution.py. It returns a new list of the strings sorted the way a person reads them: runs of
+ASCII digits compare by their value, everything else compares case-insensitively, and a digit run sorts before other text
+at the same position. Strings that are equal under these rules keep their original order. The input is not changed.
+=== start ===
+import re
+
+
+def natural(names):
+    names.sort(key=lambda s: [int(p) if p.isdigit() else p for p in re.split(r'(\d+)', s)])
+    return names
+=== right ===
+import re
+
+
+def key(s):
+    return [(0, int(p), '') if i % 2 else (1, 0, c) for i, p in enumerate(re.split(r'([0-9]+)', s))
+            for c in ([p] if i % 2 else p.casefold())]
+
+
+def natural(names):
+    return sorted(names, key=key)
+=== right2 ===
+import re
+
+TOKEN = re.compile(r'([0-9]+)|([^0-9])', re.DOTALL)
+
+
+def natural(names):
+    return sorted(names, key=lambda s: tuple((0, int(d)) if d else (1, c.lower()) for d, c in TOKEN.findall(s)))
+=== wrong ===
+import re
+
+
+def natural(names):
+    return sorted(names, key=lambda s: [int(p) if p.isdigit() else p for p in re.split(r'([0-9]+)', s)])
+=== check ===
+data = ['a10', 'A2', 'a1']
+assert solution.natural(data) == ['a1', 'A2', 'a10'] and data == ['a10', 'A2', 'a1']
+assert solution.natural(['x', '2', '10', '1a']) == ['1a', '2', '10', 'x']
+assert solution.natural(['ab', 'a1']) == ['a1', 'ab']
+assert solution.natural(['a-b', 'a1', 'a']) == ['a', 'a1', 'a-b']
+assert solution.natural(['B', 'a01', 'A1', 'a1']) == ['a01', 'A1', 'a1', 'B']
+assert solution.natural([]) == []

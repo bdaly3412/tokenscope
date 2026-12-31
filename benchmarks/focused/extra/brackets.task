@@ -1,0 +1,80 @@
+=== prompt ===
+Fix `first_error(code)` in solution.py. It checks that (), [] and {} in a piece of code are matched. Brackets inside
+strings and comments are ignored: a string starts with ' or " and ends at the same character, a backslash inside it
+escaping the next character; a comment starts with # outside a string and runs to the end of the line. Return None if all
+is well, otherwise the index of the first closing bracket that does not match, or, if none, of the earliest bracket or
+quote that is never closed.
+=== start ===
+def first_error(code):
+    stack = []
+    for i, c in enumerate(code):
+        if c in '([{':
+            stack.append(c)
+        elif c in ')]}':
+            if not stack or stack.pop() + c not in ('()', '[]', '{}'):
+                return i
+    return len(code) if stack else None
+=== right ===
+PAIRS = {')': '(', ']': '[', '}': '{'}
+
+
+def first_error(code):
+    stack, i = [], 0
+    while i < len(code):
+        c = code[i]
+        if c in '\'"':
+            j = i + 1
+            while j < len(code) and code[j] != c:
+                j += 2 if code[j] == '\\' else 1
+            if j >= len(code):
+                return stack[0][1] if stack else i
+            i = j
+        elif c == '#':
+            end = code.find('\n', i)
+            i = len(code) if end < 0 else end
+        elif c in '([{':
+            stack.append((c, i))
+        elif c in PAIRS:
+            if not stack or stack.pop()[0] != PAIRS[c]:
+                return i
+        i += 1
+    return stack[0][1] if stack else None
+=== right2 ===
+import re
+
+TOKEN = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|#[^\n]*|[()\[\]{}"\']', re.DOTALL)
+
+
+def first_error(code):
+    open_at = []
+    for m in TOKEN.finditer(code):
+        t = m.group()
+        if t in ('(', '[', '{'):
+            open_at.append((t, m.start()))
+        elif t in (')', ']', '}'):
+            if not open_at or open_at.pop()[0] + t not in ('()', '[]', '{}'):
+                return m.start()
+        elif t in ('"', "'"):
+            return open_at[0][1] if open_at else m.start()
+    return open_at[0][1] if open_at else None
+=== wrong ===
+import re
+
+
+def first_error(code):
+    clean = re.sub(r'"[^"]*"|\'[^\']*\'|#[^\n]*', lambda m: ' ' * len(m.group()), code)
+    stack = []
+    for i, c in enumerate(clean):
+        if c in '([{':
+            stack.append((c, i))
+        elif c in ')]}':
+            if not stack or stack.pop()[0] + c not in ('()', '[]', '{}'):
+                return i
+    return stack[0][1] if stack else None
+=== check ===
+f = solution.first_error
+assert f('a[{(1)}]') is None and f('') is None
+assert f('(]') == 1 and f(')') == 0 and f('x((') == 1 and f('()[') == 2
+assert f('")" + \'(\' # ]\n()') is None
+assert f('"a\\")" )') == 7 and f('"#" )') == 4 and f("# '\n(") == 4
+assert f('x = "ab') == 4 and f('("') == 0 and f('"\\\\" (') == 5

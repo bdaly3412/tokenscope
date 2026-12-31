@@ -8,7 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 PARTS = ('prompt', 'start', 'right', 'right2', 'wrong', 'check')
-FOLDERS = ('tasks', 'screen')
+FOLDERS = ('tasks', 'screen', 'extra')
 RAISES = '''import sys
 sys.path.insert(0, {work!r})
 {imports}

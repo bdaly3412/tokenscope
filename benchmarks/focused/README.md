@@ -38,6 +38,21 @@ show harm.
 The summary (`screen-1-summary.json`) lists failures per task. The screen only decides what kind of task to write next;
 its runs are part of no comparison. Calibration starts again, under a new `--run-id`, once 20 new tasks are written.
 
+## The comparison: 144 runs
+
+The screen passed everything too, so the owner chose a narrower claim: 36 small Python bug fixes, both arms, two blocks
+(the [amendment](../../docs/experiment-protocols.md#amendment-2026-12-31-before-any-comparison-run)). `suite.json` and
+`experiment.json` fix it, and `extra/` holds the 11 tasks added for it.
+
+```bash
+python3 benchmarks/focused/experiment.py                  # checks the graders and prints the plan, calls no model
+python3 benchmarks/focused/experiment.py --confirm-spend  # 144 runs on your quota, then the report
+```
+
+Leave the terminal open: it prints little until the end, and waits ten minutes between arm-blocks so each starts with a
+cold cache. The same command continues after a stop between arm-blocks; one cut off inside a block needs `--restart`,
+which runs all 144 again. The summary is `experiment-summary.json`.
+
 Results stay in `~/.local/share/tokenscope-focused/` (`FOCUSED_STATE` moves it): a TokenScope home of its own, so
 `tokenscope eval list --home ~/.local/share/tokenscope-focused/home` shows the runs.
 
@@ -46,5 +61,4 @@ The agent keeps your normal settings, with edits limited to the task folder, com
 ## Limits
 
 - All 20 tasks in `tasks/` are one-file Python fixes, and too easy (see screening above).
-- The full experiment needs at least 36 more tasks (56 in all, 86 planned). They are not written.
 - Claude Code transcripts record no failed API calls, so those are not in the cost.

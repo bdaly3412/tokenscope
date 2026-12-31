@@ -1,0 +1,42 @@
+=== prompt ===
+Fix `percentile(values, p)` in solution.py. It returns the p-th percentile (0 to 100 inclusive) by linear interpolation
+between closest ranks: with the values sorted, the rank is (n - 1) * p / 100, and a fractional rank interpolates between
+its two neighbours. It raises ValueError for no values or p outside 0..100. The input may be any iterable and must not be
+changed.
+=== start ===
+def percentile(values, p):
+    values.sort()
+    return values[int(len(values) * p / 100)]
+=== right ===
+def percentile(values, p):
+    data = sorted(values)
+    if not data or not 0 <= p <= 100:
+        raise ValueError('bad input')
+    rank = (len(data) - 1) * p / 100
+    low = int(rank)
+    high = min(low + 1, len(data) - 1)
+    return data[low] + (data[high] - data[low]) * (rank - low)
+=== right2 ===
+import math
+
+
+def percentile(values, p):
+    data = sorted(values)
+    if not data or p < 0 or p > 100:
+        raise ValueError(p)
+    rank = p * (len(data) - 1) / 100
+    a, b = data[math.floor(rank)], data[math.ceil(rank)]
+    return a * (math.ceil(rank) - rank) + b * (rank - math.floor(rank)) if a != b else a
+=== wrong ===
+def percentile(values, p):
+    data = sorted(values)
+    if not data or not 0 <= p <= 100:
+        raise ValueError('bad input')
+    return data[round((len(data) - 1) * p / 100)]
+=== check ===
+data = [40, 10, 30, 20]
+assert solution.percentile(data, 50) == 25 and data == [40, 10, 30, 20]
+assert solution.percentile(iter(data), 0) == 10 and solution.percentile(data, 100) == 40
+assert abs(solution.percentile(data, 90) - 37) < 1e-9 and solution.percentile([7], 33) == 7
+for bad in (([], 50), ([1], -1), ([1], 101)):
+    raises(ValueError, solution.percentile, *bad)

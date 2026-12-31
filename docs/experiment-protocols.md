@@ -3,7 +3,7 @@
 Three experiments, fixed before any data: [#144](https://github.com/bdaly3412/tokenscope/issues/144) batching,
 [#145](https://github.com/bdaly3412/tokenscope/issues/145) context compression and
 [#146](https://github.com/bdaly3412/tokenscope/issues/146) focused against broad agents. **None has been run. Every run spends model
-quota and needs the owner's approval.** Where the sizes come from: [experiment design](experiment-design.md#4-quality-no-worse-and-both-at-once).
+quota and needs the owner's approval.** #146 was amended before its comparison (below). Where the sizes come from: [experiment design](experiment-design.md#4-quality-no-worse-and-both-at-once).
 
 **Decide** marks a choice for the owner, with a recommendation. Once the first run of an experiment starts, its protocol does not
 change; a correction is a new experiment with a new name.
@@ -137,6 +137,26 @@ harmless and 20% cheaper. If tasks are as unsteady as 26%, 60%.
 
 The calibration tasks, graders and command are in [benchmarks/focused](../benchmarks/focused/README.md). Claude Code records no failed calls
 in transcripts, so they are not in the cost.
+
+### Amendment, 2026-12-31, before any comparison run
+
+The calibration passed 40 of 40 runs. Six harder multi-file tasks then passed 12 of 12, at 80,959 weighted units and 6.5 calls a run
+against 47,249 and 4.3. None of these runs is part of the comparison. The owner chose a smaller experiment with a narrower claim
+instead of much larger tasks. Where this differs from the text above, this applies:
+
+| Choice | Value |
+|---|---|
+| Claim | on **small Python bug fixes that the model nearly always solves**, `focused` is no worse by 10 points and cheaper |
+| Tasks | 36: the 20 calibration tasks, five of the six screened (`refunds` shares its idea with `allocate`) and 11 more |
+| Size | 36 tasks x 2 arms x 2 blocks = **144 runs**; the replacement rule for a baseline above 95% is dropped |
+| Verdicts | the report of `compress-experiment` (its quality rule is now the `guarded` rule) and its cost verdicts |
+| Early stop | none |
+| Exposure | every pair: the focused first prompt is smaller, by 7,500 tokens on average (`experiment.py` checks it) |
+| Agent version | the one installed when the first comparison run starts, the same for every run |
+
+It does **not** show that quality holds on harder work: large codebases, long tasks, or tasks that need skills or connected tools.
+36 is the smallest number that can show "no worse" at this margin, and only if `focused` loses no attempt that `broad` passed. One
+lost attempt more leaves quality not shown.
 
 ## #144 Tool batching
 

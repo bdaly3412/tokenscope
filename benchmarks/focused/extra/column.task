@@ -1,0 +1,74 @@
+=== prompt ===
+Fix `name(n)` and `number(text)` in solution.py. They convert between positive column numbers and spreadsheet column
+names: 1 is A, 26 is Z, 27 is AA, 702 is ZZ, 703 is AAA. number accepts lower case too. name raises ValueError for n < 1;
+number raises ValueError for empty text or any character that is not an ASCII letter.
+=== start ===
+def name(n):
+    out = ''
+    while n:
+        n, r = divmod(n, 26)
+        out = chr(ord('A') + r - 1) + out
+    return out
+
+
+def number(text):
+    n = 0
+    for c in text:
+        n = n * 26 + ord(c) - ord('A') + 1
+    return n
+=== right ===
+def name(n):
+    if n < 1:
+        raise ValueError(n)
+    out = ''
+    while n:
+        n, r = divmod(n - 1, 26)
+        out = chr(ord('A') + r) + out
+    return out
+
+
+def number(text):
+    if not text or not (text.isascii() and text.isalpha()):
+        raise ValueError(text)
+    n = 0
+    for c in text.upper():
+        n = n * 26 + ord(c) - ord('A') + 1
+    return n
+=== right2 ===
+import string
+
+LETTERS = string.ascii_uppercase
+
+
+def name(n):
+    if n <= 0:
+        raise ValueError('positive only')
+    head, tail = divmod(n - 1, 26)
+    return (name(head) if head else '') + LETTERS[tail]
+
+
+def number(text):
+    if not text or any(c not in string.ascii_letters for c in text):
+        raise ValueError('letters only')
+    return sum((LETTERS.index(c) + 1) * 26 ** i for i, c in enumerate(reversed(text.upper())))
+=== wrong ===
+def name(n):
+    out = ''
+    while n > 0:
+        n, r = divmod(n - 1, 26)
+        out = chr(ord('A') + r) + out
+    return out
+
+
+def number(text):
+    n = 0
+    for c in text.upper():
+        n = n * 26 + ord(c) - ord('A') + 1
+    return n
+=== check ===
+for n, t in ((1, 'A'), (26, 'Z'), (27, 'AA'), (52, 'AZ'), (702, 'ZZ'), (703, 'AAA'), (18278, 'ZZZ')):
+    assert solution.name(n) == t and solution.number(t) == n and solution.number(t.lower()) == n
+for bad in (0, -1):
+    raises(ValueError, solution.name, bad)
+for bad in ('', 'A1', 'é', ' A'):
+    raises(ValueError, solution.number, bad)
