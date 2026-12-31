@@ -64,3 +64,22 @@ def test_demo_that_cannot_write_says_so(tmp_path, capsys, where, monkeypatch):
         monkeypatch.setattr('pathlib.Path.mkdir', refuse)
     assert main(['demo', '--out', str(out)]) == 2
     assert capsys.readouterr().err.startswith(f'tokenscope demo: cannot write to {out}: ')
+
+
+def test_history_update_does_not_advise_itself(tmp_path, monkeypatch, capsys):
+    import sqlite3
+
+    from tokenscope import history
+
+    assert main(['demo', '--out', str(tmp_path)]) == 0
+
+    def refuse(*a, **kw):
+        error = sqlite3.OperationalError('attempt to write a readonly database')
+        error.sqlite_errorcode = sqlite3.SQLITE_READONLY
+        raise error
+
+    monkeypatch.setattr(history, 'roll', refuse)
+    capsys.readouterr()
+    assert main(['history', 'update', '--home', str(tmp_path)]) == 2
+    out = json.dumps(capsys.readouterr())
+    assert 'cannot be opened or written' in out and 'repairs that' not in out
