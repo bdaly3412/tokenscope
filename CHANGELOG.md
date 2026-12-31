@@ -108,6 +108,13 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 - Dashboard profiler: section navigation, a session explorer that compares two sessions call by call, and on-demand tool exposure in the standalone dashboard; matching section navigation in the Hermes tab and desktop page. See [docs/dashboard-redesign.md](docs/dashboard-redesign.md).
 
 ### Fixed
+- The processes that read large transcripts no longer load Python modules from the current folder.
+- A new ledger can be read only by you, like the daily history. An older one is closed to others once, at its upgrade; access you give after that stays.
+- The OTLP receiver makes ledgers for at most 100 agents and rejects the records of any further one. It decodes one request at a time, so several large ones no longer add up in memory.
+- `composition` and its dashboard section no longer hang on a very long word in a Codex tool call.
+- One Hermes tool call with very deeply nested arguments no longer stops the reports that read tool results.
+- A Hermes tool name that is not a plain identifier is shown as `unknown`, as for the other agents.
+- [SECURITY.md](SECURITY.md) names every process TokenScope starts and every place it writes to.
 - `anomalies` no longer stops with an error when an agent has a daily history but never recorded a call.
 - The JSON Schemas and [the dashboard API page](docs/dashboard-v2-api.md) name every field the reports and routes give. Many, such as `used_bounds`, the `round_trips` counts and `tasks_with_capture_gap`, were missing.
 - The `context-waste` skill no longer says that tool-level waste is not available for Codex.
