@@ -784,6 +784,25 @@ def bind_task(task_id, profile, *, session=None, start=None, end=None, events=No
     return tasks.bind(task_id, profile, session, start, end, events, attempt, agent_version, config_version, home)
 
 
+def record_outcome(id, passed, *, session=None, profile=None, start=None, end=None, score=None, kind=None, labels=None, home=None,
+                   replace=False):
+    """Record whether a task passed (docs/outcomes.md), with the ``session`` that worked on it, or its ``start`` and ``end`` (inferred).
+    ``profile``: whose session it is (``agent:<name>`` or a Hermes profile), needed when several use the id. Raises ValueError for
+    invalid input and FileExistsError for an id that is recorded, unless ``replace``. Returns what was stored."""
+    from . import outcomes
+
+    if type(passed) is not bool:
+        raise ValueError('passed must be True or False')
+    return outcomes.record_outcome(sources.hermes_home(home), id, passed, score, kind, labels, session, start, end, replace, profile)
+
+
+def set_outcome_profile(id, profile, *, home=None):
+    """Say whose session a stored outcome means, when several profiles use its id. ``id``: one, or several; all else about them stays."""
+    from . import outcomes
+
+    outcomes.set_profile(sources.hermes_home(home), [id] if type(id) is str else list(id), profile)
+
+
 @contextmanager
 def track(agent, *, home=None, **fields):
     """Time a call and record it. Yields a dict: the caller sets ``input_tokens`` etc. on it. An exception becomes

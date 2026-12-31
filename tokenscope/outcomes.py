@@ -59,6 +59,9 @@ def child_env():
     return {k: v for k, v in os.environ.items() if k.upper() not in NO_INHERIT}
 
 
+BAD_PROFILE = 'profile must be an identifier: default, a Hermes profile or agent:NAME, as reports name it'
+
+
 class InputError(ValueError):
     pass
 
@@ -123,8 +126,10 @@ def _extras(score=None, kind=None, labels=None):
     return tuple(None if v is None else _FIELDS[n](v) for n, v in (('score', score), ('kind', kind), ('labels', labels)))
 
 
-def _task(id_, passed, sid=None, start=None, end=None, score=None, kind=None, labels=None):
-    t = dict(id=id_, passed=passed, session_id=sid if isinstance(sid, str) and sid else None, start=None, end=None,
+def _task(id_, passed, sid=None, start=None, end=None, score=None, kind=None, labels=None, profile=None):
+    sid = sid if isinstance(sid, str) and sid else None
+    # any `profile` beside a session id limits the join, also one that cannot be a name: that finds nothing, never another's calls
+    t = dict(id=id_, passed=passed, session_id=sid, profile=None if sid is None or profile is None else str(profile), start=None, end=None,
              score=score, kind=kind, labels=labels, score_out_of_range=False, ignored=[])
     if start is not None and end is not None:
         try:
@@ -159,11 +164,13 @@ def parse_jsonl(text, strict=False):
         if ('started_at' in o) != ('ended_at' in o):
             raise InputError(f'line {n}: started_at and ended_at go together')
         try:
-            t = _task(o['id'], o['passed'], o.get('session_id'), o.get('started_at'), o.get('ended_at'))
+            t = _task(o['id'], o['passed'], o.get('session_id'), o.get('started_at'), o.get('ended_at'), profile=o.get('profile'))
             if 'started_at' in o and t['start'] is None:
                 raise ValueError
         except ValueError:
             raise InputError(f'line {n}: bad started_at/ended_at') from None
+        if strict and o.get('profile') is not None and not identifier(o['profile']):
+            raise InputError(f'line {n}: {BAD_PROFILE}')
         t['recorded_at'] = None
         for name, check in _FIELDS.items():
             if name not in o or (o[name] is None and name != 'recorded_at'):
@@ -201,7 +208,8 @@ def parse_junit(text):
         kids = {c.tag for c in tc}
         if 'skipped' in kids:
             continue
-        sid = next((p.get('value') for p in tc.iterfind('properties/property') if p.get('name') == 'hermes_session_id'), None)
+        sid, profile = (next((p.get('value') for p in tc.iterfind('properties/property') if p.get('name') == name), None)
+                        for name in ('hermes_session_id', 'hermes_profile'))
         start = end = None
         try:
             if tc.get('timestamp') and tc.get('time'):
@@ -210,7 +218,8 @@ def parse_junit(text):
         except ValueError:
             start = end = None
         name = tc.get('name') or ''
-        out.append(_task(f"{tc.get('classname')}.{name}" if tc.get('classname') else name, not kids & {'failure', 'error'}, sid, start, end))
+        out.append(_task(f"{tc.get('classname')}.{name}" if tc.get('classname') else name, not kids & {'failure', 'error'}, sid, start, end,
+                         profile=profile))
     return out
 
 
@@ -224,13 +233,11 @@ def parse_promptfoo(data):
         if not isinstance(it, dict) or not isinstance(it.get('success'), bool):
             raise InputError(f'promptfoo result {i}: missing boolean "success"')
         tc = it.get('testCase') if isinstance(it.get('testCase'), dict) else {}
-        sid = None
-        for d in (it.get('metadata'), tc.get('metadata'), it.get('vars'), tc.get('vars')):
-            if isinstance(d, dict) and isinstance(d.get('hermes_session_id'), str):
-                sid = d['hermes_session_id']
-                break
+        said = [d for d in (it.get('metadata'), tc.get('metadata'), it.get('vars'), tc.get('vars')) if isinstance(d, dict)]
+        sid = next((d['hermes_session_id'] for d in said if isinstance(d.get('hermes_session_id'), str)), None)
+        profile = next((d['hermes_profile'] for d in said if d.get('hermes_profile') is not None), None)
         id_ = it.get('id') or it.get('description') or tc.get('description') or f'test-{it.get("testIdx", i)}'
-        t = _task(str(id_), it['success'], sid)
+        t = _task(str(id_), it['success'], sid, profile=profile)
         sc = it.get('score')
         if isinstance(sc, (int, float)) and not isinstance(sc, bool):  # promptfoo scores can exceed 1: not clamped
             try:
@@ -470,6 +477,55 @@ def _tree(rows, meta, multipliers=None, elsewhere=None):
             missing.add(sid)
             todo += [(up, None) for up in _parents(sid, profile, meta, listed, owners) if up is not None]
     return tree, missing
+
+
+class _Named:
+    """The delegation trees by (profile, session id), for outcomes that say whose session they mean. `tree` and `missing` are those of
+    _tree, with sessions kept apart that share an id. A parent is the session of the state.db that names it, or, when that has no
+    such session, of the only profile that does. A child that one state.db lists and another ledger holds is one session."""
+
+    def __init__(self, rows, meta, multipliers, deleted):
+        self.listed, own, owners = _listed(meta), defaultdict(list), defaultdict(set)
+        for r in rows:
+            if r['session_id']:
+                own[r['profile'], r['session_id']].append(r)
+                owners[r['session_id']].add(r['profile'])
+        self.owners, self.deleted, self.alias = owners, deleted, {}
+        for sid, entries in self.listed.items():
+            holders = [p for p in owners.get(sid, ()) if p not in entries]
+            children = [p for p, m in entries.items() if m.get('parent') and p not in owners.get(sid, ())]
+            if len(holders) == len(children) == 1:
+                self.alias[holders[0], sid] = children[0], sid
+        self.tree, doubt, self.held = defaultdict(list), set(), {self.name(k) for k in own}
+        for key, calls in own.items():
+            items, seen, key = [(_key(r), attrib.weighted_or_none(r, DEFAULT_WEIGHTS, multipliers, meta)) for r in calls], set(), self.name(key)
+            while key is not None and key not in seen:
+                seen.add(key)
+                self.tree[key] += items
+                ups = self.parents(key)
+                key = next(iter(ups)) if len(ups) == 1 else None
+                if len(ups) > 1:
+                    doubt |= ups
+        todo = [*doubt, *((p, sid) for sid, entries in self.listed.items() for p, m in entries.items()
+                          if (p, sid) not in self.held and not _unused(m))]
+        self.missing = set()
+        while todo:
+            key = todo.pop()
+            if key not in self.missing:
+                self.missing.add(key)
+                todo += self.parents(key)
+
+    def name(self, key):
+        return self.alias.get(key, key)
+
+    def parents(self, key):
+        """The sessions that may have delegated this one: none, one, or several when it cannot be told."""
+        profile, sid = key
+        up = (self.listed.get(sid, {}).get(profile) or {}).get('parent')
+        if not up:
+            return set()
+        have = {*self.owners.get(up, ()), *self.listed.get(up, ()), *self.deleted.owners(up)}
+        return {self.name((p, up)) for p in ({profile} if profile in have or not have else have)}
 
 
 def _attach(t, items):
@@ -744,12 +800,15 @@ def join(tasks, rows, meta, multipliers=None, window_profiles=None, gaps=None, d
     sessions has no calls, or fewer than Hermes counted: the calls that survive do not say when a task ran. A count that agrees
     does not say it either: Hermes does not count failed calls, so an earlier one may be lost. 'silent': one of its recorded
     sessions has no calls at all; they may have been logged by any profile, not only the one that lists the session.
+    A task that names a `profile` beside its session id is joined to that profile's session only (_Named). Without one, an id that
+    several profiles use is unjoined, and 'profiles' says which they are.
     `deleted` (Deleted.load): the sessions whose calls TokenScope deleted. A task with one is covered only in part, whatever is left of
     it, and MAYBE when calls went without a note and it may have begun before. 'deleted' is then _deleted_from(), else None. A caller
     that draws a conclusion must pass it: the calls that are left do not show that others are gone.
     `gaps` (capture.load): use of a session that its source counted and stored no call for. 'gap' has that of a task's sessions,
     {(profile, session id): most units}."""
-    made, short, deleted = count_main(rows), {sid for _, sid in lost_calls(rows, meta)}, deleted or Deleted()
+    made, short, deleted = count_main(rows), set(lost_calls(rows, meta)), deleted or Deleted()
+    short_ids = {sid for _, sid in short}
     by_key, first, owners = {}, {}, defaultdict(set)
     for r in rows:
         by_key[_key(r)], at = r, r['started_at']
@@ -760,20 +819,27 @@ def join(tasks, rows, meta, multipliers=None, window_profiles=None, gaps=None, d
     elsewhere = {sid: p for sid in {*owners, *(t['session_id'] for t in tasks if t['session_id'])} if (p := deleted.owners(sid))} if deleted.ledgers else {}
     shared = {sid for sid in {*owners, *elsewhere} if len(owners.get(sid, set()) | elsewhere.get(sid, set())) > 1}  # calls under these may be someone else's
     listed = _listed(meta)
-    tree = missing = timed = None  # built when the first task needs them
+    tree = missing = timed = named = None  # built when the first task needs them
     out = []
     for t in tasks:
         t, tied = dict(t, cost=None, unjoined=None, usage_unknown=False, link=None, covered=True, began=None, lost_session=False,
                        silent=False, deleted=None), ()
         if t['session_id']:
-            sid = t['session_id']
-            if tree is None:
-                tree, missing = _tree(rows, meta, multipliers, elsewhere)
-            calls, here, part = tree.get(sid), sid in owners, sid in missing
-            sessions = dict.fromkeys((p, sid) for p in elsewhere.get(sid, ()))
+            sid, profile, sessions = t['session_id'], t.get('profile'), {}
+            if profile is None:
+                if tree is None:
+                    tree, missing = _tree(rows, meta, multipliers, elsewhere)
+                key, calls, here, part = sid, tree.get(sid), sid in owners, sid in missing
+                sessions.update(dict.fromkeys((p, sid) for p in elsewhere.get(sid, ())))
+            else:
+                if named is None:
+                    named = _Named(rows, meta, multipliers, deleted)
+                key = named.name((profile, sid))
+                calls, here, part = named.tree.get(key), key in named.held, key in named.missing
+                sessions[profile, sid] = None
             # two state.db files that list the id are evidence enough, also when one profile's calls are gone
-            if sid in shared or len(listed.get(sid, ())) > 1:
-                t['unjoined'] = SHARED_ID
+            if profile is None and (sid in shared or len(listed.get(sid, ())) > 1):
+                t['unjoined'], t['profiles'] = SHARED_ID, sorted({*owners.get(sid, ()), *listed.get(sid, ()), *elsewhere.get(sid, ())})
             elif calls:
                 tied, t['link'] = calls, 'session'
                 seen = {}
@@ -783,16 +849,23 @@ def join(tasks, rows, meta, multipliers=None, window_profiles=None, gaps=None, d
                 sessions.update(seen)
                 t['covered'] = here and not part and _covered(seen, meta, first)
                 t['silent'] = t['lost_session'] = not here or part
-                home = next(iter(owners.get(sid, ())), None)
-                began = _started(meta, (home, sid)) if home else (meta.get(sid) or {}).get('started')
+                if profile is None:
+                    home = next(iter(owners.get(sid, ())), None)
+                    began = _started(meta, (home, sid)) if home else (meta.get(sid) or {}).get('started')
+                else:
+                    began = _started(meta, key)
                 if began is not None:  # a delegated session begins later than the one that delegated it
                     t['began'] = min([began, *(x for x in (_started(meta, k) for k in seen) if x is not None)])
                 t['gap'] = {k: gaps[k][0] for k in seen if k in (gaps or {})}
-                if any(k[1] in short or calls_missing(meta, k, made[k]) for k in seen):
+                if any((k[1] in short_ids if profile is None else k in short or named.name(k) in short) or calls_missing(meta, k, made[k]) for k in seen):
                     t['covered'], t['lost_session'] = False, True
                 _attach(t, tied)
-            else:
+            elif profile is None or key[0] in listed.get(sid, ()):
                 t['unjoined'] = 'session has no ledger rows'
+            else:
+                t['unjoined'] = ('the profile it names has no calls of this session id' if profile in first
+                                 else 'the profile it names has no calls in the ledger')
+                t['profiles'] = sorted({*owners.get(sid, ()), *listed.get(sid, ())})
             t['deleted'] = _deleted_from(sessions, meta, deleted)
             if t['deleted']:
                 if not calls and t['unjoined'] != SHARED_ID:
@@ -811,7 +884,7 @@ def join(tasks, rows, meta, multipliers=None, window_profiles=None, gaps=None, d
                 t['unjoined'] = 'no ledger calls in the time window'
         else:
             t['unjoined'] = 'no session id or time window'
-        unsure = {k for k, _ in tied if t['link'] == 'session' and by_key[k]['session_id'] in shared}
+        unsure = {k for k, _ in tied if t['link'] == 'session' and t.get('profile') is None and by_key[k]['session_id'] in shared}
         t['rowmeta'] = {k: (model_of(by_key[k], meta) or 'unknown', k[0], answered(by_key[k])) for k, _ in tied if k not in unsure}
         t['rowbounds'] = {k: (0.0, UNBOUNDED, UNBOUNDED) if k in unsure
                           else attrib.task_bounds(by_key[k], DEFAULT_WEIGHTS, multipliers, meta) for k, _ in tied}
@@ -820,6 +893,13 @@ def join(tasks, rows, meta, multipliers=None, window_profiles=None, gaps=None, d
         out.append(t)
     _stray(out, rows, meta, deleted)
     return out
+
+
+def _calls(own, t):
+    """Add the calls of a task to `own`. One that a task without a profile may own, and another with one surely does, counts as sure."""
+    for k, b in t['rowbounds'].items():
+        if k not in own or (b[2], -b[0]) < (own[k][2], -own[k][0]):
+            own[k] = b
 
 
 def claim_units(tasks):
@@ -844,7 +924,7 @@ def claim_units(tasks):
         u = units.setdefault(find(i), dict(rows={}, gaps={}, open=False, accepted=0))
         u['accepted'] += bool(t['passed'])
         if t['link'] == 'session':
-            u['rows'].update(t['rowbounds'])
+            _calls(u['rows'], t)
             u['gaps'].update(t.get('gap') or {})
         if t['link'] != 'session' or _open(t):
             u['open'] = True
@@ -919,7 +999,7 @@ def _used(tasks):
         gaps.update(t.get('gap') or {})
         known.update(t.get('rowweights') or {})
         if t['link'] == 'session':
-            own.update(t['rowbounds'])
+            _calls(own, t)
     whole = all(t['link'] == 'session' and not _open(t) for t in tasks)
     return (sum(known.values()) if known or not any(t['rowbounds'] for t in tasks) else None,
             sum(b[0] for b in own.values()), sum(b[1] for b in own.values()) + sum(gaps.values()) if whole else UNBOUNDED)
@@ -980,7 +1060,8 @@ def report(tasks, seed=0, resamples=2000, also=()):
                 maybe_started_before_record_tasks=early, tasks_beside_sessionless_calls=stray, tasks_with_capture_gap=short,
                 tasks_with_deleted_calls=cut,
                 ignored_fields={f: sum(f in t.get('ignored', ()) for t in tasks) for f in IGNORABLE},
-                unjoined_tasks=[dict(id=t['id'], reason=t['unjoined']) for t in tasks if t['cost'] is None],
+                unjoined_tasks=[dict(id=t['id'], reason=t['unjoined'], **({'profiles': t['profiles']} if t.get('profiles') else {}))
+                                for t in tasks if t['cost'] is None],
                 joined=len(joined), joined_successes=sum(t['passed'] for t in joined), accepted_with_calls=accepted,
                 partially_unknown=partial, overlapping_tasks=overlap, lower_bound=minimum,
                 # From here in the order of docs/measurement.md: the whole, per accepted task, per attempted task, per call.
@@ -1085,7 +1166,8 @@ def paired(base, cur, seed=0, resamples=2000, damaged=None):
     out = dict(note='association, not proof: tasks differ only by what you changed if you changed one thing',
                paired_tasks=len(pairs), unpaired_tasks=[len(b) - len(pairs), len(ids) - len(pairs)],
                baseline_weighted_per_success=bs, current_weighted_per_success=cs, difference=None, difference_bounds=None, ci95=None, direction=None,
-               tasks_with_deleted_calls=rb['tasks_with_deleted_calls'] + rc['tasks_with_deleted_calls'])
+               tasks_with_deleted_calls=rb['tasks_with_deleted_calls'] + rc['tasks_with_deleted_calls'],
+               ambiguous_tasks=[dict(id=t['id'], profiles=t['profiles']) for t in sides[0] if t.get('unjoined') == SHARED_ID])
     if damaged:
         out['difference_text'], out['ci_note'] = 'not known', f'no interval: {damaged}'
         return out
@@ -1195,6 +1277,7 @@ def _efficiency(r):
             f"not recorded: {', '.join(r['not_recorded'])}"]
 
 
+NAME_IN_FILE = 'name the profile beside the session id in the result file'
 KEEP_CALLS = ('To keep the calls that a comparison needs, begin a study before the first of its tasks: TOKENSCOPE_STUDY=1 '
               '(docs/everyday-use.md#study-mode)')
 
@@ -1252,7 +1335,8 @@ def render(r, base=None, days=None):
                      + ('not known in full' if r['links']['time'] else 'lower bounds'))
     if r['overlapping_tasks']:
         lines.append(f"{r['overlapping_tasks']} tasks share calls with another task (each call counted once in the total)")
-    lines += [f"no known cost: {u['id']} ({u['reason']})" for u in r['unjoined_tasks'][:MAX_LISTED]]
+    lines += [f"no known cost: {u['id']} ({u['reason']}" + (f"; it is used by {', '.join(u['profiles'])}: {u.get('settle') or NAME_IN_FILE}"
+                                                          if u.get('profiles') else '') + ')' for u in r['unjoined_tasks'][:MAX_LISTED]]
     if len(r['unjoined_tasks']) > MAX_LISTED:
         lines.append(f"no known cost: {len(r['unjoined_tasks']) - MAX_LISTED} more (--json lists them)")
     if r.get('group_by'):
@@ -1275,6 +1359,9 @@ def render(r, base=None, days=None):
                      + (f' (bootstrap 95% {ci[0]:,} to {ci[1]:,})' if ci else f" ({base['ci_note']})" if base.get('ci_note') else '')
                      + (f"; direction: {base['direction'] or 'not established'}" if base['difference_bounds'] else '')
                      + (f'; {alone} tasks are in one set only and left out' if alone else '') + '; ' + base['note'])
+        lines += [f"baseline: {u['id']} ({SHARED_ID}: {', '.join(u['profiles'])}: {NAME_IN_FILE})" for u in base['ambiguous_tasks'][:MAX_LISTED]]
+        if len(base['ambiguous_tasks']) > MAX_LISTED:
+            lines.append(f"baseline: {len(base['ambiguous_tasks']) - MAX_LISTED} more such ids (--json lists them)")
     lines += [f'capture: {x}' for x in (r.get('capture') or {}).get('notes', ())]
     return '\n'.join(lines)
 
@@ -1372,8 +1459,16 @@ def id_recorded(home, id_):
     return any(_line_id(x) == id_ for x in _store_lines(store_path(home)))
 
 
-def record_outcome(home, id_, passed, score=None, kind=None, labels=None, session=None, start=None, end=None, replace=False):
-    """Append (or with `replace`, swap) one outcome in the store. ValueError = invalid input, FileExistsError = duplicate id."""
+def _check_profile(session, profile):
+    if session is None:
+        raise ValueError('--profile says whose --session it is, so it needs one')
+    if not identifier(profile):
+        raise ValueError(BAD_PROFILE)
+
+
+def record_outcome(home, id_, passed, score=None, kind=None, labels=None, session=None, start=None, end=None, replace=False, profile=None):
+    """Append (or with `replace`, swap) one outcome in the store. ValueError = invalid input, FileExistsError = duplicate id.
+    `profile`: whose session it is, as reports name it; needed only when several profiles use the id."""
     if not identifier(id_):
         raise ValueError('id must be an identifier (letters, digits, _.:/@+-; no free text)')
     score, kind, labels = _extras(score, kind, labels)
@@ -1381,9 +1476,13 @@ def record_outcome(home, id_, passed, score=None, kind=None, labels=None, sessio
         raise ValueError('use --session or --start/--end, not both')
     if session is not None and not identifier(session):
         raise ValueError('session must be an identifier')
+    if profile is not None:
+        _check_profile(session, profile)
     o = dict(id=id_, passed=passed)
     if session is not None:
         o['session_id'] = session
+    if profile is not None:
+        o['profile'] = profile
     if (start is None) != (end is None):
         raise ValueError('--start and --end go together')
     if start is not None:
@@ -1412,6 +1511,33 @@ def record_outcome(home, id_, passed, score=None, kind=None, labels=None, sessio
     return o
 
 
+def set_profile(home, ids, profile):
+    """Say whose session the stored outcomes `ids` mean. All else about them stays, when they were recorded included. ValueError:
+    invalid, no such outcome, or one without a session id; then none of them is changed."""
+    if not identifier(profile):
+        raise ValueError(BAD_PROFILE)
+    path = store_path(home)
+    if not path.is_file():
+        raise ValueError(f'no outcome store at {path}')
+    with _locked(path):
+        lines = _store_lines(path)
+        last = {_line_id(x): i for i, x in enumerate(lines)}  # the reader keeps the last line of an id
+        for id_ in dict.fromkeys(ids):
+            if id_ is None or id_ not in last:
+                raise ValueError(f'no outcome {id_!r} in the store')
+            o = _loads(lines[last[id_]])
+            if not isinstance(o.get('session_id'), str) or not o['session_id']:
+                raise ValueError(f'outcome {id_!r} names no session, so it cannot name whose it is')
+            out = {}
+            for k, v in o.items():
+                if k != 'profile':
+                    out[k] = v
+                if k == 'session_id':
+                    out['profile'] = profile
+            lines[last[id_]] = json.dumps(out, separators=(',', ':'))
+        export.write_atomic(path, '\n'.join(lines) + '\n', force=True)
+
+
 def _labels(pairs):
     out = {}
     for p in pairs or ():
@@ -1429,7 +1555,15 @@ def run_outcome(args):
     `run` returns the child's exit code verbatim (a signal -N becomes 128+N, Ctrl-C 130); its own pre-launch errors
     print 'tokenscope outcome:' on stderr."""
     home = sources.hermes_home(args.home)
-    rec = dict(kind=args.kind, session=args.session, replace=args.replace)
+    if args.outcome == 'set-profile':
+        try:
+            set_profile(home, args.id, args.profile)
+        except (ValueError, OSError) as e:
+            print(f'tokenscope outcome: {e}', file=sys.stderr)
+            return 3
+        print(f"{', '.join(dict.fromkeys(args.id))}: profile {args.profile}")
+        return 0
+    rec = dict(kind=args.kind, session=args.session, replace=args.replace, profile=args.profile)
     try:
         rec['labels'] = _labels(args.label) or None
         if args.outcome == 'record':
@@ -1449,6 +1583,8 @@ def run_outcome(args):
         _extras(None, rec['kind'], rec['labels'])  # fail before running anything
         if not identifier(id_) or (args.session and not identifier(args.session)):
             raise ValueError('id and session must be identifiers')
+        if args.profile is not None:
+            _check_profile(args.session, args.profile)
         exe = shutil.which(cmd[0])
         if exe and _is_windows() and exe.lower().endswith(('.bat', '.cmd')):
             raise ValueError(f'{cmd[0]} resolves to a batch file, which cmd.exe would parse (argument injection); '
@@ -1509,6 +1645,9 @@ def run(args):
     cur, base = (join(ts, rows, meta, mult, args.profile, gaps, deleted) if ts else [] for ts in (tasks, base_tasks))
     since = None if args.since is None else time.time() - args.since * 86400
     data = dict(report(cur, args.seed, args.resamples), use=use_split([*cur, *base], rows, meta, mult, since), **stats)
+    for u in data['unjoined_tasks']:
+        if u.get('profiles'):
+            u['settle'] = NAME_IN_FILE if args.results else f"`tokenscope outcome set-profile --id {u['id']} --profile NAME`"
     if base_tasks:
         data['baseline'] = paired(base, cur, args.seed, args.resamples, stats.get('damaged') or refresh.missing(refresh.behind(args)))
     if args.group_by:

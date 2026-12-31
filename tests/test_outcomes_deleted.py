@@ -209,7 +209,7 @@ def test_an_id_whose_other_owner_lost_its_calls_is_still_shared(tmp_path, capsys
     record(clock, tmp_path / 'h', [(START - 6 * DAY, 'c0', 7), *((START - DAY / 2 + i, 'z', 1) for i in range(3))], agent='second')
     keep(monkeypatch, 60)
     d, _ = compare(capsys, tmp_path, tmp_path / 'h')
-    assert [(u['id'], u['reason']) for u in d['unjoined_tasks']] == [('t0', outcomes.SHARED_ID)]
+    assert [(u['id'], u['reason'], u['profiles']) for u in d['unjoined_tasks']] == [('t0', outcomes.SHARED_ID, ['agent:bot', 'agent:second'])]
 
 
 def test_how_the_deleted_calls_were_recorded_still_counts(tmp_path, clock, monkeypatch):  # noqa: F811
