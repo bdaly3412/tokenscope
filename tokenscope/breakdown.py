@@ -242,26 +242,29 @@ def _by_agent(rows, meta, mult):
         groups[r['profile']].append(r)
     out = {}
     for name, rs in groups.items():
-        w, unknown = _wsum(rs, meta, mult)
-        out[name] = dict(calls=len(rs), weighted=None if w is None else round(w), weighted_unknown_rows=unknown)
+        w, unknown, span = _price(rs, meta, mult)
+        out[name] = dict(calls=len(rs), weighted_bounds=public(span), weighted=None if w is None else round(w), weighted_unknown_rows=unknown)
     return out
 
 
 def _cache_day(rows, meta, mult, silent):
-    """What the calls of a day read from the cache and what they wrote to it again, in tokens and weighted units. Only calls
-    with known usage count; `unknown_calls` are the others, so each figure is a lower bound when there are any. A rebuild shows
-    only in a reported write: `rebuild_unknown_calls` could be one more, and the rebuild figures are None when no call could say."""
-    known = [r for r in rows if usage_known(r)]
-    flags = [_rebuilt(r, silent) for r in known]
-    again, (rebuilds, unsaid) = [r for r, f in zip(known, flags) if f], tally(flags + [None] * (len(rows) - len(known)))
+    """What the calls of a day read from the cache and what they wrote to it again, in tokens and weighted units. A call
+    counts for what it says of the two, also when it lacks another counter; one without a prompt size, or whose cache parts are
+    larger than its prompt, says nothing. `unknown_calls` did not say what they read, so that is a lower bound when there are any.
+    A rebuild shows only in a reported write: `rebuild_unknown_calls` could be one more, and the rebuild figures are None when no
+    call could say."""
+    fits = [r['input_tokens'] is not None and (r['cached_input_tokens'] or 0) + (r['cache_write_tokens'] or 0) <= r['input_tokens'] for r in rows]
+    read = [r for r, ok in zip(rows, fits, strict=True) if ok and r['cached_input_tokens'] is not None]
+    flags = [_rebuilt(r, silent) if ok else None for r, ok in zip(rows, fits, strict=True)]
+    again, (rebuilds, unsaid) = [r for r, f in zip(rows, flags, strict=True) if f], tally(flags)
     said = lambda v: None if rebuilds is None else v
 
     def units(rs, field, weight):
         return round(sum(r[field] * DEFAULT_WEIGHTS[weight] * _multiplier(_model(r, meta), mult) for r in rs))
-    return dict(read_units=units(known, 'cached_input_tokens', 'cache_read'), rebuilds=rebuilds,
+    return dict(read_units=units(read, 'cached_input_tokens', 'cache_read'), rebuilds=rebuilds,
                 rebuilt_tokens=said(sum(r['cache_write_tokens'] for r in again)),
                 rebuilt_units=said(units(again, 'cache_write_tokens', 'cache_write')),
-                unknown_calls=len(rows) - len(known), rebuild_unknown_calls=unsaid)
+                unknown_calls=len(rows) - len(read), rebuild_unknown_calls=unsaid)
 
 
 def trend_report(rows, meta, days=14, now=0, multipliers=None, local=False, *, covered_from, seen=None, detail=False):

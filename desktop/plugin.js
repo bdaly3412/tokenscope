@@ -275,6 +275,14 @@ const safe = (s) => {
 const lastPayload = new Map();
 const LAST_MAX = 32;
 const withParam = (url, kv) => url + (url.includes("?") ? "&" : "?") + kv;
+// A total of calls that did not all report their usage is what they did report, at least: the lower end of `weighted_bounds`.
+// `weighted` alone leaves those calls out. Only the calls that reported nothing at all stay unknown.
+function leastUsed(d) {
+  if (!d || typeof d !== "object") return d;
+  if (Array.isArray(d.weighted_bounds) && d.weighted_bounds[0] > (d.weighted || 0) && (d.weighted_unknown_rows || d.unknown_usage_calls)) d.weighted = d.weighted_bounds[0];
+  for (const k of Object.keys(d)) if (d[k] && typeof d[k] === "object") leastUsed(d[k]);
+  return d;
+}
 
 // Which profile(s) a payload is for, as the server reported it (`scope`); null when it carries no scope.
 const whoOf = (d) => (d && d.scope ? [d.scope.mode || "", d.scope.profile || "", (d.scope.profiles || []).join(",")].join(":") : null);
@@ -296,6 +304,7 @@ function useApi(path, nonce, scope, wait, verified) {
     const my = (seqOf.get(url) || 0) + 1;
     seqOf.set(url, my);
     const keep = (data) => {
+      leastUsed(data);
       if (live || seqOf.get(url) === my) {  // an unmounted page still remembers its answer, unless a newer one exists
         lastPayload.delete(url);
         lastPayload.set(url, data);

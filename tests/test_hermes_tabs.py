@@ -82,9 +82,20 @@ def test_a_failed_refresh_says_that_the_numbers_are_old(tab, answers):
 @both
 def test_partly_unknown_usage_is_a_lower_bound(tab, answers):
     """The desktop tab showed it as the whole usage, and its shares as shares of everything."""
-    week = {**answers['overview']['week'], 'weighted': 2_200_000, 'unknown_usage_calls': 55, 'share_basis': 'known usage'}
+    week = {**answers['overview']['week'], 'weighted': 2_200_000, 'weighted_bounds': [2_200_000, None], 'unknown_usage_calls': 55, 'share_basis': 'known usage'}
     said = show(tab, {**answers, 'overview': {**answers['overview'], 'week': week}})['shown']['open']['sections']['ts-usage']
     assert 'at least 2.2M' in said and 'Shares are of known usage: 55 calls did not report theirs.' in said
+
+
+@both
+def test_incomplete_calls_count_what_they_did_report(tab, answers):
+    """Where no call reports all of its usage, the tabs said "unknown" and `tokenscope week` said how much it was at least."""
+    week = {**answers['overview']['week'], 'weighted': None, 'weighted_bounds': [1_147_134, 1_352_023], 'change_pct': None, 'unknown_usage_calls': 72}
+    day = bucket(3, {'default': (12, None, 12)}, weighted_bounds=[187_556, 221_331])
+    day['agents']['default']['weighted_bounds'] = [187_556, 221_331]
+    trend = dict(answers['trend'], days=1, buckets=[day])
+    said = show(tab, {**answers, 'overview': {**answers['overview'], 'week': week}, 'trend': trend})['shown']['open']
+    assert 'at least 1.1M' in said['sections']['ts-usage'] and 'at least 187.6K' in said['text']
 
 
 @both

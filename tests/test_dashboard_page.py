@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from tokenscope import demo, sdk, webdash
+from tokenscope import dashboard_data, demo, sdk, webdash
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / 'tokenscope' / 'web'
@@ -160,6 +160,22 @@ def test_partial_days_and_a_day_of_zero_usage(tmp_path):
     texts = complete(show(home_of(tmp_path, events), 7))
     assert 'at least' in texts['sec-head'] and 'a lower bound: some usage is missing' in texts['sec-trend']
     assert 'not recorded, so unknown' in texts['sec-trend'] and 'This data is partial' in texts['sec-data']
+
+
+def test_incomplete_calls_count_what_they_did_report(tmp_path):
+    """An agent that never reports its cache writes, as some Codex builds: the reports say "at least", from what the calls do
+    say. The page said that all reported their usage, then that none did, and that nobody reported what was read from cache."""
+    home = home_of(tmp_path, [event('codex', n, d * DAY + 90 * n + 60, f's{d}', cache_write_tokens=None) for d in range(4) for n in range(3)])
+    texts = complete(show(home, 7))
+    each = 1000 + 19_000 // 10 + 200 * 5  # whatever was written to the cache is at least new input
+    models = dashboard_data.models(home, None, 7)
+    assert (models['weighted'], models['weighted_bounds'][0]) == (None, 12 * each)
+    trend, sessions = texts['sec-trend'], texts['sec-sessions']
+    assert 'none with a full usage report' in texts['sec-head'] and 'Calls were recorded, but not their usage' not in trend
+    assert f'at least {3 * each / 1000:.0f}K weighted units' in trend and 'None of them reported all of their usage' in trend
+    assert '\u2265 47K' in trend and 'No call here reported what it read' not in trend and re.search(r'read\s*23K', trend), trend
+    assert '\u2265 12K' in sessions and 'none with known usage' not in sessions
+    assert 'at least 47K' in texts['sec-usage'] and 'add nothing' not in texts['sec-usage']
 
 
 def test_one_agent_that_records_no_session_files(tmp_path):
