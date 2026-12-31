@@ -297,3 +297,31 @@ def test_an_old_parent_is_still_read_when_a_codex_fork_copies_it(world):
     jsonl(parent.with_name('rollout-y-fork-session.jsonl'), [meta, *lines])
     rows, read = codex_reader.load_tool_results(dirs['codex'], {'codex-session', 'fork-session'}, time.time() - 7200)
     assert rows == [] and read == {'codex-session', 'fork-session'}
+
+
+@pytest.mark.parametrize('agent', AGENTS)
+def test_waste_tools_profile_and_health_read_every_agent_without_source(world, capsys, agent):
+    home, _ = world
+    flags = ('--home', str(home), '--profile', AGENTS[agent])
+    for command in ('waste', 'tools', 'profile'):
+        assert cli(capsys, command, *flags) == cli(capsys, command, *flags, '--source', 'all'), command
+    assert cli(capsys, 'waste', *flags)['tool_output']['status'] == 'checked'
+    assert cli(capsys, 'tools', *flags)['tool_results'] == READS
+    assert cli(capsys, 'profile', *flags)['waste']['tool_output']['status'] == 'checked'
+    kinds = cli(capsys, 'health', *flags)['capabilities']
+    assert kinds == cli(capsys, 'health', *flags, '--source', 'all')['capabilities']
+    if agent != 'hermes':
+        assert kinds != cli(capsys, 'health', *flags, '--source', 'hermes')['capabilities']
+
+
+def test_the_defaults_leave_your_transcripts_alone_unless_named(world, tmp_path, capsys):
+    """profile counts every agent's usage by default, and a separate home reads transcripts only when told where."""
+    home, dirs = world
+    assert set(cli(capsys, 'profile', '--home', str(home))['profiles']) == set(AGENTS.values())  # usage is not limited
+    other = tmp_path / 'other'
+    hermes(other)
+    with mock.patch.object(claudecode, 'load_tool_results', side_effect=AssertionError('read your transcripts')):
+        for command in ('waste', 'tools', 'profile', 'health'):
+            cli(capsys, command, '--home', str(other))
+    assert cli(capsys, 'tools', '--home', str(other))['tool_results'] == READS
+    assert cli(capsys, 'tools', '--home', str(other), '--claude-dir', str(dirs['claude']))['tool_results'] == 2 * READS

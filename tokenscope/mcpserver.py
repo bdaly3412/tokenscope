@@ -105,7 +105,7 @@ def _agg(home, only, days, now):
                 weighted_bounds=public(span), unknown_usage_calls=w_unknown, **sums,
                 unrecorded_profiles=_agents(sources.unrecorded(sources.profile_starts(home, only), {r['profile'] for r in rows}, since)),
                 unknown_rows=unknown, cache_read_share=breakdown._cache_share(rows), latency_p50_s=breakdown._pct(lat, 0.5))
-    return incomplete(out, sources.unreadable(home, only, since))
+    return incomplete(out, _agents(sources.unreadable(home, only, since)))
 
 
 def _by_agent(home, days, now, names=COMPARED):
@@ -331,6 +331,11 @@ def _trusted(home, args, now, text, data, told):
     for name in found['stored_from']:
         found['reasons'] = [r.replace(f' ({name}', f' ({_label(name)}') for r in found['reasons']]
     found['stored_from'] = {_label(n): t for n, t in sorted(found['stored_from'].items(), key=lambda x: x[1])[::-1]}
+    states = {}
+    for name, state in found['capture'].items():
+        found['reasons'] = [_label(name) + r[len(name):] if r.startswith(f'{name}: its own') else r for r in found['reasons']]
+        states.setdefault(_label(name), set()).add(state)
+    found['capture'] = {k: next(s for s in ('known_gap', 'not_checked', 'reconciled') if s in v) for k, v in sorted(states.items())}
     found['unreadable_ledgers'] = _agents(found['unreadable_ledgers'])
     warn = health.line(found, told)
     return f'{warn} {text}' if warn else text, dict(data, data_trust=found)
