@@ -11,7 +11,7 @@ from . import projects
 from .attrib import tree_ids, weighted_bounds, weighted_or_none
 from .diagnose import DEFAULT_WEIGHTS, LABEL, _multiplier
 from .measure import cache_read_share as _cache_share  # over the calls that reported both; used by mcpserver too
-from .measure import (UNBOUNDED, add, answered, cache_write, figure, model_of, pct_range, pct_range_text, percent, public, session_key,
+from .measure import (UNBOUNDED, add, answered, cache_write, figure, model_of, pct_range, pct_range_text, percent, plural, public, session_key,
                       session_meta, share_text, shared_ids, silent_writers, span_text, tally, usage_known)
 from .sources import change_coverage, sid8
 
@@ -348,8 +348,8 @@ def _wt(m):
 
 
 def render_models(d):
-    return '\n'.join([f"models ({d['label']}): {d['calls']:,} calls, {_wt(d)} weighted units"
-                      + (f"; shares are of known usage ({d['weighted_unknown_rows']:,} calls unknown)" if d['weighted_unknown_rows'] else '')] + [
+    return '\n'.join([f"models ({d['label']}): {plural(d['calls'], 'call')}, {_wt(d)} weighted units"
+                      + (f"; shares are of known usage ({plural(d['weighted_unknown_rows'], 'call')} unknown)" if d['weighted_unknown_rows'] else '')] + [
         f"{m['model']:<28} calls {m['calls']:>6,} (main {m['kinds']['main']}, aux {m['kinds']['auxiliary']})  "
         f"in {_field(m, 'input_tokens')}  out {_field(m, 'output_tokens')}  cached {_field(m, 'cached_input_tokens')}  "
         f"cache-write {_field(m, 'cache_write_tokens')}  reasoning {_n(m['reasoning_tokens'])} "

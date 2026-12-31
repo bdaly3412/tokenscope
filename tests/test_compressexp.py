@@ -311,6 +311,18 @@ def test_lower_pass_rate_is_quality_cost_detected(tmp_path):
     assert r['recommendations']['code'] is None  # cheaper but worse: never recommended
 
 
+def test_no_attempt_that_passed_shows_nothing_about_quality(tmp_path):
+    never, once = (lambda i, b: False), (lambda i, b: i == 0 and b == 0)
+    r = rep(tmp_path / 'none', {'a': (never, 10.0), 'b': (never, 5.0)})
+    c = only(r)
+    assert c['both_fail'] == c['paired_attempts'] == 36 and c['verdict'] == 'inconclusive' and r['recommendations']['code'] is None
+    assert c['cost_ratio']['verdict'] == 'saves'  # what it used is still known
+    assert 'no attempt passed in either arm' in cx.render(r)
+    for passed in ({'a': (once, 10.0), 'b': (once, 5.0)}, {'a': (never, 10.0), 'b': (SAME, 5.0)}):
+        r = rep(tmp_path / str(len(list(tmp_path.iterdir()))), passed)
+        assert only(r)['verdict'] == 'non-inferior within margin' and 'no attempt passed' not in cx.render(r)
+
+
 def test_equal_quality_lower_cost_recommended_for_that_type_only(tmp_path):
     types = {**TYPES, 't10': 'chat', 't11': 'chat'}
     # type 'chat' has only 2 tasks: too little data; and code has 10

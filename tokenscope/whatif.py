@@ -12,7 +12,7 @@ from statistics import median
 
 from .attrib import _weighted_total
 from .diagnose import DEFAULT_WEIGHTS, _multiplier, usage_known
-from .measure import cache_write, model_of, session_key, share_text, silent_writers
+from .measure import cache_write, model_of, plural, session_key, share_text, silent_writers
 from .sources import left_out_text, not_checked_text, output_coverage
 
 BASE_CUTS = (5_000, 10_000, 15_000)
@@ -208,7 +208,7 @@ def render(d):
     if failed or other:
         lines.append(left_out_text(failed, other))
     if lo['unknown_usage_rows']:
-        lines.append(f"left out: {lo['unknown_usage_rows']:,} calls with unknown usage, never counted as 0; "
+        lines.append(f"left out: {plural(lo['unknown_usage_rows'], 'call')} with unknown usage, never counted as 0; "
                      f"{lo['unknown_usage_sessions']:,} main sessions with such a call left out whole "
                      f"(+{lo['known_rows_in_those_sessions']:,} known calls"
                      + (f"; profiles {', '.join(lo['session_profiles'])}: partial" if lo['session_profiles'] else '') + ')')

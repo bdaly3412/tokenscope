@@ -204,8 +204,8 @@ range when a cost is not complete. For each non-baseline arm and task type:
   `--restart --force`.
 
 **Verdicts:** `quality cost detected` when the upper end of `interval95` is below 0; otherwise `non-inferior within
-margin` when the type has at least `tasks_for_quality` tasks and `quality_bound` is at least `-margin`; otherwise, or with
-a scheduled pair missing, `inconclusive`. Fewer than 10 paired tasks or fewer than 30 paired attempts: `too little
+margin` when the type has at least `tasks_for_quality` tasks and `quality_bound` is at least `-margin`; otherwise, with
+a scheduled pair missing, or when no attempt passed in either arm (an arm cannot do worse than that), `inconclusive`. Fewer than 10 paired tasks or fewer than 30 paired attempts: `too little
 data`. **Recommendation, per task type only:** an arm is recommended for a type when it is non-inferior, the upper
 bound of its cost change is below 0, its cost ratio verdict is `saves` (the typical task is cheaper too, not only the
 total), the ratio also says `saves` at every price corner when the token split is known (`depends on price` and `unreliable` do

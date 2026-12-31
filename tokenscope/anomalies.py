@@ -15,7 +15,7 @@ from . import attrib, breakdown, outcomes, projects
 from .diagnose import LABEL
 from .gate import ConfigError, _num
 from .sources import left_out_text, sid8, split_answered
-from .measure import UNBOUNDED, cache_read_known, session_key, session_meta, shared_ids
+from .measure import UNBOUNDED, cache_read_known, session_key, plural, session_meta, shared_ids
 
 METHOD = 'modified z (median/MAD); sessions on a log1p scale'
 BASELINE_DAYS = 28
@@ -720,7 +720,7 @@ def report(rows, meta, now, days=BASELINE_DAYS, multipliers=None, local=False, *
         out['notes'].append('quality = pass rate of joined tasks; verdict from a Newcombe 95% interval for the difference; no claim without enough tasks')
     if by_project:
         out['projects'], out['unmatched'] = projects, unmatched
-        out['notes'].append('projects: each scored against its own baseline; unmatched rows (session not in state.db) are counted, not scored')
+        out['notes'].append('projects: each scored against its own baseline; unmatched rows (session not found) are counted, not scored')
     since = now - (days + 1) * 86400
     _, failed, other = split_answered(r for r in attempts if r.get('outcome', 'success') != 'success' and (r['started_at'] or 0) >= since)
     out.update(failed_calls_left_out=failed, other_attempts_left_out=other)
@@ -772,13 +772,19 @@ def _qline(day, q):
     return f"quality {day}: {side(q)} vs baseline {side(b)}: {q['verdict']}{diff}"
 
 
+def header(d):
+    """The first line: the window that was asked for, and which days of it were recorded in full."""
+    w = d['window']
+    span = f" {w['from']}..{w['to']}" if w['from'] else ': no covered days'
+    return (f"anomalies ({d['label']}): last {w['days']} days ({w['timezone']}), recorded in full{span}, {METHOD}, "
+            f"flag at |score| >= {d['threshold']:g}, baseline = "
+            + (f"same weekday, previous {SEASONAL_WEEKS} weeks" if w.get('baseline') == 'seasonal'
+               else f"previous {w['baseline_days']} days") + f" (min {d['min_baseline']})")
+
+
 def render(d):
     w = d['window']
-    span = f"{w['from']}..{w['to']}" if w['from'] else 'no covered days'
-    lines = [f"anomalies ({d['label']}): {w['days']} days {span} ({w['timezone']}), {METHOD}, "
-             f"flag at |score| >= {d['threshold']:g}, baseline = "
-             + (f"same weekday, previous {SEASONAL_WEEKS} weeks" if w.get('baseline') == 'seasonal'
-                else f"previous {w['baseline_days']} days") + f" (min {d['min_baseline']})"]
+    lines = [header(d)]
     flags = []
     for x in d['days']:
         flags += [_line(x['day'], n, m) for n, m in x['metrics'].items() if m['flagged']]
@@ -798,14 +804,14 @@ def render(d):
     s, ex = d['summary'], d['excluded']
     lines.append(f"scored {s['metrics_scored']} day values; not scored: "
                  + (', '.join(f'{v} {k}' for k, v in sorted(s['metrics_not_scored'].items())) or 'none')
-                 + f"; {s['sessions_considered'] - s['sessions_unscored']} of {s['sessions_considered']} sessions have a score"
+                 + f"; {s['sessions_considered'] - s['sessions_unscored']} of {plural(s['sessions_considered'], 'session')} {'has' if s['sessions_considered'] == 1 else 'have'} a score"
                  + (' (one equal to a flat baseline is judged without one)' if s['sessions_unscored'] else ''))
     if d.get('calls_without_a_session'):
         lines.append(f"{d['calls_without_a_session']:,} calls without a session id: a session is flagged only if it stays unusual wherever they belong")
     if 'projects' in d:
         u = d['unmatched']
-        lines.append(f"projects scored: {len(d['projects'])}; unmatched (not scored): {u['rows']} calls in {u['sessions']} sessions "
-                     'with no project (session not in state.db)')
+        lines.append(f"projects scored: {len(d['projects'])}; unmatched (not scored): {plural(u['rows'], 'call')} in {plural(u['sessions'], 'session')} "
+                     'with no project (session not found)')
     if 'outcomes' in d:
         o = d['outcomes']
         lines.append(f"outcome tasks: {o['tasks']} loaded, {o['joined']} joined to ledger calls, {o['unjoined']} unjoined"

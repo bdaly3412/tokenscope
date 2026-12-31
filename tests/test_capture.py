@@ -82,11 +82,11 @@ def test_all_counters_filled_is_not_all_calls_recorded(tmp_path, capsys):
     assert d['data_trust']['capture'] == {NAME: 'known_gap'}
     assert d['capabilities']['opencode']['token_usage'] == 'partial'
     assert main(['health', '--home', str(home)]) == 0
-    assert 'every call recorded: no, 1 of 1 sessions used more' in capsys.readouterr().out
+    assert 'every call recorded: no, 1 of 1 session used more' in capsys.readouterr().out
     assert main(['week', '--home', str(home)]) == 0
     first = capsys.readouterr().out.split('\n', 1)[0]
     assert first.startswith('DATA PARTIAL: ')
-    assert 'agent:opencode: its own totals count more than its recorded calls in 1 of 1 sessions, by 40 input' in first
+    assert 'agent:opencode: its own totals count more than its recorded calls in 1 of 1 session, by 40 input' in first
 
 
 def test_a_shortfall_is_known_per_counter():
@@ -156,7 +156,7 @@ def test_every_surface_with_a_data_line_says_what_was_not_recorded(tmp_path, cap
     try:
         got = service.handle('trust', {})[1]
         assert got['data_trust']['capture'][NAME] == 'known_gap' and any('did not store cannot be recovered' in x for x in got['todo'])
-        assert 'every call recorded: no, 1 of 1 sessions' in json.dumps(service.handle('health', {})[1]['sections'])
+        assert 'every call recorded: no, 1 of 1 session' in json.dumps(service.handle('health', {})[1]['sections'])
     finally:
         service.close()
 
@@ -477,3 +477,14 @@ def test_a_gap_can_only_take_a_claim_away():
         assert short == plain or not short.startswith(('improved', 'worse')), (plain, short)
         claims += short.startswith('improved')
     assert claims  # some savings are large enough to survive
+
+
+def test_a_session_without_any_count_is_not_said_to_be_compared_with_a_total():
+    unsized = dict(missing=capture.UNSIZED, first=None, last=None)
+    line = capture.compared('codex', capture.summary({'a': unsized}))
+    assert 'compared with' not in line and 'at least' not in line
+    assert line == "codex: 1 session made calls and left no count of tokens, so what was used is not known"
+    whole = dict(missing=dict.fromkeys(capture.COUNTERS, 0), first=None, last=None)
+    assert capture.compared('codex', capture.summary({'a': unsized, 'b': whole})) == (
+        "compared with codex's own totals: 1 session, 0 with use that is not in its recorded calls; "
+        '1 session made calls and left no count of tokens, so what was used is not known')

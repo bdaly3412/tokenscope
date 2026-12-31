@@ -13,7 +13,7 @@ from pathlib import Path
 from . import core, sdk, sources
 from .diagnose import DEFAULT_WEIGHTS
 from .history import DAY, MAX_DAYS, UNDATED, Record, day_of, digest, kept_from, path_of
-from .measure import COUNTERS, UNBOUNDED, bounds
+from .measure import COUNTERS, UNBOUNDED, bounds, plural
 
 # Beside the requests, like core.REQUEST_TIMING, so no schema step: a ledger without it was never compared. No input count means
 # that calls are missing and nothing says how large they were; no cache-write count, that the total does not split it off.
@@ -51,15 +51,20 @@ def plus(a, b):
 def summary(found):
     """What `ingest` reports: sessions compared, those with a gap, and the tokens missing where that is known."""
     gaps = [f['missing'] for f in found.values() if f['missing'] and _gap(f['missing'])]
+    bare = sum(f['missing'] == UNSIZED for f in found.values())  # made calls and left no number: counted in both, with no total
     return dict(sessions_compared=sum(f['missing'] is not None for f in found.values()), sessions_with_gap=len(gaps),
-                missing_tokens={k: sum(g[k] or 0 for g in gaps) for k in COUNTERS})
+                missing_tokens={k: sum(g[k] or 0 for g in gaps) for k in COUNTERS}, **({'sessions_without_numbers': bare} if bare else {}))
 
 
 def compared(agent, s):
     """The line `ingest` prints about summary()."""
-    lost = s['missing_tokens']
-    return (f"compared with {agent}'s own totals: {s['sessions_compared']} sessions, {s['sessions_with_gap']} with use that is not in its "
-            'recorded calls' + (f" (at least {lost['input_tokens']:,} input and {lost['output_tokens']:,} output tokens)" if s['sessions_with_gap'] else ''))
+    lost, bare = s['missing_tokens'], s.get('sessions_without_numbers', 0)
+    compared, short = s['sessions_compared'] - bare, s['sessions_with_gap'] - bare
+    out = [f"compared with {agent}'s own totals: {plural(compared, 'session')}, {short} with use that is not in its recorded calls"
+           + (f" (at least {lost['input_tokens']:,} input and {lost['output_tokens']:,} output tokens)" if short else '')] if compared else []
+    if bare:
+        out.append(f"{plural(bare, 'session')} made calls and left no count of tokens, so what was used is not known")
+    return ('' if compared else f'{agent}: ') + '; '.join(out)
 
 
 def save(path, found, replace=True, now=None):
@@ -139,7 +144,7 @@ def not_stored(c):
 def reason(name, c):
     """One known gap in words."""
     lost = c['missing_tokens']
-    return (f"{name}: its own totals count more than its recorded calls in {c['sessions_with_gap']:,} of {c['sessions']:,} sessions, "
+    return (f"{name}: its own totals count more than its recorded calls in {c['sessions_with_gap']:,} of {plural(c['sessions'], 'session')}, "
             + ('by an amount that is not known' if lost is None else
                f"by {lost['input_tokens']:,} input and {lost['output_tokens']:,} output tokens"))
 
@@ -170,7 +175,7 @@ def beside(home, profiles, since=None, summed=False):
             silent.append(name)
         elif c['sessions_not_checked']:
             notes.append(f"{name}: {c['sessions_not_checked']:,} of {c['sessions']:,} sessions were not compared with its own totals, so calls "
-                         f'may be missing that this does not show (`tokenscope ingest {OWN_TOTALS[name]}` compares them)')
+                         f'may be missing that this does not show (`tokenscope ingest {OWN_TOTALS[name]}` compares those that have a total)')
     if silent:
         hermes = any(not n.startswith('agent:') for n in silent)
         notes.append(f"{', '.join(silent)}: whether every call was recorded is not checked, no total of tokens to compare with"

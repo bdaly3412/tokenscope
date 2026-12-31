@@ -12,6 +12,7 @@ import time
 from collections import defaultdict
 
 from . import attrib, breakdown, composition, health, measure, sources, summary
+from .measure import plural
 from .profile import fit
 
 SCHEMA = 'tokenscope.session.v1'
@@ -343,7 +344,7 @@ def _text_growth(g, cover):
 def _text_rebuilds(b):
     lines = [f"CACHE REBUILDS: {measure.figure(b['count'], b['unknown_calls'])} (calls that wrote {b['min_cache_write_tokens']:,} tokens or more to the cache)"]
     if b['unknown_calls']:
-        lines.append(f"  {b['unknown_calls']:,} calls did not report what they wrote")
+        lines.append(f"  {plural(b['unknown_calls'], 'call')} did not report what was written")
     for r in b['largest'] or ():
         after = ('the first recorded call of its context' if r['first_of_context'] else
                  'not a main call that was answered, so no gap is given' if r['after_call'] is None else
@@ -387,7 +388,7 @@ def _share(s):
 
 def render(s):
     lines = [f"session {s['session']}  {s['profile']}/{_model(s)}  {s['project']}",
-             f"{s['first_call']} to {s['last_call']} ({_long(s['duration_s'])}), {s['calls']:,} calls"
+             f"{s['first_call']} to {s['last_call']} ({_long(s['duration_s'])}), {plural(s['calls'], 'call')}"
              + (f", {s['failed_calls']:,} failed" if s['failed_calls'] else '') + (f"; its parent is session {s['started_by']}" if s['started_by'] else ''),
              '', f"USAGE: {breakdown._wt(s)} weighted units ({breakdown.LABEL})",
              f"  unknown: {s['weighted_unknown_rows']:,} of {s['calls']:,} calls did not report all they used" if s['weighted_unknown_rows'] else

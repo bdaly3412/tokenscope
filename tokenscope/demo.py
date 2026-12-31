@@ -135,6 +135,7 @@ def _write_profile(d, ledger, sessions, messages):
         db.executemany(INSERT, ledger)
         db.execute(core.REQUEST_INDEX)  # after the inserts (built once); a demo ledger is read like a real one
         db.commit()
+        db.execute('PRAGMA journal_mode=WAL')  # as connect_writer() leaves it; `doctor` fails a ledger that is not
     with closing(sqlite3.connect(d / 'state.db')) as db:
         for statement in STATE.split(';'):
             db.execute(statement)
@@ -229,8 +230,10 @@ def _foreign_ledger(out):
         p = out / rel
         if not rel.endswith('ledger.sqlite3') or not p.exists():
             continue
+        # With no -wal file the ledger is whole, and `immutable` reads it without leaving -wal and -shm files behind.
+        how = 'mode=ro' if Path(f'{p}-wal').exists() else 'immutable=1'
         try:
-            with closing(sqlite3.connect(f'{p.as_uri()}?mode=ro', uri=True)) as db:
+            with closing(sqlite3.connect(f'{p.as_uri()}?{how}', uri=True)) as db:
                 ids = [r[0] for r in db.execute('SELECT DISTINCT session_id FROM requests')]
         except sqlite3.Error:
             return p

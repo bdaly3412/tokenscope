@@ -188,3 +188,12 @@ def test_dashboard_anomalies_days_are_clamped(api):
     assert api.get_anomalies(days=0)['window']['days'] == 1
     assert api.get_anomalies(days=-5)['window']['days'] == 1
     assert api.get_anomalies(days=1000)['window']['days'] == 90  # the route clamps to 1..90
+
+
+def test_the_header_tells_the_window_from_the_days_that_were_recorded():
+    """`28 days A..B` over a range of three days mixed the window that was asked for with what there was to judge."""
+    w = dict(days=28, baseline_days=28, timezone='UTC')
+    d = dict(label='proxy', threshold=3.5, min_baseline=7)
+    assert anomalies.header(dict(d, window=dict(w, **{'from': '2026-05-01', 'to': '2026-05-03'}))).startswith(
+        'anomalies (proxy): last 28 days (UTC), recorded in full 2026-05-01..2026-05-03, ')
+    assert ', recorded in full: no covered days, ' in anomalies.header(dict(d, window=dict(w, **{'from': None, 'to': None})))

@@ -43,15 +43,40 @@ def test_projects_prints_no_heading_over_nothing(home):
     assert 'delegation trees' not in home.cli('projects', '--home', home.home)
 
 
-@pytest.mark.parametrize('command', [['record', '--id', 'a', '--passed'], ['run', '--id', 'a', '--', sys.executable, '-c', '']])
-def test_outcome_with_the_short_id_that_reports_print_says_it_will_not_join(home, command, capsys):
+OUTCOME = [['record', '--id', 'a', '--passed'], ['run', '--id', 'a', '--', sys.executable, '-c', '']]
+
+
+def stored_session(home):
+    return json.loads((home.home / 'tokenscope' / 'outcomes.jsonl').read_text().splitlines()[-1])['session_id']
+
+
+def outcome(home, command, session, *extra):
+    with home.world():
+        return main(['outcome', command[0], '--session', session, *extra, '--home', str(home.home), *command[1:]])
+
+
+@pytest.mark.parametrize('command', OUTCOME)
+def test_outcome_takes_the_short_id_that_reports_print(home, command, capsys):
     short = sources.sid8('session-11-0')
-    with home.world():
-        assert main(['outcome', command[0], '--session', short, '--home', str(home.home), *command[1:]]) == 0
-    assert 'is the short id that reports print' in capsys.readouterr().err
-    with home.world():
-        assert main(['outcome', command[0], '--session', 'session-11-0', '--replace', '--home', str(home.home), *command[1:]]) == 0
+    assert outcome(home, command, short) == 0
+    err = capsys.readouterr().err
+    assert stored_session(home) == 'session-11-0'
+    assert f'{short} is the short id of one recorded session (' in err and 'session-11-0' not in err
+    assert outcome(home, command, 'session-11-0', '--replace') == 0
     assert 'short id' not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize('command', OUTCOME)
+def test_outcome_does_not_guess_between_sessions_of_one_short_id(home, command, capsys, monkeypatch):
+    monkeypatch.setattr(sources, 'sid8', lambda s: 'abcd1234')
+    assert outcome(home, command, 'abcd1234') == 0
+    assert stored_session(home) == 'abcd1234' and 'is the short id of several recorded sessions' in capsys.readouterr().err
+
+
+@pytest.mark.parametrize('command', OUTCOME)
+def test_outcome_with_a_short_id_that_nothing_has_says_so(home, command, capsys):
+    assert outcome(home, command, '0123abcd') == 0
+    assert stored_session(home) == '0123abcd' and 'no call is recorded under 0123abcd' in capsys.readouterr().err
 
 
 @pytest.mark.parametrize('where', ['under a file', 'no permission'])

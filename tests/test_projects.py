@@ -532,3 +532,8 @@ def test_a_named_project_that_looks_like_a_path_shows_its_last_part(tmp_path):
     named = Folders().named
     assert [named(x).name for x in ('shop', 'acme/shop', 'C:/Users/someone/shop', 'shop/')] == ['shop'] * 4
     assert len({named(x).id for x in ('shop', 'acme/shop', 'C:/Users/someone/shop')}) == 3
+
+
+def test_an_unmatched_session_is_not_blamed_on_state_db():
+    """Claude Code and Codex sessions never have a state.db."""
+    assert projects.UNMATCHED == 'unmatched (session not found)'

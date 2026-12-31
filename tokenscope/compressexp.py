@@ -850,7 +850,8 @@ def _compare(pairs, margin, seed, reps, tag, target=TARGET_SAVING, unpaired=0):
                                   relative_change=rel(diff), relative_interval95=[rel(clo), rel(chi)])
     out['cost_ratio'] = _cost_ratio(pairs, target, unpaired)
     if nt >= MIN_TASKS and npair >= MIN_PAIRS:
-        out['verdict'] = ('inconclusive' if unpaired else 'quality cost detected' if hi < 0
+        # where nothing passes the arm cannot do worse, so equal rates say nothing about quality (a broken check, an agent that is signed out)
+        out['verdict'] = ('inconclusive' if unpaired or neither == npair else 'quality cost detected' if hi < 0
                           else 'non-inferior within margin' if nt >= min_tasks(margin) and bound >= -margin else 'inconclusive')
     return out
 
@@ -1144,6 +1145,8 @@ def render(r):
             short = c['paired_tasks'] < c['tasks_for_quality']
             lines.append(f"    quality on tasks like these: may be {c['quality_bound']:+.3f} or worse at 2.5%, margin -{r['margin']}"
                          + (f"; needs at least {c['tasks_for_quality']} different tasks, has {c['paired_tasks']}" if short else ''))
+        if c['paired_attempts'] and c['both_fail'] == c['paired_attempts']:
+            lines.append('    no attempt passed in either arm, so this says nothing about quality: not recommended. Try the check command of a task by hand')
         if c['unpaired_attempts']:
             lines.append(f"    {c['unpaired_attempts']} of {c['paired_attempts'] + c['unpaired_attempts']} scheduled pairs are missing "
                          'and may have gone the other way: no verdict, not recommended')

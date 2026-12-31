@@ -178,3 +178,10 @@ def test_readme_reproduction_command(tmp_path):  # review #11
     assert main(['demo', '--out', str(tmp_path / 'b'), '--now', '1700000000']) == 0
     text = (tmp_path / 'b' / 'README.txt').read_text(encoding='utf-8')
     assert '--now 1700000000' in text and '--anchor' not in text.split('Try:')[0]
+
+
+def test_doctor_passes_on_a_demo_home(tmp_path, capsys):
+    assert demo(tmp_path) == 0
+    capsys.readouterr()
+    assert main(['doctor', '--home', str(tmp_path)]) == 0
+    assert json.loads(capsys.readouterr().out)['warnings'] == []

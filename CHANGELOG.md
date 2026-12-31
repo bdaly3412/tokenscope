@@ -105,11 +105,18 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 - Dashboard profiler: section navigation, a session explorer that compares two sessions call by call, and on-demand tool exposure in the standalone dashboard; matching section navigation in the Hermes tab and desktop page. See [docs/dashboard-redesign.md](docs/dashboard-redesign.md).
 
 ### Fixed
+- `compress-experiment report` no longer says `non-inferior within margin`, or recommends the cheaper arm, when no attempt passed in either arm (#329). It says so, and that the check command may be at fault.
 - `compress-experiment run` refuses at once, with exit 3 and the process that runs it, when the same experiment is already running in that home. Two copies both spent quota and spoiled each other's runs. The lock goes when the process ends, also when it is killed, and `list` and `report` work meanwhile. The calibration in `benchmarks/focused/` and the experiment of issue #146 no longer run side by side either: they share a work folder.
+- `outcome record --session` and `outcome run --session` take the 8-character short id that reports print. When one recorded session has it, the full id is stored and the command says which session that was. A short id that several sessions or none have is stored as given, with a warning.
+- `tokenscope ingest claude-code`, `codex` and `opencode` exit 2 when a folder named with `--claude-dir`, `--codex-dir` or `--opencode-dir` is not there. They used to report nothing read and exit 0.
+- `tokenscope doctor` passes on a `tokenscope demo` home: the demo now writes its ledgers in WAL mode, as a recording does.
+- A session whose project is not known reads `unmatched (session not found)`, not `session not in state.db`: Claude Code and Codex sessions never have one.
+- `tokenscope ingest codex` no longer says that a session whose files hold no token count was compared with its total, or gives `at least 0` tokens as missing. The note about sessions not compared says that only those with a total can be.
+- The header of `tokenscope anomalies` names the window and, apart from it, the days that were recorded in full.
+- Reports say `1 call` and `1 session`, not `1 calls` and `1 sessions`.
 - `whatif` names every profile in its table. The names were cut to six letters, so every agent ledger read `agent:`.
 - `waste` says how many calls may be rebuilds after an idle gap that it could not judge. It said nothing, so a Claude Code or Codex report read as having none.
 - `projects` prints no `delegation trees` heading when there is no tree.
-- `outcome record` and `outcome run` say so when `--session` is the short id that reports print. Such an outcome is never joined.
 - `demo` says that it cannot write its folder, with exit 2, instead of stopping with a traceback.
 - `history update` no longer advises running `history update` when it could not open a history.
 - A folder or name that the console cannot encode is printed escaped. `init` stopped with a traceback, for example on a redirected Windows console.

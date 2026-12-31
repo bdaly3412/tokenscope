@@ -18,7 +18,7 @@ from pathlib import Path
 from . import core
 from .core import LEDGER_SCHEMA_VERSION, inspect_task, reader, summary
 from .diagnose import DEFAULT_WEIGHTS, TTL_1H_WEIGHT
-from .measure import incomplete, weighted_text
+from .measure import incomplete, plural, weighted_text
 
 
 def _default_db():
@@ -482,8 +482,8 @@ def _v2(args):
                          ([f"{data['total_projects'] - len(data['projects'])} smaller projects not listed; all projects: "
                            f"{weighted_text(data['total']['weighted'], data['total']['unknown_usage_rows'], data['total']['weighted_bounds'])}"]
                           if data['total_projects'] > len(data['projects']) else []) +
-                         ([f"unmatched sessions: {data['unmatched_sessions']} (ledger rows whose session is not in any "
-                           'state.db, so no project)'] if data['unmatched_sessions'] else []) +
+                         ([f"unmatched sessions: {data['unmatched_sessions']} (calls whose session is in no state.db "
+                           "and no agent's files, so no project)"] if data['unmatched_sessions'] else []) +
                          projects.notes(data) + (['delegation trees (hub + children):'] if data['delegation_trees'] else []) +
                          [f"  tree {t['tree']}  sessions {t['sessions']}  weighted {weighted_text(t['weighted'], t['unknown_usage_rows'], t['weighted_bounds'])}"
                           + _partly_known(t['unknown_usage_rows']) for t in data['delegation_trees']])
@@ -495,7 +495,7 @@ def _v2(args):
         data = dict(attrib.waste_report(rows, results, args.threshold), tool_output=cov)
         text = '\n'.join([f"{w['kind']}: {w['count']} x, {attrib.waste_size(w)} (est.), worst {w['worst']} -> {w['fix']}"
                           for w in data['findings']]
-                         + ([f"{data['unknown_cache_write_calls']:,} calls did not report cache writes, so rebuilds may be missing here"]
+                         + ([f"{plural(data['unknown_cache_write_calls'], 'call')} did not report cache writes, so rebuilds may be missing here"]
                             if data['unknown_cache_write_calls'] else [])
                          + ([f"{n:,} more calls may be rebuilds after an idle gap: how long the session sat idle, or what was written, is not "
                              'recorded'] if (n := data['idle_gap_rebuilds_unknown']) else [])
@@ -862,7 +862,7 @@ def _num(v):
 
 
 def _partly_known(n, note=''):
-    return f' ({n:,} calls with unknown usage{note})' if n else ''
+    return f' ({plural(n, "call")} with unknown usage{note})' if n else ''
 
 
 # The PyPI distribution is `tokenscope-ai` (`tokenscope` on PyPI is an unrelated project); Git installs made before
@@ -1283,7 +1283,8 @@ def build_parser():
         o.add_argument('--id', required=name == 'record', help='task id' + ('' if name == 'record' else ' (default run-<UTC time>-<8 hex>)'))
         o.add_argument('--kind', default='exit' if name == 'run' else None, help='test|exit|review|user|eval')
         o.add_argument('--label', action='append', metavar='KEY=VALUE', help='identifier labels, max 16 (repeatable)')
-        o.add_argument('--session', help='session id to join to, as the agent names it (Claude Code: the transcript file name)')
+        o.add_argument('--session', help='session to join to: the id as the agent names it (Claude Code: the transcript file name), '
+                                         'or the short id that `sessions` prints when one recorded session has it')
         o.add_argument('--profile', help='whose --session it is, as reports name it: default, a Hermes profile or agent:NAME. Needed only '
                                          'when several profiles use the id')
         o.add_argument('--home', type=Path, help=HOME_HELP)
@@ -1485,6 +1486,15 @@ def _roll_history(args):
         lost = [('history', type(error).__name__)]
     for name, what in lost:
         print(f'tokenscope: the history of {name} was {what}', file=sys.stderr)
+
+
+def _missing_folder(args):
+    """The flag that names a folder which is not there, or None. A default folder that is absent is an agent never used."""
+    flag = {'claude-code': 'claude_dir', 'codex': 'codex_dir', 'opencode': 'opencode_dir'}.get(args.source)
+    given = flag and getattr(args, flag)
+    if not given or os.path.isdir(given) or args.source == 'opencode' and str(given).endswith('.db') and os.path.isfile(given):
+        return None
+    return '--' + flag.replace('_', '-')
 
 
 def _settle_study(args):
@@ -1724,6 +1734,9 @@ def _dispatch(args, parser, ingest_timeout, person):
         if errors := core.setting_errors():
             print(f"tokenscope ingest: {'; '.join(errors)}", file=sys.stderr)
             return 3
+        if missing := _missing_folder(args):
+            print(f'tokenscope ingest {args.source}: {missing}: no such folder; nothing was read', file=sys.stderr)
+            return 2
         _roll_history(args)
         previous, core.WRITER_TIMEOUT = core.WRITER_TIMEOUT, ingest_timeout  # a person is waiting: outwait a background ingest
         try:

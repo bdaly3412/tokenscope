@@ -439,7 +439,7 @@ def test_unknown_usage_is_left_out_of_projects_windows_and_digests_not_summed_as
     ghost = next(p for p in proj['projects'] if p['project'].startswith('unmatched'))
     assert ghost['weighted'] is None and ghost['raw_tokens'] is None and ghost['unknown_usage_rows'] == 1
     assert main(['projects', '--home', str(home)]) == 0
-    assert 'calls with unknown usage left out' in capsys.readouterr().out
+    assert '1 call with unknown usage left out' in capsys.readouterr().out
 
     win = run(capsys, home, 'windows')['routes']['p']['5h']
     assert win['unknown_usage_calls'] == 2
