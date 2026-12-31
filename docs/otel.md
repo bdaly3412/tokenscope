@@ -53,8 +53,13 @@ whose `gen_ai.operation.name` is `chat`, `text_completion` or `generate_content`
 | `tokenscope.kind`, `.api_mode`, `.retry_count`, `.reasoning_tokens` | same-named fields |
 | `tokenscope.cache_write_5m_tokens`, `tokenscope.cache_write_1h_tokens` | same-named fields (the cache-write TTL split, as `tokenscope export` writes it). Claude Code's own log events carry no split, so those rows keep it NULL |
 
+Attribute names of earlier GenAI conventions are read when the current one is absent: `gen_ai.system` for
+`gen_ai.provider.name`, `gen_ai.usage.prompt_tokens` and `gen_ai.usage.completion_tokens` for the input and output tokens, and
+`gen_ai.usage.cache_creation.input_tokens` for the cache writes.
+
 Round trip: exporting a ledger and ingesting the result into a fresh home gives the same rows (compared on every ledger
-field the export carries; ids are re-derived, and `turn_id`, `request_id` and stream timing are not exported). Times keep
+field the export carries except `aux_task`, which has no field in an event; ids are re-derived, and `turn_id`, `request_id` and
+stream timing are not exported). Times keep
 the export's microsecond precision, and an export writes `end = start` for a call with no `ended_at`, so that NULL comes
 back as a zero-length call.
 
@@ -92,7 +97,8 @@ the request until the first event of the API's response stream"), kept only when
 
 ## Privacy
 
-Each mapping reads an allowlist of attributes and nothing else: the names in the two tables above plus `event.name`,
+Each mapping reads an allowlist of attributes and nothing else: the names in the two tables above and the earlier names below the
+first, plus `event.name`,
 `event.timestamp`, `event.sequence` and the resource `service.name`. For own-export overlap detection only, the scope
 name and `tokenscope.profile` label are read; the label is matched against discovered local profiles, not used as a path. Everything else is never looked at, stored or logged:
 the log body, `user.email`, `user.account_uuid`, `user.account_id`, `organization.id`, prompt, response or tool content,

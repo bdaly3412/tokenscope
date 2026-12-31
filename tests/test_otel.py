@@ -310,6 +310,18 @@ def test_span_without_usage_and_other_operations(tmp_path):
     assert row['ended_at'] is None
 
 
+def test_spans_with_the_names_of_earlier_conventions(tmp_path):
+    base = {'startTimeUnixNano': str(round(WHEN * 1e9)), 'traceId': 'c' * 32}
+    old = kv(gen_ai__operation__name='chat', gen_ai__system='anthropic', gen_ai__usage__prompt_tokens=100, gen_ai__usage__completion_tokens=7,
+             gen_ai__usage__cache_creation__input_tokens=30)
+    both = old + kv(gen_ai__provider__name='openai', gen_ai__usage__input_tokens=200, gen_ai__usage__output_tokens=0,
+                    gen_ai__usage__cache_write__input_tokens=0)
+    assert otel.ingest([span_doc({**base, 'spanId': 'a' * 16, 'attributes': old}, {**base, 'spanId': 'b' * 16, 'attributes': both})],
+                       home=tmp_path)['written'] == 2
+    keep = ('provider', 'input_tokens', 'output_tokens', 'cache_write_tokens')
+    assert {tuple(r[k] for k in keep) for r in ledger(tmp_path, 'hermes-agent')} == {('anthropic', 100, 7, 30), ('openai', 200, 0, 0)}
+
+
 # --- receiver ---------------------------------------------------------------------------------------------------
 
 @pytest.fixture
