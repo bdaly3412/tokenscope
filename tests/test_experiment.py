@@ -225,6 +225,18 @@ def test_improved_downgraded_by_control_and_model_mix(tmp_path):
     assert shifted['verdict'] == 'inconclusive (model mix shifted)' and shifted['model_mix_flag']
 
 
+def test_a_model_that_drops_to_seventh_place_keeps_its_share(tmp_path):
+    """#221: each period kept six models, so one that went from 16% to 10% of the calls read as a shift of 16 points."""
+    shares = dict(b=(14, 14, 14, 14, 14, 14, 16), a=(15, 15, 15, 15, 15, 15, 10))
+    rows = build((1000, 0, 1000), (1000, 800, 0), n_before=50, n_after=50)
+    left = {side: iter([f'm{i}' for i, n in enumerate(shares[side]) for _ in range(n)]) for side in shares}
+    for r in rows:
+        if r['profile'] == 'p':
+            r['model'] = next(left[r['session_id'][0]])
+    r = rep(rows, tmp_path)
+    assert r['model_mix_shift_points'] == 6 and r['model_mix_flag'] is False and len(r['after']['model_mix']) == 7
+
+
 COST = dict(improved=((1000, 0, 1000), (1000, 800, 0)), worse=((1000, 800, 0), (1000, 0, 1000)), same=((1000, 0, 1000), (1000, 0, 1000)))
 
 

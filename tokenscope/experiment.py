@@ -261,7 +261,7 @@ def window_metrics(rows, meta, mult, a, b, weights=None, events=None, caps=None,
                 idle_rebuilds=idle_n, idle_rebuilds_unknown=idle_unknown, idle_rebuild_tokens=None if idle_n is None else idle_tok,
                 sessions_over_cap=over_n, sessions_over_cap_unknown=over_unknown,
                 calls_per_session=round((calls_n - loose) / named, 1) if named else None,
-                model_mix={m: round(100 * c / calls_n, 1) for m, c in sorted(models.items(), key=lambda kv: -kv[1])[:6]},
+                model_mix={m: round(100 * c / calls_n, 1) for m, c in sorted(models.items(), key=lambda kv: -kv[1])},
                 _per_session=per, _sessions=with_answer, _rebuild=(rebuilt, comp['n_with_after'] - rebuilt, silent, comp['n']),
                 **_consumption(inw, meta, mult, weights, caps or {}, lost or {}, gaps or {}))
 
