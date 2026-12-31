@@ -341,3 +341,57 @@ def test_rebuilds_of_an_agent_that_never_reports_writes_are_not_drawn_as_none(tm
     trend = complete(show(home_of(tmp_path / 'two', mixed), 7))['sec-trend']
     assert '12 calls did not report what they wrote, so rebuilds may be missing' in trend and 'at least 2 (80K tokens)' in trend
     assert 'Rebuilds are unknown' not in trend
+
+
+def test_a_chart_is_one_picture_with_a_name(demo_home):
+    """Read out shape by shape, the three lanes were 98 unnamed graphics between two headings."""
+    out = show(demo_home, 14, ['scroll'])
+    names = [name for tag, name in out['pictures']]
+    assert out['loose'] == 0 and len(names) == 4 and all(names)
+    assert 'The table under the lanes has the values' in names[0] and 'listed in the day panel' in names[2] and 'Use the call menu' in names[3]
+
+
+def test_the_keyboard_keeps_its_place(demo_home):
+    """A button that disables itself, or is replaced by the answer to it, sent the keyboard back to the top of the page."""
+    disabled, said, day = show(demo_home, 14, ['lastDay'])['held'][0]
+    assert disabled is False and said == 'true' and day == 13
+
+    def fail(payloads):
+        payloads['trend'] = dict(status='error', issues=['TestError'])
+    assert show(demo_home, 14, ['retry'], change=fail)['held'] == [True]
+
+
+def test_headings_do_not_skip_a_level_and_name_the_total(demo_home):
+    heads = show(demo_home, 14, ['scroll'])['headings']
+    levels = [int(tag[1]) for tag, _ in heads]
+    assert levels[0] == 1 and levels.count(1) == 1 and all(b - a <= 1 for a, b in zip(levels, levels[1:]))
+    assert re.search(r'\dM tokens in the last 14 days', heads[0][1])
+    assert ['H3', 'By agent'] in heads  # the day panel is not a part of the lane before it
+
+
+def test_the_last_section_is_marked_at_the_end_of_the_page(demo_home):
+    assert show(demo_home, 14, ['scroll'])['current'] and show(demo_home, 14, ['scroll', 'bottom'])['current'] == ['Tools']
+
+
+def test_paper_says_what_was_chosen_and_what_was_not_read(demo_home):
+    texts = show(demo_home, 14, ['print', 'scroll'])['texts']
+    assert re.match(r'All agents, the last 14 days\. Printed \d+ \w+, \d\d:\d\d UTC', texts['print']['printed'])
+    assert 'had not been read for this range' in texts['print']['sec-context'] and 'had not been read' not in texts['scroll']['sec-context']
+
+
+def test_marks_survive_paper_and_forced_colours():
+    """A browser drops backgrounds on paper, and shadows and SVG colours do not follow the reader's own palette."""
+    css = (WEB / 'app.css').read_text(encoding='utf-8')
+    paper, forced = css.split('@media print')[1], css.split('@media (forced-colors: active)')[1].split('@media print')[0]
+    assert '@media screen and (prefers-color-scheme: dark)' in css and 'color-scheme: light' in paper  # dark is for screens
+    exact = re.search(r'([^\n{]*)\{ print-color-adjust: exact', paper).group(1)
+    assert {'.dot', '.sq', '.mt', '.hb', '.sbar', '.wbar'} <= set(re.split(r',\s*', exact.strip()))
+    assert 'svg text' in forced and '.band' in forced and '[aria-pressed=true]' in forced and 'outline' in forced
+
+
+def test_the_first_paint_keeps_room_for_what_the_script_adds():
+    """The footer was painted at the top of an empty page and then pushed off the screen."""
+    css = (WEB / 'app.css').read_text(encoding='utf-8')
+    room = css.split('@media (scripting: enabled)')[1].split('\n}')[0]
+    for name in ('sec-head', 'sec-ctx', 'sec-data', 'sec-trend', 'days'):
+        assert f'#{name}:empty {{ min-height' in room, name
