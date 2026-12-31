@@ -22,7 +22,7 @@ from pathlib import Path
 
 from . import core, sources
 from .core import TOKEN_FIELDS
-from .measure import (add, answered, bounds, cache_read_known, cache_read_share, from_transcript, public, span_text, total,
+from .measure import (add, answered, bounds, cache_read_known, cache_read_share, from_transcript, model_of, public, span_text, total,
                       usage_known)
 
 VERSION, APP_ID = 2, 0x54534831  # "TSH1": a file without it is not ours and is never written
@@ -57,6 +57,8 @@ SCHEMA_V1 = (
 )
 # Main calls per value of a setting that the calls themselves reported (core.SETUP_FIELDS). The day's other main calls: unknown.
 SCHEMA_V2 = ('CREATE TABLE setup (day INTEGER, key TEXT, value TEXT, calls INTEGER NOT NULL, PRIMARY KEY (day, key, value)) WITHOUT ROWID',)
+# usage.model: '' when neither the call nor a state.db named one. NULL: the call did not, and no state.db was asked (there was none,
+# it could not be read, or the version did not ask).
 UNKNOWN = '?'  # in `config`: from this day on the setting could not be read. No setting is stored as this: they are JSON or a version
 STEPS = ((1, SCHEMA_V1), (2, SCHEMA_V2))  # as core.UPGRADE_STEPS: never edit a released step, add one
 CONTRADICTORY = 1 << len(TOKEN_FIELDS)
@@ -238,12 +240,29 @@ def _join(digests):
     return b''.join(sorted(digests))
 
 
-def _roll_day(db, src, day, old, sig, count, limit):
+def _session_model(ledger, live=None):
+    """A function that gives the model of a session's calls that name none, or '': measure.model_of, as in every other report. False
+    in a home without a state.db, None when one cannot be read now. `live` as in _roll_sessions."""
+    home, name, agent = _agent_of(ledger)
+    if not agent and home.parent.name == 'profiles':
+        home, name = home.parent.parent, sources.shown(home.name)
+    try:
+        if not [db.execute('PRAGMA table_info(sessions)').fetchall() for _, db in sources._each_state(home, strict=True)]:
+            return False
+    except (OSError, sqlite3.Error):
+        if not live:
+            return None
+    name, meta = live or (name, sources.load_sessions(home, folders=False))
+    return lambda sid: model_of(dict(profile=name, session_id=sid), meta) or ''
+
+
+def _roll_day(db, src, day, old, sig, count, limit, models):
     """Bring one day up to date. Returns (how many counted rows are newly gone from the ledger, the ledger's rows of the day).
 
     While every counted row is still there the day is written again from the rows, so a counter completed later arrives.
     Once one is gone only rows never seen before are added: nothing counted is lowered, erased or counted twice.
-    `count`: the ledger's rows of the day. A closed day has no digests, so any row there may be one it never counted."""
+    `count`: the ledger's rows of the day. A closed day has no digests, so any row there may be one it never counted.
+    `models`: {session id: _session_model}."""
     if old is not None and old['closed']:
         if count:
             _gap(db, day, day, 'late', 0)
@@ -254,6 +273,9 @@ def _roll_day(db, src, day, old, sig, count, limit):
     setup = '(SELECT s.setup FROM setups s WHERE s.id = requests.setup_id)' if core._has_table(src, 'setups') else 'NULL'
     rows = [] if sig is None else [dict(r) for r in src.execute(
         f"SELECT {', '.join(_COLUMNS)}, {setup} AS setup FROM requests WHERE {where}", dict(args, limit=limit))]
+    for r in rows:
+        if r['model'] is None:
+            r['model'] = models.get(r['session_id'])
     live = {hashlib.sha256(r['event_id'].encode('utf-8', 'surrogatepass')).digest()[:DIGEST]: r for r in rows}
     if old is None:
         _put(db, day, rows)
@@ -389,10 +411,11 @@ def _roll(db, ledger, now, live=None):
             raise HistoryError('the ledger was written by a newer tokenscope')
         meta = _meta(db)
         floor = max(meta.get('floor', 0), today - MAX_DAYS)
-        sigs, counts, below = {}, {}, 0  # below: rows of days that are no longer kept
+        sigs, counts, below, silent = {}, {}, 0, False  # below: rows of days that are no longer kept. silent: a call names no model
         try:
             described = 'count(setup_id)' if core._has_table(src, 'setups') else '0'
             for day, *sig, setups in src.execute(f'SELECT {_DAY} AS d, {_SIG}, {described} FROM requests GROUP BY d', dict(limit=limit)):
+                silent |= sig[0] > sig[5]  # count(*) and count(model) of _SIG
                 sig += [setups] if setups else []  # a day without any looks as it did to earlier versions
                 if UNDATED < day < floor:
                     below += sig[0]
@@ -402,6 +425,13 @@ def _roll(db, ledger, now, live=None):
             if core._busy_error(error):
                 raise
             raise HistoryError('the ledger is damaged') from error
+        unnamed, models = defaultdict(dict), {}
+        model = _session_model(ledger, live) if silent else False
+        for day, sid in src.execute(f'''SELECT DISTINCT {_DAY}, session_id FROM requests
+                WHERE model IS NULL AND session_id IS NOT NULL''', dict(limit=limit)) if model else ():
+            unnamed[day][sid] = models[sid] = models[sid] if sid in models else model(sid)
+        for day in unnamed.keys() & sigs.keys():  # so a day is written again when a state.db names another model
+            sigs[day] += digest(json.dumps(sorted(unnamed[day].items())))
         db.row_factory = sqlite3.Row
         stored = {r['day']: r for r in db.execute('SELECT day, live, sig, seen IS NULL AS closed FROM day')}  # digests are read when needed
         db.row_factory = None
@@ -409,9 +439,9 @@ def _roll(db, ledger, now, live=None):
         gone, touched = max(0, was_below - below), []
         for day in sorted({*sigs, *(d for d, r in stored.items() if r['live'] and not UNDATED < d < floor)}):
             old, sig = stored.get(day), sigs.get(day)
-            if old is not None and old['sig'] == sig:
-                continue
-            n, rows = _roll_day(db, src, day, old, sig, counts.get(day, 0), limit)
+            if old is not None and (old['sig'] == sig or model is None and sig and (old['sig'] or '').startswith(sig)):
+                continue  # the latter: only what the state.db says is not known now
+            n, rows = _roll_day(db, src, day, old, sig, counts.get(day, 0), limit, models)
             gone += n
             touched += rows
             if old is None and UNDATED < day < today - IMPORTED_DAYS and any(from_transcript(r['event_id']) for r in rows):
@@ -562,8 +592,21 @@ class Record:
             self.setup = read('SELECT * FROM setup ORDER BY day')
             db.row_factory = None
             meta = _meta(db)
+        self._doubt_models(ledger, live)
         self.start = max(meta['start'], meta.get('floor', 0) * DAY) if 'start' in meta else None
         self.rolled_at = meta.get('rolled_at')
+
+    def _doubt_models(self, ledger, live):
+        """Give a group `maybe`, the model its calls may have used, when none is stored and a state.db names it now, or None for any
+        model when no state.db was asked and the session is no longer listed (one of Hermes: other agents' sessions are never in it).
+        Stored '' becomes None, as in a ledger row."""
+        unnamed = [g for g in self.usage if not g['model'] and g['session']]
+        model = _session_model(ledger, (self.name, live)) if unnamed else False
+        now = {digest(sid): model(sid) for sid in {k[1] if isinstance(k, tuple) else k for k in live}} if model else {}
+        for g in unnamed:
+            if now.get(g['session']) or (model and g['model'] is None and g['session'] not in now and not self.name.startswith('agent:')):
+                g['maybe'] = now.get(g['session'])
+            g['model'] = None
 
     def partial(self, day):
         """Why this day is not wholly recorded; [] when it is. 'not recorded' alone: outside the record."""
@@ -620,9 +663,19 @@ def _start(rec):
     return next(_calls(group, f'start-{rec.name}', rec.start))
 
 
-def _rows(records, meta, tasks, first, last):
-    """(rows, meta) for the days first <= day < last: every call in them, and the other calls of the sessions and delegation
-    trees seen there, or a session would seem to have lost them. A session left out leaves `meta` too, for the same reason."""
+def _price(group, mult):
+    """(least, most) the multiplier of a group's calls can be. They differ only when its model was not stored and it matters."""
+    from .diagnose import _multiplier
+    can = {_multiplier(group['model'], mult)}
+    if 'maybe' in group:
+        can |= {_multiplier(group['maybe'], mult)} if group['maybe'] else {*mult.values()}
+    return min(can), max(can)
+
+
+def _rows(records, meta, tasks, first, last, wanted, mult):
+    """(rows, meta, doubtful) for the days first <= day < last: every call in them, and the other calls of the sessions and delegation
+    trees seen there, or a session would seem to have lost them. A session left out leaves `meta` too, for the same reason.
+    doubtful: the groups that count for the `wanted` profiles and whose price is not known."""
     from .outcomes import Kin
     kin = Kin(meta)
     inside = {g['session'] for rec in records for g in rec.usage if first <= g['day'] < last} | {t['session_id'] for t in tasks or ()}
@@ -637,7 +690,9 @@ def _rows(records, meta, tasks, first, last):
             elif sid:
                 left.add(sid)
     if sum(g['calls'] for _, g in groups) > MAX_CALLS:
-        return None, meta
+        return None, meta, []
+    ours = {kin.top(g['session']) for rec, g in groups if rec.name in wanted and g['session']}
+    doubtful = [g for rec, g in groups if 'maybe' in g and (rec.name in wanted or kin.top(g['session']) in ours) and len({*_price(g, mult)}) > 1]
     rows = []
     for k, (rec, g) in enumerate(groups):
         seen = (rec.sessions.get(g['session']) or {}).get('seen')
@@ -645,7 +700,7 @@ def _rows(records, meta, tasks, first, last):
     rows += [_start(rec) for rec in records if rec.start is not None and rec.start < first * DAY]
     rows.sort(key=lambda r: r['started_at'])
     left -= took
-    return rows, {k: m for k, m in meta.items() if (k[1] if isinstance(k, tuple) else k) not in left}
+    return rows, {k: m for k, m in meta.items() if (k[1] if isinstance(k, tuple) else k) not in left}, doubtful
 
 
 def _tasks(tasks):
@@ -657,9 +712,9 @@ def _tasks(tasks):
 
 def _use(groups, mult):
     """Totals of some usage groups. Each group is one pseudo-row, so the rules for a missing counter are measure.py's."""
-    from .diagnose import DEFAULT_WEIGHTS, _multiplier
+    from .diagnose import DEFAULT_WEIGHTS
     calls = lambda test: sum(g['calls'] for g in groups if test(g))  # noqa: E731
-    ends = [(g, bounds(g, DEFAULT_WEIGHTS, _multiplier(g['model'], mult))) for g in groups]
+    ends = [(g, (bounds(g, DEFAULT_WEIGHTS, least)[0], bounds(g, DEFAULT_WEIGHTS, most)[1])) for g in groups for least, most in [_price(g, mult)]]
     known = total(lo if usage_known(g) else None for g, (lo, _) in ends)
     return dict(calls=calls(lambda g: True), answered_calls=calls(answered), failed_calls=calls(lambda g: g['outcome'] == 'failed'),
                 auxiliary_calls=calls(lambda g: g['kind'] == 'auxiliary'), weighted=None if known is None else round(known),
@@ -823,14 +878,17 @@ def _span(days):
 
 
 def _compare(home, records, wanted, live, mult, first, middle, last, now, short):
-    """experiment.report's comparison, over the two periods: same thresholds, same tests. (cost, quality, verdict, doubts)"""
+    """experiment.report's comparison, over the two periods: same thresholds, same tests. (cost, quality, verdict, doubts, why the units
+    of some calls are not known: then no change figure holds)"""
     from . import experiment as ex, modelcaps, outcomes, projects
     tasks, why = ex.load_outcomes(home, window_start=first * DAY)
     tasks = tasks and _tasks(tasks)
     known, folders = _hashed(live, records), projects.of(live)
-    rows, meta = _rows(records, known, tasks, first, last)
+    rows, meta, unpriced = _rows(records, known, tasks, first, last, wanted, mult)
     if rows is None:
-        return None, None, None, [f'there are more than {MAX_CALLS:,} calls to compare: use a smaller --days, or --profile']
+        return None, None, None, [f'there are more than {MAX_CALLS:,} calls to compare: use a smaller --days, or --profile'], None
+    unpriced = unpriced and (f"{sum(g['calls'] for g in unpriced):,} calls were stored without their model, and your multipliers make "
+                             f"it matter ({_span(sorted({g['day'] for g in unpriced}))})")
     windows = first * DAY, middle * DAY, last * DAY
     events = [dict(profile=rec.name, session=None, ts=(day + 0.5) * DAY, before=None, after=None, cw_after=None, rebuild=rebuild, unreported=silent)
               for rec in records if rec.name in wanted for day, d in rec.days.items() if day != UNDATED
@@ -857,7 +915,7 @@ def _compare(home, records, wanted, live, mult, first, middle, last, now, short)
                           all_use_per_answered_call_at_least=m['consumed_per_answered_call_at_least'], model_mix=m['model_mix'],
                           calls_not_in_ledger=m['calls_not_in_ledger'], capture_gap_sessions=m['capture_gap_sessions'],
                           capture_gap_at_most=m['capture_gap_at_most'])
-    return cost, quality, ex.gated(cost['verdict'], quality), doubts
+    return cost, quality, ex.gated(cost['verdict'], quality), doubts, unpriced
 
 
 def _outcomes(home, first, last):
@@ -919,12 +977,14 @@ def build(home, only=None, days=28, now=None, store=None, _read=None, behind=())
                 if not (p in uncovered and why in ('not recorded', 'the record starts during this day'))]
     from .refresh import missing
     reasons += filter(None, [missing([e for e in behind if e['agent'] in names])])
-    withheld, answer = bool(reasons), 'cannot_tell'
-    cost, quality, verdict, doubts = (_compare(home, records, wanted, live, mult, first, middle, last, now, short)
-                                      if earlier and later else (None, None, None, []))
-    if withheld and cost:  # no change figure over a period that was only partly recorded
-        cost.update(verdict='withheld', diff=None, rel=None, interval_rel=None, break_even_per_failed_call=None,
-                    note='part of a period is not recorded')
+    withheld, answer = 'part of a period is not recorded' if reasons else None, 'cannot_tell'
+    cost, quality, verdict, doubts, unpriced = (_compare(home, records, wanted, live, mult, first, middle, last, now, short)
+                                                if earlier and later else (None, None, None, [], None))
+    if unpriced:
+        reasons.append(unpriced)
+        withheld = withheld or 'the model of some calls was not stored'
+    if withheld and cost:  # no change figure over a period that was only partly recorded, or of which the units are not known
+        cost.update(verdict='withheld', diff=None, rel=None, interval_rel=None, break_even_per_failed_call=None, note=withheld)
         verdict = None
     if verdict is not None:
         if not doubts:

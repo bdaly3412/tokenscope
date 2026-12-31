@@ -17,6 +17,7 @@ It is also "cannot tell" when:
 
 - a day in either period was not wholly recorded, for any profile with calls in them. No change figure is given then;
 - the models or the projects shifted by more than 15 points, or the project of many calls is not known (not recorded, or [stored by an older version](projects.md#results-from-before-this)): that may be different work;
+- calls were stored without the model that `state.db` names for them, and your multipliers make that matter ([below](#what-is-kept)). No change figure is given then;
 - a history file cannot be used;
 - an agent was not read since the last full day ended, because the [update before the report](commands.md#automatic-update) did not finish or did not work.
 
@@ -62,6 +63,8 @@ Results of tasks stay in `outcomes.jsonl`, which is never pruned, and are read f
 A day is written again from its rows while they all exist, so late calls and completed counters arrive. Once a row is pruned, calls can only be added to that day.
 
 **Calls the source did not store.** Codex and OpenCode keep totals of their own. What these hold beyond the recorded calls is kept in the ledger, also for 400 days, and counts [against the answer](measurement.md#calls-that-were-never-recorded). `capture` in `--json` and the notes give the state of each agent.
+
+**Models.** A Hermes call that names no model is stored under the one that `state.db` names for its session, as in every other report. If neither names one, it stays unknown and has no multiplier. Earlier versions did not ask `state.db`. The days they stored are written again while the ledger still holds all their calls. Older ones stay as they are: their weighted units become a range when a multiplier could apply, and the comparison says so. In a home without a `state.db` nothing changes.
 
 **Late calls.** A day also keeps an 8-byte hash of each call it counted, for as long as the day itself is kept. So calls that arrive months later are added, and calls that were already counted and are read again change nothing. A day without these hashes is closed: any call that arrives for it leaves its sums as they are and marks the day as not wholly recorded, even if the call may have been counted before. A day is closed when its hashes were given up for space, or by an earlier version, which deleted them after 35 days.
 

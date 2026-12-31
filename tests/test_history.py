@@ -18,7 +18,7 @@ import pytest
 from test_json_schemas import SCHEMAS, check
 from test_measurement_integrity import Ledger, usage
 
-from tokenscope import core, experiment as ex, history, measure, outcomes, sources
+from tokenscope import core, experiment as ex, history, measure, outcomes, sdk, sources
 from tokenscope.cli import main
 from tokenscope.diagnose import DEFAULT_WEIGHTS
 
@@ -623,6 +623,164 @@ def test_late_calls_on_an_old_day_of_a_comparison_are_in_it_or_withhold_it(tmp_p
     d = ask(tmp_path)
     assert d['answer'] == 'cannot_tell' and d['verdict'] is None and d['cost']['rel'] is None
     assert any(history.GAPS['late'] in r for r in d['reasons']) and daily(tmp_path, day)['calls'] == calls
+
+
+# ---- calls whose model only a state.db names ---------------------------------------------------------------------------
+
+def unnamed(home, model='m', prices=None):
+    """The calls of world() name no model, its state.db does."""
+    sql(ledger(home), 'UPDATE requests SET model = NULL')
+    sql(home / 'state.db', 'UPDATE sessions SET model = ?', model)
+    if prices:
+        (home / 'tokenscope' / 'limits.json').write_text(json.dumps(dict(multipliers=prices)), encoding='utf-8')
+
+
+def roll_as_before(home, monkeypatch, now=T):
+    """As the versions that did not ask a state.db."""
+    with monkeypatch.context() as m:
+        m.setattr(history, '_session_model', lambda *a: False)
+        roll(home, now)
+
+
+def test_a_model_that_only_the_state_db_names_is_stored_and_outlives_both(tmp_path):
+    world(tmp_path, passed=(1, 1))
+    unnamed(tmp_path, prices={'m': 3})
+    roll(tmp_path)
+    assert {r['model'] for r in usage_rows(tmp_path)} == {'m'}
+    first, live = dump(tmp_path), ask(tmp_path)
+    roll(tmp_path)
+    assert dump(tmp_path) == first
+    prune(tmp_path)
+    sql(tmp_path / 'state.db', 'DELETE FROM sessions')
+    roll(tmp_path)
+    d = ask(tmp_path)
+    assert d['answer'] == 'yes' and d == dict(live, store=d['store'])
+    (tmp_path / 'tokenscope' / 'limits.json').unlink()
+    assert d['periods']['after']['weighted'] == pytest.approx(3 * ask(tmp_path)['periods']['after']['weighted'], abs=3)
+
+
+def test_the_stored_model_is_that_of_the_profile_or_of_the_one_state_db_that_has_the_session(tmp_path):
+    for profile, sessions in dict(default=[('same', 'one'), ('elsewhere', 'three')], second=[('same', 'two'), ('silent', None)]).items():
+        folder = ledger(tmp_path, profile).parents[1]
+        put(tmp_path, *[(f'{profile}-{sid}', T - DAY, SMALL, sid) for sid in ('same', 'elsewhere', 'silent', None)], profile=profile)
+        sql(ledger(tmp_path, profile), 'UPDATE requests SET model = NULL')
+        sql(folder / 'state.db', 'CREATE TABLE sessions (id, model, cwd, git_repo_root, parent_session_id)')
+        for row in sessions:
+            sql(folder / 'state.db', 'INSERT INTO sessions VALUES (?, ?, NULL, NULL, NULL)', *row)
+    for profile, own in dict(default='one', second='two').items():
+        roll(tmp_path, profile=profile)
+        stored = dict(sql(store(tmp_path, profile), 'SELECT session, model FROM usage'))
+        assert stored == {history.digest('same'): own, history.digest('elsewhere'): 'three', history.digest('silent'): '', None: None}
+        rows = [r for r in sources.load_attempts(tmp_path) if r['profile'] == profile]
+        meta = sources.load_sessions(tmp_path)
+        assert {r['session_id']: measure.model_of(r, meta) for r in rows} == dict(same=own, elsewhere='three', silent=None) | {None: None}
+
+
+def test_a_day_stored_without_its_models_is_written_again_while_the_ledger_holds_all_of_it(tmp_path, monkeypatch):
+    world(tmp_path, passed=(1, 1))
+    unnamed(tmp_path, prices={'m': 3})
+    roll_as_before(tmp_path, monkeypatch)
+    assert {r['model'] for r in usage_rows(tmp_path)} == {None}
+    before = ask(tmp_path)  # the report rolls the rows in memory, so it is right before the file is
+    roll(tmp_path)
+    assert {r['model'] for r in usage_rows(tmp_path)} == {'m'} and gaps(tmp_path) == {}
+    d = ask(tmp_path)
+    assert d['answer'] == 'yes' and d == dict(before, store=d['store'])
+
+
+@pytest.mark.parametrize('listed', [True, False], ids=['session still listed', 'session gone'])
+@pytest.mark.parametrize('prices, matters', [({'m': 3}, True), (None, False), ({'m': 1}, False)])
+def test_a_day_kept_without_its_models_is_compared_only_when_no_price_depends_on_it(tmp_path, monkeypatch, prices, matters, listed):
+    world(tmp_path, passed=(1, 1))
+    unnamed(tmp_path, prices=prices)
+    roll_as_before(tmp_path, monkeypatch, T)
+    prune(tmp_path, f'started_at < {(D - 28) * DAY}')
+    if not listed:
+        sql(tmp_path / 'state.db', f'DELETE FROM sessions WHERE started_at < {(D - 28) * DAY}')
+    roll(tmp_path)
+    old = [r for r in usage_rows(tmp_path) if r['day'] < D - 28]
+    assert {r['model'] for r in old} == {None} and {r['model'] for r in usage_rows(tmp_path) if r['day'] >= D - 28} == {'m'}
+    d = ask(tmp_path)
+    said = [r for r in d['reasons'] if 'stored without their model' in r]
+    before, after = d['periods']['before'], d['periods']['after']
+    assert after['weighted_bounds'][1] - after['weighted_bounds'][0] <= 1
+    if matters:
+        assert d['answer'] == 'cannot_tell' and said and d['verdict'] is None and d['cost']['rel'] is None
+        assert before['weighted_bounds'][1] == pytest.approx(3 * before['weighted_bounds'][0], abs=3)
+    else:
+        assert not said and before['weighted_bounds'][1] - before['weighted_bounds'][0] <= 1
+        if listed:
+            assert d['answer'] == 'yes', d['reasons']
+
+
+def test_a_price_for_another_model_does_not_matter_while_the_session_is_listed(tmp_path, monkeypatch):
+    world(tmp_path, passed=(1, 1))
+    unnamed(tmp_path, prices={'other': 3})
+    roll_as_before(tmp_path, monkeypatch)
+    prune(tmp_path)
+    roll(tmp_path)
+    assert ask(tmp_path)['answer'] == 'yes'
+
+
+def test_calls_that_nothing_names_a_model_for_stay_unknown_and_are_compared_as_everywhere(tmp_path):
+    world(tmp_path, passed=(1, 1))
+    unnamed(tmp_path, None, {'m': 3})
+    roll(tmp_path)
+    assert {r['model'] for r in usage_rows(tmp_path)} == {''}
+    prune(tmp_path)
+    roll(tmp_path)
+    d = ask(tmp_path)
+    assert d['answer'] == 'yes' and d['periods']['after']['comparison']['model_mix'] == {'unknown': 100.0}
+
+
+def test_a_model_that_is_named_only_after_the_rows_are_gone_leaves_the_day_in_doubt(tmp_path):
+    world(tmp_path, passed=(1, 1))
+    unnamed(tmp_path, None, {'m': 3})
+    roll(tmp_path)
+    prune(tmp_path)
+    roll(tmp_path)
+    unnamed(tmp_path, 'm')
+    d = ask(tmp_path)
+    assert d['answer'] == 'cannot_tell' and any('stored without their model' in r for r in d['reasons'])
+
+
+def test_an_agent_that_names_no_model_is_not_in_doubt_because_hermes_is_there_too(tmp_path, monkeypatch):
+    path = sdk.ledger_path(tmp_path, 'mine')
+    put(path.parents[1], ('w', T - 3 * DAY, SMALL, 's'), ('x', T - DAY, usage(1000, 0, 0, 10), 's'))
+    sql(path, 'UPDATE requests SET model = NULL')
+    (tmp_path / 'tokenscope').mkdir(exist_ok=True)
+    sql(tmp_path / 'state.db', 'CREATE TABLE sessions (id, model, cwd, git_repo_root, parent_session_id)')
+    (tmp_path / 'tokenscope' / 'limits.json').write_text('{"multipliers": {"m": 3}}', encoding='utf-8')
+    with monkeypatch.context() as m:
+        m.setattr(history, '_session_model', lambda *a: False)
+        history.roll(path, now=T)
+    sql(path, 'DELETE FROM requests')
+    x = daily(tmp_path, D - 1)
+    assert x['calls'] == 1 and x['weighted'] == x['weighted_bounds'][0] == x['weighted_bounds'][1] == 1050
+
+
+def test_a_state_db_that_cannot_be_read_costs_no_stored_model(tmp_path):
+    world(tmp_path)
+    unnamed(tmp_path)
+    roll(tmp_path)
+    first, state = usage_rows(tmp_path), (tmp_path / 'state.db').read_bytes()
+    (tmp_path / 'state.db').write_bytes(b'not a database' * 100)
+    roll(tmp_path)
+    assert usage_rows(tmp_path) == first
+    (tmp_path / 'state.db').write_bytes(state)
+    roll(tmp_path)
+    assert usage_rows(tmp_path) == first
+
+
+def test_a_home_without_a_state_db_is_rolled_and_compared_as_before(tmp_path, monkeypatch):
+    world(tmp_path, passed=(1, 1))
+    unnamed(tmp_path, prices={'m': 3})
+    (tmp_path / 'state.db').unlink()
+    roll_as_before(tmp_path, monkeypatch)
+    first, answer = dump(tmp_path), ask(tmp_path)
+    roll(tmp_path)
+    assert dump(tmp_path) == first and {r['model'] for r in usage_rows(tmp_path)} == {None}
+    assert ask(tmp_path) == answer and not any('without their model' in r for r in answer['reasons'])
 
 
 def test_nothing_recorded_is_cannot_tell(tmp_path):
