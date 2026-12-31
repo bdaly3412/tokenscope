@@ -1042,7 +1042,7 @@ _files = TTLCache(ttl=0, max_entries=50_000, max_weight=200_000, weigh=lambda v:
 
 
 def scan_cache_clear():
-    """Drop every shared scan (running scans finish normally)."""
+    """Drop every shared scan (a running one finishes for those who wait for it and is not kept)."""
     _scans.clear()
     _files.clear()
 

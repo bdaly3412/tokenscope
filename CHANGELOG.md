@@ -79,6 +79,7 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 - Dashboard profiler: section navigation, a session explorer that compares two sessions call by call, and on-demand tool exposure in the standalone dashboard; matching section navigation in the Hermes tab and desktop page. See [docs/dashboard-redesign.md](docs/dashboard-redesign.md).
 
 ### Fixed
+- The dashboard no longer shows figures from before an update after it. An answer that was still being computed when new usage was read in was kept for 30 seconds and shown, even when you had pressed Refresh.
 - The dashboard's usage sections no longer wait for the transcripts of another range. An answer that was being computed when you chose a longer range held the others up until all files of that range were read, although its own were read already.
 - The dashboard keeps the folder of each session from its first request on. It looked it up in the transcripts again for every section until a section that reads tool output had run.
 - `compress-experiment` keeps the error rate it states for "no worse", 2.5%. An arm that broke tasks and gained none could lose exactly the margin and still pass up to 4.6% of the time. The bound is now also exact in the share of tasks lost. It needs more tasks where runs rarely disagree: with one task lost, 110 instead of 95 at 5 points ([what it costs](docs/experiment-design.md#4-quality-no-worse-and-both-at-once)).

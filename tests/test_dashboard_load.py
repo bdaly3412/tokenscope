@@ -154,3 +154,30 @@ def test_an_answer_whose_files_are_all_read_does_not_wait_for_the_files_of_anoth
     done.set()
     [t.join() for t in threads]
     assert got == [rows] and not waited
+
+
+def test_an_answer_begun_before_an_update_is_not_served_after_it(home, tmp_path, monkeypatch):
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path / 'home'))
+    service, real = webdash.Service(home, ingest=True), webdash.ROUTES['models'][1]
+    read, go_on, old = threading.Event(), threading.Event(), []
+
+    def slow(*a):
+        out = real(*a)
+        read.set()
+        go_on.wait(30)
+        return out
+
+    try:
+        with mock.patch.dict(webdash.ROUTES, models=(7, slow, True)):
+            thread = threading.Thread(target=lambda: old.append(service.handle('models', {})[1]['calls']))
+            thread.start()
+            read.wait(30)
+            write(tmp_path / 'claude' / 'projects' / 'p' / 'four.jsonl', 'four', 2)
+            states = [u['state'] for u in service.update(force=True)['updates']]
+            go_on.set()
+            thread.join()
+        assert states == ['updated'] and old == [9]
+        assert service.handle('models', {})[1]['calls'] == 11
+    finally:
+        go_on.set()
+        service.close()

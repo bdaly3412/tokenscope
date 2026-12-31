@@ -171,7 +171,8 @@ class TTLCache:
             try:
                 weight = self.weigh(value) if self.weigh is not None and self._ttl > 0 else 0
                 with self._guard:
-                    self._store(key, value, weight)
+                    if self._flights.get(key) is flight:  # else cleared meanwhile: this may rest on what was there before
+                        self._store(key, value, weight)
             except Exception:  # noqa: BLE001 -- a value that cannot be weighed or stored is returned, not kept
                 with self._guard:
                     self._n['not_retained'] += 1
@@ -219,9 +220,10 @@ class TTLCache:
                 self._drop(key, None)
 
     def clear(self):
-        """Drop every stored value (running computations finish and store normally)."""
+        """Drop every stored value. A running computation answers those who wait for it already, and is not stored."""
         with self._guard:
             self._data.clear()
+            self._flights.clear()
             self._weight = 0
 
     def keys(self):
