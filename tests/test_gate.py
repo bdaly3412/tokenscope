@@ -313,7 +313,8 @@ def judged(home, only=None, **limits):
 
 
 @pytest.mark.parametrize('name, hours', [('5h', 5), ('day', 24), ('week', 168)])
-def test_a_window_is_as_long_as_its_name_and_a_total_at_the_limit_is_within_it(tmp_path, name, hours):
+def test_a_window_is_as_long_as_its_name_and_a_total_at_the_limit_is_within_it(tmp_path, monkeypatch, name, hours):
+    monkeypatch.setattr(time, 'time', lambda: NOON)
     db = tmp_path / 'tokenscope' / 'ledger.sqlite3'
     # input tokens at an age in seconds; the 10 output tokens of each call are 50 units more
     for n, (age, size) in enumerate(((400 * 3600, 7), (hours * 3600, 1000), (hours * 3600 - 1, 10), (0, 1))):
