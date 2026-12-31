@@ -220,6 +220,15 @@ def test_a_ledger_of_0_10_0_gets_its_calls_back_once(tmp_path, capsys, clock, ag
     assert ingest(capsys, agent, root, home)['written'] == 0 and calls(capsys, home, 90) == 60
 
 
+def test_a_row_without_a_start_time_does_not_stop_the_first_ingest_after_the_upgrade(tmp_path, capsys, clock):
+    root, home = files('claude-code', tmp_path / 'files', {'s': spread(3)}), tmp_path / 'home'
+    ingest(capsys, 'claude-code', root, home)
+    with closing(sqlite3.connect(sdk.ledger_path(home, 'claude-code'))) as db, db:
+        db.execute("DELETE FROM ledger_meta WHERE name = 'files'")
+        db.execute('UPDATE requests SET started_at = NULL WHERE rowid = 1')
+    assert ingest(capsys, 'claude-code', root, home)['duplicates'] == 30
+
+
 @pytest.mark.parametrize('agent', AGENTS)
 def test_a_deleted_ledger_is_filled_again(tmp_path, capsys, clock, agent):
     root, home = files(agent, tmp_path / 'files', {'old': spread(20)}), tmp_path / 'home'
