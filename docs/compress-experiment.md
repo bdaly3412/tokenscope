@@ -127,7 +127,9 @@ Never stored: prompts, responses, child output, env values.
 
 **Resumable:** re-running skips an arm-block only when its eval manifest exists **and** matches: same suite hash, label
 equal to the arm, and the same env keys and value hashes (suite `config.env` + arm `env` + `TOKENSCOPE_ARM`). A mismatch
-(for example an arm `env` edited after a run) exits 3 and is never reported as complete. If the experiment manifest is
+(for example an arm `env` edited after a run) exits 3 and is never reported as complete. `run` also starts nothing when the finished
+runs were priced under other [rules](measurement.md#stored-results) than this version of TokenScope has: finish an experiment with the version
+it began with. If the experiment manifest is
 missing but eval manifests for its run ids exist, `run` refuses unless `--force`. Skips are announced. An arm-block that crashed after
 recording outcomes but before its manifest is refused loudly (`already exists`), never double counted. Changing the
 experiment file blocks a plain resume. `--restart` refuses when manifests exist unless `--force`; with `--force` it starts a

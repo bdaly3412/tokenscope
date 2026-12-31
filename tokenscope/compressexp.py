@@ -441,6 +441,8 @@ def run_experiment(home, path, confirm, restart, force, show, sleep=time.sleep, 
     # when an unusable old manifest occurs late in the schedule.
     completed = {s['run_id']: _eval_done(home, s['run_id'], ssha, s['arm'], env_of[s['arm']],
                                        arm_profiles.get(s['arm']), arm_exposure.get(s['arm'])) for s in sched}
+    if not all(completed.values()):
+        _check_pricing(home, [r for r, ok in completed.items() if ok])
     version_cmd = e['agent_version']['cmd'] if 'agent_version' in e else None
     if version_cmd and llm and not all(completed.values()):
         _check_version(home, e, sp.parent, {**ev.child_env(), **env_of[e['baseline']]}, [r for r, ok in completed.items() if ok])
@@ -467,6 +469,17 @@ def run_experiment(home, path, confirm, restart, force, show, sleep=time.sleep, 
     m['status'] = 'complete'
     _save(home, m)
     return m
+
+
+def _check_pricing(home, done):
+    """Before any quota is spent: the runs to come will follow the rules of the finished ones, else their cost cannot be compared
+    (pricing.align). Other multipliers are no obstacle. A run that does not say how it was priced says nothing here either."""
+    for r in done:
+        rec = ev.load_manifest(home, r).get('pricing')
+        if rec and (apart := ev.pricing.outdated(rec)):
+            raise ExpError(f"{r} was priced under other rules than this version of TokenScope has ({'; '.join(apart)}), so the cost of the "
+                           f"remaining runs could not be compared with it. No attempt was started. Go on with the copy of TokenScope that "
+                           f"made it (version {rec['tokenscope']}), or use --restart --force")
 
 
 def _wait(home, e, completed, ran):

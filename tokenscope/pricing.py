@@ -91,6 +91,11 @@ def differences(a, b):
     return out
 
 
+def outdated(rec):
+    """`differences` between a stored record and one that a result would get now, whichever agents' calls that counts."""
+    return differences(rec, dict(record({}, ()), readers=READERS))
+
+
 def _dearest(multipliers):
     return max([1.0, *multipliers.values()])  # as capture.load prices a call whose model is not known
 

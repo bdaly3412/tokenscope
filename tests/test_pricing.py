@@ -323,6 +323,40 @@ def test_an_experiment_whose_runs_followed_other_rules_shows_no_direction(tmp_pa
     assert c['verdict'] == 'non-inferior within margin', 'quality has no price'
 
 
+@pytest.mark.parametrize('part, change, says', [
+    ('rules', 2, 'measurement rules version 1 and 2'), ('thresholds', {'experiment.THRESHOLD': 0.2}, 'threshold experiment.THRESHOLD: 0.1 and 0.2'),
+    ('weights', {'output': 4.0}, 'token weight output: 5.0 and 4.0'), ('readers', {'hermes': 2}, 'version of the reader hermes: 1 and 2')])
+def test_no_quota_is_spent_on_runs_that_cannot_be_compared_with_the_finished_ones(tmp_path, monkeypatch, part, change, says):
+    """TokenScope was updated between two arm-blocks: the cost of the runs still to come would never get a verdict."""
+    (tmp_path / 's.json').write_text(json.dumps(dict(suite='s', config=dict(label='l'), tasks=[
+        dict(id='t', cmd=[sys.executable, '-c', 'pass'])])), encoding='utf-8')
+    exp = tmp_path / 'exp.json'
+    exp.write_text(json.dumps(dict(experiment='x', suite='s.json', baseline='a', arms=[dict(label='a'), dict(label='b')], blocks=1, cooldown_s=1)), encoding='utf-8')
+    run_it = lambda **kw: cx.run_experiment(tmp_path, exp, True, False, False, False, log=lambda x: None, **kw)  # noqa: E731
+
+    def stop(seconds):
+        raise KeyboardInterrupt
+    with pytest.raises(KeyboardInterrupt):
+        run_it(sleep=stop)
+    path = tmp_path / 'tokenscope' / 'eval' / 'x.a.b0.json'
+    m = json.loads(path.read_text(encoding='utf-8'))
+    m['pricing']['readers'] = {'hermes': 1}
+    path.write_text(json.dumps(m), encoding='utf-8')
+    with monkeypatch.context() as updated:
+        if part == 'rules':
+            updated.setattr(pricing, 'RULES', change)
+        else:
+            target = pricing.READERS if part == 'readers' else pricing.DEFAULT_WEIGHTS if part == 'weights' else None
+            for k, v in change.items():
+                updated.setattr(ex, 'THRESHOLD', v) if target is None else updated.setitem(target, k, v)
+        with pytest.raises(cx.ExpError, match='No attempt was started') as refused:
+            run_it(sleep=lambda s: None)
+    assert says in str(refused.value) and 'x.a.b0' in str(refused.value) and not (path.parent / 'x.b.b0.json').exists()
+    run_it(sleep=lambda s: None)  # the version it began with goes on
+    monkeypatch.setattr(pricing, 'RULES', 2)
+    run_it()  # nothing is left to run, so nothing is refused
+
+
 # --- does an improvement still hold? ------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize('after, want', [(STEADY, 'holds'), (BROKEN, 'no_longer_holds')])
