@@ -2,7 +2,7 @@
 
 `run` executes each attempt as a child process (no shell, stdout/stderr discarded unless --show-output), records pass/fail
 in the outcome store (kind 'eval') and writes a manifest of ids, hashes, exit codes and times. Never stored: prompts,
-responses, child output, env values (key + sha256 only). Cost per attempt is the ledger rows whose started_at lies in the
+responses, child output (but for the first line of a declared version command), env values (key + sha256 only). Cost per attempt is the ledger rows whose started_at lies in the
 attempt's window: no rows, or a row without reported usage, is unknown (None), never 0, unless the task declares
 "llm": false. Concurrent Hermes activity in the same home is attributed to the attempt. `compare` reports a measured
 difference on this machine, association not proof; weighted units are a proxy, not billing.
@@ -174,6 +174,29 @@ def attempt(task, base, env, show):
     end = time.time()  # check_s: the part of ended_at - started_at that the check took, 0 when no check ran
     return dict(task=task['id'], passed=passed, reason=why or 'passed', started_at=start, ended_at=end,
                 check_s=0.0 if checking is None else round(max(0.0, end - checking), 3), exit_code=code, check_exit_code=check)
+
+
+def agent_version(argv, cwd, env):
+    """First line that the user's version command prints, or None when it fails or prints nothing. It calls no model."""
+    try:
+        r = subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    lines = r.stdout.decode('utf-8', 'replace').strip().splitlines()
+    return lines[0].strip()[:200] if r.returncode == 0 and lines else None
+
+
+def fault(a):
+    """Did the machine or the provider stop this attempt before the agent's first answer? True: its command could not start, or
+    failed without an answered call. False: a call was answered, or it passed. None: cannot tell, because calls may be missing, or
+    it timed out or ended normally without a recorded one."""
+    c = a['cost']
+    if a['reason'] == 'cannot_run' and a['exit_code'] is None:
+        return True
+    if c['calls'] or a['passed']:
+        return False
+    silent = c['status'] == 'known' or c['reason'] in ('no ledger rows in the window', 'only failed calls, which reported no usage')
+    return True if silent and a['exit_code'] and 'capture_gap' not in c else None
 
 
 def _tokens(rows):
@@ -392,12 +415,13 @@ def _manifest_path(home, run_id):
     return path
 
 
-def run_suite(home, suite_path, label=None, run_id=None, show=False, extra_env=None, profiles=None, exposure=None):
+def run_suite(home, suite_path, label=None, run_id=None, show=False, extra_env=None, profiles=None, exposure=None, version_cmd=None):
     """Run every attempt sequentially, record outcomes, write and return the manifest. SuiteError/ValueError/
     FileExistsError for bad input (before anything runs); OSError when the store cannot be written.
     `extra_env` ({NAME: str}, e.g. a compression arm) is merged over config.env and hashed into the manifest the same way.
     `profiles` overrides config.profiles. `exposure` is an optional validated compression arm marker declaration;
-    its metadata-only observation is saved immediately after each LLM attempt."""
+    its metadata-only observation is saved immediately after each LLM attempt. `version_cmd` (argv) prints the agent's version: run before each LLM attempt and
+    saved as its `agent_version`."""
     suite = load_suite(suite_path)
     profiles = profiles if profiles is not None else suite['config'].get('profiles')
     check_profiles(profiles, 'profiles')
@@ -425,7 +449,8 @@ def run_suite(home, suite_path, label=None, run_id=None, show=False, extra_env=N
     for task in suite['tasks']:
         for _ in range(task.get('repeats', 1)):
             n[task['id']] = n.get(task['id'], 0) + 1
-            a = attempt(task, base, env, show)
+            version = {'agent_version': agent_version(version_cmd, base, env)} if version_cmd and task.get('llm', True) else {}
+            a = dict(attempt(task, base, env, show), **version)
             a['attempt'] = n[task['id']]
             if exposure is not None and task.get('llm', True):
                 a['exposure_evidence'] = exposure_evidence(home, a, exposure, profiles)
@@ -435,6 +460,9 @@ def run_suite(home, suite_path, label=None, run_id=None, show=False, extra_env=N
                                                                   attempt=str(a['attempt']), config=label))
     ended, priced = time.time(), {}
     captured = attach_costs(home, attempts, {t['id']: t.get('llm', True) for t in suite['tasks']}, started, profiles, priced)
+    for a in attempts:
+        if a['cost']['reason'] != 'declared no llm':
+            a['fault'] = fault(a)
     m = dict(version=1, run_id=run_id, suite=suite['suite'], suite_sha256=suite_hash(suite), label=label,
              attribution=ATTRIBUTION, **({'profiles': profiles} if profiles else {}),
              env={k: hashlib.sha256(v.encode()).hexdigest() for k, v in sorted(cfg_env.items())},

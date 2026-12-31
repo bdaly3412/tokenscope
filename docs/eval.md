@@ -50,7 +50,7 @@ completion, whatever passed; 3 on a bad suite or unusable store.
 `suite`, `run`, `task`, `attempt`, `config`, plus the attempt's time window), so `tokenscope outcomes --group-by label:config`
 works on eval data; and a manifest `<home>/tokenscope/eval/<run_id>.json` with the suite name, the suite sha256 (canonical
 JSON without `config`), the label, env **keys with the sha256 of each value** (unsalted: a low-entropy value can be confirmed by guessing, so do not put secrets in `config.env`), times, and per attempt: task, attempt, pass,
-reason, exit codes, the seconds the check took (`check_s`, part of the wall time), and the cost block. It also says [how the run was priced](#prices), with the model names in your `multipliers`. **Never stored:** prompts, responses, child output, env values.
+reason, exit codes, the seconds the check took (`check_s`, part of the wall time), and the cost block. It also says [how the run was priced](#prices), with the model names in your `multipliers`. **Never stored:** prompts, responses, child output (but the first line of a declared version command), env values.
 
 ## Cost per attempt
 
@@ -68,6 +68,10 @@ joined to the attempt and weighted with the existing proxy (`diagnose.DEFAULT_WE
   `null` is unknown: an unreported size, no calls, or (for compressions) any agent but Hermes.
 - `by_model` holds the units of each model before its multiplier, so that a run can be [priced again](#prices). Per manifest, `pricing` says with
   which weights, multipliers, thresholds and versions it was priced.
+- `fault` (beside the cost, for tasks that call a model): `true` when the machine or the provider stopped the attempt before the agent's first
+  answer, that is, its command could not start, or failed without an answered call. `null` when that cannot be told: calls may be
+  missing, or it timed out without one. A fault still counts as a failed attempt. `agent_version` is there when a
+  [compression experiment](compress-experiment.md#conditions) declares how to read it.
 - Token totals are given for known attempts only; TTFC samples come from recorded `first_chunk_at`.
 
 **Scoping.** Rows of a session that started before the attempt (or was delegated from one) cannot belong to it and are

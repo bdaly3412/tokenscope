@@ -504,6 +504,16 @@ def test_a_paired_experiment_ends_as_its_report_says(tmp_path, monkeypatch, comp
     assert findings._paired(dict(name='x', at=0), tmp_path)[0]['state'] == state
 
 
+@pytest.mark.parametrize('status', ['complete', 'stopped'])
+def test_a_paired_experiment_whose_conditions_are_not_met_is_neither_verified_nor_rejected(tmp_path, monkeypatch, status):
+    monkeypatch.setattr(findings.compressexp, 'load_manifest', lambda home, name: dict(schedule=[dict(run_id='x.a.b0')], status=status))
+    monkeypatch.setattr(findings.compressexp, 'report', lambda home, name: dict(comparisons=[
+        dict(arm='a', task_type='t', verdict='quality cost detected', cost_ratio=dict(verdict='costs more'), recommended=False,
+             conditions_not_met=['failed: x'])]))
+    got = findings._paired(dict(name='x', at=0), tmp_path)[0]
+    assert got['state'] == 'inconclusive' and 'no result about the treatment' in got['reason']
+
+
 @pytest.mark.parametrize('verdict, state', [
     ('improved', 'verified'), ('improved (control not checked)', 'unconfirmed'), ('improved per call (quality unclear)', 'unconfirmed'),
     ('worse', 'rejected'), ('rejected (cost per accepted task rose)', 'rejected'), ('no detectable change (quality regressed)', 'rejected'),

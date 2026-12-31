@@ -48,6 +48,51 @@ Optional, for cost power and treatment checks (see [experiment design](experimen
 - Arm `exposure`: `{"tools": [...], "families": [...], "expect": "present" | "absent"}`. Tool names and terminal command
   families (`cce`, `git`, ...) whose presence in an attempt's time window shows that the arm's treatment actually happened
   (`present`), or that a control stayed clean (`absent`).
+- `conditions`, `model`, `agent_version`, `max_fault_share`: what the runs have to show before the experiment says anything about an
+  arm ([below](#conditions)).
+
+## Conditions
+
+```json
+"model": "claude-sonnet-5-6",
+"agent_version": {"cmd": ["claude", "--version"], "expect": "same"},
+"max_fault_share": 0.03,
+"conditions": [
+  {"arm": "focused", "measure": "first_prompt_tokens", "per": "pair", "below_baseline_by": 1},
+  {"arm": "focused", "measure": "first_prompt_tokens", "per": "average", "below_baseline_by": 7500}
+]
+```
+
+All of them are optional. The values come from the eval manifests, for every scheduled attempt that calls a model.
+
+| Key of a condition | Value |
+|---|---|
+| `arm` | the arm it is about; the baseline only with `at_least` or `at_most` |
+| `measure` | `first_prompt_tokens`, `calls` or `compressions` (Hermes only; unknown for other agents) |
+| `per` | `pair` (each attempt against its partner in the baseline), `attempt`, or `average` |
+| the bound, one of | `below_baseline_by` (a number) or `below_baseline_share` (0.3 is 30% fewer), for `pair` and `average`; `at_least` or `at_most`, for `attempt` and `average` |
+| `share` | how many of the pairs or attempts have to meet it; 1, the default, is every one |
+
+- `model`: the model id of every recorded call, or `"same"` for one model whichever it is. `[1m]` at the end makes no difference.
+- `agent_version`: `cmd` is run before every attempt that calls a model, in the suite's folder, and the first line it prints is recorded. `expect` is
+  that line, or `"same"`. `run` starts nothing when the version cannot be read or is not the one declared or started with.
+- `max_fault_share`: the most attempts that a machine or provider fault may have stopped before the agent's first answer: the command could not start,
+  or failed without one answered call ([`fault`](eval.md#cost-per-attempt)). A fault after the first answer counts as failed work.
+
+Each is judged over all attempts, and a condition on an arm per task type too:
+
+- **met**, **failed**, or **unknown** when a value is missing: a size that was not recorded, calls that were lost, a run that is not
+  there. Known values that already fail it make it failed.
+- Only `met` can lead to a recommendation. Otherwise the report begins with `no result about the treatment` and why, recommends
+  nothing for that arm and task type, and exits 4 (`no_result`, `conditions` and `conditions_not_met` in JSON). A condition on the
+  baseline, a model, a version or the faults speaks for every arm.
+- `run` judges them between arm-blocks too: the last three after every one, a condition on an arm when all arms have run the
+  block. When no arm can be recommended any more, it does not start the remaining runs and exits 4. A share is counted against the whole
+  experiment, and an average has to miss its bound by more than its spread, so a near miss goes on. The look reads what is
+  declared here, never whether an attempt passed or what it cost.
+- `plan` prints them. They are part of the file, so they cannot change after the first run without `--restart`.
+
+A file without any of these works as before.
 
 ## Plan
 
@@ -156,25 +201,25 @@ data`. **Recommendation, per task type only:** an arm is recommended for a type 
 bound of its cost change is below 0, its cost ratio verdict is `saves` (the typical task is cheaper too, not only the
 total), the ratio also says `saves` at every price corner when the token split is known (`depends on price` and `unreliable` do
 not qualify), *and* every scheduled pair is there and the cost of every paired attempt is known, over at least 10 tasks, **and** both arms were recorded by the
-same kind of source, **and** no declared exposure check failed overall or for this task type. A pair of unknown cost may have been the dear one, so one of
+same kind of source, **and** no declared exposure check failed overall or for this task type, **and** every declared condition on it is met. A pair of unknown cost may have been the dear one, so one of
 them makes the cost ratio verdict `inconclusive` (`unknown_pairs`). An attempt with use that its source counted and
 [stored no call for](measurement.md#calls-that-were-never-recorded) has an unknown cost too, however small the gap (`capture_gap_attempts`). Otherwise `no recommendation for <type>`. There is never a global recommendation
 across types. With several eligible arms the one with the lowest cost ratio is named and all are listed.
 
-`--resamples` must be 100-100000 (exit 3 otherwise). A malformed manifest exits 3. `--json` has `schema: tokenscope.compress.v1`. Report always exits 0 for a readable experiment, 3 for bad input.
+`--resamples` must be 100-100000 (exit 3 otherwise). A malformed manifest exits 3. `--json` has `schema: tokenscope.compress.v1`. Report exits 0 for a readable experiment, 4 when a declared condition is not met, 3 for bad input.
 `list` shows experiments with status and completed arm-blocks.
 
 ## What it cannot tell you
 
-- **The setting took effect**, unless you declare `exposure`. Even then it checks a marker (a tool or command
-  family), not the internal setting; make the wrapper log it too. The 2026-12 CCE pilot shows why this matters: its "on"
+- **The setting took effect**, unless you declare `exposure` or `conditions`. Even then they check a marker (a tool or command
+  family, or a measured value), not the internal setting; make the wrapper log it too. The 2026-12 CCE pilot shows why this matters: its "on"
   arm never called CCE in any of its 4 runs, so it was an A/A comparison by accident.
 - **Cache effects.** Cache state differs across arms (cold vs warm); order balancing and `cooldown_s` reduce but do not
   remove it, and cost differences may partly be cache differences.
 - **Cost attribution** is by time window, minus sessions that started before the attempt (see [eval](eval.md)). Give
   each arm its own Hermes profile and name it in the arm's `"profiles": ["cce-off"]`. On the 2026-12 CCE pilot,
   time-window attribution without that turned a 5% saving into a reported 35% increase.
-- **Model drift.** Pin the model version for the whole experiment. A pair whose attempts have no model in common is counted in
+- **Model drift.** Pin the model version for the whole experiment, and declare `model`. A pair whose attempts have no model in common is counted in
   `other_models`, and with any such pair the arm is not recommended. Kind `other` is exempt: there the model may be what you compare.
 - **Causality, other task types, other models.** A non-inferior verdict speaks for tasks like the ones run, only if they
   are a fair sample of them; at one margin it

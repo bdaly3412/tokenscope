@@ -1,7 +1,9 @@
 import hashlib
 import json
 import math
+import re
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -1028,3 +1030,310 @@ def test_a_saving_on_another_model_is_not_the_arms(tmp_path, kind, models, block
     c = only(r)
     assert (c['other_models'], c['recommended']) == ((36, False) if blocked else (0, True))
     assert ('ran on different models' in cx.render(r)) is blocked and bool(_r12(home)) is not blocked
+
+
+# ---- declared conditions ---------------------------------------------------------------------------------------------
+
+def smaller(per='average', by=100, **kw):
+    return {'arm': 'b', 'measure': 'first_prompt_tokens', 'per': per, 'below_baseline_by': by, **kw}
+
+
+def has(arm, per, measure='compressions', **bound):
+    return dict(arm=arm, measure=measure, per=per, **bound)
+
+
+def declared(home, change=lambda e, a: None, name='x1', status='complete', **declare):
+    """The runs of `synth` under an experiment file with these declarations. `change(eval manifest, attempt)` edits what was recorded;
+    before it, arm a starts with 1,000 tokens in 10 calls and arm b with 800 in 6."""
+    synth(home, {'a': (SAME, 10.0), 'b': (SAME, 5.0)}, TASKS, TYPES, name=name)
+    path = home / 'tokenscope' / 'compress' / f'{name}.json'
+    path.write_text(json.dumps({**json.loads(path.read_text(encoding='utf-8')), **declare, 'status': status}), encoding='utf-8')
+    for f in (home / 'tokenscope' / 'eval').glob(f'{name}.*.json'):
+        e = json.loads(f.read_text(encoding='utf-8'))
+        for a in e['attempts']:
+            a['cost'].update(first_prompt_tokens=1000 if e['label'] == 'a' else 800, calls=10 if e['label'] == 'a' else 6)
+            change(e, a)
+        f.write_text(json.dumps(e), encoding='utf-8')
+    return cx.report(home, name, resamples=300)
+
+
+def one(run_id, **cost):
+    """A change of the cost block of task t3 in one run."""
+    return lambda e, a: a['cost'].update(cost) if (e['run_id'], a['task']) == (run_id, 't3') else None
+
+
+@pytest.mark.parametrize('condition, change, state, why', [
+    (smaller('pair', 1), one('x1.b.b0'), 'met', None),
+    (smaller('pair', 1), one('x1.b.b0', first_prompt_tokens=1200), 'failed', '1 of 36 pairs do not meet it, 1 the wrong way round'),
+    (smaller('pair', 1), one('x1.b.b0', first_prompt_tokens=1000), 'failed', '1 of 36 pairs do not meet it'),
+    (smaller('pair', 1), one('x1.a.b0', first_prompt_tokens=None), 'unknown', 'first prompt unknown for 1 of 36 pairs'),
+    (smaller('average', 200), one('x1.b.b0'), 'met', None),
+    (smaller('average', 200), one('x1.b.b0', first_prompt_tokens=801), 'failed', 'the gap is too small: 200 tokens on average'),
+    (smaller('average', 100), one('x1.b.b0', first_prompt_tokens=None), 'unknown', 'first prompt unknown for 1 of 36 pairs'),
+    # calls of the attempt may be missing, so the first one that is there may not have been the first
+    (smaller('average', 100), one('x1.b.b0', capture_gap=5.0), 'unknown', 'first prompt unknown for 1 of 36 pairs')])
+def test_only_a_condition_that_is_met_leads_to_a_recommendation(tmp_path, condition, change, state, why):
+    r = declared(tmp_path / 'h', change, conditions=[condition])
+    [c] = r['conditions']
+    assert c['state'] == state and (c['why'] or '').startswith(why or '')
+    text = cx.render(r)
+    assert (r['recommendations']['code'] is not None) is (state == 'met') is only(r)['recommended'] is not text.startswith('no result about the treatment')
+    if state != 'met':
+        assert why in text[:text.index('tokenscope compress-experiment report')] and 'no recommendation for code' in text
+
+
+def first(run_id, k, **cost):
+    """A change of the cost block of the first k tasks of one run."""
+    return lambda e, a: a['cost'].update(cost) if e['run_id'] == run_id and int(a['task'][1:]) < k else None
+
+
+def ran(e, a, run=None, cost=None, **over):
+    """What a run under a declared version command records. `cost` and `over` change task t3 of the run `run`."""
+    a.update(agent_version='1.0', fault=False)
+    a['cost']['models'] = ['m1']
+    if (e['run_id'], a['task']) == (run, 't3'):
+        a['cost'].update(cost or {})
+        a.update(over)
+
+
+def compressed(where):
+    """One compression in the attempts that `where(arm, task number)` names, none in the others."""
+    return lambda e, a: a['cost'].update(compressions=int(where(e['label'], int(a['task'][1:]))))
+
+
+FEWER = has('b', 'average', 'calls', below_baseline_share=0.3)
+FEWER_MOSTLY = has('b', 'pair', 'calls', below_baseline_share=0.3, share=0.8)
+MOSTLY = has('b', 'attempt', at_least=1, share=0.8)
+NEVER = has('a', 'attempt', at_most=0)
+VERSION = {'cmd': ['agent', '--version'], 'expect': '1.0'}
+
+
+@pytest.mark.parametrize('declare, change, state, why', [
+    # calls: 6 against 10 is 40% fewer
+    (dict(conditions=[FEWER]), one('x1.b.b0'), 'met', None),
+    (dict(conditions=[{**FEWER, 'below_baseline_share': 0.4}]), one('x1.b.b0'), 'met', None),  # exactly on the bound
+    (dict(conditions=[FEWER]), lambda e, a: a['cost'].update(calls=8) if e['label'] == 'b' else None, 'failed', 'the gap is too small: 20% on average'),
+    (dict(conditions=[FEWER]), one('x1.b.b0', calls=None), 'unknown', 'calls unknown for 1 of 36 pairs'),
+    (dict(conditions=[FEWER]), one('x1.b.b0', status='unknown', reason='no ledger rows in the window', calls=0, weighted=None), 'unknown', 'calls unknown for 1'),
+    (dict(conditions=[FEWER_MOSTLY]), first('x1.b.b0', 7, calls=9), 'met', None),
+    (dict(conditions=[FEWER_MOSTLY]), first('x1.b.b0', 8, calls=9), 'failed', '8 of 36 pairs do not meet it'),
+    (dict(conditions=[has('b', 'pair', 'calls', below_baseline_share=0.3)]), one('x1.a.b0', calls=0), 'failed', '1 of 36 pairs'),
+    # compressions: at least one in 80% of an arm's attempts, none in the baseline's
+    (dict(conditions=[MOSTLY]), compressed(lambda arm, i: i > 1), 'met', None),
+    (dict(conditions=[MOSTLY]), compressed(lambda arm, i: i > 2), 'failed', '9 of 36 attempts do not meet it'),
+    (dict(conditions=[MOSTLY]), lambda e, a: a['cost'].update(compressions=None if a['task'] == 't0' else 1), 'unknown', 'compressions unknown for 3 of 36 attempts'),
+    (dict(conditions=[NEVER]), compressed(lambda arm, i: arm == 'b'), 'met', None),
+    (dict(conditions=[NEVER]), compressed(lambda arm, i: arm == 'b' or not i), 'failed', '3 of 36 attempts do not meet it'),
+    (dict(conditions=[NEVER]), lambda e, a: None, 'unknown', 'compressions unknown for 36 of 36 attempts'),
+    (dict(conditions=[has('b', 'average', 'calls', at_most=6)]), one('x1.b.b0'), 'met', None),
+    (dict(conditions=[has('b', 'average', 'calls', at_least=6.5)]), one('x1.b.b0'), 'failed', '6 on average'),
+    (dict(conditions=[has('b', 'average', 'calls', at_most=6)]), one('x1.b.b0', calls=None), 'unknown', 'calls unknown for 1 of 36 attempts'),
+    # one model and one agent version in every attempt of both arms
+    (dict(model='m1'), ran, 'met', None),
+    (dict(model='m1[1m]'), ran, 'met', None),
+    (dict(model='same'), ran, 'met', None),
+    (dict(model='m1'), lambda e, a: ran(e, a, 'x1.a.b0', dict(models=['m1', 'm2'])), 'failed', 'seen m1 in 72, m2 in 1 of 72 attempts'),
+    (dict(model='same'), lambda e, a: ran(e, a, 'x1.a.b0', dict(models=['m2'])), 'failed', 'seen m1 in 71, m2 in 1 of 72 attempts'),
+    (dict(model='m2'), ran, 'failed', 'seen m1 in 72 of 72 attempts'),
+    (dict(model='m1'), lambda e, a: ran(e, a, 'x1.a.b0', dict(models=['unknown'])), 'unknown', 'model unknown for 1 of 72 attempts'),
+    (dict(model='same'), lambda e, a: ran(e, a, 'x1.a.b0', dict(models=[])), 'unknown', 'model unknown for 1 of 72 attempts'),
+    (dict(agent_version=VERSION), ran, 'met', None),
+    (dict(agent_version={**VERSION, 'expect': 'same'}), ran, 'met', None),
+    (dict(agent_version={**VERSION, 'expect': '1.1'}), ran, 'failed', 'seen 1.0 in 72 of 72 attempts'),
+    (dict(agent_version={**VERSION, 'expect': 'same'}), lambda e, a: ran(e, a, 'x1.b.b2', agent_version='1.1'), 'failed', 'seen 1.0 in 71, 1.1 in 1 of 72'),
+    (dict(agent_version=VERSION), lambda e, a: ran(e, a, 'x1.b.b2', agent_version=None), 'unknown', 'agent version unknown for 1 of 72 attempts'),
+    (dict(agent_version=VERSION), one('x1.b.b0'), 'unknown', 'agent version unknown for 72 of 72 attempts'),
+    (dict(max_fault_share=0.03), ran, 'met', None),
+    (dict(max_fault_share=0.03), lambda e, a: ran(e, a) or a.update(fault=(e['label'], a['task']) == ('b', 't0')), 'failed', '3 of 72 attempts'),
+    (dict(max_fault_share=0.03), lambda e, a: ran(e, a, 'x1.b.b0', fault=None), 'unknown', 'machine fault or failed work unknown for 1 of 72 attempts'),
+    (dict(max_fault_share=0.03), one('x1.b.b0'), 'unknown', 'machine fault or failed work unknown for 72 of 72 attempts')])
+def test_every_kind_of_condition_met_failed_and_unknown(tmp_path, declare, change, state, why):
+    r = declared(tmp_path / 'h', change, **declare)
+    [c] = r['conditions']
+    assert c['state'] == state and (c['why'] is None if why is None else c['why'].startswith(why)), c
+    assert (r['recommendations']['code'] is not None) is (state == 'met') is only(r)['recommended']
+    text = cx.render(r)
+    assert text.startswith('no result about the treatment') is (state != 'met') and f'condition {state.upper()}: {c["text"]}' in text
+
+
+def test_a_fault_has_no_model_to_check_but_its_cost_is_still_unknown(tmp_path):
+    silent = dict(models=[], calls=0, status='unknown', reason='no ledger rows in the window', weighted=None)
+    r = declared(tmp_path / 'h', lambda e, a: ran(e, a, 'x1.b.b0', silent, fault=True), model='m1', max_fault_share=0.03)
+    assert [c['state'] for c in r['conditions']] == ['met', 'met'] and not r['no_result']
+    assert r['recommendations']['code'] is None and only(r)['cost_ratio']['unknown_pairs'] == 1
+
+
+@pytest.mark.parametrize('declare', [
+    dict(model=''), dict(model=1), dict(agent_version='1.0'), dict(agent_version={'cmd': ['x']}), dict(agent_version={'cmd': [], 'expect': 'same'}),
+    dict(agent_version={'cmd': 'x', 'expect': 'same'}), dict(agent_version={'cmd': ['x'], 'expect': ''}), dict(max_fault_share=1),
+    dict(max_fault_share=-0.1), dict(max_fault_share=True)])
+def test_bad_model_version_and_fault_declarations_are_refused(tmp_path, capsys, declare):
+    code, _, err = cli(capsys, 'plan', setup(tmp_path, **declare))
+    assert code == 3 and next(iter(declare)) in err
+
+
+def test_a_missing_run_leaves_a_condition_unknown(tmp_path):
+    declared(tmp_path, conditions=[smaller()])
+    (tmp_path / 'tokenscope' / 'eval' / 'x1.b.b1.json').unlink()
+    [c] = cx.report(tmp_path, 'x1', resamples=300)['conditions']
+    assert (c['state'], c['unknown'], c['scheduled']) == ('unknown', 12, 36)
+
+
+def test_another_task_type_cannot_meet_the_condition_for_one(tmp_path):
+    types = {t: 'chat' if t in ('t10', 't11') else 'code' for t in TASKS}
+    r = declared(tmp_path, lambda e, a: a['cost'].update(first_prompt_tokens=990) if e['label'] == 'b' and types[a['task']] == 'chat' else None,
+                 conditions=[smaller()], task_types=types)
+    assert r['conditions'][0]['state'] == 'met' and r['conditions'][0]['by_task_type']['chat']['state'] == 'failed'
+    assert list(r['no_result']) == ['b / chat'] and r['recommendations'] == {'code': {'arm': 'b', 'eligible': ['b']}, 'chat': None}
+    assert cx.render(r).startswith('no result about the treatment for b / chat')
+
+
+def test_an_experiment_without_conditions_reports_as_before(tmp_path):
+    r = declared(tmp_path)
+    assert not {'conditions', 'no_result'} & set(r) and 'conditions_not_met' not in only(r) and only(r)['recommended']
+    assert 'condition' not in cx.render(r)
+
+
+@pytest.mark.parametrize('conditions', [
+    [], {}, ['x'], [smaller(arm='full')], [smaller(arm='nope')], [smaller(measure='weighted')], [smaller(per='task')], [smaller(by=0)],
+    [smaller(at_most=1)], [smaller('attempt')], [smaller(share=0.5)], [smaller('pair', share=0)], [smaller('pair', share=1.1)],
+    [has('b', 'pair', at_least=1)], [has('b', 'attempt', at_least=-1)], [has('b', 'attempt')], [has('b', 'average', below_baseline_share=1.5)],
+    [smaller(by=True)], [smaller(by='1')], [smaller(more=1)], [{'arm': 'b'}], [smaller(per=[])], [smaller(arm=[])]])
+def test_bad_conditions_are_refused(tmp_path, capsys, conditions):
+    p = setup(tmp_path, arms=[{'label': 'full'}, {'label': 'b'}], conditions=conditions)
+    code, _, err = cli(capsys, 'plan', p)
+    assert code == 3 and 'condition' in err
+
+
+def test_plan_prints_the_conditions_and_they_cannot_change_after_the_first_run(tmp_path, capsys):
+    arms = [{'label': 'full'}, {'label': 'b'}]
+    p = setup(tmp_path, arms=arms, conditions=[smaller(by=7500)])
+    code, out, _ = cli(capsys, 'plan', p)
+    assert code == 0 and 'first prompt of b at least 7,500 tokens below full, on average over the pairs' in out and 'no arm declares' not in out
+    assert len(json.loads(cli(capsys, 'plan', p, '--json')[1])['conditions']) == 1
+    setup(tmp_path, arms=arms, blocks=1, conditions=[smaller(by=7500)])
+    assert cli(capsys, 'run', p, '--home', tmp_path / 'h')[0] == 0
+    setup(tmp_path, arms=arms, blocks=1, conditions=[smaller(by=10)])
+    code, _, err = cli(capsys, 'run', p, '--home', tmp_path / 'h')
+    assert code == 3 and 'changed since the first run' in err
+
+
+def test_the_look_after_a_block_stops_only_when_no_arm_can_still_be_recommended(tmp_path, monkeypatch, capsys):
+    """The look reads prompt sizes: passes and costs that speak for or against the arm change nothing."""
+    sizes, passed = {}, []
+
+    def fake(home, sp, label, run_id, **kw):
+        synth(home, {label: (lambda i, b: label in passed, 10.0)}, ['a'], {'a': 'x'}, blocks=1, name='scratch')
+        e = json.loads((home / 'tokenscope' / 'eval' / f'scratch.{label}.b0.json').read_text(encoding='utf-8'))
+        e.update(run_id=run_id, suite_sha256=cx.ev.suite_hash(cx.ev.load_suite(sp)))
+        e['attempts'][0]['cost'].update(first_prompt_tokens=sizes[label], calls=1)
+        write(home / 'tokenscope' / 'eval' / f'{run_id}.json', e)
+        (home / 'tokenscope' / 'compress' / 'scratch.json').unlink()
+    monkeypatch.setattr(cx.ev, 'run_suite', fake)
+    arms = [{'label': 'full'}, {'label': 'b'}, {'label': 'c'}]
+    p = setup(tmp_path, tasks=[{'id': 'a', 'cmd': ['x']}], arms=arms, conditions=[smaller(), smaller(arm='c')], blocks=3)
+    for n, (b, c, ok, stops) in enumerate([(900, 900, (), False), (900, 950, ('full',), False), (950, None, ('b', 'c'), True), (950, 950, ('full', 'b', 'c'), True)]):
+        sizes.update(full=1000, b=b, c=c)
+        passed[:] = ok
+        home = tmp_path / f'h{n}'
+        code, _, err = cli(capsys, 'run', p, '--confirm-spend', '--home', home)
+        runs = len(list((home / 'tokenscope' / 'eval').glob('e1.*.json')))
+        assert (code, runs) == ((4, 3) if stops else (0, 9)), err
+        assert not stops or 'the others were not started' in err
+        assert cx.load_manifest(home, 'e1')['status'] == ('stopped' if stops else 'complete')
+    assert cli(capsys, 'run', p, '--confirm-spend', '--home', home)[0] == 4  # the same command does not go on
+    assert len(list((home / 'tokenscope' / 'eval').glob('e1.*.json'))) == 3
+
+
+def test_an_experiment_whose_conditions_are_not_met_is_no_evidence_against_batching(tmp_path):
+    from test_optimise import snap
+
+    from tokenscope import optimise as op
+    for by, want in ((100, True), (300, False)):
+        home = tmp_path / str(by)
+        declared(home, lambda e, a: a.update(passed=e['label'] == 'a'), conditions=[smaller(by=by)],
+                 arms=[dict(label='a', kind='other', env={}), dict(label='b', kind='batch', env={})])
+        assert (op._batch_verdicts(snap(experiments=op._experiments(home))) is not None) is want
+
+
+# ---- the look between arm-blocks, and the version before the first run -----------------------------------------------
+
+def look(home, runs, change=lambda e, a: None, **declare):
+    """`_stop_if_void` after `runs` arm-blocks: the text it stops with, or None."""
+    declared(home, change, **declare)
+    try:
+        cx._stop_if_void(home, cx.load_manifest(home, 'x1'), runs)
+    except cx.Stopped as ex:
+        assert cx.load_manifest(home, 'x1')['status'] == 'stopped'
+        return str(ex)
+
+
+def test_a_look_stops_only_for_what_the_remaining_runs_cannot_repair(tmp_path):
+    # 3 blocks of arms a, b: 72 attempts, 12 in each arm-block. A gap that never varies and is too small stops it
+    assert 'the gap is too small' in look(tmp_path / 'fixed', 2, conditions=[smaller(by=201)])
+    near = lambda e, a: a['cost'].update(calls=6 if int(a['task'][1:]) % 3 else 10) if e['label'] == 'b' else None  # noqa: E731
+    assert look(tmp_path / 'near', 2, near, conditions=[FEWER]) is None  # 26.7% fewer so far, 30% wanted: a near miss that varies
+    assert 'the gap is too small: 0%' in look(tmp_path / 'none', 2, lambda e, a: a['cost'].update(calls=10), conditions=[FEWER])
+    # an arm's condition waits until both arms have run the block; the whole experiment is judged after every arm-block
+    assert look(tmp_path / 'half', 1, conditions=[smaller(by=201)]) is None
+    assert 'model m2' in look(tmp_path / 'model', 1, ran, model='m2')
+
+
+@pytest.mark.parametrize('misses, stops', [(7, False), (8, True)])
+def test_a_look_counts_misses_against_the_whole_experiment(tmp_path, misses, stops):
+    """At least 80% of 36 attempts: 7 misses in the first 12 can still be made up for, 8 cannot."""
+    assert (look(tmp_path, 2, compressed(lambda arm, i: i >= misses), conditions=[MOSTLY]) is not None) is stops
+
+
+@pytest.mark.parametrize('faults, stops', [(2, False), (3, True)])
+def test_a_look_counts_faults_against_the_whole_experiment(tmp_path, faults, stops):
+    """At most 3% of 72 attempts is 2, although 2 are 17% of the first 12."""
+    change = lambda e, a: ran(e, a) or a.update(fault=int(a['task'][1:]) < faults)  # noqa: E731
+    assert (look(tmp_path, 1, change, max_fault_share=0.03) is not None) is stops
+
+
+def versioned(tmp_path, expect):
+    """An experiment whose version command prints what the file `version` holds, and fails without it."""
+    cmd = [PY, '-c', 'import pathlib, sys; print(pathlib.Path(sys.argv[1]).read_text())', str(tmp_path / 'version')]
+    return setup(tmp_path, tasks=[{'id': 'a', 'cmd': [PY, '-c', 'pass']}], blocks=1, agent_version={'cmd': cmd, 'expect': expect})
+
+
+def test_the_agent_version_is_recorded_per_attempt_and_checked_before_quota_is_spent(tmp_path, capsys):
+    home, evals = tmp_path / 'h', tmp_path / 'h' / 'tokenscope' / 'eval'
+    p = versioned(tmp_path, 'same')
+    code, _, err = cli(capsys, 'run', p, '--confirm-spend', '--home', home)
+    assert code == 3 and 'version cannot be read' in err and not evals.exists()
+    (tmp_path / 'version').write_text('agent 1.0\nsecond line')
+    assert cli(capsys, 'run', p, '--confirm-spend', '--home', home)[0] == 0
+    [a] = json.loads((evals / 'e1.prune.b0.json').read_text(encoding='utf-8'))['attempts']
+    assert a['agent_version'] == 'agent 1.0' and a['fault'] is False
+    (evals / 'e1.prune.b0.json').rename(tmp_path / 'gone')  # one run is still due, and the agent was updated
+    (tmp_path / 'version').write_text('agent 1.1')
+    code, _, err = cli(capsys, 'run', p, '--confirm-spend', '--home', home)
+    assert code == 3 and 'version agent 1.1; this experiment started with agent 1.0' in err
+    code, _, err = cli(capsys, 'run', versioned(tmp_path, 'agent 2'), '--confirm-spend', '--home', tmp_path / 'other')
+    assert code == 3 and 'this experiment declares agent 2' in err and not (tmp_path / 'other' / 'tokenscope' / 'eval').exists()
+
+
+@pytest.mark.docs
+@pytest.mark.parametrize('arms, good, bad', [
+    (('sequential', 'batch'), dict(calls=6), dict(calls=8)), (('off', 'on'), dict(compressions=1), dict(compressions=0))])
+def test_the_declarations_in_the_protocols_of_144_and_145_are_enforced(tmp_path, arms, good, bad):
+    """Their experiment files come with their tasks; until then the protocol document holds the declarations to put in."""
+    text = (Path(__file__).resolve().parent.parent / 'docs' / 'experiment-protocols.md').read_text(encoding='utf-8')
+    [d] = [x for x in map(json.loads, re.findall(r'```json\n(.*?)```', text, re.S)) if {c['arm'] for c in x['conditions']} <= set(arms)]
+    cx.validate(dict(experiment='x', suite='s.json', baseline=arms[0], arms=[dict(label=a) for a in arms], **d))
+    assert set(d) == {'conditions', *cx.WIDE} and d['max_fault_share'] == 0.03 and d['model'] == d['agent_version']['expect'] == 'same'
+    d['conditions'] = [{**c, 'arm': 'ab'[arms.index(c['arm'])]} for c in d['conditions']]
+
+    def recommended(name, over, base=dict(calls=10, compressions=0), **attempt):
+        def change(e, a):
+            ran(e, a, 'x1.b.b0', **attempt)
+            a['cost'].update(base if e['label'] == 'a' else over)
+        r = declared(tmp_path / name, change, **d)
+        assert all(c['state'] == 'met' for c in r['conditions']) is not bool(r['no_result'])
+        return r['recommendations']['code'] is not None
+    assert recommended('met', good)
+    assert not recommended('failed', bad) and not recommended('unknown', dict.fromkeys(good)) and not recommended('version', good, agent_version='2')
+    if arms[0] == 'off':  # a baseline that compressed was no baseline
+        assert not recommended('baseline', good, dict(calls=10, compressions=1))

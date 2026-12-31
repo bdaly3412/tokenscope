@@ -87,6 +87,7 @@ answer, allows a rerun. Decide it without looking at pass or fail, rerun the blo
 **Stop rules.**
 
 - Stop if attempts used another model, if more than 3% of runs hit such a fault, or if a grader proves wrong. The experiment is then void.
+  The first two are declared in the experiment file (`model`, `max_fault_share`) and judged after every arm-block. A wrong grader is found by hand.
 - One look, after block 1 (172 runs): stop for harm if the arm has passed at least 9 fewer tasks than the baseline (10 points). With no harm this
   happens in about 0.5% of simulated experiments; with a true 10-point loss in about half (`early_stop` in the report).
 - No early stop for success, no added tasks and no second analysis.
@@ -101,7 +102,8 @@ answer, allows a rerun. Decide it without looking at pass or fail, rerun the blo
 | worse (interval below 0) | any | do not adopt; report cost per accepted task |
 | both arms pass nearly everything | any | "no loss seen on tasks this easy", not "quality is unharmed" |
 
-If the exposure check fails, there is no result about the treatment, whatever the figures say.
+If the exposure check fails, there is no result about the treatment, whatever the figures say. The report applies this to every
+[declared condition](compress-experiment.md#conditions): one that fails, or cannot be judged, means no result and no recommendation.
 
 ## #146 Focused against broad agents
 
@@ -112,7 +114,7 @@ not who does the work. Handing a task to a separate agent is the other axis in [
 type needs, chosen once for the type and not per task.
 
 **Exposure.** `first_prompt_tokens` in the eval manifests: in every pair the focused arm's first prompt is smaller, and by at least 7,500 tokens
-on average. The report shows the averages but does not judge them. For information: which left-out tools the broad arm really called.
+on average. Both are `conditions` in its [experiment file](../benchmarks/focused/experiment.json), with one model, one agent version and the 3% limit on faults. For information: which left-out tools the broad arm really called.
 
 **Why 7,500.** Arithmetic, not a measurement: with everything read from cache, an extra prefix costs 0.1 units per token and call. For runs of the
 batching pilot's size (13,200 units, 4.4 calls), about 7,500 extra tokens make the focused arm 20% cheaper if it behaves the same. For
@@ -151,8 +153,17 @@ instead of much larger tasks. Where this differs from the text above, this appli
 | Size | 36 tasks x 2 arms x 2 blocks = **144 runs**; the replacement rule for a baseline above 95% is dropped |
 | Verdicts | the report of `compress-experiment` (its quality rule is now the `guarded` rule) and its cost verdicts |
 | Early stop | none |
-| Exposure | every pair: the focused first prompt is smaller, by 7,500 tokens on average (`experiment.py` checks it) |
-| Agent version | the one installed when the first comparison run starts, the same for every run |
+| Exposure | every pair: the focused first prompt is smaller, by 7,500 tokens on average (`conditions` in `experiment.json`; without it the report gives no result and recommends nothing) |
+| Agent version | the one installed when the first comparison run starts, the same for every run (`agent_version` in `experiment.json`) |
+| Faults | more than 3% of the 144 runs (5 or more) stop it (`max_fault_share` in `experiment.json`) |
+
+The conditions, the model, the agent version and the fault limit were added to `experiment.json` on 2026-12-31, **before any comparison
+run was made**, so the file's hash changed before it fixed anything. They are also judged between arm-blocks, never from passes or cost:
+model, version and faults after every 36 runs, the first prompts after 72. If they cannot be met any more, for example because the
+focused arm did not load less, the remaining runs are not started.
+
+Even one fault leaves the cost and the first prompt of its run unknown, so nothing can be recommended then. A single run cannot be
+repeated; `--restart` runs all 144 again.
 
 It does **not** show that quality holds on harder work: large codebases, long tasks, or tasks that need skills or connected tools.
 36 is the smallest number that can show "no worse" at this margin, and only if `focused` loses no attempt that `broad` passed. One
@@ -174,7 +185,20 @@ the second. Both arms run where the approval guard does not refuse inline script
 **Gate first (48 runs).** 12 tasks x 2 arms x 2 runs, `"kind": "batch"`. Look only at calls per attempt and refused commands. Go on only if the batch arm
 makes at least 30% fewer calls on average, fewer in at least 10 of 12 tasks, and no more refused commands. Gate runs are not reused.
 
-**Exposure.** The same 30% in the full run. The report's own `batched` check passes on any drop, however small.
+**Exposure.** The same 30% in the full run. The report's own `batched` check passes on any drop, however small, so the experiment file,
+which is written with the tasks, declares:
+
+```json
+{
+  "conditions": [{"arm": "batch", "measure": "calls", "per": "average", "below_baseline_share": 0.3}],
+  "model": "same",
+  "agent_version": {"cmd": ["hermes", "--version"], "expect": "same"},
+  "max_fault_share": 0.03
+}
+```
+
+Not enforced, so applied by hand at the gate: fewer calls in at least 10 of 12 tasks, and no more refused commands. Conditions are
+judged per pair or on average, not per task, and refused commands are not recorded.
 
 **Size and tokens.** 344 runs. On tasks of the pilot's size 11 million input tokens, but tasks with 10 or more calls will use several times that; take the
 figure from the gate. If the gate suggests a saving near 10% and not 20%, do not run: 200 tasks would find it only half the time if the spread is between tasks.
@@ -190,6 +214,22 @@ value; recommended: half the median prompt size at which the baseline tasks end.
 
 **Exposure.** `compressions` in the eval manifests: at least 1 in 80% of `on` attempts and 0 in every `off` attempt. The report
 shows the average; per-attempt counts are in the manifests. Compression calls are ledger rows, so their cost is already in the attempt.
+The experiment file, which is written with the tasks, declares:
+
+```json
+{
+  "conditions": [
+    {"arm": "on", "measure": "compressions", "per": "attempt", "at_least": 1, "share": 0.8},
+    {"arm": "off", "measure": "compressions", "per": "attempt", "at_most": 0}
+  ],
+  "model": "same",
+  "agent_version": {"cmd": ["hermes", "--version"], "expect": "same"},
+  "max_fault_share": 0.03
+}
+```
+
+`model` counts every recorded call, so the model that writes the summary has to be the same one. If it is another, leave `model` out and
+check the models in the report by hand. Compressions are recorded for Hermes only: with another agent the condition stays unknown.
 
 **When it can pay.** Compressing B tokens to A, with a summary of S output tokens, pays off after n later calls, where
 n = (5S + rB + 1.15A) / (0.1 (B - A)); r is 0.1 if the summary call reads the session's cache and 1 if it does not. For B 100,000, A 30,000,
@@ -211,13 +251,15 @@ experiment (240 runs) is the honest smaller version. All open compression bugs i
 |---|---|---|
 | Per-task differences in the report | the verdict treats tasks as the sample, but each task's own difference is not shown | `compressexp.py:_compare` |
 | Balanced order with one run per task | order changes per block, never per task, so 2 runs per arm is the minimum | `compressexp.py:schedule` |
-| Exposure from compressions, prompt size or number of calls | recorded, but only tool names and command families can be declared and block a recommendation; `batched` passes on any drop | `compressexp.py:_check_exposure`, `report` |
+| Conditions per task, or on refused commands | declared per pair, per attempt or as an average of first prompt, calls and compressions; the per-task part of the gate of #144 is read by hand | `compressexp.py:_judge` |
 | Retries apart from failures | one count of failed calls; none from Claude Code or Codex transcripts | `evalharness.py:window_cost` |
 | Refused or failed tool calls | not recorded; the pilot counted them from its own transcripts | `evalharness.py:run_suite` |
 | An interval for cost per accepted task and for wall time | per arm, one figure each | `compressexp.py:_cell`, `_workflow` |
-| Machine faults apart from failed work, and rerunning one pair | both are `cmd_failed` or `timeout`; only `--restart` of everything | `evalharness.py:attempt` |
+| Rerunning one pair after a machine fault | faults are told apart from failed work (`fault` per attempt); only `--restart` of everything | `compressexp.py:run_experiment` |
+| Faults after the first answer | count as failed work, as the exclusion rule above says; a timeout without a recorded call is unknown | `evalharness.py:fault` |
+| A wrong grader | found by hand, stop by hand | |
 | Partial credit | pass or fail only | `evalharness.py:attempt` |
-| Stop on a second model | models are listed per arm, not checked | `compressexp.py:report` |
 | Cache state at the start of an attempt | only totals per attempt | `evalharness.py:_evidence` |
 
-Recorded since this review: time the check took, models, first and largest prompt, compressions.
+Recorded since this review: time the check took, models, first and largest prompt, compressions, agent version, faults. Declared and
+enforced since: exposure from first prompt, calls and compressions, one model, one agent version, the limit on faults.
