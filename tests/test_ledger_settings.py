@@ -1,4 +1,5 @@
-"""The retention time and the size limit belong to the ledger: a process without the variables, such as a hook, cuts nothing (#232)."""
+"""The retention time and the size limit belong to the ledger: a process without the variables, such as a hook, cuts nothing (#232).
+So does a study (#245)."""
 import json
 import sqlite3
 import time
@@ -196,18 +197,25 @@ def test_doctor_and_health_say_which_limits_apply_and_where_they_come_from(tmp_p
 
     write()
     days = 90 if file else 7
-    assert said() == ((days * DAY, 'default', 64 * 1024**2, 'default'),
+    assert said() == ((days * DAY, 'default', 64 * 1024**2, 'default', False, 'default'),
                       f'calls kept for: {days} days (default); size limit: 67,108,864 bytes (default)')
     monkeypatch.setenv(core.RETENTION, str(YEAR))
     monkeypatch.setenv(core.MAX_BYTES, str(1024**2))
     write()
-    assert said()[0] == (YEAR, 'environment', 1024**2, 'environment')
+    assert said()[0][:4] == (YEAR, 'environment', 1024**2, 'environment')
     monkeypatch.delenv(core.RETENTION)
     monkeypatch.delenv(core.MAX_BYTES)
     limits, line = said()
-    assert limits == (YEAR, 'ledger', 1024**2, 'ledger')
+    assert limits == (YEAR, 'ledger', 1024**2, 'ledger', False, 'default')
     assert line == ('calls kept for: 365 days (TOKENSCOPE_RETENTION_SECONDS of an earlier run, stored in the ledger); '
                     'size limit: 1,048,576 bytes (TOKENSCOPE_MAX_BYTES of an earlier run, stored in the ledger)')
+    monkeypatch.setenv(core.STUDY, '1')
+    write()
+    assert said()[0][4:] == (True, 'environment')
+    monkeypatch.setenv(core.STUDY, '0')  # not a write, so the study goes on
+    limits, line = said()
+    assert limits[4:] == (True, 'ledger')
+    assert line.startswith('calls kept for: all, for a study (TOKENSCOPE_STUDY=1 of an earlier run, stored in the ledger); without it 365 days (')
     monkeypatch.setenv(core.RETENTION, 'PRIVATE')
     limits, line = said()
     assert limits[:2] == (None, 'invalid') and 'PRIVATE' not in line
@@ -228,3 +236,148 @@ def test_a_damaged_setting_in_the_ledger_is_the_default(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match='or `default`'):
         core.connect_writer(tmp_path / 'other.sqlite3')
     assert not (tmp_path / 'other.sqlite3').exists()
+
+
+# --- a study -----------------------------------------------------------------------------------------------------------
+
+BACKGROUND = ['hook', 'automatic', 'sdk', 'observer']
+
+
+def study(capsys, monkeypatch, agent, root, home):
+    """An ingest with TOKENSCOPE_STUDY=1; the processes after it do not have the variable."""
+    monkeypatch.setenv(core.STUDY, '1')
+    ingest(capsys, agent, root, home)
+    monkeypatch.delenv(core.STUDY)
+
+
+@pytest.mark.parametrize('variable', [None, '0', 'no'])
+@pytest.mark.parametrize('way', BACKGROUND)
+@pytest.mark.parametrize('agent', AGENTS)
+def test_no_background_process_deletes_from_a_study(tmp_path, capsys, clock, monkeypatch, agent, way, variable):  # noqa: F811
+    root, home = files(agent, tmp_path / 'files', {'old': spread(300), 'new': spread(1)}), tmp_path / 'home'
+    study(capsys, monkeypatch, agent, root, home)
+    if variable is not None:
+        monkeypatch.setenv(core.STUDY, variable)
+    monkeypatch.setenv(core.RETENTION, str(DAY))  # a shorter time does not end it either
+    for passed in (0.1, 8, 200):
+        clock[0] = START + passed * DAY
+        run(way, capsys, monkeypatch, agent, root, home)
+        assert len(own(home, agent)) == 60, passed
+    with core.reader(sdk.ledger_path(home, agent)) as db:
+        assert core.study_mode(db)
+
+
+@pytest.mark.parametrize('agent', AGENTS)
+def test_only_a_persons_zero_ends_a_study_and_says_what_it_costs(tmp_path, capsys, clock, monkeypatch, agent):  # noqa: F811
+    root, home = files(agent, tmp_path / 'files', {'old': spread(300), 'mid': spread(60), 'new': spread(1)}), tmp_path / 'home'
+    study(capsys, monkeypatch, agent, root, home)
+    sdk.record(dict(agent=agent, event_id='otel-1', outcome='success', started_at=clock[0]), home)
+    clock[0] += 10 * DAY  # the SDK's call is past its seven days, too
+    args = ['ingest', agent, FLAG[agent], str(root), '--home', str(home)]
+
+    def said(*more):
+        assert main([*args, *more]) == 0
+        return [x for x in capsys.readouterr().err.splitlines() if 'study' in x]
+
+    assert '31 calls past the retention time will then be deleted' in said()[0] and f'set {core.STUDY}=0' in said('--dry-run')[0]
+    monkeypatch.setenv(core.STUDY, '0')
+    assert 'To end that' in said('--dry-run')[0] and len(stored(home, agent)) == 91
+    line, = said()
+    assert 'has ended' in line and '31 calls past the retention time are deleted' in line and f'leave {core.STUDY} unset' in line
+    assert len(stored(home, agent)) == 60
+    assert said() == []  # said once
+    monkeypatch.delenv(core.STUDY)
+    assert said() == [] and len(stored(home, agent)) == 60
+
+
+@pytest.mark.parametrize('days, kept', [(400, 60), (30, 30)])
+def test_a_study_can_end_with_another_retention_time(tmp_path, capsys, clock, monkeypatch, days, kept):  # noqa: F811
+    root, home = files('codex', tmp_path / 'files', {'old': spread(300), 'new': spread(1)}), tmp_path / 'home'
+    study(capsys, monkeypatch, 'codex', root, home)
+    monkeypatch.setenv(core.STUDY, '0')
+    monkeypatch.setenv(core.RETENTION, str(days * DAY))
+    assert main(['ingest', 'codex', '--codex-dir', str(root), '--home', str(home)]) == 0
+    assert f'{60 - kept} calls past' in capsys.readouterr().err and len(stored(home, 'codex')) == kept
+
+
+def test_init_ends_the_study_of_every_ledger_of_the_home(tmp_path, capsys, monkeypatch):
+    """No ingest exists for the ledgers of Hermes."""
+    home, none = tmp_path / 'home', tmp_path / 'none'
+    paths = [home / 'tokenscope' / 'ledger.sqlite3', home / 'profiles' / 'work' / 'tokenscope' / 'ledger.sqlite3']
+    monkeypatch.setenv(core.STUDY, '1')
+    monkeypatch.setenv(core.RETENTION, '1')
+    for path in paths:
+        assert core.record(path, 'post_api_request', {'api_request_id': 'a'})
+    sdk.record(dict(agent='bot', event_id='b', outcome='success', started_at=time.time()), home)
+    paths.append(sdk.ledger_path(home, 'bot'))
+    later = time.time() + 100
+    monkeypatch.setattr(time, 'time', lambda: later)
+
+    def init(*more):
+        assert main(['init', '--home', str(home), '--claude-dir', str(none), '--codex-dir', str(none), '--opencode-dir', str(none), '--json', *more]) == 0
+        out, err = capsys.readouterr()
+        json.loads(out)
+        notes = []
+        for path in paths:
+            with core.reader(path) as db:
+                notes.append(core.study_mode(db))
+        return [x for x in err.splitlines() if 'study' in x], notes
+
+    assert init() == ([], [True] * 3)
+    for value, more in ((None, ()), ('no', ()), ('0', ('--dry-run',))):
+        monkeypatch.delenv(core.STUDY) if value is None else monkeypatch.setenv(core.STUDY, value)
+        lines, notes = init(*more)
+        assert len(lines) == 3 and all('1 call past' in x and 'To end that' in x for x in lines) and notes == [True] * 3
+    monkeypatch.setenv(core.STUDY, '0')
+    lines, notes = init()
+    assert notes == [False] * 3 and [x.split(' has ended')[0].split(' in ')[1] for x in lines] == ['default', 'work', 'agent:bot']
+    assert all('1 call past the retention time is deleted' in x and 'export them first' in x for x in lines)
+    for path in paths:
+        with closing(core.connect_writer(path)) as db:
+            core.maintain(db, path.resolve(), core.max_ledger_bytes(db))
+            assert db.execute('SELECT count(*) FROM requests').fetchone()[0] == 0
+
+
+def test_an_ingest_that_cannot_end_the_study_stops(tmp_path, capsys, clock, monkeypatch):  # noqa: F811
+    root, home = files('codex', tmp_path / 'files', {'old': spread(300)}), tmp_path / 'home'
+    study(capsys, monkeypatch, 'codex', root, home)
+    monkeypatch.setenv(core.STUDY, '0')
+    with closing(sqlite3.connect(sdk.ledger_path(home, 'codex'))) as other:
+        other.execute('BEGIN IMMEDIATE')
+        assert main(['ingest', 'codex', '--codex-dir', str(root), '--home', str(home)], ingest_timeout=0.05) == 2
+        other.rollback()
+    assert 'could not end the study' in capsys.readouterr().err and len(stored(home, 'codex')) == 30
+
+
+def test_a_full_ledger_of_a_study_refuses_new_calls_and_says_why(tmp_path, capsys, clock, monkeypatch, caplog):  # noqa: F811
+    root, home = files('codex', tmp_path / 'files', {'old': spread(300, 1000)}), tmp_path / 'home'
+    study(capsys, monkeypatch, 'codex', root, home)
+    path = sdk.ledger_path(home, 'codex')
+    files('codex', root, {'new': spread(1, 500)})
+    monkeypatch.setenv(core.MAX_BYTES, str(max(core.MIN_LEDGER_BYTES, core.ledger_bytes(path) + 32 * 1024)))
+    for way in BACKGROUND[:2]:
+        run(way, capsys, monkeypatch, 'codex', root, home)
+    assert main(['ingest', 'codex', '--codex-dir', str(root), '--home', str(home)]) == 2
+    err = capsys.readouterr().err
+    assert 'LedgerFull: ' in err and f'nothing new is recorded until {core.MAX_BYTES} is higher or the study ends' in err
+    observer = Observer(path)
+    for i in range(3):
+        observer.callback('post_api_request')(api_request_id=f'live-{i}')
+    assert observer.close(timeout=15)
+    assert [r.message for r in caplog.records if 'study' in r.message] == [
+        f'TokenScope ledger disk budget exhausted{core.STUDY_FULL}; metadata may be lost']
+    assert len([t for _, t in stored(home, 'codex') if t < START - 200 * DAY]) == 1000
+
+
+def test_doctor_names_the_ledger_that_notes_a_study(tmp_path, capsys, monkeypatch):
+    home = tmp_path / 'home'
+    monkeypatch.setattr('tokenscope.cli._shim_problem', lambda: None)
+    for agent, value in (('big', '0'), ('kept', '1')):
+        monkeypatch.setenv(core.STUDY, value)
+        for i in range(20 if value == '0' else 1):
+            sdk.record(dict(agent=agent, event_id=f'e{i}', outcome='success', started_at=time.time()), home)
+    monkeypatch.delenv(core.STUDY)
+    assert main(['doctor', '--home', str(home)]) == 0
+    out = json.loads(capsys.readouterr().out)
+    warning, = (x for x in out['warnings'] if 'study' in x)
+    assert out['study_mode'] is True and 'agent:kept' in warning and 'agent:big' not in warning and f'{core.STUDY}=0' in warning

@@ -374,7 +374,7 @@ def test_a_full_ledger_loses_nothing_when_that_would_not_be_right(tmp_path, caps
     args = ['ingest', 'codex', '--codex-dir', str(root), '--home', str(home)]
     monkeypatch.setenv('TOKENSCOPE_STUDY', '1')
     assert main(args) == 2 and 'LedgerFull' in capsys.readouterr().err
-    monkeypatch.delenv('TOKENSCOPE_STUDY')
+    monkeypatch.setenv('TOKENSCOPE_STUDY', '0')
     with closing(sqlite3.connect(sdk.ledger_path(home, 'codex'))) as pin:
         pin.execute('BEGIN')
         pin.execute('SELECT count(*) FROM requests').fetchone()

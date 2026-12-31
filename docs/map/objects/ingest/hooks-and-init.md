@@ -28,7 +28,7 @@ A hook must never slow or fail its host: it exits 0, waits for nothing, and over
 - `tokenscope/refresh.py:update` lists the files, and starts a child under the same lock only when some changed. It waits up to `tokenscope/refresh.py:LIMIT`, then leaves the child to finish; `<agent>.auto` holds the result. Never raises.
 - It reads an agent only if the ledger was filled from the folder in use now (`tokenscope/sdk.py:last_read`), so a demo or copied home stays as it is. A ledger without that note is matched by its sessions (`tokenscope/refresh.py:_sessions`).
 - Which commands do it: `tokenscope/refresh.py:applies`, from `tokenscope/refresh.py:REPORTS`.
-- `tokenscope/init.py:collect` runs each agent isolated, then `tokenscope/init.py:first_finding` calls `optimise.build`. `--dry-run` writes nothing. Errors report the class name only. It calls adapters directly, so it keeps the 50 ms busy wait, unlike `tokenscope ingest`.
+- `tokenscope/init.py:collect` runs each agent isolated, then `tokenscope/init.py:first_finding` calls `optimise.build`. `tokenscope/init.py:settle_studies` ends a study in every ledger on `TOKENSCOPE_STUDY=0`; a hook's child never does (`person=False`). `--dry-run` writes nothing. Errors report the class name only. It calls adapters directly, so it keeps the 50 ms busy wait, unlike `tokenscope ingest`.
 
 ## Connected to
 

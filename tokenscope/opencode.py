@@ -23,7 +23,7 @@ from collections import Counter, defaultdict
 from contextlib import closing
 from pathlib import Path
 
-from . import capture, sdk, sources
+from . import capture, core, sdk, sources
 from .claudecode import _int, combine, complete, new_context
 
 AGENT = 'opencode'
@@ -591,7 +591,7 @@ def run(args):
     try:
         out = ingest(default_dir(args.opencode_dir), args.home, args.since, args.dry_run)
     except (OSError, sqlite3.Error) as exc:
-        print(f'tokenscope ingest opencode: could not write ledger: {type(exc).__name__}', file=sys.stderr)
+        print(f'tokenscope ingest opencode: could not write ledger: {core.why(exc)}', file=sys.stderr)
         return 2
     except ValueError:  # an invalid TOKENSCOPE_MAX_BYTES / TOKENSCOPE_RETENTION_SECONDS setting; fixed text only
         print('tokenscope ingest opencode: invalid TOKENSCOPE_MAX_BYTES or TOKENSCOPE_RETENTION_SECONDS setting',

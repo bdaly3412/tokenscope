@@ -20,7 +20,7 @@ import time
 from collections import Counter, defaultdict
 
 from . import sdk, sources
-from .core import reader
+from .core import reader, why
 from .export import span_ids
 
 NO_PROTOBUF = ('protobuf OTLP is not supported: use JSON (OTEL_EXPORTER_OTLP_PROTOCOL=http/json, or the '
@@ -338,7 +338,7 @@ def run_ingest(args):
     try:
         result = ingest(docs, args.agent, args.home, args.dry_run)
     except (OSError, sqlite3.Error) as exc:
-        print(f'tokenscope ingest: could not write ledger: {type(exc).__name__}', file=sys.stderr)
+        print(f'tokenscope ingest: could not write ledger: {why(exc)}', file=sys.stderr)
         return 2
     except ValueError as exc:  # InputError, or an invalid TOKENSCOPE_MAX_BYTES / TOKENSCOPE_RETENTION_SECONDS setting
         print(f'tokenscope ingest: {exc}', file=sys.stderr)
