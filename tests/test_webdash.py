@@ -168,6 +168,7 @@ def test_unknown_source_rejected(live, source):
 def test_days_validation_and_clamp(live):
     assert live.api('models?days=abc')[0] == 400
     assert live.api('models?days=1e9')[0] == 400
+    assert live.api('models?days=--5')[0] == 400
     assert live.api('models?days=0')[1]['days'] == 1
     assert live.api('models?days=999')[1]['days'] == 90
 

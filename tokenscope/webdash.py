@@ -269,7 +269,7 @@ class Service:
                 raw = _last(query, 'days')
                 if raw is None or raw == '':
                     days = default_days
-                elif raw.isascii() and raw.lstrip('-').isdigit() and len(raw) <= 6:
+                elif raw.isascii() and raw.removeprefix('-').isdigit() and len(raw) <= 6:
                     days = dd.clamp_days(raw)
                 else:
                     return 400, dict(status='error', issues=['days must be an integer'])
