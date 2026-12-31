@@ -7,7 +7,7 @@ It replays each session's per-call prompt sizes from the ledger with one policy 
 weighted units (uncached 1, cache_read 0.1, cache_write 1.25, output 5, times configured model multipliers) against
 the actual weighted units, per profile and in total. Negative = saving. Session ids never appear in the output.
 
-Tool results come from where `waste --source all` reads them. `tool_output` in the JSON says whether they were read. For a profile whose output was not read, the clip and mask rows say `not checked` (null in JSON), and so does their total.
+Tool results come from where `waste` reads them. `tool_output` in the JSON says whether they were read. For a profile whose output was not read, the clip and mask rows say `not checked` (null in JSON), and so does their total.
 
 ## Policies
 

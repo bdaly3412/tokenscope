@@ -186,6 +186,8 @@ def _merge(old, e):
         old['_p'], old['_w'] = e['_p'], e['_w']
     for k in ('model', 'session_id'):
         old[k] = old[k] if old[k] is not None else e[k]
+    if not any(old.get(k) is not None for k in core.SETUP_FIELDS):  # one line's setup, never a mix of two
+        old.update((k, e[k]) for k in core.SETUP_FIELDS if k in e)
 
 
 def _final(e):
@@ -197,14 +199,52 @@ def _final(e):
             'cache_write_tokens': parts[2], 'cache_write_5m_tokens': split[0], 'cache_write_1h_tokens': split[1]}
 
 
-def _file_events(path, skipped, found, claims):
+class _Setup:
+    """How Claude Code was set up at each point of one transcript (docs/claude-code.md, "Setup"). What no line said is unknown."""
+
+    def __init__(self, key):
+        self.key, self.mode, self.names, self.tools, self.memory, self.hash = key, None, None, None, None, None
+
+    def read(self, obj):
+        """Take in a line that is not a response. Names and texts stay in memory: only a count and a keyed hash are kept."""
+        self.mode = _s(obj.get('permissionMode')) or self.mode
+        att = obj.get('attachment')
+        kind = att.get('type') if type(att) is dict else None
+        if kind == 'deferred_tools_delta':
+            self.names = (self.names or set()).union(_strs(att.get('addedNames'))).difference(_strs(att.get('removedNames')))
+        elif kind == 'prompt_snapshot' and type(att.get('tools')) is list:
+            self.tools = {_s(t.get('name')) or '' for t in att['tools'] if type(t) is dict}
+        elif kind == 'instructions' and type(att.get('files')) is list:
+            if self.memory is None or att.get('changed') is not True:
+                self.memory = {}
+            for name in _strs(att.get('removed')):
+                self.memory.pop(name, None)
+            # the user's own CLAUDE.md files; a project's belong to the project, and automatic memory changes by itself
+            self.memory.update((_s(f.get('path')), _s(f.get('content')) or '') for f in att['files']
+                               if type(f) is dict and f.get('type') == 'User')
+            texts = '\n'.join(sorted(self.memory.values()))
+            self.hash = sdk.setup_hash('instructions', texts, self.key) if texts else 'none'
+
+    def at(self, obj):
+        """The setup fields of a response line."""
+        listed = None if self.names is None and self.tools is None else (self.names or set()) | (self.tools or set())
+        word = lambda name, value: sdk.setup_word(name, value, self.key)  # noqa: E731
+        ttl = _s(obj.get('promptCacheRequested'))
+        return {'agent_version': word('agent_version', obj.get('version')), 'effort': word('effort', obj.get('effort')),
+                'permission_mode': word('permission_mode', self.mode), 'cache_ttl': ttl if ttl in ('5m', '1h') else None,
+                'mcp_servers': None if listed is None else len({n.split('__')[1] for n in listed if n.startswith('mcp__') and n.count('__') > 1}),
+                'instructions': self.hash}
+
+
+def _file_events(path, skipped, found, claims, key):
     """Fold one file's assistant lines into ``found`` {event_id: event}, and who made them into ``claims`` {event_id: _claim}. Repeated lines of one response (same
     message.id + requestId; one per content block, output_tokens grows while streaming) merge into one event. Returns
     the event_id of the file's last response (the one that may still be streaming)."""
-    last = None
+    last, setup = None, _Setup(key)
     for obj in _lines(path, skipped):
         msg = obj.get('message')
         if obj.get('type') != 'assistant' or type(msg) is not dict:
+            setup.read(obj)
             continue
         usage = msg.get('usage')
         if type(usage) is not dict or not any(_int(usage.get(k)) is not None for k in (*PARTS, 'output_tokens')):
@@ -216,7 +256,7 @@ def _file_events(path, skipped, found, claims):
         elif (ts := _epoch(obj.get('timestamp'))) is None:
             skipped['bad_timestamp'] += 1
         else:
-            e = _event(obj, ts)
+            e = {**_event(obj, ts), **setup.at(obj)}
             last = e['event_id']
             _claim(claims.setdefault(last, {}), obj)
             if e['event_id'] in found:
@@ -233,9 +273,10 @@ def ingest(claude_dir, home=None, since_days=None, dry_run=False, now=None):
     now = now or time.time()
     since = now - since_days * 86400 if since_days else None
     skipped, found, claims, deferred = Counter(), {}, {}, set()
+    key = sdk.setup_key(home, AGENT, dry_run)
     files = transcripts(claude_dir, skipped)
     for path in files:
-        last = _file_events(path, skipped, found, claims)
+        last = _file_events(path, skipped, found, claims, key)
         try:
             if last and now - path.stat().st_mtime < IN_PROGRESS:
                 deferred.add(last)

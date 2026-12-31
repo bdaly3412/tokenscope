@@ -152,7 +152,8 @@ bound of its cost change is below 0, its cost ratio verdict is `saves` (the typi
 total), the ratio also says `saves` at every price corner when the token split is known (`depends on price` and `unreliable` do
 not qualify), *and* every scheduled pair is there and the cost of every paired attempt is known, over at least 10 tasks, **and** both arms were recorded by the
 same kind of source, **and** no declared exposure check failed overall or for this task type. A pair of unknown cost may have been the dear one, so one of
-them makes the cost ratio verdict `inconclusive` (`unknown_pairs`). Otherwise `no recommendation for <type>`. There is never a global recommendation
+them makes the cost ratio verdict `inconclusive` (`unknown_pairs`). An attempt with use that its source counted and
+[stored no call for](measurement.md#calls-that-were-never-recorded) has an unknown cost too, however small the gap (`capture_gap_attempts`). Otherwise `no recommendation for <type>`. There is never a global recommendation
 across types. With several eligible arms the one with the lowest cost ratio is named and all are listed.
 
 `--resamples` must be 100-100000 (exit 3 otherwise). A malformed manifest exits 3. `--json` has `schema: tokenscope.compress.v1`. Report always exits 0 for a readable experiment, 3 for bad input.

@@ -7,8 +7,10 @@ import json
 import random
 import sqlite3
 import time
+from contextlib import closing
 
 import pytest
+from test_experiment import in_projects
 from test_measurement_integrity import DAY, Ledger, cli, usage
 
 from tokenscope import compress, outcomes, sdk
@@ -47,7 +49,18 @@ class Lab:
             led.write()
         return self.read(capsys, *extra)
 
+    def record_projects(self):
+        """state.db with the folder of every session of a Hermes ledger, one for all, and nothing else about them."""
+        for led in (self.led, *self.others.values()):
+            if led.path.exists():
+                with closing(sqlite3.connect(led.path)) as db:
+                    ids = db.execute('SELECT DISTINCT session_id FROM requests WHERE session_id IS NOT NULL').fetchall()
+                with closing(sqlite3.connect(led.path.parent.parent / 'state.db')) as db, db:
+                    db.execute('CREATE TABLE IF NOT EXISTS sessions (id PRIMARY KEY, model, cwd, git_repo_root, parent_session_id)')
+                    db.executemany("INSERT OR IGNORE INTO sessions (id, cwd) VALUES (?, '/w/alpha')", ids)
+
     def read(self, capsys, *extra):
+        self.record_projects()
         self.store.write_text(json.dumps({'experiments': [dict(
             name='e', lever='target_ratio', expected=None, profiles=self.profiles, note='', started_at=self.start, created_at=self.start,
             stopped_at=self.stopped, config_at_start={p: {} for p in self.profiles})]}), encoding='utf-8')
@@ -354,7 +367,7 @@ def test_failures_that_the_later_source_cannot_record_are_not_a_saving(tmp_path,
     assert sdk.record_many(events, lab.home) == (90, [])
     r = lab.read(capsys)
     if after_source == 'otlp-':
-        assert verdict(r) == 'improved'
+        assert verdict(r) == 'improved (projects not known)'  # neither an SDK nor an OTLP record names a folder
     else:
         assert verdict(r) == 'inconclusive (periods recorded differently)' and 'failed calls' in r['vs_same_length']['note']
         assert (r['before']['transcript_calls'], r['after']['transcript_calls']) == (0, 30)
@@ -422,7 +435,7 @@ def test_removing_evidence_never_strengthens_a_verdict(monkeypatch, tmp_path):
     monkeypatch.setattr(ex, 'BOOT', 60)
     exp = dict(name='e', lever='x', expected=None, profiles=['p'], started_at=CHANGE, created_at=CHANGE, stopped_at=CHANGE + 3 * DAY, config_at_start={})
     judge = lambda rows, tasks: (lambda r: (r['vs_same_length']['verdict'], r['verdict']))(  # noqa: E731
-        ex.report(exp, rows, {}, {}, tmp_path, now=CHANGE + 4 * DAY, tasks=tasks))
+        ex.report(exp, rows, in_projects(rows), {}, tmp_path, now=CHANGE + 4 * DAY, tasks=tasks))
     rng, seen, changed = random.Random(5), [], 0
     for n in range(150):
         rows, tasks = population(rng)

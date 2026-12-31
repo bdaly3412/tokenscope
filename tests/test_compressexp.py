@@ -373,7 +373,7 @@ def test_json_schema_keys_missing_and_invalid_runs_and_determinism(tmp_path):
     bad['suite_sha256'] = '2' * 64
     (ed / 'x1.b.b2.json').write_text(json.dumps(bad))
     r = cx.report(home, 'x1', resamples=300)
-    assert set(r) == {'schema', 'label', 'experiment', 'baseline', 'margin', 'resamples', 'seed', 'status', 'missing_runs',
+    assert set(r) == {'schema', 'label', 'experiment', 'baseline', 'margin', 'resamples', 'seed', 'status', 'missing_runs', 'capture',
                       'invalid_runs', 'arms', 'exposure', 'exposure_by_task_type', 'comparisons', 'recommendations', 'caveats'}
     assert r['schema'] == 'tokenscope.compress.v1' and r['missing_runs'] == ['x1.b.b1']
     assert [i['run_id'] for i in r['invalid_runs']] == ['x1.b.b2']

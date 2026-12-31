@@ -61,6 +61,8 @@ joined to the attempt and weighted with the existing proxy (`diagnose.DEFAULT_WE
 - **Any row without reported usage: cost is unknown** and the rows are counted (`unknown_calls`).
 - Failed calls in the window are counted (`failed_calls`) and priced when they reported usage.
 - `weighted_bounds` is the least and the most the attempt can have used (`null` = no upper end). `compare` uses it.
+- Use of the window's sessions that their source counted and [stored no call for](measurement.md#calls-that-were-never-recorded) widens `weighted_bounds`
+  upwards (`capture_gap`: the most it can be). The manifest keeps the capture state of the profiles (`capture`), and `compare` prints it.
 - `models`, `first_prompt_tokens`, `peak_prompt_tokens` (main calls) and `compressions` (recorded compression calls) show how the attempt ran.
   `null` is unknown: an unreported size, no calls, or (for compressions) any agent but Hermes.
 - Token totals are given for known attempts only; TTFC samples come from recorded `first_chunk_at`.

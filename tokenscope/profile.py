@@ -20,7 +20,7 @@ IDLE_S = 300  # a rebuild after a longer gap than this is an idle (cache-expiry)
 ANOMALY_MIN_PEERS = 7  # anomalies' default min_baseline
 ANOMALY_THRESHOLD = 3.5  # anomalies' default threshold
 OUTCOME_HINT = 'no outcomes recorded: start with `tokenscope outcome run --id ID -- pytest`'
-NO_RESULTS = ('no tool results found (they come from Hermes state.db, or Claude Code transcripts with --source); '
+NO_RESULTS = ('no tool results found (they come from Hermes state.db, Claude Code transcripts, or Codex and OpenCode files); '
               'usage sections above are unaffected')
 CLAUDE_AGENT = 'agent:claude-code'
 BAR_FULL, BAR_EMPTY = '▓', '░'
@@ -473,7 +473,7 @@ def _outcome_report(tasks, rows, meta, mult, only):
 
 def run(args):
     home = sources.hermes_home(args.home)
-    source, claude_dir = getattr(args, 'source', 'hermes'), getattr(args, 'claude_dir', None)
+    source, claude_dir = getattr(args, 'source', 'all'), getattr(args, 'claude_dir', None)
     if source == 'claude-code' and args.profile and CLAUDE_AGENT not in args.profile:
         print(f'tokenscope profile: --source claude-code reports {CLAUDE_AGENT} only; drop --profile or use --source all.',
               file=sys.stderr)

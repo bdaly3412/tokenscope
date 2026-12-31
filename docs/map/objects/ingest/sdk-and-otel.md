@@ -6,7 +6,7 @@ verified: 2026-12-26 514bcda
 title: sdk-and-otel
 description: The usage.v1 write path for agents, and OTLP/JSON input
 files: [tokenscope/sdk.py, tokenscope/otel.py]
-tests: [tests/test_sdk.py, tests/test_otel.py, tests/test_integrity.py, tests/test_model_id.py]
+tests: [tests/test_sdk.py, tests/test_otel.py, tests/test_integrity.py, tests/test_model_id.py, tests/test_history_config.py]
 ---
 
 # sdk-and-otel
@@ -23,6 +23,7 @@ Every non-Hermes source is validated by the same rules and lands in the same `re
 - `tokenscope/sdk.py:_row` must build the same tuple as `tokenscope/core.py:project`.
 - `tokenscope/sdk.py:record_many`: one transaction per agent, so a later failure keeps earlier agents; then best-effort pruning.
 - `tokenscope/sdk.py:record_files` is the way in for calls read from an agent's files: kept by call time (`tokenscope/sdk.py:FILE_DAYS`), older ones never stored, deleted only after `tokenscope/history.py:roll`, the oldest evicted when the ledger is full. Its notes are the `files` entry of `ledger_meta` (`tokenscope/sdk.py:file_meta`). `tokenscope/sdk.py:FILE_IDS` tells these rows from live ones by event id prefix.
+- The setup of a call (`tokenscope/core.py:SETUP_FIELDS` and `project`) becomes `row.setup`. For agents' files `tokenscope/sdk.py:setup_word` decides what is kept as it is and what as a keyed hash; the key is `setup.key` beside the ledger (`tokenscope/sdk.py:setup_key`).
 - An answered request that a transcript, OTLP or an SDK event already recorded for the agent is not stored again: `tokenscope/sdk.py:_drop_twins`.
 - `tokenscope/sdk.py:track` wraps a caller's code: it re-raises the caller's exception and only logs recording failures.
 - An event's `task_id` goes in the `hermes_task_id` column plus a `task_bindings` row, so the ledger's view reads it as explicit. `tokenscope/sdk.py:define_task` and `tokenscope/sdk.py:bind_task` call [tasks](../reports/tasks.md).

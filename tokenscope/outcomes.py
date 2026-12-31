@@ -652,7 +652,7 @@ def _stray(tasks, rows, meta):
             t['stray'] = True
 
 
-def join(tasks, rows, meta, multipliers=None, window_profiles=None):
+def join(tasks, rows, meta, multipliers=None, window_profiles=None, gaps=None):
     """Copy of tasks with 'cost' (weighted units) or None plus 'unjoined' reason. Never assigns a cost it cannot tie.
     Session joins follow delegation across every profile; `window_profiles` only limits time-window joins.
 
@@ -664,7 +664,9 @@ def join(tasks, rows, meta, multipliers=None, window_profiles=None):
     'began' is the recorded start of a task tied by session (None when not recorded), 'lost_session' whether one of its recorded
     sessions has no calls, or fewer than Hermes counted: the calls that survive do not say when a task ran. A count that agrees
     does not say it either: Hermes does not count failed calls, so an earlier one may be lost. 'silent': one of its recorded
-    sessions has no calls at all; they may have been logged by any profile, not only the one that lists the session."""
+    sessions has no calls at all; they may have been logged by any profile, not only the one that lists the session.
+    `gaps` (capture.load): use of a session that its source counted and stored no call for. 'gap' has that of a task's sessions,
+    {(profile, session id): most units}."""
     made, short = count_main(rows), {sid for _, sid in lost_calls(rows, meta)}
     by_key, first, owners = {}, {}, defaultdict(set)
     for r in rows:
@@ -698,6 +700,7 @@ def join(tasks, rows, meta, multipliers=None, window_profiles=None):
                 named = _started(meta, (home, t['session_id'])) if home else (meta.get(t['session_id']) or {}).get('started')
                 if named is not None:  # a delegated session begins later than the one that delegated it
                     t['began'] = min([named, *(x for x in (_started(meta, k) for k in seen) if x is not None)])
+                t['gap'] = {k: gaps[k][0] for k in seen if k in (gaps or {})}
                 if any(k[1] in short or calls_missing(meta, k, made[k]) for k in seen):
                     t['covered'], t['lost_session'] = False, True
                 _attach(t, tied)
@@ -746,13 +749,15 @@ def claim_units(tasks):
             group[find(i)] = find(first.setdefault(k, i))
     units = {}
     for i, t in enumerate(tasks):
-        u = units.setdefault(find(i), dict(rows={}, open=False, accepted=0))
+        u = units.setdefault(find(i), dict(rows={}, gaps={}, open=False, accepted=0))
         u['accepted'] += bool(t['passed'])
         if t['link'] == 'session':
             u['rows'].update(t['rowbounds'])
+            u['gaps'].update(t.get('gap') or {})
         if t['link'] != 'session' or _open(t):
             u['open'] = True
-    return [(sum(b[0] for b in u['rows'].values()), UNBOUNDED if u['open'] else sum(b[2] for b in u['rows'].values()), u['accepted'])
+    return [(sum(b[0] for b in u['rows'].values()), UNBOUNDED if u['open'] else sum(b[2] for b in u['rows'].values()) + sum(u['gaps'].values()),
+             u['accepted'])
             for u in units.values()]
 
 
@@ -815,21 +820,22 @@ def _whole(t):
 def _used(tasks):
     """What the tasks used, each call once: (units of the calls that could be weighed or None, least, most). A task without
     calls, tied only by time, or covered in part has no known upper end; a link by time adds nothing to the least."""
-    known, own = {}, {}
+    known, own, gaps = {}, {}, {}
     for t in tasks:
+        gaps.update(t.get('gap') or {})
         known.update(t.get('rowweights') or {})
         if t['link'] == 'session':
             own.update(t['rowbounds'])
     whole = all(t['link'] == 'session' and not _open(t) for t in tasks)
     return (sum(known.values()) if known or not any(t['rowbounds'] for t in tasks) else None,
-            sum(b[0] for b in own.values()), sum(b[1] for b in own.values()) if whole else UNBOUNDED)
+            sum(b[0] for b in own.values()), sum(b[1] for b in own.values()) + sum(gaps.values()) if whole else UNBOUNDED)
 
 
-def _basis(n, links, silent, partly, stray):
+def _basis(n, links, silent, partly, stray, short=0):
     """What a reader must know beside a cost: which tasks it does not cover, or covers only in part."""
     return ([f"{n - links['none']} of {n} tasks; {links['none']} have no calls in the ledger"] if links['none'] else []) + [
         f'{k} {what}' for k, what in ((links['time'], 'tied by time only'), (silent, 'with unreported usage'), (partly, 'only partly recorded'),
-                                (stray, 'may own calls that lack a session id')) if k]
+                                (stray, 'may own calls that lack a session id'), (short, 'with use that their source counted and stored no call for')) if k]
 
 
 def _ratio_text(value, lower, basis=()):
@@ -851,13 +857,13 @@ def report(tasks, seed=0, resamples=2000, also=()):
     total, lo, hi = _used(tasks)
     partial, unknown = sum(bool(t.get('unknown_rows')) for t in joined), sum(bool(t.get('usage_unknown')) for t in tasks)
     partly, early, overlap = sum(t['covered'] is False for t in tied), sum(t['covered'] == MAYBE for t in tied), _overlap(joined)
-    stray = sum(bool(t.get('stray')) for t in tasks)
-    lower = bool(partial or unknown or partly or also or hi == UNBOUNDED)  # no upper end
+    stray, short = (sum(bool(t.get(k)) for t in tasks) for k in ('stray', 'gap'))
+    lower = bool(partial or unknown or partly or also or short or hi == UNBOUNDED)  # more than the calls that reported
     own = {k for t in tasks if t['link'] == 'session' for k in t['rowbounds']}
     timed = bool(known.keys() - own)  # the single figures hold calls tied by time only, which may be another agent's
     minimum = lower and not timed  # so only without those are they minimums
-    basis = _basis(n, links, partial + unknown, partly, stray)
-    whole = not (links['none'] or links['time'] or partly or early or stray or also or  # every call of every task is known to be in the ledger
+    basis = _basis(n, links, partial + unknown, partly, stray, short)
+    whole = not (short or links['none'] or links['time'] or partly or early or stray or also or  # every call of every task is known to be in the ledger
                  any(len(t['rowmeta']) < len(t['rowbounds']) for t in tasks))
     # The bootstrap resamples tasks with their own costs. It is withheld when a cost is not known (it would describe only the
     # tasks that reported) and when tasks share calls (their costs double count, so it need not contain the point estimate).
@@ -877,7 +883,7 @@ def report(tasks, seed=0, resamples=2000, also=()):
     return dict(label=LABEL, note='weighted proxy units, not money; association, not proof of cause',
                 tasks=n, passed=passed, failed=n - passed, unjoined=n - len(joined), unknown_usage=unknown,
                 links=links, partly_recorded_tasks=partly, start_not_recorded_tasks=sum(t['covered'] in (None, MAYBE) for t in tied),
-                maybe_started_before_record_tasks=early, tasks_beside_sessionless_calls=stray,
+                maybe_started_before_record_tasks=early, tasks_beside_sessionless_calls=stray, tasks_with_capture_gap=short,
                 ignored_fields={f: sum(f in t.get('ignored', ()) for t in tasks) for f in IGNORABLE},
                 unjoined_tasks=[dict(id=t['id'], reason=t['unjoined']) for t in tasks if t['cost'] is None],
                 joined=len(joined), joined_successes=sum(t['passed'] for t in joined), accepted_with_calls=accepted,
@@ -926,6 +932,9 @@ def _dominant(t, i, same=None):
         name = names[same(name)] if same and name else name
         lo, hi = ends.get(name, (0.0, 0.0))
         ends[name] = lo + b[0], hi + b[1]
+    if t.get('gap'):  # which model used it is not known
+        lo, hi = ends.get(None, (0.0, 0.0))
+        ends[None] = lo, hi + sum(t['gap'].values())
     if len(ends) < 2:
         return next(iter(ends), 'unknown') or UNDECIDED
     possible = False
@@ -994,15 +1003,15 @@ def paired(base, cur, seed=0, resamples=2000, damaged=None):
     out['partially_unknown'] = [rb['partially_unknown'], rc['partially_unknown']]
     out['overlapping_tasks'] = rb['overlapping_tasks'] + rc['overlapping_tasks']
     silent = sum(r['partially_unknown'] + r['unknown_usage'] for r in (rb, rc))
-    partly, early, stray, none, timed = (rb[k][j] + rc[k][j] if j else rb[k] + rc[k] for k, j in (
+    partly, early, stray, short, none, timed = (rb[k][j] + rc[k][j] if j else rb[k] + rc[k] for k, j in (
         ('partly_recorded_tasks', None), ('maybe_started_before_record_tasks', None), ('tasks_beside_sessionless_calls', None),
-        ('links', 'none'), ('links', 'time')))
-    if silent or partly or early or stray or none:  # a side is "at least": the difference has no sign that can be trusted
+        ('tasks_with_capture_gap', None), ('links', 'none'), ('links', 'time')))
+    if silent or partly or early or stray or short or none:  # a side is "at least": the difference has no sign that can be trusted
         out['difference_text'] = 'not known'
         out['ci_note'] = 'no interval: ' + ', '.join(f'{k} tasks {what}' for k, what in (
             (silent, 'with calls (failed attempts included) that reported no usage'), (none, 'without calls in the ledger'),
             (partly, 'only partly recorded'), (early, 'that may have begun before the record'),
-            (stray, 'that may own calls lacking a session id')) if k) + ', so the difference is not established'
+            (stray, 'that may own calls lacking a session id'), (short, 'with use that their source counted and stored no call for')) if k) + ', so the difference is not established'
         return out
     diff = rc['total_weighted'] / rc['accepted_with_calls'] - rb['total_weighted'] / rb['accepted_with_calls']
     out['difference'], out['difference_text'] = round(diff, 2), f'{diff:+,.1f}'
@@ -1159,6 +1168,7 @@ def render(r, base=None, days=None):
                      + (f' (bootstrap 95% {ci[0]:,} to {ci[1]:,})' if ci else f" ({base['ci_note']})" if base.get('ci_note') else '')
                      + (f"; direction: {base['direction'] or 'not established'}" if base['difference_bounds'] else '')
                      + (f'; {alone} tasks are in one set only and left out' if alone else '') + '; ' + base['note'])
+    lines += [f'capture: {x}' for x in (r.get('capture') or {}).get('notes', ())]
     return '\n'.join(lines)
 
 
@@ -1370,11 +1380,15 @@ def run_outcome(args):
 
 
 def run(args):
+    from . import capture  # it loads the history
+
     home = sources.hermes_home(args.home)
     try:
         if args.since is not None and args.results:
             raise InputError('--since filters the outcome store; it cannot be combined with --results')
-        tasks, stats = (load_tasks(args.results, args.format), {}) if args.results else load_store(home, args.since)
+        # a result file with either is refused, so these are counts here too
+        tasks, stats = ((load_tasks(args.results, args.format), dict(duplicates_ignored=0, unreadable_lines=0)) if args.results
+                        else load_store(home, args.since))
         base_tasks = load_tasks(args.baseline, args.format) if args.baseline else None
         sources.require_readable(home)
     except (InputError, sqlite3.DatabaseError) as e:
@@ -1382,7 +1396,8 @@ def run(args):
         return 3
     mult = sources.load_config(home).get('multipliers') or {}
     rows, meta = sources.load_attempts(home), sources.load_sessions(home)  # all profiles: delegation crosses them
-    cur, base = (join(ts, rows, meta, mult, args.profile) if ts else [] for ts in (tasks, base_tasks))
+    gaps = capture.load(home, rows, mult)
+    cur, base = (join(ts, rows, meta, mult, args.profile, gaps) if ts else [] for ts in (tasks, base_tasks))
     since = None if args.since is None else time.time() - args.since * 86400
     data = dict(report(cur, args.seed, args.resamples), use=use_split([*cur, *base], rows, meta, mult, since), **stats)
     if base_tasks:
@@ -1391,6 +1406,8 @@ def run(args):
         data['group_by'] = grouped(cur, args.group_by, args.seed, args.resamples)
     from . import health
 
+    used = {k[0] for t in [*cur, *base] for k in t['rowbounds']}
+    data['capture'] = capture.beside(home, used)
     data, text = health.stamp(data, render(data, data.get('baseline'), args.since), home, args.profile, since)
     print(json.dumps(data, indent=2) if args.json else text)
     return 0

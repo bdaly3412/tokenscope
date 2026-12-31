@@ -55,8 +55,7 @@ def experiment(home, rejected_after, spanning, spanning_passed, started=True, sh
             w.call('default', sid, t, units + i % 7)
             w.task(sid, passed, sid)
     for i in range(spanning):
-        if started:
-            w.session('default', f'x{i}', CHANGE - HOUR + i)
+        w.session('default', f'x{i}', CHANGE - HOUR + i if started else None)
         w.call('default', f'x{i}', CHANGE - HOUR + i + 1, 1000 + i % 7)
         w.call('default', f'x{i}', CHANGE + HOUR + i, 100 + i % 7)
         w.task(f'x{i}', spanning_passed, f'x{i}')
