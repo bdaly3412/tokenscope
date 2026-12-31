@@ -14,7 +14,7 @@ tokenscope ingest opencode --since 7        # only calls from the last 7 days
 
 ## What reports read at report time
 
-`optimise`, and `tools`, `waste` and `profile` with `--source all`, also read the sessions this home's `opencode` ledger holds, from `$OPENCODE_DATA_DIR` (else the XDG directory; a `--opencode-dir` used at ingest is not remembered). Tool parts and the session directory are loaded into memory for one report and never stored.
+`optimise`, `tools`, `waste` and `profile` also read the sessions this home's `opencode` ledger holds, from `$OPENCODE_DATA_DIR` (else the XDG directory; a `--opencode-dir` used at ingest is not remembered). Tool parts and the session directory are loaded into memory for one report and never stored.
 
 | OpenCode data | Used for |
 | --- | --- |

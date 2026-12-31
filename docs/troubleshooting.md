@@ -16,7 +16,7 @@ With Hermes, prefix each command with `hermes` (`hermes tokenscope status`). Wit
 | `tokenscope: no ledger under … yet` | Nothing has been recorded or ingested in that home | Hermes: check `hermes plugins list` shows TokenScope enabled, restart Hermes, make one request. Claude Code: run `tokenscope ingest claude-code`. Wrong folder: pass `--home`. |
 | `ingest claude-code` reports 0 files | Claude Code stores transcripts somewhere else | Pass `--claude-dir <path to the projects folder>`, or set `CLAUDE_CONFIG_DIR` the way Claude Code uses it. |
 | `ingest claude-code` reports calls but `profile` shows nothing | The report window is shorter than your data | Use `--days 30`; transcripts older than the window are in the ledger but not in the default view. |
-| `waste` / `tools` show nothing for Claude Code | They read Hermes data unless told otherwise | Add `--source claude-code` (or `--source all`). |
+| `waste` / `tools` show nothing for Claude Code | This home has not ingested Claude Code, or the release you run reads Hermes data unless told otherwise | Run `tokenscope ingest claude-code`, or add `--source claude-code`. |
 | Reports show `unknown` instead of numbers | The source did not report that usage field | Expected. TokenScope never turns a missing value into zero. `tokenscope diagnose` shows which calls lack usage. |
 
 ## Hermes plugin
