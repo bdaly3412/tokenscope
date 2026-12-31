@@ -40,11 +40,15 @@ An output whose size cannot be told is left out and makes tool attribution `part
 
 **Not checked**, because none of those sessions holds one: `compacted` and `context_compacted`, `local_shell_call`, and any call named `shell`, `exec_command` or `shell_command`. Commands there ran inside the `exec` tool's script, which is not parsed, so real Codex results had **no command family**. Compressed rollouts were only used to check usage (below), so how their tool results and compactions read is not checked.
 
-**Usage in compressed rollouts** (December 2026, same machine, 608 files from CLI 0.89 to 0.178, Python 3.14, counts only): all were readable. 590 keep a running total of their own. The ledger equals it in 541 and is lower in 13 forks, whose own total starts with the parent's use. It is higher in 36: in 23 Codex's total leaves out some usage records (22 of these sessions were compacted), in 11 it restarts part-way and the parts add up to the ledger, and 2 are unexplained.
+**Usage in compressed rollouts** (December 2026, same machine, 608 files from CLI 0.89 to 0.178, Python 3.14, counts only): all were readable. 590 keep a running total of their own. The ledger equals it in 541 and is lower in 13 forks, whose own total starts with the parent's use. It is higher in 36: in 23 Codex's total leaves out some usage records (22 of these sessions were compacted), in 11 it restarts part-way and the parts add up to the ledger, and 2 were left unexplained.
+
+**Every total is explained when a file is read in order.** The same folder later held 675 files, 657 of them with a running total. Comparing each step of the total with the records since the step before leaves nothing over in any of them. Two cases that a comparison of the sums alone does not explain turned up: a last usage record written after the last total, and one file in which the total both restarts and leaves out a compaction. They are probably the two files above, which were not named at the time.
+
+`ingest` makes this comparison for every file it reads ([what follows from it](measurement.md#calls-that-were-never-recorded)). The rules: a total that falls has started again from 0; a request that compacts the session may be recorded and not be in the total; a fork's first total holds its parent's use; an unchanged total says nothing. If the total moved by more than the records account for, the rest is a known gap. A file with a finished turn and no usage at all is a gap of unknown size (1 of the 675).
 
 ## What is never stored
 
-Prompts, replies, tool calls and their output, reasoning, instructions, `cwd`, git data, file names and paths, account and user ids. Rows hold identifiers (model, provider, session and turn ids), timestamps and token counts. The checkpoint holds a SHA-256 of each file path plus size and mtime, never the path.
+Prompts, replies, tool calls and their output, reasoning, instructions, `cwd`, git data, file names and paths, account and user ids. Rows hold identifiers (model, provider, session and turn ids), timestamps and token counts. The checkpoint holds a SHA-256 of each file path plus size and mtime, never the path. What a session's total holds beyond its recorded calls is kept as token counts, two times and a hash of the session id.
 
 ## Field mapping
 
@@ -75,7 +79,7 @@ Subagent threads (`session_meta.source` is an object) are recorded as `main` und
 
 A response already stored is completed, never rewritten: a counter the row did not know is filled and `output_tokens` can only grow; a known value is never lowered or erased, and where two copies disagree the stored one stays (`upgraded` counts changed rows). A file read before is read again only when it changed, or with `--full`.
 
-A file whose size and mtime match the checkpoint (`<home>/tokenscope/agents/codex/tokenscope/codex-checkpoint.json`) is skipped. A grown file is re-read; idempotent ids make that safe. The checkpoint is written after a successful record only, and not on `--dry-run` or `--since`. It is not used, and every file is read, when the ledger was deleted, comes from an earlier version, or was filled under another retention time or byte limit. Calls are kept for [90 days, counted from the call](sdk.md#calls-read-from-an-agents-own-files).
+A file whose size and mtime match the checkpoint (`<home>/tokenscope/agents/codex/tokenscope/codex-checkpoint.json`) is skipped. A grown file is re-read; idempotent ids make that safe. The checkpoint is written after a successful record only, and not on `--dry-run` or `--since`. It is not used, and every file is read, when the ledger was deleted, comes from an earlier version, or was filled under another retention time or byte limit. Files read before their totals were compared are read once more. Calls are kept for [90 days, counted from the call](sdk.md#calls-read-from-an-agents-own-files).
 
 ## Plan windows
 

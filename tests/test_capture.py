@@ -15,7 +15,7 @@ from test_json_schemas import SCHEMAS, check
 from test_measurement_integrity import DAY, Ledger, cli
 from test_measurement_integrity import experiment as plain_experiment
 
-from tokenscope import capture, codex, compressexp, evalharness, health, history, opencode, sdk
+from tokenscope import capture, codex, compressexp, core, evalharness, health, history, opencode, sdk
 from tokenscope import experiment as ex
 from tokenscope.cli import main
 
@@ -83,8 +83,9 @@ def test_all_counters_filled_is_not_all_calls_recorded(tmp_path, capsys):
     assert main(['health', '--home', str(home)]) == 0
     assert 'every call recorded: no, 1 of 1 sessions used more' in capsys.readouterr().out
     assert main(['week', '--home', str(home)]) == 0
-    assert ('DATA PARTIAL: agent:opencode: its own totals count more than its recorded calls in 1 of 1 sessions, by 40 input'
-            in capsys.readouterr().out)
+    first = capsys.readouterr().out.split('\n', 1)[0]
+    assert first.startswith('DATA PARTIAL: ')
+    assert 'agent:opencode: its own totals count more than its recorded calls in 1 of 1 sessions, by 40 input' in first
 
 
 @pytest.mark.parametrize('sessions, expected', [
@@ -109,6 +110,25 @@ def test_calls_left_out_by_since_are_no_gap_and_a_dry_run_stores_nothing(tmp_pat
     assert ingest(home, tmp_path, sessions, dry_run=True)['capture']['sessions_compared'] == 2
     assert not sdk.ledger_path(home, 'opencode').exists()
     assert ingest(home, tmp_path, sessions, since_days=2)['capture']['sessions_with_gap'] == 0
+
+
+def test_a_comparison_is_kept_as_long_as_the_history(tmp_path):
+    home, path = tmp_path / 'h', sdk.ledger_path(tmp_path / 'h', 'opencode')
+    ingest(home, tmp_path, [('a', START, 100, 40)])
+    lost = dict(input_tokens=1, output_tokens=0, cached_input_tokens=0, cache_write_tokens=0)
+    capture.save(path, {'b': dict(missing=lost, first=START, last=START)}, now=START + 399 * DAY)
+    assert len(stored(home)) == 2
+    capture.save(path, {}, now=START + 401 * DAY)
+    assert not stored(home)
+
+
+def test_a_comparison_that_cannot_be_kept_is_reported_and_the_calls_stay(tmp_path, monkeypatch):
+    def full(*a, **kw):
+        raise core.LedgerFull('full')
+    monkeypatch.setattr(capture, 'save', full)
+    out = ingest(tmp_path / 'h', tmp_path, [('a', START, 100, 40)])
+    assert out['written'] == 1 and out['issues'] == ['capture check not kept: LedgerFull']
+    assert state(tmp_path / 'h')['state'] == 'not_checked'
 
 
 def test_a_source_without_totals_is_not_checked_and_that_is_no_warning(tmp_path):

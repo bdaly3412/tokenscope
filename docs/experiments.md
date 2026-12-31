@@ -78,6 +78,9 @@ ingested from agent files) unless you raise `TOKENSCOPE_RETENTION_SECONDS`, so a
   `inconclusive (control moved similarly)`, or `may have moved` when usage or session ids are missing. A control that is too small, or has
   unknown usage, calls missing from the ledger or unknown rebuilds, gives `improved (control not checked)`. A model-mix shift above 15 points gives
   `inconclusive (model mix shifted)`.
+- **Calls that were never recorded.** The verdict is followed by the [capture state](measurement.md#calls-that-were-never-recorded) of each profile. Use that the
+  source counted and stored no call for is set against the claim (`capture_gap_sessions`, `capture_gap_at_most` per side). `not_checked`
+  is stated and withholds nothing.
 - **Quality guard.** Outcomes (the outcome store written by `tokenscope outcome record|run`, or `--results` files) are
   joined to the ledger as in `tokenscope outcomes`. An outcome counts only if it covers at least one call of an affected
   profile (known usage or not) and ALL its calls fall inside BEFORE or inside AFTER, so its cost never crosses the start;
