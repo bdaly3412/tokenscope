@@ -191,6 +191,12 @@ def whatif(rows, results, meta, days, weights=None, multipliers=None, summary=40
                                       total=None if unnamed else round(sum(one_m.values()))))
 
 
+def labels(profiles):
+    """Column names: an agent ledger goes without `agent:`, unless a Hermes profile has that name. Never cut short."""
+    return [p.removeprefix('agent:') if p.removeprefix('agent:') == p or p.removeprefix('agent:') not in profiles else p
+            for p in profiles]
+
+
 def render(d):
     profs, tot = list(d['baseline']['by_profile']), d['baseline']['total']
     pct = lambda v, b: 'unknown' if v is None or b is None else f'{100 * v / b:+z.1f}%' if b else 'n/a'
@@ -215,7 +221,7 @@ def render(d):
         by = (gap if p['by_profile'][n] is None and n in cov['not_checked'] else pct(p['by_profile'][n], d['baseline']['by_profile'][n])
               for n in profs)
         lines.append(f"{p['policy']:<34}{gap if p['total'] is None else format(p['total'], '+,'):>14}"
-                     f"{'' if p['total'] is None else pct(p['total'], tot):>8}  " + ' '.join(f'{n[:6]} {v}' for n, v in zip(profs, by)))
+                     f"{'' if p['total'] is None else pct(p['total'], tot):>8}  " + ' '.join(f'{n} {v}' for n, v in zip(labels(profs), by)))
     m = d['one_m_below_160k']
     share = 'unknown' if tot is None or m['total'] is None else share_text(m["total"] / tot, 1) if tot else 'n/a'
     lines.append(f"1M-variant sessions with no call of 160K or more in this period: {num(m['total'])} weighted units ({share} of total; "
