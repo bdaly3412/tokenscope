@@ -20,8 +20,10 @@ profiles, each shared call counted once) is re-priced with the target's multipli
 cache-read, cache-write and output shares are kept. A sensitivity band `--token-ratio LOW,HIGH` (default `0.75,1.25`)
 scales the token volume, because another model may be wordier or terser. The band is an assumption, not a measurement.
 Calls with unknown usage are left out and the cost is marked a lower bound; then no change, break-even rate or verdict is
-given, because both sides are only minimums. A task without calls, tied by time only, or whose model depends on calls
-without usage may have run on any model (`tasks_without_a_known_model`): it widens every pass rate, and no model is called
+given, because both sides are only minimums. The same goes for a task whose source counted more use than its recorded calls hold
+([known gap](measurement.md#calls-that-were-never-recorded), `tasks_with_capture_gap`), as in `outcomes`: its recorded cost is `at least`
+(`actual.lower_bound`). A task without calls, tied by time only, or whose model depends on calls
+without usage or on such a gap may have run on any model (`tasks_without_a_known_model`): it widens every pass rate, and no model is called
 cheaper or named the cheapest while there is one. A recorded (base) model with no multiplier counts 1.0, as in `outcomes`; the number of such calls is printed as a WARNING and is `rows_with_assumed_multiplier` in the JSON. A target with **no configured multiplier has an unknown cost** (the block says so and shows no figure); it is never
 priced at 1.0. Set multipliers in `limits.json` or pass `--multipliers '{"haiku": 0.2}'`.
 

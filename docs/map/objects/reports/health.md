@@ -38,7 +38,7 @@ Reports need a cheap answer (one query per ledger); the full view may load more.
 
 ## If you change this
 
-- **Hits:** the `data_trust` object is repeated in each report schema under `schemas/`. A new blocker must match what the reports refuse. `tokenscope/capture.py:load` widens the verdicts of [history](history.md), [gates-outcomes](gates-outcomes.md) and [eval-and-experiments](../experiments/eval-and-experiments.md).
+- **Hits:** the `data_trust` object is repeated in each report schema under `schemas/`. A new blocker must match what the reports refuse. `tokenscope/capture.py:load` widens the verdicts of [history](history.md), [gates-outcomes](gates-outcomes.md), [cost-what-if](cost-what-if.md) and [eval-and-experiments](../experiments/eval-and-experiments.md).
 - **Hits:** `tokenscope/mcpserver.py:_trusted`, `tokenscope/share.py:_trust` (a new field or state needs `schemas/share.json`), and `health` output reaches the dashboards as `sections`.
 - **Does not hit:** `statusline`, hooks and the context alert do not call it.
 

@@ -14,6 +14,7 @@ Quality: never simulated. The report shows, beside the cost, what the recorded o
 
 import bisect
 import json
+import math
 import re
 import sqlite3
 import sys
@@ -181,17 +182,32 @@ def _possible_targets(policy, row, model, index):
     return out | {policy['default']}
 
 
+def _missing_targets(policy, profile):
+    """Where a call of `profile` may be sent of which nothing else is known, and whether it is certain to be sent somewhere."""
+    out = set()
+    for x in policy['rules']:
+        if profile in x['when'].get('profile', (profile,)):
+            out.add(x['route_to'])
+            if x['when'].keys() <= {'profile'}:
+                return out, True
+    return out | ({policy['default']} if policy['default'] else set()), bool(policy['default'])
+
+
 SLOW_START_S = 30  # without Hermes' own call count, a first call this long after its session began may not be the first
 
 
-def simulate(rows, meta, multipliers, policy, since=None, band=DEFAULT_BAND, switch_penalty=True, made=None, lost=None, silent=None):
+def simulate(rows, meta, multipliers, policy, since=None, band=DEFAULT_BAND, switch_penalty=True, made=None, lost=None, silent=None, gaps=None):
     """rows: every attempt in the ledger (call_index needs each session from its first call); `since` limits which are priced.
     A call without usage is in neither total. `saving_established`: the high end is below the recorded cost even if every such
     call the policy affects used the least it can have on its own model and the most on the new one. The same goes for a call
     whose place in its session is not certain, because it or an earlier call of its profile has no session id or because calls
     of its session are missing, when that decides where it is sent or whether it finds a warm cache. And for main calls that
     are not in the ledger at all, if the policy could move one: it may have cost anything there. `made`, `lost`,
-    `silent`: outcomes.count_main, lost_calls and not_recorded of the whole ledger, when `rows` is only a part of it."""
+    `silent`: outcomes.count_main, lost_calls and not_recorded of the whole ledger, when `rows` is only a part of it.
+    `gaps`: {(profile, session id): units} of the sessions of the window whose source counted more use than their calls hold
+    (capture.load with `cold`, then within). Model, kind, size, position and cache of those calls are unknown. So where the policy
+    could move one, all of it may have cost nothing before and its most after, and a recorded call of that session has no certain
+    place and may follow a moved call."""
     targets = sorted({r['route_to'] for r in policy['rules']} | ({policy['default']} if policy['default'] else set()))
     for t in targets:
         f = price_factor(t, multipliers)
@@ -215,6 +231,13 @@ def simulate(rows, meta, multipliers, policy, since=None, band=DEFAULT_BAND, swi
     missing = sum(lost.values()) if policy['default'] or any(x['when'].get('kind') != 'auxiliary' and 'aux_task' not in x['when'] for x in policy['rules']) else 0
     if missing:
         unseen[0], unseen[2] = missing, UNBOUNDED
+    gaps, gapped, dearest = gaps or {}, set(), max([1.0, *(multipliers or {}).values()])
+    beyond = 0.0  # most that the missing calls of these sessions can cost under the policy
+    for key, size in gaps.items():
+        ends, sure = _missing_targets(policy, key[0])
+        if ends:  # one that stays may follow a moved call and find no cache; what its own model costs is not known
+            gapped.add(key)
+            beyond += size * max([hi * factor[t] for t in ends] + ([dearest] if switch_penalty and not sure else []))
     since_ts = since if since is not None else float('-inf')
     for r in rows:
         main, ok = r['kind'] == 'main', answered(r)
@@ -229,6 +252,8 @@ def simulate(rows, meta, multipliers, policy, since=None, band=DEFAULT_BAND, swi
                 short = outcomes.calls_missing(meta, sid, made[sid])
                 gone = (outcomes._recorded(meta, sid, 'calls') - made[sid] if short else
                         float('inf') if short is None and began is not None and first[sid] - began > SLOW_START_S else 0)
+            if sid in gapped:
+                gone = float('inf')
             began = float('-inf') if began is None else began
             most = gone + count[sid] + len(loose[who]) - bisect.bisect_left(loose[who], began) if sid else mains[who]
             spots = _spots(marks, count[sid] if sid else 0, most)
@@ -246,7 +271,7 @@ def simulate(rows, meta, multipliers, policy, since=None, band=DEFAULT_BAND, swi
         sent = {None if t is None or _same(t, model) else t for t in (x['route_to'] if x else policy['default'] for x in rules)}  # None: stays
         since_last = seen.get(sid, began)
         unsure = bool(switch_penalty and main and (  # it may follow a call on another model that nothing ties to its session
-            sid in unsure_of or gone and (gone != float('inf') or sid not in seen) or any(t >= since_last and (not _same(e, effective) if moves else m) for (e, m), t in strays[who].items())))
+            sid in unsure_of or sid in gapped or gone and (gone != float('inf') or sid not in seen) or any(t >= since_last and (not _same(e, effective) if moves else m) for (e, m), t in strays[who].items())))
         if main and ok and sid:
             seen[sid] = at
             (unsure_of.add if len(sent) > 1 else unsure_of.discard)(sid)
@@ -318,13 +343,14 @@ def simulate(rows, meta, multipliers, policy, since=None, band=DEFAULT_BAND, swi
     rounded = lambda xs: [round(x, 2) for x in xs]
     rules = [dict(rule=p['rule'], route_to=p['route_to'], calls_moved=p['calls'], actual_units=round(p['actual'], 2),
                   simulated_units=rounded(p['sim']), switch_penalty_units=round(p['penalty'], 2)) for p in per.values()]
-    change = lambda s: None if not totals['actual'] or unseen[0] else round((s / totals['actual'] - 1) * 100, 1)
+    change = lambda s: None if not totals['actual'] or unseen[0] or gaps else round((s / totals['actual'] - 1) * 100, 1)
     # simulated_units / change_pct are ordered (token-ratio low, 1.0, token-ratio high)
     return dict(schema=SCHEMA, label=LABEL, policy=policy['name'], token_ratio_band=list(band), switch_penalty=switch_penalty,
                 calls_priced=priced, calls_of_unknown_position=unplaced, calls_not_in_ledger=missing, profiles_not_recorded=silent,
                 calls_unknown_usage_left_out=left_out, failed_calls_left_out=failed,
                 unknown_moved=dict(calls=unseen[0], recorded_at_least=public((unseen[1], UNBOUNDED))[0], simulated_at_most=public((0, unseen[2]))[1]),
-                saving_established=not assumed_moved and totals['sim'][2] + unseen[2] < totals['actual'] + unseen[1], calls_moved=sum(p['calls'] for p in per.values()),
+                capture_gap_sessions=len(gaps), capture_gap_simulated_at_most=public((0, beyond))[1],
+                saving_established=not assumed_moved and totals['sim'][2] + unseen[2] + beyond < totals['actual'] + unseen[1], calls_moved=sum(p['calls'] for p in per.values()),
                 actual_assumed_multiplier_calls=assumed, moved_calls_with_assumed_baseline=assumed_moved, actual_units=round(totals['actual'], 2),
                 simulated_units=rounded(totals['sim']), change_pct=[change(s) for s in totals['sim']],
                 share_of_actual_units_moved=None if not totals['actual'] else round(moved / totals['actual'], 4),
@@ -334,11 +360,11 @@ def simulate(rows, meta, multipliers, policy, since=None, band=DEFAULT_BAND, swi
                 targets=targets)
 
 
-def quality_evidence(tasks, rows, meta, multipliers, targets, quality_target=None, window_profiles=None, damaged=None):
+def quality_evidence(tasks, rows, meta, multipliers, targets, quality_target=None, window_profiles=None, damaged=None, gaps=None):
     """What recorded outcomes say about each target model (tasks it carried >= 80% of): observed, never simulated. Tasks whose
     model is not established widen every interval, so they can only take a verdict away, as does a `damaged` store
-    (outcomes.load_store). 'may_contradict': with those tasks' rejections on the model, it could be below the target."""
-    joined, loose = by_model(tasks, rows, meta, multipliers, window_profiles)
+    (outcomes.load_store). 'may_contradict': with those tasks' rejections on the model, it could be below the target. `gaps`: capture.load."""
+    joined, loose = by_model(tasks, rows, meta, multipliers, window_profiles, gaps)
     out = {}
     for m in targets:
         ts = [t for t in joined if _in(t['_model'], m)]
@@ -369,6 +395,16 @@ def unseen_text(d):
             + ('the saving holds even then' if d['saving_established'] else 'no saving is established'))
 
 
+def gap_text(d):
+    """One line about use that a source counted and stored no call for."""
+    n, most = d['capture_gap_sessions'], d['capture_gap_simulated_at_most']
+    head = f"the source of {n:,} session{'s' if n > 1 else ''} counted more use than {'their' if n > 1 else 'its'} recorded calls hold, so the actual units are a lower bound: "
+    if most == 0:
+        return head + 'this policy could move none of it'
+    return head + (f"it could cost {'any amount' if most is None else f'up to {most:,} units'} under this policy, and "
+                   + ('the saving holds even then' if d['saving_established'] else 'no saving is established'))
+
+
 def not_recorded_text(names):
     """One line about profiles a report over all profiles says nothing about (outcomes.not_recorded)."""
     return f"no calls of {', '.join(names)} are in the ledger, though Hermes counted some: this says nothing about {'them' if len(names) > 1 else 'it'}"
@@ -381,10 +417,12 @@ def render(d):
              f"calls priced {d['calls_priced']:,} (left out: {d['calls_unknown_usage_left_out']:,} answers with unknown usage, {d['failed_calls_left_out']:,} failed calls); moved {d['calls_moved']:,} "
              f"= {_p(d['share_of_actual_units_moved'])} of actual units; switch penalty {'on' if d['switch_penalty'] else 'off'} "
              f"({d['switch_penalty_units']:,.0f} units)",
-             f"actual {d['actual_units']:,.0f} units -> simulated {d['simulated_units'][1]:,.0f} ({cell(d['change_pct'][1])}; "
+             f"actual {'at least ' if d['capture_gap_sessions'] else ''}{d['actual_units']:,.0f} units -> simulated {d['simulated_units'][1]:,.0f} ({cell(d['change_pct'][1])}; "
              f"band {d['simulated_units'][0]:,.0f}-{d['simulated_units'][2]:,.0f}, {cell(d['change_pct'][0])} to {cell(d['change_pct'][2])})"]
     if d['unknown_moved']['calls']:
         lines.append(unseen_text(d))
+    if d['capture_gap_sessions']:
+        lines.append(gap_text(d))
     if d['profiles_not_recorded']:
         lines.append(not_recorded_text(d['profiles_not_recorded']))
     if d['unmoved_calls_on_a_cold_cache']:
@@ -409,7 +447,7 @@ def render(d):
 
 
 def run(args):
-    from . import refresh  # it loads the readers of the agents' files
+    from . import capture, refresh  # they load the history and the readers of the agents' files
 
     home = sources.hermes_home(args.home)
     try:
@@ -433,10 +471,11 @@ def run(args):
         return 3
     try:
         now = time.time()
+        short = capture.within(capture.load(home, rows, cold=True), args.profile or capture.OWN_TOTALS, now - args.days * 86400, math.nextafter(now, math.inf))
         sim = simulate(rows, meta, mult, policy, now - args.days * 86400, band, not args.no_switch_penalty,
-                       lost=outcomes.lost_calls(all_rows, meta, args.profile, now, kept=outcomes.kept_from(home, now)), silent=outcomes.not_recorded(all_rows, meta, args.profile))
+                       lost=outcomes.lost_calls(all_rows, meta, args.profile, now, kept=outcomes.kept_from(home, now)), silent=outcomes.not_recorded(all_rows, meta, args.profile), gaps=short)
         sim['quality'] = quality_evidence(tasks, all_rows, meta, mult, sim['targets'], args.quality_target, args.profile,
-                                          stats.get('damaged') or refresh.missing(refresh.behind(args)))
+                                          stats.get('damaged') or refresh.missing(refresh.behind(args)), capture.load(home, all_rows, mult))
     except (InputError, outcomes.InputError) as e:
         print(f'tokenscope route: {e}', file=sys.stderr)
         return 3

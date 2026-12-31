@@ -9,12 +9,13 @@ import time
 from contextlib import closing
 
 import pytest
-from test_capture import ingest
+from test_capture import NAME, ingest
 from test_json_schemas import SCHEMAS
 from test_json_schemas import check as valid
 from test_measurement_integrity import DAY, cli
 
-from tokenscope import capture, gate, sdk
+from tokenscope import capture, counterfactual, gate, outcomes, routing, sdk
+from tokenscope import route_recommend as rr
 from tokenscope.cli import main
 
 SIZES = ('input_tokens', 'cache_write_tokens')
@@ -131,3 +132,171 @@ def test_a_larger_gap_never_turns_unknown_or_breach_into_ok(tmp_path, monkeypatc
             assert before is None or [r['status'] == 'breach' for r in rules] == breached  # a gap proves no breach
             before, breached = now, [r['status'] == 'breach' for r in rules]
     assert seen == {'ok', 'unknown', 'breach'}
+
+
+# ---- counterfactual, route simulate, route recommend -------------------------------------------------------------------
+
+MULT = {'m': 1.0, 'x': 0.3}
+
+
+def tasks_home(tmp_path, beyond, n=30, size=1000):
+    """n sessions of one call each, every one an accepted task; each session's own total has `beyond` tokens more."""
+    home, now = tmp_path / 'h', time.time()
+    ingest(home, tmp_path, [('old', now - 40 * DAY, 1, 0)] + [(f's{i}', now - DAY - 600 * i, size, beyond) for i in range(n)])
+    results, policy = tmp_path / 'r.jsonl', tmp_path / 'policy.json'
+    results.write_text('\n'.join(json.dumps(dict(id=f't{i}', passed=True, session_id=f's{i}')) for i in range(n)), encoding='utf-8')
+    policy.write_text(json.dumps(dict(rules=[dict(when=dict(kind='main'), route_to='x')], default='x')), encoding='utf-8')
+    return home, results, policy
+
+
+def text_of(capsys, *args):
+    assert main([str(a) for a in args]) == 0
+    return capsys.readouterr().out.split('\n', 1)[1]  # without the data line
+
+
+@pytest.mark.parametrize('beyond, saving, most', [(0, True, 0), (200, True, 2813), (50_000, False, 703_125)])
+def test_route_simulate_sets_the_gap_against_the_saving(tmp_path, capsys, beyond, saving, most):
+    """Recorded: 30,000 units, at most 11,250 on x (x 0.3 x 1.25). A missing token costs at most 1.25 x 0.3 x 1.25 there."""
+    home, results, policy = tasks_home(tmp_path, beyond)
+    args = ('route', 'simulate', policy, '--home', home, '--multipliers', json.dumps(MULT), '--results', results)
+    d = cli(capsys, *args, '--json')
+    assert (d['saving_established'], d['capture_gap_sessions'], d['capture_gap_simulated_at_most']) == (saving, 30 if beyond else 0, most)
+    assert d['actual_units'] == 30_000 and d['change_pct'] == ([None] * 3 if beyond else [-77.5, -70.0, -62.5])
+    out = text_of(capsys, *args)
+    assert ('the source of 30 sessions counted more use than their recorded calls hold' in out) is bool(beyond)
+    assert ('actual at least 30,000 units' in out, 'no saving is established' in out) == (bool(beyond), not saving)
+
+
+@pytest.mark.parametrize('beyond', [0, 200, 50_000])
+def test_counterfactual_says_at_least_for_a_task_with_a_gap(tmp_path, capsys, beyond):
+    home, results, _ = tasks_home(tmp_path, beyond)
+    args = ('counterfactual', '--to', 'x', '--home', home, '--multipliers', json.dumps(MULT), '--results', results)
+    d = cli(capsys, *args, '--json')
+    (b,) = d['targets']
+    assert b['actual']['per_task'] == 1000 and b['actual']['lower_bound'] is b['cost']['lower_bound'] is bool(beyond)
+    assert d['tasks_with_capture_gap'] == b['actual']['tasks_with_capture_gap'] == (30 if beyond else 0)
+    assert d['tasks_without_a_known_model'] == (30 if beyond == 50_000 else 0)  # 200 of 1,200 units leave the model in no doubt
+    assert (b['cost']['change_vs_actual_pct'][1] is None) is bool(beyond) and ('counted more use' in b['verdict']) is bool(beyond)
+    out = text_of(capsys, *args)
+    assert ('actual at least 1,000 units/task' in out) is ('30 tasks have use that their source counted' in out) is bool(beyond)
+
+
+def test_optimise_gives_the_gaps_to_the_counterfactual(tmp_path, capsys, monkeypatch):
+    home, results, _ = tasks_home(tmp_path, 200)
+    (home / 'tokenscope').mkdir(exist_ok=True)
+    tasks = [dict(json.loads(x), recorded_at=time.time()) for x in results.read_text(encoding='utf-8').splitlines()]
+    (home / 'tokenscope' / 'outcomes.jsonl').write_text('\n'.join(map(json.dumps, tasks)) + '\n', encoding='utf-8')
+    seen, real = [], counterfactual.compare
+    monkeypatch.setattr(counterfactual, 'compare', lambda *a, **k: seen.append(real(*a, **k)) or seen[-1])
+    cli(capsys, 'optimise', '--home', home, '--json')
+    assert [d['tasks_with_capture_gap'] for d in seen] == [30]
+
+
+def recommend_home(tmp_path, big=0, small=0, days=1.0):
+    """12 sessions on m and 40 accepted tasks on x, at 0.3 of its price. The totals of 3 of the first hold `big` tokens more,
+    those of all the others `small`."""
+    home, now = tmp_path / 'h', time.time()
+    ingest(home, tmp_path, [('old', now - 40 * DAY, 1, 0)] + [(f'b{i}', now - days * DAY - 60 * i, 1000, big if i < 3 else 0) for i in range(12)]
+           + [(f'x{i}', now - days * DAY - 60 * i, 500, small) for i in range(40)])
+    with closing(sqlite3.connect(sdk.ledger_path(home, 'opencode'))) as db, db:
+        db.execute("UPDATE requests SET model = 'x' WHERE session_id LIKE 'x%'")
+    results = tmp_path / 'r.jsonl'
+    results.write_text('\n'.join(json.dumps(dict(id=f't{i}', passed=True, session_id=f'x{i}')) for i in range(40)), encoding='utf-8')
+    return home, results
+
+
+@pytest.mark.parametrize('gap, recommended, reason', [
+    ({}, True, None), (dict(big=100), True, 'the saving holds even then'), (dict(big=50_000), False, 'no saving is established'),
+    (dict(small=50_000), False, 'x: the recorded quality does not clear the target when use')])
+def test_route_recommend_writes_nothing_while_a_gap_could_reverse_it(tmp_path, capsys, gap, recommended, reason):
+    home, results = recommend_home(tmp_path, **gap)
+    out = tmp_path / 'policy-out.json'
+    args = ['route', 'recommend', '--quality-target', '0.7', '--to', 'x', '--home', str(home), '--multipliers', json.dumps(MULT), '--results', str(results),
+            '--write', str(out)]
+    assert main([*args, '--json']) == 0
+    d = json.loads(capsys.readouterr().out)
+    assert (d['recommended'], out.exists()) == (recommended, recommended), d['reasons']
+    assert reason is None or any(reason in r for r in d['reasons']), d['reasons']
+    text = text_of(capsys, *args, '--force')
+    assert reason is None or reason in text
+
+
+class Args:
+    quality_target, to, days, max_candidates, top, token_ratio, no_switch_penalty, profile = 0.7, None, 14, 200, 5, '0.75,1.25', False, None
+
+    def __init__(self, holdout_days):
+        self.holdout_days = holdout_days
+
+
+def row(sid, at, model, size, n=0):
+    return dict(profile=NAME, event_id=f'{sid}-{n}', kind='main', session_id=sid, started_at=at, ended_at=at + 1, model=model, outcome='success',
+                input_tokens=size, cached_input_tokens=0, cache_write_tokens=0, output_tokens=0, aux_task=None)
+
+
+def test_a_larger_gap_never_makes_a_recommendation_more_favourable():
+    """Random traffic on two dear models, tasks on two cheaper ones, gaps of any session on either side of the holdout cut."""
+    rng, now, counted = random.Random(274), 1e9, dict(yes=0, lost=0, simulated=0)
+    mult = dict(big=1.0, mid=0.7, low=0.2)
+    for _ in range(60):
+        rows, tasks = [row('old', now - 40 * DAY, 'big', 1)], []
+        for i in range(rng.randint(3, 12)):
+            at = now - rng.uniform(0.1, 9.9) * DAY
+            rows += [row(f'b{i}', at + 60 * n, 'big', rng.choice((200, 1000, 5000)), n) for n in range(rng.randint(1, 3))]
+        good = {m: rng.choice((0.7, 0.95, 1)) for m in ('mid', 'low')}
+        for i in range(rng.randint(20, 60)):
+            model, at = rng.choice(('mid', 'low', 'low', 'big')), now - rng.uniform(0.1, 9.9) * DAY
+            rows.append(row(f't{i}', at, model, rng.choice((300, 900))))
+            tasks.append(outcomes._task(f't{i}', rng.random() < good.get(model, 0.9), f't{i}'))
+        spans = {r['session_id']: r['started_at'] for r in rows[1:]}
+        size = {s: rng.choice((1, 20, 400)) for s in rng.sample(sorted(spans), rng.choice((1, 2, 6)))}
+        later = {s: spans[s] + rng.choice((5, 3 * DAY)) for s in size}
+        args, policy = Args(rng.choice((None, 3))), routing.parse_policy(dict(rules=[
+            dict(when=dict(kind='main', call_index_lt=rng.choice((1, 2, 9))), route_to=rng.choice(('mid', 'low')))]))
+        before = None
+        for scale in (0, 1, 10, 100, float('inf')):
+            gaps = {(NAME, s): (n * scale, spans[s], later[s]) for s, n in size.items()} if scale else {}
+            d = rr.recommend(rows, {}, mult, tasks, args, now, gaps=gaps, cold=gaps)
+            s = routing.simulate(rows, {}, mult, policy, gaps={k: v[0] for k, v in gaps.items()})
+            state = (d['recommended'], s['saving_established'])
+            assert before is None or all(x or not y for x, y in zip(before, state)), (scale, size, d['reasons'])
+            assert not d['recommended'] or set(r['route_to'] for r in d['policy']['rules']) <= set(d['admissible_targets'])
+            counted['lost'] += bool(before and before[0] and not state[0])
+            counted['simulated'] += bool(before and before[1] and not state[1])
+            counted['yes'] += state[0]
+            before = state
+    assert min(counted.values()) >= 5, counted
+
+
+def test_a_gap_reaches_only_the_calls_that_the_policy_could_move():
+    rows = [row('s', 100, 'big', 1000), row('s', 200, 'big', 1000, 1), row('other', 150, 'big', 1000)]
+    of = lambda when, gaps, **kw: routing.simulate(rows, {}, dict(big=1.0, low=0.2), routing.parse_policy(dict(rules=[dict(when=when, route_to='low')])), gaps=gaps, **kw)
+    gap = {(NAME, 's'): 100}
+    d = of(dict(profile='elsewhere'), gap)
+    assert d['capture_gap_simulated_at_most'] == 0 and 'could move none of it' in routing.gap_text(d) and d['calls_of_unknown_position'] == 0
+    d = of(dict(profile=NAME), gap)  # every call moves: 100 x 0.2 x 1.25, and none has to be placed
+    assert (d['capture_gap_simulated_at_most'], d['calls_of_unknown_position'], d['saving_established']) == (25, 0, True)
+    d = of(dict(kind='main', call_index_lt=2), gap)  # a missing call may come first: both calls of `s` may be later ones
+    assert (d['capture_gap_simulated_at_most'], d['calls_of_unknown_position'], d['calls_priced']) == (100, 2, 1)
+    d = of(dict(kind='main', call_index_lt=2), gap, switch_penalty=False)
+    assert d['capture_gap_simulated_at_most'] == 25
+
+
+def test_a_recorded_call_may_follow_a_missing_one_that_the_policy_moved():
+    """It stays on its model, but finds no cache then: 1,000 x 1.25 in place of 100."""
+    rows = [dict(row('s', 100, 'big', 1000), cached_input_tokens=1000), row('s', 200, 'big', 10, 1)]
+    policy = routing.parse_policy(dict(rules=[dict(when=dict(kind='main', input_tokens_lt=50), route_to='low')]))
+    d = routing.simulate(rows, {}, dict(big=1.0, low=0.2), policy, gaps={(NAME, 's'): 0.0})
+    assert d['calls_of_unknown_position'] == 1 and d['unknown_moved']['simulated_at_most'] == 1250
+    rows.insert(0, row('s', 50, 'big', 1000, 2))  # also when it is not the first call of its session
+    d = routing.simulate(rows, {}, dict(big=1.0, low=0.2), policy, gaps={(NAME, 's'): 0.0})
+    assert d['calls_of_unknown_position'] == 1 and d['unknown_moved']['simulated_at_most'] == 1250
+
+
+def test_a_task_whose_missing_calls_may_lie_past_the_cut_supports_no_model():
+    rows = [row(s, at, 'low', 100) for s, at in (('old', -1000), ('early', 100), ('late', 900))]
+    split = lambda passed, gaps: [[t['id'] for t in part] for part in rr._split_tasks(
+        [outcomes._task(s, passed, s) for s in ('early', 'late')], rows, {}, {}, None, 500, gaps)]
+    inside = {(NAME, 'early'): (10, 100, 400), (NAME, 'late'): (10, 600, 950)}
+    across = {(NAME, 'early'): (10, 100, 600), (NAME, 'late'): (10, 400, 950)}
+    assert split(True, {}) == split(True, inside) == split(False, across) == [['early'], ['late']]  # rejected: it counts against one
+    assert split(True, across) == [[], []]
