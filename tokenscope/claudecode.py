@@ -672,6 +672,8 @@ def _file_results(path, since, big_tokens):
                            later_calls=0, bounded=False, path=p)
                 if fam is not None:
                     row['family'] = fam
+                if images:
+                    row['images'] = images
                 if len(text) // 4 >= big_tokens:
                     ids = set(distinctive(text))
                     row['unreferenced'] = None

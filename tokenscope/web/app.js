@@ -249,7 +249,7 @@ function renderHead(models, overview, trend) {
       split ? fact(num(input.value - read.value), 'input tokens were not read from cache') : fact(atLeast(output.value, output.unknown_rows), 'output tokens'),
       fact(num(t.calls, { full: true }), (missing ? `calls, ${missing === t.calls ? 'none' : exact(t.calls - missing)} with a full usage report` : 'calls, all with a usage report')
         + (models.failed_calls ? `; ${exact(models.failed_calls)} failed` : ''))),
-    part.length ? el('p', 'sub part', `Calls are stored only from ${part.join(', ')}, not for all of ${range(state.days)}.`) : null);
+    part.length ? el('p', 'sub part', `All calls are stored only from ${part.join(', ')}, not for all of ${range(state.days)}.`) : null);
 }
 
 // ---- lead: can the figures be trusted? ----

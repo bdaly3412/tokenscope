@@ -396,22 +396,26 @@ def keeps(home, profiles):
         with suppress(OSError, sqlite3.Error), core.reader(folder / 'tokenscope' / 'ledger.sqlite3') as src:
             if src is not None:
                 files = sdk.file_meta(src)
-                out[name] = None if core.study_mode(src) else files.get('keep') or _live_keep(src), files.get('gone', 0)
+                keep, last = files.get('keep') or _live_keep(src), (core.deleted_until(src) or (0,))[0]
+                # what went by its age is what `keep` says; only a later call shows that the ledger had a hole there
+                gone = max(files.get('gone', 0), last if last > time.time() - keep else 0)
+                out[name] = None if core.study_mode(src) else keep, gone
     return out
 
 
 def kept_from(src, now):
     """The time before which calls may have expired by now. How long a row is kept was decided when it was written, perhaps by a
-    process with other settings, so the shortest time that the rows still there show counts too. Calls read from an agent's files
-    are kept for longer, and the ledger notes what else may have been deleted from it (sdk.file_meta)."""
+    process with other settings, so the shortest time that the rows still there show counts too, and up to when some were deleted.
+    Calls read from an agent's files are kept for longer, and the ledger notes what else may have been deleted from it (sdk.file_meta)."""
     keep = _live_keep(src)
     from . import sdk
     files, live = sdk.file_meta(src), 0
+    gone = max(files.get('gone', 0), (core.deleted_until(src) or (0,))[0])
     if 'keep' not in files:
-        return max(now - keep, files.get('gone', 0))
+        return max(now - keep, gone)
     for value, in src.execute('SELECT value FROM ledger_meta WHERE name = ?', (sdk.LIVE_AT,)):
         live = float(value)  # no call of another source came later than this
-    return max(now - files['keep'], files['gone'], min(now - keep, live))
+    return max(now - files['keep'], gone, min(now - keep, live))
 
 
 def _roll(db, ledger, now, live=None):

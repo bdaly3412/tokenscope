@@ -252,7 +252,7 @@ def test_the_day_of_the_first_stored_call_is_said_once(demo_home):
             payloads['optimise']['coverage'].update(retention_limited=True, covered_days=11, requested_days=14)
             payloads['overview']['stored_from'] = ids if case == 'one date' else {}
         said[case] = complete(show(demo_home, 14, change=change))
-    assert 'Calls are stored only from 19 Dec, not for all of the last 14 days.' in said['one date']['sec-head']
+    assert 'All calls are stored only from 19 Dec, not for all of the last 14 days.' in said['one date']['sec-head']
     assert 'could be looked at' not in said['one date']['sec-look'] and 'About 11 of 14 days could be looked at' in said['none']['sec-look']
 
 

@@ -310,3 +310,16 @@ def test_trend_detail_splits_a_day_by_agent_and_cache():
     assert [{k: v for k, v in b.items() if k not in ('agents', 'cache')} for b in d['buckets']] == plain['buckets']  # opt-in
     before = breakdown.trend_report(rows, {}, 3, T0, covered_from=T0 - DAY, detail=True)['buckets'][0]
     assert before['covered'] is False and 'agents' not in before  # unknown, not an empty day
+
+
+def test_a_session_is_named_after_the_model_that_used_the_most():
+    def row(i, model, size, **kw):
+        return dict(profile='p', event_id=f'e{i}', session_id='s', model=model, provider='x', kind='main', started_at=T0 + i, ended_at=T0 + i + 1,
+                    input_tokens=size, cached_input_tokens=0, cache_write_tokens=0, output_tokens=0, reasoning_tokens=None, outcome='success', **kw)
+    rows = [row(0, 'small', 100), *(row(i, 'big', 50_000) for i in range(1, 4)), row(4, None, 10)]
+    s, = breakdown.sessions_report(rows, {'s': dict(model='small', parent=None, cwd=None, root=None, project=None)})['sessions']
+    assert (s['model'], s['other_models']) == ('big', 1)
+    assert 'p/big (+1 other) ' in breakdown.render_sessions(breakdown.sessions_report(rows, {}))
+    s, = breakdown.sessions_report(rows[1:4], {})['sessions']
+    assert (s['model'], s['other_models']) == ('big', 0)
+    assert '(+' not in breakdown.render_sessions(breakdown.sessions_report(rows[1:4], {}))

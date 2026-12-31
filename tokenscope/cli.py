@@ -373,8 +373,9 @@ def _v2(args):
         text = '\n'.join([f"tool results: {data['tool_results']:,}; upper bound for "
                           f"{data['tool_results'] - data['bounded_results']:,}/{data['tool_results']:,} results; {data['note']}"] +
                          [f"cce calls: {data['cce_calls']:,} (terminal {data['cce_calls_terminal']:,}, mcp {data['cce_calls_mcp']:,})"] +
-                         [f"{t['tool']:<28} calls {t['calls']:>6,}  result~{t['result_tokens']:>10,}  "
-                          f"reread~{t['reread_tokens']:>13,}  max~{t['max_result_tokens']:,}" for t in data['tools']] +
+                         [f"{t['tool']:<28} calls {t['calls']:>6,}  result~{z['result_tokens']:>10}  "
+                          f"reread~{z['reread_tokens']:>13}  max~{z['max_result_tokens']}{attrib.images_text(t)}"
+                          for t in data['tools'] for z in [attrib.tool_sizes(t)]] +
                          ([data['terminal_note']] + [f"terminal:{t['family']:<19} calls {t['calls']:>6,}  result~{t['result_tokens']:>10,}  "
                                                       f"reread~{t['reread_tokens']:>13,}" for t in data['terminal_families']]
                           if args.terminal else [])
@@ -487,7 +488,7 @@ def _v2(args):
             rows = [r for r in rows if r['profile'] == 'agent:claude-code']
         results, cov = _tool_results(args, home, only, since, rows, args.threshold)
         data = dict(attrib.waste_report(rows, results, args.threshold), tool_output=cov)
-        text = '\n'.join([f"{w['kind']}: {w['count']} x, {w['tokens']:,} tokens (est.), worst {w['worst']} -> {w['fix']}"
+        text = '\n'.join([f"{w['kind']}: {w['count']} x, {attrib.waste_size(w)} (est.), worst {w['worst']} -> {w['fix']}"
                           for w in data['findings']]
                          + ([f"{data['unknown_cache_write_calls']:,} calls did not report cache writes, so rebuilds may be missing here"]
                             if data['unknown_cache_write_calls'] else [])

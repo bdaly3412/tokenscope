@@ -169,7 +169,8 @@ across types. With several eligible arms the one with the lowest cost ratio is n
 - **Cost attribution** is by time window, minus sessions that started before the attempt (see [eval](eval.md)). Give
   each arm its own Hermes profile and name it in the arm's `"profiles": ["cce-off"]`. On the 2026-12 CCE pilot,
   time-window attribution without that turned a 5% saving into a reported 35% increase.
-- **Model drift.** Pin the model version for the whole experiment.
+- **Model drift.** Pin the model version for the whole experiment. A pair whose attempts have no model in common is counted in
+  `other_models`, and with any such pair the arm is not recommended. Kind `other` is exempt: there the model may be what you compare.
 - **Causality, other task types, other models.** A non-inferior verdict speaks for tasks like the ones run, only if they
   are a fair sample of them; at one margin it
   is not proof of no quality loss.

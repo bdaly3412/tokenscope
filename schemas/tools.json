@@ -78,6 +78,7 @@
         "result_tokens": { "type": "integer", "minimum": 0 },
         "reread_tokens": { "type": "integer", "minimum": 0 },
         "max_result_tokens": { "type": "integer", "minimum": 0 },
+        "image_results": { "type": "integer", "minimum": 0, "description": "Results that held an image, for Claude Code, Codex and OpenCode (Hermes does not mark them). Its size is not recorded, so with any the token figures are the least they can be." },
         "upper_bound_calls": { "type": "integer", "minimum": 0 }
       }
     }

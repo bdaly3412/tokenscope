@@ -20,7 +20,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from . import evalharness as ev
 from . import outcomes, paired, sources
-from .core import identifier
+from .core import identifier, base_model
 from .export import write_atomic
 from .measure import add, public, span_text
 
@@ -461,6 +461,13 @@ def _pairs(base, arm):
     return out  # task -> [(base attempt, arm attempt)]
 
 
+def _other_models(pairs):
+    """How many pairs ran on models that have none in common: their cost differs by the model, whatever the arm did. A model that only
+    one side adds (a cheap one that writes the summary) is part of the arm. Attempts that name no model say nothing."""
+    seen = [[{base_model(x) for x in a['cost'].get('models') or () if x != 'unknown'} for a in p] for v in pairs.values() for p in v]
+    return sum(bool(b and a and not b & a) for b, a in seen)
+
+
 def _scheduled(m, by):
     """Every (block, task, attempt) that each arm was scheduled to run. Repeats per task are not in the experiment
     manifest: any run that has an attempt shows that all of them should."""
@@ -704,6 +711,8 @@ def report(home, name, resamples=2000, seed=0, tool_rows=None, meta=None):
                 c['batched'] = None if n0 is None or n1 is None else n1 < n0
             cr = c['cost_ratio']
             c['recorded_differently'] = ev.recorded_differently(base.values(), arm.values())
+            # kind 'other' may be a comparison of models; every other kind says that the context is what differs
+            c['other_models'] = 0 if arms[lab]['kind'] == 'other' else _other_models(_pairs(base, arm))
             # cost must be down on two estimands: the total (additive cost_change, dominated by large tasks) and the
             # typical task (paired log-ratio t interval). Requiring both (an intersection-union rule) cannot raise the
             # false-claim rate above the t interval's; it costs power. The t interval is what holds the rate near 5%: the
@@ -714,7 +723,7 @@ def report(home, name, resamples=2000, seed=0, tool_rows=None, meta=None):
             pc = None if cr is None else cr['price_corners']
             c['recommended'] = (c['verdict'] == 'non-inferior within margin' and cc is not None and cc['eligible']
                                 and cc['interval95'][1] < 0 and cr is not None and cr['verdict'] == 'saves' and not bad
-                                and not c['recorded_differently']
+                                and not c['recorded_differently'] and not c['other_models']
                                 and (arms[lab]['kind'] != 'batch' or c['batched'] is True)
                                 and (pc is None or pc['robust'] == 'saves'))
             comps.append(c)
@@ -792,6 +801,9 @@ def render(r):
                          'no saving is shown')
         if c.get('recorded_differently'):
             lines.append(f"    not recorded the same way: {c['recorded_differently']}; not recommended")
+        if c.get('other_models'):
+            lines.append(f"    {c['other_models']} of {c['paired_attempts']} pairs ran on different models in the two arms, so the cost difference may be "
+                         'the model\'s; not recommended')
         if c.get('batched') is False:
             lines.append('    batching check: this arm did not make fewer calls than the baseline; not recommended')
         if c.get('exposure_failed'):

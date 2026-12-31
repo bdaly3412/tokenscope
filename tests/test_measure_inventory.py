@@ -119,6 +119,7 @@ RAW = {
     ('statusline.py', 'SUM_24H'): 'SQL: sums with the number of calls that reported beside them, joined by measure.total',
     ('webdash.py', 'headline'): 'an older payload without `cache_read_share`: only models whose every call reported both',
     ('whatif.py', '_delta'): 'gets only the sessions whatif() kept: every row known',
+    ('whatif.py', 'whatif'): 'rows of unknown usage are removed first and counted; a base size that does not show is null',
 }
 COUNTERS = {'input_tokens', 'output_tokens', 'cached_input_tokens', 'cache_write_tokens', 'reasoning_tokens'}
 ADDERS = {'sum', 'fsum', 'total', 'mean', 'fmean', 'median'}

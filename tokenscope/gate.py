@@ -114,12 +114,12 @@ def rebuild_count(day, silent):
 
 
 def waste_tokens(day, results, silent):
-    """(non-heuristic waste finding tokens, calls that may be an idle rebuild and did not report their cache write). Findings can
-    overlap: an upper bound. A call without a session has no known gap before it, so it may be one."""
+    """(non-heuristic waste finding tokens, calls that may be an idle rebuild and did not report their cache write, repeated reads
+    that held an image, whose size is not recorded). Findings can overlap: an upper bound of what has a size. A call without a session has no known gap before it, so it may be one."""
     rep = attrib.waste_report(day, results, rebuild_min=REBUILD_MIN, silent=silent)
     unseen = (sum(write is None for _, write in attrib.after_idle(day, silent))
               + sum(r['kind'] == 'main' and not r['session_id'] and cache_write(r, silent) is None for r in day))
-    return sum(f['tokens'] for f in rep['findings'] if not f.get('heuristic')), unseen
+    return sum(f['tokens'] for f in rep['findings'] if not f.get('heuristic')), unseen, sum(f.get('image_results', 0) for f in rep['findings'])
 
 
 def context_rule(home, only, limit, now, max_age_h):
@@ -202,15 +202,16 @@ def evaluate(home, only, budgets, now, multipliers=None, context_max_age_h=CONTE
     if 'max_waste_tokens_per_day' in budgets:
         results, read = sources.load_outputs(home, only, since=now - SPANS['day'])
         limit = budgets['max_waste_tokens_per_day']
-        tokens, blind = waste_tokens(waste_day, results, silent)
+        tokens, blind, images = waste_tokens(waste_day, results, silent)
         # output that was not read (or a damaged state.db, with or without calls) is unknown waste, not 0
         unread = sorted(set(sources.output_coverage(day, read)['not_checked'])
                         | {n for n, d in sources.profile_dirs(home, only, agents=False) if (d / 'state.db').exists()} - read['hermes'])
-        # what was seen can prove a breach; within the limit needs all of it, and no call that may be an unreported idle rebuild
-        seen = tokens > limit or (w and not blind and not unread)
+        # what was seen can prove a breach; within the limit needs all of it, and no call that may be an unreported idle rebuild or image read again
+        seen = tokens > limit or (w and not blind and not images and not unread)
         hermes, agents = ([n.removeprefix('agent:') for n in unread if n.startswith('agent:') == agent] for agent in (False, True))
         gaps = ([f"no readable state.db with the tool results of {', '.join(hermes)}"] if hermes else []) + (
-            [f"tool output of {', '.join(agents)} was not all read, so not checked"] if agents else [])
+            [f"tool output of {', '.join(agents)} was not all read, so not checked"] if agents else []) + (
+            [f'{images} repeated file reads held images, whose size is not recorded'] if images else [])
         out.append(_rule('waste_tokens_per_day', limit, tokens if seen else None,
                          f'cache_write_tokens not recorded for {blind} of {len(waste_day)} calls, which may be idle rebuilds' if blind
                          else 'no ledger rows in the last 7 days' if not w else '; '.join(gaps)))

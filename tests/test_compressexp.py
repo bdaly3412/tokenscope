@@ -992,3 +992,24 @@ def test_cells_show_models_and_prompt_sizes_and_older_manifests_stay_unknown():
     old = dict(passed=True, started_at=0.0, ended_at=5.0, cost=dict(status='known', weighted=1.0, weighted_bounds=[1.0, 1.0]))
     cell = cx._cell([a, old])
     assert cell['models'] is None and cell['per_attempt']['compressions'] is None and cell['per_attempt']['check_s'] is None
+
+
+@pytest.mark.parametrize('kind, models, blocked', [
+    ('prune', (['big'], ['small']), True), ('summarise', (['big'], ['big', 'cheap']), False), ('prune', (['big'], ['big[1m]']), False),
+    ('prune', (['big'], ['unknown']), False), ('other', (['big'], ['small']), False)])
+def test_a_saving_on_another_model_is_not_the_arms(tmp_path, kind, models, blocked):
+    rep(tmp_path, {'a': (SAME, 10.0), 'b': (SAME, 5.0)})
+    home = tmp_path / 'h'
+    path = home / 'tokenscope' / 'compress' / 'x1.json'
+    m = json.loads(path.read_text(encoding='utf-8'))
+    m['arms'][1]['kind'] = kind
+    path.write_text(json.dumps(m), encoding='utf-8')
+    for f in (home / 'tokenscope' / 'eval').glob('x1.*.json'):
+        e = json.loads(f.read_text(encoding='utf-8'))
+        for a in e['attempts']:
+            a['cost']['models'] = models[e['label'] == 'b']
+        f.write_text(json.dumps(e), encoding='utf-8')
+    r = cx.report(home, 'x1', resamples=300)
+    c = only(r)
+    assert (c['other_models'], c['recommended']) == ((36, False) if blocked else (0, True))
+    assert ('ran on different models' in cx.render(r)) is blocked and bool(_r12(home)) is not blocked
