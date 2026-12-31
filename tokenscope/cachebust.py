@@ -19,7 +19,7 @@ from pathlib import Path
 
 from .core import (Fingerprint, LedgerTooNew, _has_table, connect_writer, identifier, reader,
                    writer_transaction)
-from .measure import tally
+from .measure import cache_write, figure, silent_writers, tally, total, writer
 from .sources import left_out_text
 
 TOO_NEW = 'ledger written by a newer tokenscope'
@@ -540,6 +540,25 @@ FINGERPRINT_FIELDS = ('key_id', 'system_hash', 'tools_hash', 'history_hash', 'hi
                       'cache_ttl_min_s')
 
 
+def lost_prefix(a, b, silent=(), min_lost=MIN_LOST):
+    """Tokens of the cached prefix that `b` should have read again after `a` and did not: 0 when it held (or lost less than
+    `min_lost`), None when the counters do not say. `silent`: measure.silent_writers. The one rule for a break, used by
+    `composition` too."""
+    read, now, new = a['cached_input_tokens'], b['cached_input_tokens'], b['cache_write_tokens']
+    if read is not None and read <= 0:
+        return 0  # no working cache was seen before `b`, so none can be lost
+    wrote = (a['cache_write_tokens'] or 0) if writer(a) in silent else a['cache_write_tokens']
+    if writer(b) in silent:  # its 0 says nothing: only fewer tokens read, of those the prompt still had room for, show a break
+        if None in (read, wrote, now, b['input_tokens']):
+            return None
+        lost = min(read + wrote, b['input_tokens']) - now
+    elif None in (read, wrote, now, new):
+        return None
+    else:
+        lost = read + wrote - now if new > 0 else 0
+    return lost if lost >= min_lost else 0
+
+
 def report(db_path, ttl=TTL_S, min_lost=MIN_LOST, limit=50):
     from .diagnose import _sid  # pseudonymous session label, as in `diagnose`
 
@@ -553,7 +572,7 @@ def report(db_path, ttl=TTL_S, min_lost=MIN_LOST, limit=50):
                 if columns else '')
         rows = [dict(r) for r in db.execute(
             f'''SELECT r.session_id, r.request_id, r.model, r.provider, r.started_at, r.ended_at,
-                       r.cached_input_tokens, r.cache_write_tokens, {fp}
+                       r.input_tokens, r.cached_input_tokens, r.cache_write_tokens, {fp}
                 FROM requests r {join}
                 WHERE r.kind = 'main' AND r.outcome = 'success' AND r.session_id IS NOT NULL
                 ORDER BY r.started_at, r.ended_at, r.event_id''')]
@@ -562,32 +581,23 @@ def report(db_path, ttl=TTL_S, min_lost=MIN_LOST, limit=50):
     sessions = {}
     for r in rows:
         sessions.setdefault(r['session_id'], []).append(r)
-    by_cause = {c: {'calls': 0, 'write_tokens': 0} for c in CAUSES}
+    silent = silent_writers(rows)
     skipped = {'no_previous_call': 0, 'no_cache_read_before': 0, 'cache_fields_missing': 0, 'below_threshold': 0}
-    busts, pairs, flags = [], 0, []  # flags: per pair a bust, not one, or None = the counters do not say
+    busts, pairs, from_reads, flags = [], 0, 0, []  # flags: per pair a bust, not one, or None = the counters do not say
     for sid, calls in sessions.items():
         skipped['no_previous_call'] += 1
         for a, b in zip(calls, calls[1:]):
             pairs += 1
-            if None in (a['cached_input_tokens'], a['cache_write_tokens'], b['cached_input_tokens'],
-                        b['cache_write_tokens']):
-                skipped['cache_fields_missing'] += 1
-                # a first call known to have read nothing cannot lose a prefix, whatever else is missing
-                flags.append(False if a['cached_input_tokens'] == 0 else None)
+            lost = lost_prefix(a, b, silent, min_lost)
+            # a first call known to have read nothing cannot lose a prefix, whatever else is missing
+            flags.append(None if lost is None else lost > 0)
+            from_reads += lost is not None and writer(b) in silent
+            if not lost:
+                skipped['cache_fields_missing' if lost is None else 'no_cache_read_before' if a['cached_input_tokens'] <= 0
+                        else 'below_threshold'] += 1
                 continue
-            flags.append(False)
-            if a['cached_input_tokens'] <= 0:
-                skipped['no_cache_read_before'] += 1
-                continue
-            lost = a['cached_input_tokens'] + a['cache_write_tokens'] - b['cached_input_tokens']
-            if b['cache_write_tokens'] <= 0 or lost < min_lost:
-                skipped['below_threshold'] += 1
-                continue
-            flags[-1] = True
             cause, also, gap = classify(a, b, ttl)
             used_ttl, longest_ttl, ttl_source = cache_ttl(a, b, ttl)
-            by_cause[cause]['calls'] += 1
-            by_cause[cause]['write_tokens'] += b['cache_write_tokens']
             diff = None
             if b['tools_diff'] and _chained(a, b):  # a diff taken against another call would mislead
                 with suppress(ValueError):
@@ -601,15 +611,17 @@ def report(db_path, ttl=TTL_S, min_lost=MIN_LOST, limit=50):
                           'gap_s': None if gap is None else round(gap, 1), 'ttl_s': used_ttl,
                           'ttl_max_s': longest_ttl, 'ttl_source': ttl_source, 'ttl_note': note,
                           'lost_read_tokens': lost,
-                          'cache_write_tokens': b['cache_write_tokens'], 'tool_diff': diff})
-    busts.sort(key=lambda x: -x['cache_write_tokens'])
+                          'cache_write_tokens': cache_write(b, silent), 'tool_diff': diff})
+    # by what each wrote again; where that is not reported, by what it no longer read
+    busts.sort(key=lambda x: -(x['lost_read_tokens'] if x['cache_write_tokens'] is None else x['cache_write_tokens']))
     count, unknown = tally(flags)
-    if count is None:
-        by_cause = {c: {'calls': None, 'write_tokens': None} for c in CAUSES}
+    writes = {c: [b['cache_write_tokens'] for b in busts if b['cause'] == c] for c in CAUSES}
+    by_cause = {c: {'calls': None, 'write_tokens': None} if count is None else {'calls': len(w), 'write_tokens': total(w)}
+                for c, w in writes.items()}
     return {'label': 'diagnosis from keyed hashes; a cause is named only with evidence',
             'ttl_s': ttl, 'min_lost_tokens': min_lost, 'sessions': len(sessions),
             'fingerprint_rows': sum(r['key_id'] is not None for r in rows), 'main_calls': len(rows),
-            'consecutive_pairs': pairs, 'busts': count, 'busts_unknown': unknown,
+            'consecutive_pairs': pairs, 'busts': count, 'busts_unknown': unknown, 'pairs_from_reads_only': from_reads,
             'failed_calls_left_out': left.get(1, 0), 'other_attempts_left_out': left.get(0, 0),
             'by_cause': by_cause, 'not_a_bust': skipped, 'top': busts[:limit]}
 
@@ -620,11 +632,12 @@ def render(data):
     busts = 'unknown' if data['busts'] is None else data['busts']
     lines = [f"cache busts: {busts} in {data['consecutive_pairs']} call pairs "
              f"({data['fingerprint_rows']}/{data['main_calls']} calls fingerprinted; default ttl {data['ttl_s']}s)"
-             + (f"; {data['busts_unknown']:,} pairs did not report cache use" if data['busts_unknown'] else ''),
+             + (f"; {data['busts_unknown']:,} pairs did not report cache use" if data['busts_unknown'] else '')
+             + (f"; no cache writes reported in {data['pairs_from_reads_only']:,}, judged by what was read" if data['pairs_from_reads_only'] else ''),
              f"  {left_out_text(data['failed_calls_left_out'], data['other_attempts_left_out'])}"]
     if data['busts'] is not None:
-        lines += [f"  {c:<16} calls {v['calls']:>4}  write {v['write_tokens']:>10,}" for c, v in data['by_cause'].items()]
-    lines += [f"  {b['session']} {b['cause']:<15} lost~{b['lost_read_tokens']:,} write {b['cache_write_tokens']:,}"
+        lines += [f"  {c:<16} calls {v['calls']:>4}  write {figure(v['write_tokens'], 0):>10}" for c, v in data['by_cause'].items()]
+    lines += [f"  {b['session']} {b['cause']:<15} lost~{b['lost_read_tokens']:,} write {figure(b['cache_write_tokens'], 0)}"
               f"{' also ' + ','.join(b['also_changed']) if b['also_changed'] else ''}" for b in data['top'][:10]]
     if not data['fingerprint_rows']:
         lines.append('  no fingerprints: run `tokenscope cachebust on`, restart Hermes; only idle_ttl can be named from timing.')

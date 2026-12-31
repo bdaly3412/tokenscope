@@ -20,7 +20,7 @@ downgrade; after an upgrade back, the observer deletes (once per connection, fro
 | `None` (not streamed, or no chunk) | NULL | `not_streamed` |
 | key absent (Hermes without it, auxiliary calls, rows before 0.6), or not a time | no row | `not_recorded` |
 
-Auxiliary calls and failed attempts have no timing.
+Auxiliary calls and failed attempts have no timing. Auxiliary calls are in no figure of this report: it says how many the period has (`auxiliary_calls_left_out` in JSON).
 
 ## Metrics
 

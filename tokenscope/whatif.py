@@ -11,7 +11,7 @@ from statistics import median
 
 from .attrib import _weighted_total
 from .diagnose import DEFAULT_WEIGHTS, _multiplier, usage_known
-from .measure import session_key
+from .measure import cache_write, session_key, silent_writers
 from .sources import not_checked_text, output_coverage
 
 BASE_CUTS = (5_000, 10_000, 15_000)
@@ -89,7 +89,8 @@ def whatif(rows, results, meta, days, weights=None, multipliers=None, summary=40
     """Unknown usage is never summed as 0: a row whose usage is unknown (diagnose.usage_known) is left out and counted,
     and a main session with any such call is left out whole (the replay needs every prompt size in order). A profile
     with no row left has weighted units None (unknown). `read` (``sources.load_outputs``) says whose tool output was read: a
-    profile with none has no result of the clip and mask policies, and neither has the total."""
+    profile with none has no result of the clip and mask policies, and neither has the total. The same holds for the
+    idle hand-off where the call after such a gap is of a provider that never reports cache writes."""
     weights = {**DEFAULT_WEIGHTS, **(weights or {})}
     cov = output_coverage(rows, read) if read else dict(status='checked', not_checked=[])
     blind = {p for p in cov['not_checked'] if output_coverage([r for r in rows if r['profile'] == p], read)['status'] == 'not_checked'}
@@ -119,13 +120,17 @@ def whatif(rows, results, meta, days, weights=None, multipliers=None, summary=40
     pol += [(f'mask results older than {m} turns', dict(mask=m)) for m in MASKS]
     pol += [('hand off after >1h idle rebuild', dict(idle=True))]
     pol += [(f'clip terminal only to {k // 1000}K', dict(clip=k, only='terminal')) for k in CLIPS]
+    silent = silent_writers(rows)  # a rebuild shows only in a write: with none reported, that policy has no known effect
+    unseen = {b['profile'] for calls in mains.values() for a, b in zip(calls, calls[1:]) if cache_write(b, silent) is None
+              and (b['started_at'] or 0) - (a['ended_at'] or a['started_at'] or 0) > IDLE_GAP}
     out = []
     for name, kw in pol:
-        unread = blind if 'clip' in kw or 'mask' in kw else set()  # these act on tool results: none read, no answer
+        # clip and mask act on tool results, a hand-off on a cache write: where that was not read or reported, no answer
+        dark = blind if 'clip' in kw or 'mask' in kw else unseen if 'idle' in kw else set()
         d = _delta(mains, res, weights, multipliers, meta, refetch, summary, rewrite_base=rewrite_base, **kw)
-        out.append(dict(policy=name, by_profile={p: round(d.get(p, 0)) if p in base and p not in unread else None
+        out.append(dict(policy=name, by_profile={p: round(d.get(p, 0)) if p in base and p not in dark else None
                                                  for p in sorted(profiles)},
-                        total=round(sum(d.values())) if base and not unread else None))
+                        total=round(sum(d.values())) if base and not dark else None))
     one_m = defaultdict(float)
     for (_, sid), calls in mains.items():
         model = (meta.get(sid) or {}).get('model') or calls[0]['model'] or ''

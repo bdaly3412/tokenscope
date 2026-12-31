@@ -9,6 +9,7 @@ failure in one agent, or in the finding step, is reported and never stops the re
 
 import json
 import sqlite3
+import sys
 import time
 from collections import Counter
 from functools import partial
@@ -199,6 +200,8 @@ def _render_finding(f, home):
 
 
 def run(args):
+    for error in core.setting_errors():  # the lines of the agents name only the class of an error
+        print(f'tokenscope init: {error}', file=sys.stderr)
     report = collect(args)
     print(json.dumps(report, indent=2) if args.json else render(report, args))
     return 0

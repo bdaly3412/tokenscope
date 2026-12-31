@@ -7,7 +7,8 @@ from contextlib import closing
 from pathlib import Path
 
 from .core import reader
-from .measure import add, bounds, public, tally, tokens_known, usage_known  # noqa: F401  (re-exported: the one rule for known usage)
+from .measure import (  # noqa: F401  (usage_known is re-exported: the one rule for known usage)
+    add, bounds, cache_write, public, silent_writers, tally, tokens_known, usage_known)
 
 DEFAULT_WEIGHTS = {'uncached': 1.0, 'cache_read': 0.1, 'cache_write': 1.25, 'output': 5.0}
 THRESHOLDS = (150_000, 200_000, 300_000)
@@ -105,7 +106,8 @@ def diagnose(db_path, state_db=None, weights=None, multipliers=None, cap=200_000
             r['model'], resolved = models[r['session_id']], resolved + 1
     by_model, total = defaultdict(lambda: defaultdict(float)), defaultdict(float)
     writers = [r for r in rows if r['cache_write_tokens']]  # rows where the 5m/1h split matters
-    n_writers = tally(None if r['cache_write_tokens'] is None else r['cache_write_tokens'] > 0 for r in rows)[0]
+    silent = silent_writers(rows)
+    n_writers = tally(None if (w := cache_write(r, silent)) is None else w > 0 for r in rows)[0]
     known = None if n_writers is None else sum(r['cache_write_5m_tokens'] is not None and r['cache_write_1h_tokens'] is not None for r in writers)
     measured = [r for r in rows if usage_known(r)]  # unknown is not zero: the rest are counted, not summed
     for r in measured:
@@ -140,15 +142,15 @@ def diagnose(db_path, state_db=None, weights=None, multipliers=None, cap=200_000
         first, peak = calls[0]['input_tokens'], max((x for x in ctx if x is not None), default=None)
         over = {t: tally(None if x is None else x > t for x in ctx) for t in THRESHOLDS}
         for a, b in zip(calls, calls[1:]):
-            writes.append(b['cache_write_tokens'])
-            if b['cache_write_tokens'] is not None and b['cache_write_tokens'] >= rebuild_min:
+            writes.append(cache_write(b, silent))
+            if writes[-1] is not None and writes[-1] >= rebuild_min:
                 gap = None
                 if a['ended_at'] is not None and b['started_at'] is not None:
                     gap = b['started_at'] - a['ended_at']  # ledger timestamps are epoch seconds
                     gap = gap if gap >= 0 else None
                 bucket = rebuilds[_bucket(gap)]
                 bucket['calls'] += 1
-                bucket['write_tokens'] += b['cache_write_tokens']
+                bucket['write_tokens'] += writes[-1]
         report_sessions.append({
             'session': _sid(sid), 'calls': len(calls), 'first_context': first, 'peak_context': peak,
             'growth_factor': round(peak / first, 2) if first else None,

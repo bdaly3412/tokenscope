@@ -74,7 +74,7 @@ def transcripts(claude_dir, skipped=None, suffixes=('.jsonl',)):
                 continue
             path = Path(here, n)
             try:
-                if link(path) or not path.resolve().is_relative_to(real):
+                if link(path):  # one that is no link is inside, as its directory is
                     skipped['link'] += 1
                 elif path.is_file():
                     found.append(path)
@@ -277,21 +277,31 @@ def _file_events(path, skipped, found, claims, key):
     return last
 
 
-def ingest(claude_dir, home=None, since_days=None, dry_run=False, now=None):
+def ingest(claude_dir, home=None, since_days=None, dry_run=False, now=None, changed=False):
     """Scan, map and (unless dry_run) record. Returns counts only. Responses merge across files before dedupe; the
-    newest response of a file modified within IN_PROGRESS seconds may still be streaming and is left for a later run."""
+    newest response of a file modified within IN_PROGRESS seconds may still be streaming and is left for a later run.
+    ``changed``: skip the files that match the checkpoint of an earlier run. A file with a response left for later is never
+    in it, and one that grew is read again, so a response stored mid-stream is still completed."""
     now = now or time.time()
     since = now - since_days * 86400 if since_days else None
     skipped, found, claims, deferred = Counter(), {}, {}, set()
     key = sdk.setup_key(home, AGENT, dry_run)
-    files = transcripts(claude_dir, skipped)
+    files, marks = transcripts(claude_dir, skipped), {}
+    done = sdk.load_checkpoint(home, AGENT, now) if changed else {}
     for path in files:
-        last = _file_events(path, skipped, found, claims, key)
-        try:
-            if last and now - path.stat().st_mtime < IN_PROGRESS:
-                deferred.add(last)
-        except OSError:
-            skipped['unreadable_file'] += 1
+        name, mark, bad = sdk.file_key(path, claude_dir), None, skipped['unreadable_file']
+        with suppress(OSError):  # reading it says what is wrong
+            mark = sdk.file_mark(path)  # before the read: what is written during it is read next time
+        if mark is None or done.get(name) != mark:
+            last = _file_events(path, skipped, found, claims, key)
+            try:
+                if last and now - path.stat().st_mtime < IN_PROGRESS:
+                    deferred.add(last)
+                    continue
+            except OSError:
+                skipped['unreadable_file'] += 1
+        if mark and skipped['unreadable_file'] == bad:
+            marks[name] = mark
     skipped['in_progress'] = len(deferred & found.keys())
     events = []
     for eid, e in found.items():
@@ -307,13 +317,15 @@ def ingest(claude_dir, home=None, since_days=None, dry_run=False, now=None):
         except ValueError:
             skipped['rejected_invalid'] += 1
     out, upgraded, issues = {}, 0, []
-    stored = sdk.ingest_files(AGENT, events, home, out, skipped, full=since is None, dry_run=dry_run, now=now)
+    stored = sdk.ingest_files(AGENT, events, home, out, skipped, folder=claude_dir, since=since, dry_run=dry_run, now=now)
     if stored:  # some were already stored: complete any that were stored mid-stream
         try:
             upgraded = _upgrade(stored, home)
         except (OSError, sqlite3.Error) as exc:  # the new rows are committed; report, don't fail
             upgraded = None
             issues.append(f'upgrade skipped: {type(exc).__name__}')
+    if not dry_run and since is None and not issues:
+        sdk.save_checkpoint(home, AGENT, marks)
     merged = skipped.pop('merged_repeat_lines', 0)  # repeated lines of one response: informational, not skipped calls
     skipped = {k: v for k, v in sorted(skipped.items()) if v}
     return {'files': len(files), 'merged_lines': merged, **out, 'upgraded': upgraded, 'skipped': skipped,

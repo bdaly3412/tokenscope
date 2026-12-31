@@ -34,7 +34,7 @@
         </div>
       </div>
       <div class="seg" id="days" role="group" aria-label="Date range"></div>
-      <div class="fresh"><span id="age"></span><button type="button" class="btn quiet" id="refresh">Refresh</button></div>
+      <div class="fresh"><details class="upd" id="updates"><summary id="age"></summary><div class="pop" id="updates-list"></div></details><button type="button" class="btn quiet" id="refresh">Refresh</button></div>
     </div>
   </div>
 </header>
@@ -65,7 +65,7 @@
   </section>
 </main>
 <footer>
-  <p>Read from files on this computer, and never changed. Weighted units compare usage: they are not a price, a bill or a saving. No prompts, replies, file paths or raw session ids are shown.</p>
+  <p>Read from files on this computer. Your agents' own files are never changed. Weighted units compare usage: they are not a price, a bill or a saving. No prompts, replies, file paths or raw session ids are shown.</p>
   <p class="key"><span><i class="sq ck"></i>solid: measured, as the provider reported it</span><span><i class="sq est"></i>hatched: estimated by TokenScope</span></p>
 </footer>
 </body>

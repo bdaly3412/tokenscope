@@ -1,4 +1,4 @@
-"""``tokenscope dashboard``: a standalone, read-only, loopback-only web page over every local ledger (docs/dashboard-standalone.md).
+"""``tokenscope dashboard``: a standalone, loopback-only web page over every local ledger (docs/dashboard-standalone.md).
 
 Hermes-independent: it reads the same ledgers as the CLI (Hermes profiles and ``agent:<name>`` ledgers such as Claude Code
 or Codex) through ``dashboard_data``, the builders the Hermes tab uses. Hardening, all enforced on every request:
@@ -7,7 +7,9 @@ or Codex) through ``dashboard_data``, the builders the Hermes tab uses. Hardenin
   present ``Origin`` must be the same origin;
 * a per-run random token: the page needs ``?token=`` and ``/api/*`` needs the ``X-TokenScope-Token`` header (403 otherwise);
   static assets hold no data and need no token;
-* GET and HEAD only (405), no CORS headers, a strict CSP, ``nosniff``, ``no-referrer``, ``no-store`` on the API;
+* GET and HEAD only (405), which never write; the one exception is ``POST /api/update``, which brings the ledgers up to date
+  (refresh.py) and also needs an ``Origin`` of its own, so no other site can send it: the token header forces a preflight,
+  and that is refused. No CORS headers, a strict CSP, ``nosniff``, ``no-referrer``, ``no-store`` on the API;
 * nothing from a request reaches the filesystem: static files are looked up by name in a table read at start-up, and
   ``source=`` must equal one of the known ledger names; the request line is never logged.
 Errors carry a ``status`` and the exception class name only, never HTTP 500 or a traceback.
@@ -33,7 +35,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from . import dashboard_data as dd
-from . import sources
+from . import refresh, sources
 from .core import DATED, reader
 from .ttlcache import TTLCache
 
@@ -181,8 +183,9 @@ def _scan_release():
 class Service:
     """Scope resolution, validation, the route cache and the status semantics. No HTTP in here (testable alone)."""
 
-    def __init__(self, home, now=time.time):
-        self.home, self.now = Path(home), now
+    def __init__(self, home, now=time.time, ingest=None):
+        self.home, self.now, self.ingest = Path(home), now, refresh.enabled() if ingest is None else ingest
+        self.states = {}  # how the last update of each agent went
         self.cache = TTLCache(ttl=CACHE_TTL, max_entries=ROUTE_CACHE_MAX, name='web-routes', stale=CACHE_STALE)
         self.busy = _Busy()
         self.refresher = ThreadPoolExecutor(max_workers=1, thread_name_prefix='tokenscope-refresh')
@@ -213,7 +216,31 @@ class Service:
             return self.cache.get_or_refresh(key, lambda: self._sources(), self._background)[0]
 
     def _sources(self):
-        return dict(status='ok', sources=source_list(self.home))
+        return dict(status='ok', sources=source_list(self.home), updates=self._updates(refresh.update(self.home, on=False)))
+
+    def _updates(self, entries):
+        out = []
+        for e in entries:
+            if self.ingest and e['state'] in ('off', 'unlinked'):  # only looked at: say how the last update went, unless a later one took over
+                last = self.states.get(e['agent'])
+                if last and last['updated_at'] == e['updated_at']:
+                    e = last
+                elif e['state'] == 'off':
+                    e = {**e, 'state': 'stored', 'note': None}
+            out.append({**e, 'updated_at': _iso(e['updated_at'])})
+        return out
+
+    def start(self, force=False):
+        """Bring the ledgers up to date; nothing computed before it is served after it. refresh.update's entries."""
+        entries = refresh.update(self.home, on=self.ingest, force=force)
+        self.states = {e['agent']: e for e in entries}
+        if any(e['state'] != 'off' for e in entries):
+            sources.scan_cache_clear()
+            self.cache.clear()
+        return entries
+
+    def update(self, force=False):
+        return dict(status='ok', updates=self._updates(self.start(force)))
 
     def handle(self, route, query):
         """-> (HTTP status, payload). Input errors are 400; everything that fails inside a builder is 200 + status 'error'."""
@@ -343,7 +370,25 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     def _not_allowed(self):
         self._send(405, dict(status='error', issues=['method not allowed']), allow='GET, HEAD')
 
-    do_POST = do_PUT = do_DELETE = do_PATCH = do_OPTIONS = _not_allowed
+    do_PUT = do_DELETE = do_PATCH = do_OPTIONS = _not_allowed
+
+    def do_POST(self):
+        url = urlsplit(self.path)
+        if url.path != '/api/update':
+            return self._not_allowed()
+        # A browser always sends Origin with a POST: one that is missing is not the page. The token header is what another
+        # site cannot send without a preflight, which do_OPTIONS refuses.
+        if not self._allowed_host() or self.headers.get('Origin') is None or self.headers.get('Sec-Fetch-Site', 'same-origin') != 'same-origin':
+            return self._text(403, 'origin not allowed')
+        if not hmac.compare_digest((self.headers.get(TOKEN_HEADER) or '').encode(), self.server.token.encode()):
+            return self._send(403, dict(status='error', issues=['token required']))
+        if self.headers.get('Content-Length', '0') != '0' or self.headers.get('Transfer-Encoding'):
+            return self._send(400, dict(status='error', issues=['no body expected']))
+        try:
+            body = self.server.service.update(force=_flag(parse_qs(url.query), 'force'))
+        except Exception as exc:  # the class name only, as for the routes
+            body = dict(status='error', issues=[f'update raised {type(exc).__name__}'])
+        return self._send(200, body)
 
     def do_HEAD(self):
         self.do_GET()
@@ -397,12 +442,12 @@ class Server(http.server.ThreadingHTTPServer):
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         super().server_bind()
 
-    def __init__(self, home, port=0, now=time.time):
+    def __init__(self, home, port=0, now=time.time, ingest=None):
         self.files = {p.name: p.read_bytes() for p in WEB.iterdir() if p.is_file() and p.suffix in TYPES} if WEB.is_dir() else {}
         if 'index.html' not in self.files:
             raise FileNotFoundError('the dashboard files (tokenscope/web) are missing from this install')
         self.token = secrets.token_urlsafe(32)
-        self.service = Service(home, now)
+        self.service = Service(home, now, ingest)
         self.slots = threading.BoundedSemaphore(MAX_HANDLERS)
         super().__init__(('127.0.0.1', port), _Handler)
 
@@ -430,15 +475,17 @@ def run(args):
     """``tokenscope dashboard``: foreground until Ctrl-C. Exit 0 after a clean stop, 3 when it cannot start."""
     home = sources.hermes_home(args.home)
     try:
-        server = Server(home, args.port)
+        server = Server(home, args.port, ingest=refresh.enabled() and not args.no_ingest)
     except (OSError, FileNotFoundError) as exc:
         print(f'tokenscope dashboard: cannot start ({type(exc).__name__}: {exc if isinstance(exc, FileNotFoundError) else "bind failed"})',
               file=sys.stderr)
         return 3
     url = server.url(days=args.days)
+    told = refresh.line(server.service.start())
     print(f'tokenscope dashboard: reading {home}\n'
+          + (f'  {told}\n' if told else '') +
           f'  {url}\n'
-          '  loopback only, read-only, this run\'s token is in the URL. Ctrl-C to stop.', flush=True)
+          '  loopback only, this run\'s token is in the URL. Ctrl-C to stop.', flush=True)
     launcher = None
     if not args.no_open:
         try:

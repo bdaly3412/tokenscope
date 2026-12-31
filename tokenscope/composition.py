@@ -335,24 +335,19 @@ def _place(ctx):
     for i in range(1, len(known)):
         known[i] += known[i - 1]
     ctx['known'] = known[:-1]  # estimated tokens of the named parts in each request
-    # Codex writes 0 cache writes on every response, or none: only what was read can show a break
-    ctx['reads_only'] = ctx['source'] == 'codex' and not any(c.get('cache_write_tokens') for c in calls)
+    ctx['silent'] = measure.silent_writers(calls)
 
 
 def _pair(ctx, a, b, ttl):
     """What happened to the cached prefix between two neighbouring requests: None when the counters do not say, False when
     it held, 'shortened' when the prompt itself got shorter and nothing says why, else a dict describing the break."""
-    read, wrote, now, new = a['cached_input_tokens'], a['cache_write_tokens'], b['cached_input_tokens'], b['cache_write_tokens']
-    if read == 0:
-        return False  # as cachebust: a request that read nothing does not show a working cache
-    if ctx['reads_only']:
-        wrote, new = 0, None
-    elif new is None:
+    lost, size = cachebust.lost_prefix(a, b, ctx['silent']), b['input_tokens']
+    if not lost:
+        return lost if lost is None else False
+    if size is None:
         return None
-    if None in (read, wrote, now, b['input_tokens']):
-        return None
-    lost = min(read + wrote, b['input_tokens']) - now  # a shorter prompt cannot read more than itself
-    if new is not None and new <= 0 or lost < cachebust.MIN_LOST:
+    lost = min(lost, size - b['cached_input_tokens'])  # a shorter prompt cannot read more than itself
+    if lost < cachebust.MIN_LOST:
         return False
     x, y = ({**dict.fromkeys(cachebust.FINGERPRINT_FIELDS), **r, **r.get('fingerprint', {})} for r in (a, b))
     cause, also, gap = cachebust.classify(x, y, ttl)
@@ -363,7 +358,7 @@ def _pair(ctx, a, b, ttl):
         also, cause = [c for c in (cause, *also) if c != 'unknown'], 'model_change'
     elif said and cause == 'unknown':
         cause, *also = sorted(said)  # the system prompt before the tools, as in cachebust
-    elif cause == 'unknown' and b['input_tokens'] < read + wrote:
+    elif cause == 'unknown' and size < a['cached_input_tokens'] + (a['cache_write_tokens'] or 0):
         return 'shortened'
     diff = None
     if 'tool_set' in (cause, *also) and y['tools_diff'] and cachebust._chained(x, y):
@@ -374,7 +369,7 @@ def _pair(ctx, a, b, ttl):
     elif said.get('tool_set'):
         diff = {k: [sources.tool_name(n) for n in v] for k, v in said['tool_set'].items()}
     return dict(cause=cause, also_changed=also, gap_s=None if gap is None else round(gap, 1), lost_tokens=lost,
-                cache_write_tokens=new, tool_diff=diff)
+                cache_write_tokens=measure.cache_write(b, ctx['silent']), tool_diff=diff)
 
 
 def _runs(ctx):
@@ -524,7 +519,7 @@ def _breaks(contexts, top, ttl):
             broke = type(got) is dict
             flags.append(None if got is None else broke)
             shortened += got == 'shortened'
-            reads_only += got is not None and ctx['reads_only']
+            reads_only += got is not None and measure.writer(b) in ctx['silent']
             if broke:
                 causes[got['cause']]['breaks'] += 1
                 causes[got['cause']]['lost_tokens'] += got['lost_tokens']

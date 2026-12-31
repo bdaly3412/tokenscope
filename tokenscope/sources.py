@@ -112,23 +112,27 @@ def _load_requests(home, only=None, since=None, columns=None, attempts=False):
     return rows
 
 
-def load_latency_rows(home, only=None, since=None):
+def load_latency_rows(home, only=None, since=None, left_out=None):
     """Main-call ledger rows (success and failed) since `since`, each tagged with 'profile', 'timed' (a
     `request_timing` row exists), 'first_chunk_at' and 'finish_reason'. A ledger without the 0.6 timing table gives
-    timed=False on every row: timing not recorded, never 0."""
+    timed=False on every row: timing not recorded, never 0. ``left_out``, a Counter, receives how many 'auxiliary' calls of
+    the window are in none of the rows."""
     rows = []
     for name, d in profile_dirs(home, only):
         try:
             with reader(d / 'tokenscope' / 'ledger.sqlite3') as db:
                 if db is None:
                     continue
-                where = f" WHERE r.kind = 'main' AND {DATED.replace('started_at', '+r.started_at')}" + (
-                    ' AND r.started_at >= ?' if since is not None else '')
+                window = DATED.replace('started_at', '+r.started_at') + (' AND r.started_at >= ?' if since is not None else '')
+                where = f" WHERE r.kind = 'main' AND {window}"
                 timed = db.execute("SELECT 1 FROM sqlite_master WHERE name = 'request_timing'").fetchone()
                 q = ('SELECT r.*, t.event_id IS NOT NULL AS timed, t.first_chunk_at, t.finish_reason FROM requests r '
                      'LEFT JOIN request_timing t ON t.event_id = r.event_id' if timed else
                      'SELECT r.*, 0 AS timed, NULL AS first_chunk_at, NULL AS finish_reason FROM requests r') + where
                 rows += [dict(r, profile=name) for r in db.execute(q, (since,) if since is not None else ())]
+                if left_out is not None:
+                    left_out['auxiliary'] += db.execute(f"SELECT count(*) FROM requests r WHERE r.kind IS NOT 'main' AND {window}",
+                                                        (since,) if since is not None else ()).fetchone()[0]
         except (OSError, sqlite3.Error):
             continue
     rows.sort(key=lambda r: r['started_at'] or 0)
@@ -269,6 +273,8 @@ def _main_chat(name, directory):
             return None, "session record not found: a subagent's call cannot be told from the chat's"
         if agent != 'claude-code':  # a subagent is a session of its own
             return calls, None
+        if not calls:  # a subagent is started by a call of the chat, so a transcript without one cannot say whose this is
+            return None, "no call could be read from the session's transcript: a subagent's call cannot be told from the chat's"
         # Its subagents share the session id: only a call in the session's own transcript is the chat's.
         rid = row['request_id'] or ''
         if row['event_id'] in calls or rid in calls or mod.sdk.request_hash(rid) in calls:

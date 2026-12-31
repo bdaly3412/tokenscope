@@ -23,7 +23,7 @@ from pathlib import Path
 
 from . import anomalies, attrib, breakdown, capture, hermesconfig, latency, measure, modelcaps, outcomes, profile, projects, roundtrip, sources, summary
 from .diagnose import DEFAULT_WEIGHTS, LABEL, tokens_known
-from .measure import answered, figure, separate_sessions
+from .measure import answered, figure, separate_sessions, session_meta, shared_ids
 
 SCHEMA = 'tokenscope.recommendations.v1'
 # Evidence levels, strongest first. 'experimentally_verified' needs a completed paired experiment with a predeclared
@@ -225,8 +225,10 @@ class Snapshot:
         self.tied = [t for t in self.joined_all if t['rowbounds']]
         # the join above needs the ids as recorded; the rules below group by session and must not mix two profiles
         self.recorded = self.rows, self.results
+        self.shared = shared_ids({k for k in self._session_keys() if k[0] is not None})
         self.rows, self.results = separate_sessions(self.rows, self.results)
         self.w = {id(r): attrib.weighted_or_none(r, DEFAULT_WEIGHTS, self.mult, self.meta) for r in self.rows}
+        self.silent = measure.silent_writers(self.attempts)
         known = [r for r in self.rows if tokens_known(r)]  # raw tokens; weighted units (self.w) also need the cache split
         self.input_total = sum(r['input_tokens'] for r in known)
         # Tool-result shares (R01/R02/R15) are divided by the input of the profiles whose tool results this run read, so
@@ -279,22 +281,29 @@ class Snapshot:
             self._row_ix = {outcomes._key(r): r for r in self.attempts}
         return self._row_ix
 
-    def project_of(self, sid):
+    def _session_keys(self):
+        """(profile, session id) as recorded, of everything here."""
+        return ({(r.get('profile'), r['session_id']) for rows in (self.attempts, self.all_rows) for r in rows if r['session_id']}
+                | {(r.get('profile'), r['session']) for r in self.recorded[1] if _valid_result(r)})
+
+    def project_of(self, sid, profile=None):
         """(label, attribution) of a session. explicit: state.db recorded a git repo root; inferred: only a working
         directory; unavailable: no state.db session, or the home folder. A label is the name of a folder, never a path, and
-        stands for one project of this snapshot (projects.labels)."""
-        if sid not in self._proj:
-            m = self.meta.get(sid) if sid else None
+        stands for one project of this snapshot (projects.labels). Several profiles can use one id, also in the form
+        separate_sessions gives it, so name the profile: without it such an id has the project they agree on, or none."""
+        if (profile, sid) not in self._proj:
+            own = (sid or '').removesuffix(f'@{profile}')
+            m = session_meta(self.meta, (profile, own if own in self.shared else sid), self.shared if profile is not None else ()) if sid else None
             p = projects.of(self.meta).project(m)
-            self._proj[sid] = (self.projects().get(p.id, (p.name,))[0], 'unavailable' if p.id is None else 'explicit' if m['root'] else 'inferred')
-        return self._proj[sid]
+            self._proj[profile, sid] = (self.projects().get(p.id, (p.name,))[0], 'unavailable' if p.id is None else 'explicit' if m['root'] else 'inferred')
+        return self._proj[profile, sid]
 
     def projects(self):
         """{identifier: (label, Project)} of every session with calls or results here."""
         if self._names is None:
             folders = projects.of(self.meta)
-            ids = {r['session_id'] for r in self.attempts} | {r['session_id'] for r in self.all_rows} | {r['session'] for r in self.recorded[1] if _valid_result(r)}
-            found = {p.id: p for p in sorted((folders.project(self.meta[i]) for i in ids if i in self.meta), key=lambda p: p.sort, reverse=True)}
+            metas = [session_meta(self.meta, k, self.shared if k[0] is not None else ()) for k in self._session_keys()]
+            found = {p.id: p for p in sorted((folders.project(m) for m in metas if m), key=lambda p: p.sort, reverse=True)}
             self._names = {i: (label, found[i]) for i, label in projects.labels(found.values()).items()}
         return self._names
 
@@ -309,17 +318,17 @@ class Snapshot:
 
     def for_project(self, label):
         """A view holding only the sessions attributed (explicit or inferred) to the project with this label: no reload."""
-        def mine(sid):
-            x, attr = self.project_of(sid)
+        def mine(sid, profile):
+            x, attr = self.project_of(sid, profile)
             return attr != 'unavailable' and x == label
         v = copy.copy(self)
         rows, results = self.recorded
-        v.rows = [r for r in rows if mine(r['session_id'])]
-        v.all_rows = [r for r in self.all_rows if mine(r['session_id'])]
-        v.results = [r for r in results if mine(r.get('session'))]
-        v.failed = [r for r in self.failed if mine(r.get('session_id'))]
-        v.unanswered = [r for r in self.unanswered if mine(r.get('session_id'))]
-        v.latency_rows = [r for r in self.latency_rows if mine(r.get('session_id'))]
+        v.rows = [r for r in rows if mine(r['session_id'], r.get('profile'))]
+        v.all_rows = [r for r in self.all_rows if mine(r['session_id'], r.get('profile'))]
+        v.results = [r for r in results if mine(r.get('session'), r.get('profile'))]
+        v.failed = [r for r in self.failed if mine(r.get('session_id'), r.get('profile'))]
+        v.unanswered = [r for r in self.unanswered if mine(r.get('session_id'), r.get('profile'))]
+        v.latency_rows = [r for r in self.latency_rows if mine(r.get('session_id'), r.get('profile'))]
         v._derive()
         return v
 
@@ -604,7 +613,7 @@ def pressure(s, sids):
     inp, out = sum(r['input_tokens'] for r in rows), sum(r['output_tokens'] for r in rows)
     c = [r for r in rows if r['cached_input_tokens'] is not None]
     cin, read = sum(r['input_tokens'] for r in c), sum(r['cached_input_tokens'] for r in c)
-    cw = [r for r in c if r['cache_write_tokens'] is not None]
+    cw = [r for r in c if measure.cache_write(r, s.silent) is not None]
     sw = {sid: sum(s.w[id(r)] for r in s.by_session[sid] if s.w[id(r)] is not None) for sid in set(sids) if sid in s.by_session}
     return dict(basis='the sessions this finding describes; shares of their own tokens, not of any account limit',
                 sessions=len(sw), calls=len(rows), input_tokens=inp, output_tokens=out,
@@ -643,7 +652,7 @@ def usage_context(s):
     sw = {sid: sum(s.w[id(r)] for r in rs if s.w[id(r)] is not None) for sid, rs in s.by_session.items()}
     proj = defaultdict(float)
     for sid, w in sw.items():
-        label, attr = s.project_of(sid)
+        label, attr = s.project_of(sid, s.by_session[sid][0].get('profile'))
         if attr != 'unavailable' and any(s.w[id(r)] is not None for r in s.by_session[sid]):
             proj[label] += w
     whole = None if None in s.w.values() else s.weighted_total  # see Snapshot: a share of a partial total is too high
@@ -1042,7 +1051,7 @@ def _uncached(calls):
     return _share(part, sum(r['input_tokens'] for r in said)), _share(part, sum(r['input_tokens'] for r in calls))
 
 
-def _r03_session(calls, caps, soon):
+def _r03_session(calls, caps, soon, silent=frozenset()):
     """Per-call metrics for one session; capacity and pressure are resolved per call (model switches, capacity changes)."""
     res = [modelcaps.resolve(caps, r['model']) for r in calls]
     pressure = [r['input_tokens'] / c if c else None for r, (c, _) in zip(calls, res)]
@@ -1060,7 +1069,7 @@ def _r03_session(calls, caps, soon):
              growth_per_call=round((last - first) / (n - 1)), drops=drops, rebuilds=rebuilds, rebuilds_unknown=unknown,
              rebuild_rate=None if rebuilds is None else round(rebuilds / (n - 1), 3),
              uncached_share=uncached,
-             cache_write_tokens=measure.total(r['cache_write_tokens'] for r in calls),
+             cache_write_tokens=measure.total(measure.cache_write(r, silent) for r in calls),
              peak_pressure=max((p for p in pressure if p is not None), default=None),
              capacity_sources=sorted({lab for _, lab in res}))
     hot = [r for r, p in zip(calls, pressure) if p is not None and p >= R03_PRESSURE]
@@ -1087,7 +1096,7 @@ def r03_context_growth(s):
         # growth and rewrites are read from the whole run of calls: a session with a prompt of unknown size is left out
         if len(calls) < R03_MIN_CALLS or len(calls) != sum(r['kind'] == 'main' for r in rs):
             continue
-        m, trig, over = _r03_session(calls, s.caps, soon)
+        m, trig, over = _r03_session(calls, s.caps, soon, s.silent)
         if not trig:
             continue
         weights += [s.w[id(r)] for r in calls]
@@ -1150,7 +1159,7 @@ def r04_cache_rebuilds(s):
                   read_unknown=[])
     unknown_writes = 0
     for sid, calls in ((sid, c) for sid, rs in s.by_session.items() for c in _unbroken(rs)):
-        unknown_writes += sum(c['cache_write_tokens'] is None for c in calls[1:])
+        unknown_writes += sum(measure.cache_write(c, s.silent) is None for c in calls[1:])
         groups['read_unknown'] += [(sid, c['cache_write_tokens']) for c in calls[1:] if profile.read_unknown(c)]  # may be rebuilds
         for i, gap, idle in profile._rebuilds(calls):
             a, b = calls[i - 1], calls[i]
@@ -1762,12 +1771,12 @@ def _r16_tasks(s):
         if 'mixed' in (prof, model):
             ex['mixed_profile_or_model'] += not silent
             continue
-        label, attr = s.project_of(t['session_id']) if t['session_id'] else (None, 'unavailable')
+        label, attr = s.project_of(t['session_id'], prof) if t['session_id'] else (None, 'unavailable')
         rows = [ix[k] for k in t['rowbounds']]
         if attr == 'unavailable':
             ex['no_project'] += not silent
             continue
-        cw = [r['cache_write_tokens'] for r in rows]
+        cw = [measure.cache_write(r, s.silent) for r in rows]
         ends = [r['ended_at'] for r in rows]
         sids = {r['session_id'] for r in rows}
         start = min(r['started_at'] for r in rows)
@@ -1884,7 +1893,7 @@ def project_table(s):
     sessions that cannot be attributed (not in state.db, home folder, no session id) are reported under `unallocated`."""
     tab, un = {}, dict(calls=0, sessions=set())
     for r in s.rows:
-        label, attr = s.project_of(r['session_id'])
+        label, attr = s.project_of(r['session_id'], r.get('profile'))
         if attr == 'unavailable':
             un['calls'] += 1
             un['sessions'].add(r['session_id'])
@@ -1893,7 +1902,7 @@ def project_table(s):
                                      results=0, result_tokens=0))
         t['sessions'].add(r['session_id'])
         t['calls'] += 1
-        size, read, write = r['input_tokens'], r['cached_input_tokens'], r['cache_write_tokens']
+        size, read, write = r['input_tokens'], r['cached_input_tokens'], measure.cache_write(r, s.silent)
         if size is None:
             t['unsized'] += 1
         else:  # `cache_write` is the least this project wrote, `most_write` the most the calls allow
@@ -1904,7 +1913,7 @@ def project_table(s):
         if attr == 'inferred':
             t['attribution'] = 'inferred'  # a project is only as well attributed as its weakest session
     for r in s.rs:
-        label, attr = s.project_of(r['session'])
+        label, attr = s.project_of(r['session'], r.get('profile'))
         if label in tab and attr != 'unavailable':
             tab[label]['results'] += 1
             tab[label]['result_tokens'] += r['chars'] // 4
@@ -2174,7 +2183,7 @@ def build(home, only=None, days=7, now=None, source='hermes', claude_dir=None, m
             fs += r14_project(full, label)
         except Exception as e:  # noqa: BLE001
             errors.append(dict(rule='R14', error=type(e).__name__))
-        attr = next((full.project_of(sid)[1] for sid in s.by_session), 'unavailable')
+        attr = next((full.project_of(sid, rs[0].get('profile'))[1] for sid, rs in s.by_session.items()), 'unavailable')
         for f in fs:  # a project-scoped finding is a different subject from the same rule over all work
             f['scope'].setdefault('project', clean(label))
             f['scope'].setdefault('project_attribution', attr)

@@ -135,7 +135,7 @@ def test_waste_budget_is_unknown_when_a_cache_write_was_not_reported(tmp_path, c
     home, t = tmp_path / 'h', time.time() - 600
     led = Ledger(home)
     led.ok('s', t, usage(1000))
-    led.ok('s', t + 5, dict(prompt_tokens=90_000, input_tokens=90_000, output_tokens=1))
+    led.ok('s', t + 400, dict(prompt_tokens=90_000, input_tokens=90_000, output_tokens=1))  # after an idle gap: maybe a rebuild
     led.write()
     (home / 'tokenscope' / 'budgets.json').write_text(json.dumps({'max_waste_tokens_per_day': 10}), encoding='utf-8')
     rule = cli(capsys, 'check', '--home', home, '--json')['rules'][0]
@@ -147,7 +147,7 @@ def test_budget_suggestion_leaves_out_days_with_an_unreported_cache_write(tmp_pa
     led = Ledger(home)
     for k in range(4):
         led.ok('s', now - k * DAY - 600, usage(1000))
-    led.ok('s', now - 500, dict(prompt_tokens=90_000, input_tokens=90_000, output_tokens=1))
+    led.ok('s', now - 100, dict(prompt_tokens=90_000, input_tokens=90_000, output_tokens=1))  # after an idle gap: maybe a rebuild
     led.write()
     with sqlite3.connect(home / 'state.db') as db:  # readable, with no tool result: without it no day's waste is known
         db.execute('CREATE TABLE messages (session_id, role, content, tool_call_id, tool_calls, tool_name, timestamp,'

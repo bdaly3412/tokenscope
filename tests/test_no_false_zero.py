@@ -40,6 +40,7 @@ FACTS = {
     'cache_unreported_calls': 'of the calls that reported usage, those without cache counters',
     'not_a_bust.no_cache_read_before': 'pairs skipped for this reason; cache_fields_missing holds the others',
     'not_a_bust.below_threshold': 'pairs skipped for this reason; cache_fields_missing holds the others',
+    'cachebust: pairs_from_reads_only': 'pairs that were judged, by reads alone; `busts_unknown` holds the pairs nobody could judge',
     # optimise: exclusion reasons and candidates that no task or session has
     'excluded.mixed_profile_or_model': 'tasks', 'excluded.no_project': 'tasks', 'excluded.partially_unknown_usage': 'tasks',
     'excluded.unjoined': 'tasks', 'verified.unjoined_tasks': 'tasks', 'verified.inferred_tasks': 'tasks',

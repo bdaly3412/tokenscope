@@ -232,6 +232,16 @@ def test_check_never_passes_an_old_reading(where, capsys, agent):
     assert main(['check', '--home', str(home), '--max-context-pct', '100', '--strict']) == 4
 
 
+def test_a_damaged_transcript_is_an_unread_chat_and_not_a_subagents(where, capsys):
+    tmp_path, home = where
+    claude(tmp_path, home, NOW - 600)
+    (tmp_path / 'claude' / 'projects' / 'proj' / f'{CHAT}.jsonl').write_bytes(b'\0 damaged \xff' * 99)
+    assert main(['context', '--home', str(home)]) == 0
+    assert 'no main chat call to read' in (out := capsys.readouterr().out) and "no call could be read from the session's transcript" in out
+    rule = context_rule(home, 100)
+    assert rule['status'] == 'unknown' and 'agent:claude-code' in rule['reason']
+
+
 def test_a_subagent_cannot_trip_check(where, monkeypatch):
     tmp_path, home = where
     monkeypatch.setattr(sys.modules[__name__], 'MAIN', 16_000)

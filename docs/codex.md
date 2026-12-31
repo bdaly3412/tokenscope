@@ -97,7 +97,7 @@ The output also shows the newest `rate_limits` snapshot Codex wrote (5h and week
 - Per-tool token cost: Codex records usage per response, not per tool call. Tool figures are estimated from output sizes.
 - Failed calls: a failed turn carries no usage and is not recorded as a call.
 - Dollar cost, plan quota and remaining capacity.
-- Cache writes on builds that do not report them (shown as unknown).
+- Cache writes. Codex sends 0 with every answer, or nothing. Token totals show the 0; cache rebuild counts and limits on them are unknown, and [`cachebust`](cache-bust.md) judges a break by what was read.
 
 ## Compatibility
 

@@ -367,8 +367,8 @@ def _kept_since(src, now):
         keep = min(keep, max(least, 0)) if least is not None else keep
     from . import sdk
     files, live = sdk.file_meta(src), 0
-    if 'gone' not in files:
-        return day_of(now - keep)
+    if 'keep' not in files:
+        return day_of(max(now - keep, files.get('gone', 0)))
     for value, in src.execute('SELECT value FROM ledger_meta WHERE name = ?', (sdk.LIVE_AT,)):
         live = float(value)  # no call of another source came later than this
     return day_of(max(now - files['keep'], files['gone'], min(now - keep, live)))

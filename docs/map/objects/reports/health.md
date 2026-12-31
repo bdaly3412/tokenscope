@@ -33,7 +33,7 @@ Reports need a cheap answer (one query per ledger); the full view may load more.
 - **owns:** `session_capture`, `data_trust`, `tokenscope.health.v1`.
 - **owned-by:** none.
 - **joins:** [measurement](measurement.md), [loaders](../ledger/loaders.md), [recommendations](recommendations.md).
-- **looks-like-but-is-not:** `doctor` checks one ledger's integrity.
+- **looks-like-but-is-not:** `doctor` checks the integrity of each ledger.
 
 ## If you change this
 

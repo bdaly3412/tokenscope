@@ -138,9 +138,29 @@ function section(name, routes, render, what, get, ctl) {
     sec.removeAttribute('aria-busy');
   });
 }
-// How old the figures are: when they came in, and how long the server had held them by then.
-const age = { at: null, held: 0 };
-function drawAge() { byId('age').textContent = age.at == null ? '' : `Updated ${ago((Date.now() - age.at) / 1000 + age.held)}`; }
+// How old the figures are: when they came in, how long the server had held them by then, and when the agents' own files were
+// last read. It is quiet when that went well. An agent that could not be brought up to date is named instead of the age.
+const age = { at: null, held: 0, updates: [] };
+const FINE = ['updated', 'current', 'stored', 'off', 'missing'];  // the states of docs/dashboard-v2-api.md that are no surprise
+function drawAge() {
+  if (age.at == null) return byId('age').replaceChildren();
+  const since = (iso) => (iso ? (Date.now() - Date.parse(iso)) / 1000 : null), shown = age.updates.filter((u) => !state.source || u.agent === state.source);
+  const late = shown.filter((u) => !FINE.includes(u.state)), reading = late.length && late.every((u) => u.state === 'running');
+  // the newest of the agents in scope speaks for the page: one that is recorded as it happens is as new as the answer
+  const live = state.sources.some((s) => (!state.source || s.id === state.source) && !shown.some((u) => u.agent === s.id));
+  const read = live ? [] : shown.map((u) => since(u.updated_at)).filter((s) => s != null);
+  byId('updates').className = 'upd' + (late.length && !reading ? ' late' : '');
+  byId('age').replaceChildren(...(reading ? ['Still reading new files'] : late.length ? [alertIcon(), late.length === 1 ? `${late[0].label} not up to date` : `${late.length} agents not up to date`]
+    : [`Updated ${ago(Math.max((Date.now() - age.at) / 1000 + age.held, read.length ? Math.min(...read) : 0))}`]));
+  byId('updates-list').replaceChildren(el('p', 'pl', shown.length ? 'Last brought up to date with the agent\u2019s own files' : 'These calls are recorded as they happen. There are no agent files to read.'),
+    shown.length ? el('ul', '', shown.map((u) => el('li', '', dot(u.agent), el('b', '', u.label), el('span', '', ago(since(u.updated_at)) || 'time unknown'), u.note ? el('p', '', commands(sentence(u.note))) : null))) : '');
+}
+const sentence = (s) => s[0].toUpperCase() + s.slice(1) + (s.endsWith('.') ? '' : '.');
+function wireUpdates() {
+  const box = byId('updates'), close = (focus) => { box.open = false; if (focus) byId('age').focus(); };
+  box.addEventListener('keydown', (e) => { if (e.key === 'Escape' && box.open) { e.preventDefault(); close(true); } });
+  document.addEventListener('click', (e) => { if (box.open && !box.contains(e.target)) close(false); });
+}
 // The first block in view outside `sec` stays where it is while `paint` changes the page above it.
 function steady(sec, paint) {
   const place = (n) => n.getBoundingClientRect().top;
@@ -406,10 +426,13 @@ function usageLane(agents) {
 function cacheLane() {
   const bs = tl.d.buckets, read = bs.map((b) => b.cache?.read_units || 0), again = bs.map((b) => b.cache?.rebuilt_units || 0);
   const calls = sum(bs.map((b) => b.calls || 0)), unknown = sum(bs.map((b) => b.cache?.unknown_calls || 0));
-  const row = (cls, text, value) => el('li', '', el('div', 'it', sq(cls), el('span', '', text), num(value)));
+  // A provider such as Codex reports what it read and never what it wrote: rebuilds are then unknown, not 0.
+  const unsaid = sum(bs.map((b) => b.cache?.rebuild_unknown_calls || 0)), dark = calls && unsaid === calls;
+  const row = (cls, text, value) => el('li', '', el('div', 'it', sq(cls), el('span', '', text), value));
   const text = calls && unknown === calls ? 'No call here reported what it read from the cache.'
-    : `Units read from the cache, above the line. Below it, calls that wrote 30K tokens or more to it, most often after a break.${unknown ? ` ${plural(unknown, 'call')} did not report it.` : ''}`;
-  return lane('Cache', text, unknown === calls ? null : el('ul', 'lg', row('cr', 'read', sum(read)), row('ch', 'rebuilt', sum(again))), 124, (s, w, bw, h) => {
+    : `Units read from the cache, above the line. ${dark ? 'Rebuilds are unknown: no call here reported what it wrote.' : 'Below it, calls that wrote 30K tokens or more to it, most often after a break.'}${unknown ? ` ${plural(unknown, 'call')} did not report it.` : ''}${
+      !dark && unsaid > unknown ? ` ${plural(unsaid - unknown, 'call')} did not report what they wrote, so rebuilds may be missing.` : ''}`;
+  return lane('Cache', text, unknown === calls ? null : el('ul', 'lg', row('cr', 'read', num(sum(read))), row('ch', 'rebuilt', dark ? 'not reported' : atLeast(sum(again), unsaid))), 124, (s, w, bw, h) => {
     const up = nice(Math.max(...read) || Math.max(...again) / 4 || 1), down = Math.max(...again, up * 0.2) * 1.12;
     const zero = TOP + ((h - TOP) * up) / (up + down), k = (zero - TOP) / up, bar = Math.max(2, Math.min(28, bw * 0.6));
     if (sum(read)) rule(s, w, TOP, compact(up));
@@ -419,6 +442,7 @@ function cacheLane() {
       if (!b.covered) return gap(s, GUTTER + i * bw, bw, zero);
       if (b.calls && b.cache?.unknown_calls === b.calls) return s.append(svg('rect', { x, y: zero - 12, width: bar, height: 12, class: 'unk' }));
       if (read[i]) s.append(svg('path', { d: barPath(x, zero - read[i] * k, bar, Math.max(1, read[i] * k), 4), class: 'f cr' }));
+      if (b.calls && b.cache?.rebuilds === null) s.append(svg('rect', { x, y: zero + 4, width: bar, height: 8, class: 'unk' }));
       if (again[i]) s.append(svg('path', { d: barPath(x, zero + 1, bar, Math.max(2, again[i] * k), 4, false), class: 'f ch' }));
     });
   });
@@ -505,8 +529,9 @@ function readDay() {
     el('div', '', agents.length ? [el('h4', '', 'By agent'), kv(agents.slice(0, LISTED).map(([id, a]) => line(dot(id), short(id), atLeast(a.weighted, a.weighted_unknown_rows)))),
       agents.length > LISTED ? el('p', '', `and ${plural(agents.length - LISTED, 'smaller agent')}`) : null] : null,
     b.calls ? [el('h4', '', 'Cache'), kv(line(null, 'Input read from cache', num(b.cache_read_share, { pct: true })),
-      line(null, 'Rebuilds', c.unknown_calls === b.calls ? num(null) : c.rebuilds ? `${exact(c.rebuilds)} (${compact(c.rebuilt_tokens)} tokens)` : 'none'),
-      c.unknown_calls ? line(null, 'Calls that did not report it', exact(c.unknown_calls)) : null)] : null),
+      line(null, 'Rebuilds', c.rebuilds == null ? 'not reported' : c.rebuilds ? `${c.rebuild_unknown_calls ? 'at least ' : ''}${exact(c.rebuilds)} (${compact(c.rebuilt_tokens)} tokens)` : c.rebuild_unknown_calls ? 'none reported' : 'none'),
+      c.unknown_calls ? line(null, 'Calls that did not report it', exact(c.unknown_calls)) : null,
+      c.rebuild_unknown_calls > c.unknown_calls ? line(null, 'Calls that did not report writes', exact(c.rebuild_unknown_calls)) : null)] : null),
     el('div', '', of && (of.length || !cut) ? [el('h4', '', `Sessions started${of.length ? ` (${cut ? 'at least ' : ''}${of.length})` : ''}`), of.length ? kv(of.slice(0, 4).map(session)) : el('p', '', 'None with a reported size.'),
       of.length > 4 ? el('p', '', `and ${of.length - 4} smaller`) : null] : null,
     el('h4', '', 'Against your own baseline'), el('p', '', usualLine(b.day))));
@@ -535,9 +560,10 @@ function renderTrend(d, ctx, models) {
   const key = [];
   if (bs.some((b) => b.calls && b.weighted != null && partly(b))) key.push(el('span', '', el('i', 'capm'), 'a lower bound: some usage is missing'));
   if (bs.some((b) => b.calls && b.weighted == null)) key.push(el('span', '', el('i', 'outm'), 'calls that did not report usage'));
+  if (bs.some((b) => b.calls && b.weighted != null && b.cache?.rebuilds === null)) key.push(el('span', '', el('i', 'outm'), 'below the cache line: rebuilds not reported'));
   if (bs.some((b) => !b.covered)) key.push(el('span', '', el('i', 'brm'), 'not recorded, so unknown'));
   const values = bs.map((b) => cells([dayLong(b.day), ...(b.covered ? [exact(b.calls), atLeast(b.weighted, partly(b)), atLeast(b.input_tokens, b.unknown_rows?.input_tokens), atLeast(b.output_tokens, b.unknown_rows?.output_tokens),
-    num(b.cache_read_share, { pct: true }), atLeast(b.cache?.unknown_calls === b.calls && b.calls ? null : b.cache?.rebuilds, b.cache?.unknown_calls)] : ['not recorded', '', '', '', '', ''])]));
+    num(b.cache_read_share, { pct: true }), atLeast(b.cache?.rebuilds, b.cache?.rebuild_unknown_calls)] : ['not recorded', '', '', '', '', ''])]));
   tl.last = sessionLane();
   tl.more = disclose('Unusual days and sessions', el('p', 'hint', 'Reading your baseline\u2026'));
   tl.more.id = 'unusual';
@@ -823,10 +849,12 @@ function openSession(s, stay) {
 }
 function renderSessions(d, ctx) {
   const n = d.sessions.length;
-  if (!n) return settle(SECTIONS.sessions, stateBox('No sessions in this range', 'No call in this range names a session. Choose a longer range, or import usage:', GET_DATA));
+  const loose = d.unattributed?.calls || 0;
+  const apart = loose ? `${exact(loose)} ${loose === 1 ? 'call names' : 'calls name'} no session and ${loose === 1 ? 'is' : 'are'} not shown here. ` : '';
+  if (!n) return settle(SECTIONS.sessions, stateBox('No sessions in this range', apart + 'No call in this range names a session. Choose a longer range, or import usage:', GET_DATA));
   Object.assign(ss, { d, ctx, list: el('div', 'sl'), pane: el('div', 'sheet sd') });
   settle(SECTIONS.sessions, el('div', '', el('h2', '', n === 1 ? 'One session, and where it grew' : d.sessions.every((s) => s.weighted == null) ? `${n < d.total_sessions ? `${n} of ${exact(d.total_sessions)}` : n} sessions, none with known usage` : `The ${n === 10 ? 'ten' : n} heaviest sessions, and where they grew`),
-    el('p', 'sub', `${n < d.total_sessions ? `Of ${exact(d.total_sessions)}. ` : ''}${n > 1 ? 'All curves share one scale. ' : ''}An orange mark is a call that wrote 30K tokens or more to the cache, most often after a pause.`)), el('div', 'ss', ss.list, ss.pane));
+    el('p', 'sub', `${n < d.total_sessions ? `Of ${exact(d.total_sessions)}. ` : ''}${n > 1 ? 'All curves share one scale. ' : ''}${apart}An orange mark is a call that wrote 30K tokens or more to the cache, most often after a pause.`)), el('div', 'ss', ss.list, ss.pane));
   drawSessions();
 }
 
@@ -842,7 +870,7 @@ function beforeAfter(buckets, cut) {
   const add = (days, f) => days.reduce((t, b) => (t == null || f(b) == null ? null : t + f(b)), 0);
   const calls = (days) => add(days, (b) => b.calls), units = (days) => add(days, (b) => (b.weighted_unknown_rows ? null : b.weighted));
   const input = (days) => add(days, (b) => (b.unknown_rows && b.unknown_rows.input_tokens ? null : b.input_tokens));
-  const rebuilds = (days) => add(days, (b) => (b.cache && !b.cache.unknown_calls ? b.cache.rebuilds : null));
+  const rebuilds = (days) => add(days, (b) => (b.cache && !b.cache.rebuild_unknown_calls ? b.cache.rebuilds : null));
   const per = (f, by) => (days) => { const a = f(days), c = by(days); return a == null || !c ? null : a / c; };
   const days = (list) => list.length;
   const rows = [['Weighted units per day', per(units, days)], ['Calls per day', per(calls, days)], ['Weighted units per call', per(units, calls)],
@@ -1089,6 +1117,9 @@ function refreshAll(hard = false) {
   prepareTools(get, d, ctl);
 }
 
+// The one request that writes: the server reads new agent files into its ledgers. force: also when it did so under a minute ago.
+const update = (force) => fetch(`/api/update${force ? '?force=1' : ''}`, { method: 'POST', headers: { 'X-TokenScope-Token': TOKEN } }).catch(() => null);
+
 // Fetch the ledger list (hard: bypass the server cache, so a ledger created while the page is open shows up).
 async function loadSources(hard) {
   const res = await api('sources', hard ? { refresh: '1' } : {}, state.ctl.signal).catch(() => null);
@@ -1100,6 +1131,7 @@ async function loadSources(hard) {
     // the four agents with the most recorded calls own a colour, whatever the range or the filter
     [...res.sources].sort((a, b) => b.calls - a.calls || a.id.localeCompare(b.id)).forEach((s, i) => slots.set(s.id, i < 4 ? 'c' + (i + 1) : 'cx'));
     if (state.source && !labels.has(state.source)) state.source = '';
+    age.updates = res.updates || [];
   }
   return res;
 }
@@ -1122,8 +1154,15 @@ async function start() {
   }
   window.addEventListener('scroll', markSection, { passive: true });
   markSection();
-  byId('refresh').addEventListener('click', async () => { await loadSources(true); refreshAll(true); });
+  byId('refresh').addEventListener('click', async () => {
+    byId('age').replaceChildren('Reading new files\u2026');
+    await update(true);
+    await loadSources(true);
+    refreshAll(true);
+  });
+  wireUpdates();
   seg(byId('days'), DAY_CHOICES.map((n) => [n, n === 1 ? '24h' : n + 'd']), state.days, () => {});
+  await update(false);
   const res = await loadSources(false);
   if (!res || res.status !== 'ok') return onboarding(res ? (res.issues || ['the server refused the request']).join('; ') : 'The local server did not answer');
   if (!res.sources.length) {
