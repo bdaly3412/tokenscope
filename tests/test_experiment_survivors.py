@@ -394,7 +394,7 @@ def test_usage_not_read_does_not_replace_not_due():
 
 def advice(verdict='inconclusive (x)', state='due', sessions=(30, 30), quality='held', short=(), running=True, limit=None, before=None,
            **more):
-    r = dict(name='e', verdict=verdict, quality=dict(status=quality), config_warnings=[], running=running, lever='x', comparable=limit,
+    r = dict(name='e', verdict=verdict, quality=dict(status=quality), config_warnings=[], running=running, lever='x', comparable=limit, started_at=S, days_elapsed=1,
              before=before or dict(calls=60), decision=dict(state=state, at=S),
              vs_same_length=dict(verdict='too little data' if min(sessions) < 10 else verdict, sessions=sessions), **more)
     return ex.next_steps(r, short)
@@ -412,10 +412,15 @@ def test_what_to_do_with_too_few_sessions(state, sessions, calls, says):
     assert len(got) == len(says) and all(map(str.startswith, got, says)), got
 
 
-@pytest.mark.parametrize('running, limit, said', [(True, dict(until=S), True), (False, dict(until=S), False), (True, None, False)])
+KEPT = dict(profile='p', kept_seconds=7 * DAY)
+
+
+@pytest.mark.parametrize('running, limit, said', [
+    (True, dict(KEPT, until=S + 30 * DAY), 'Both periods are stored whole until'), (True, dict(KEPT, until=S), 'p keeps its calls for 7 days, so those'),
+    (False, dict(KEPT, until=S + 30 * DAY), None), (True, None, None)])
 def test_how_long_both_periods_are_stored_is_said_while_it_runs(running, limit, said):
     (got,) = advice('too little data', 'none', (3, 3), running=running, limit=limit)
-    assert ('Both periods are stored whole until' in got) is said
+    assert said in got if said else 'stored whole' not in got and 'keeps its calls' not in got
 
 
 @pytest.mark.parametrize('verdict, more, says', [
