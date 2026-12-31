@@ -99,3 +99,33 @@ def test_no_calls_is_0_units_in_models_as_in_today(tmp_path, capsys):
     assert (d['calls'], d['weighted'], d['weighted_bounds']) == (0, 0, [0, 0])
     w = json.loads(said(capsys, 'whatif', '--days', 1, '--home', tmp_path, '--json'))
     assert w['baseline']['total'] == 0 and {p['total'] for p in w['policies'] if p['policy'].startswith('compress')} == {0}
+
+
+def one_m(rows, meta):
+    from tokenscope import whatif
+    d = whatif.whatif(rows, [], meta, 14)
+    return d['one_m_below_160k'], whatif.render(d)
+
+
+def test_whatif_does_not_say_0_units_for_1m_sessions_it_left_out():
+    from test_whatif import mk
+    big, small = {'s': dict(model='m[1m]')}, {'s': dict(model='m')}
+    blind = dict(mk(1, 10, 1000, 0, 0), output_tokens=None)
+    found, text = one_m([mk(0, 0, 1000, 0, 0), blind], big)
+    assert found == {'by_profile': {'p': None}, 'total': None}
+    assert '1M-variant sessions with no call of 160K or more in this period: unknown' in text
+    # neither a session on the standard model nor one that passed 160K can be a candidate
+    assert one_m([mk(0, 0, 1000, 0, 0), blind], small)[0]['total'] == 0
+    assert one_m([mk(0, 0, 200_000, 0, 0), blind], big)[0]['total'] == 0
+
+
+def test_whatif_says_which_attempts_it_leaves_out(tmp_path, capsys):
+    import sqlite3
+    db, now = tmp_path / 'tokenscope' / 'ledger.sqlite3', time.time()
+    for i in range(3):
+        call(db, i, 's', now - 100 + i, now - 99 + i, 1000, model='m')
+    with sqlite3.connect(db) as c:
+        c.execute("UPDATE requests SET outcome = 'failed' WHERE started_at = ?", (now - 98,))
+    assert 'answered calls only: 1 failed attempts left out' in said(capsys, 'whatif', '--home', tmp_path)
+    d = json.loads(said(capsys, 'whatif', '--home', tmp_path, '--json'))
+    assert (d['failed_calls_left_out'], d['other_attempts_left_out']) == (1, 0) and d['baseline']['total'] == 2100

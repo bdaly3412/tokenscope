@@ -13,7 +13,7 @@ from statistics import median
 from .attrib import _weighted_total
 from .diagnose import DEFAULT_WEIGHTS, _multiplier, usage_known
 from .measure import cache_write, model_of, session_key, silent_writers
-from .sources import not_checked_text, output_coverage
+from .sources import left_out_text, not_checked_text, output_coverage
 
 BASE_CUTS = (5_000, 10_000, 15_000)
 CAPS, CLIPS, MASKS = (60_000, 80_000, 100_000, 120_000), (2_000, 5_000, 10_000, 20_000), (5, 10, 20)
@@ -117,7 +117,7 @@ def whatif(rows, results, meta, days, weights=None, multipliers=None, summary=40
     left_out = dict(unknown_usage_rows=len(unknown), unknown_usage_sessions=len(gone),
                     known_rows_in_those_sessions=len(rows) - len(unknown) - len(kept),
                     session_profiles=sorted({r['profile'] for r in lost}))
-    rows = kept
+    every, rows = rows, kept
     mains = defaultdict(list)
     for r in rows:
         if r['kind'] == 'main' and r['session_id']:
@@ -154,6 +154,14 @@ def whatif(rows, results, meta, days, weights=None, multipliers=None, summary=40
                 one_m[calls[0]['profile']] += sum(_weighted_total(c, weights, multipliers, meta) for c in big)
             elif any(str(c.get('event_id') or '').startswith('cc-') for c in calls):
                 unnamed.add(calls[0]['profile'])  # a Claude Code transcript never names the variant
+    dark = defaultdict(list)
+    for r in every:
+        if r['kind'] == 'main' and session_key(r) in gone:
+            dark[session_key(r)].append(r)
+    for calls in dark.values():  # left out whole, but one of them may be such a session: then the size is unknown, not 0
+        if max(_n(c, 'input_tokens') for c in calls) < ONE_M_CAP and (
+                _one_m(calls, meta) or any(str(c.get('event_id') or '').startswith('cc-') for c in calls)):
+            unnamed.add(calls[0]['profile'])
     bases, cut = defaultdict(list), defaultdict(lambda: defaultdict(float))
     for calls in mains.values():
         p = calls[0]['profile']
@@ -187,10 +195,12 @@ def render(d):
     profs, tot = list(d['baseline']['by_profile']), d['baseline']['total']
     pct = lambda v, b: 'unknown' if v is None or b is None else f'{100 * v / b:+.1f}%' if b else 'n/a'
     num = lambda v: 'unknown' if v is None else f'{v:,}'
-    lo = d['left_out']
+    lo, failed, other = d['left_out'], d.get('failed_calls_left_out'), d.get('other_attempts_left_out')
     lines = [f"tokenscope whatif: last {d['days']}d, weighted-unit change vs actual ({d['label']})", 'assumptions: ' + d['assumptions'],
              f"baseline weighted units: total {num(d['baseline']['total'])}; " +
              ', '.join(f"{p} {num(v)}" for p, v in d['baseline']['by_profile'].items())]
+    if failed or other:
+        lines.append(left_out_text(failed, other))
     if lo['unknown_usage_rows']:
         lines.append(f"left out: {lo['unknown_usage_rows']:,} calls with unknown usage, never counted as 0; "
                      f"{lo['unknown_usage_sessions']:,} main sessions with such a call left out whole "
@@ -210,7 +220,7 @@ def render(d):
     share = 'unknown' if tot is None or m['total'] is None else f'{100 * m["total"] / tot:.1f}%' if tot else 'n/a'
     lines.append(f"1M-variant sessions with no call of 160K or more in this period: {num(m['total'])} weighted units ({share} of total; "
                  'standard-model candidates, no price claim) ' + ', '.join(f"{p} {num(v)}" for p, v in m['by_profile'].items())
-                 + ('; unknown where Claude Code transcripts do not name the variant' if m['total'] is None else ''))
+                 + ('; unknown where Claude Code transcripts do not name the variant or a session was left out' if m['total'] is None else ''))
     lines.append('(g) smaller base prompt, UPPER BOUND: every main call carries X fewer tokens, each priced as that call paid for the start '
                  'of its prompt')
     lines.append(f"{'profile':<24}{'sessions':>9}{'median base':>12}" + ''.join(f'{x // 1000}K %'.rjust(10) for x in BASE_CUTS))

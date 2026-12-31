@@ -390,11 +390,12 @@ def _v2(args):
     elif args.command == 'whatif':
         from . import whatif
 
-        rows = sources.load_requests(home, only, since)
+        rows, failed, other = sources.split_answered(sources.load_attempts(home, only, since))
         results, read = sources.load_outputs(home, only, since)
         data = whatif.whatif(rows, results, sources.load_sessions(home, folders=False), args.days, multipliers=mult,
                              summary=args.summary_tokens, refetch=args.refetch, rewrite_base=args.rewrite_base, read=read,
-                             recorded=bool(rows or sources.profile_starts(home, only)))
+                             recorded=not (failed or other) and bool(rows or sources.profile_starts(home, only)))
+        data.update(failed_calls_left_out=failed, other_attempts_left_out=other)
         text = whatif.render(data)
     elif args.command == 'compress-audit':
         from . import compress
