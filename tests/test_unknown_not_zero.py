@@ -153,7 +153,7 @@ def test_active_days_counts_days_with_an_answer_whether_or_not_it_was_reported()
 
 def test_unknown_verdict_gets_no_revert_advice():
     r = dict(name='x', verdict='inconclusive (some usage unknown)', quality=dict(status='held'), config_warnings=[],
-             running=True, vs_same_length=dict(verdict='inconclusive (some usage unknown)'))
+             running=True, decision=dict(state='due'), vs_same_length=dict(verdict='inconclusive (some usage unknown)'))
     (step,) = ex.next_steps(r)
     assert 'unknown' in step and 'revert' not in step and '--control' not in step
 

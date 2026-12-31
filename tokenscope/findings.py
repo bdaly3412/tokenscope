@@ -2,7 +2,8 @@
 verified improvement still holds (docs/recommendations.md, "Following a finding").
 
 The log is <home>/tokenscope/findings.jsonl, append-only: a `link` line when an experiment is recorded against a finding, a
-`result` line when a before/after experiment is stopped (the ledger forgets, so its result cannot be worked out later).
+`result` line when a before/after experiment is stopped (the ledger forgets, so its result cannot be worked out later), a `date`
+line when its decision date is moved while it runs.
 It holds names the reports already show, times and counts: no session ids, paths or notes. Each line carries a checksum, and
 one line that cannot be trusted withholds every verdict read from the log.
 
@@ -52,15 +53,16 @@ def _sum(o):
 _TIME = (int, float)
 _LINK = dict(finding=str, rule=str, title=str, seen=dict, view=dict, at=_TIME, kind=str, name=str)
 _RESULT = dict(finding=str, name=str, at=_TIME, verdict=str, stopped_at=_TIME)
+_DATE = dict(finding=str, name=str, at=_TIME, decision=dict)
 _OWN = {'period': 'exp', 'eval': 'head', 'paired': 'name'}  # the field a link of this kind cannot do without
 
 
 def _whole(o):
     if not isinstance(o, dict) or o.get('v') != VERSION or o.get('sum') != _sum(o):
         return False
-    want = {'link': _LINK, 'result': _RESULT}.get(o.get('event'))
+    want = {'link': _LINK, 'result': _RESULT, 'date': _DATE}.get(o.get('event'))
     return (want is not None and all(isinstance(o.get(k), t) for k, t in want.items())
-            and (o['event'] == 'result' or o['kind'] in KINDS and _OWN[o['kind']] in o))
+            and (o['event'] != 'link' or o['kind'] in KINDS and _OWN[o['kind']] in o))
 
 
 def load(home):
@@ -86,6 +88,8 @@ def load(home):
             links[key] = o
         elif ok and o['event'] == 'result' and key in links and 'result' not in links[key]:
             links[key]['result'] = o
+        elif ok and o['event'] == 'date' and key in links and 'result' not in links[key]:
+            links[key]['exp']['decision'] = o['decision']
         else:
             bad += 1
     return list(links.values()), f'the findings log is damaged ({bad} unusable line{"s" * (bad > 1)})' if bad else None
@@ -148,7 +152,18 @@ def link(home, found, kind, name, now=None, **what):
 
 def period(exp):
     """What a link keeps of an experiment: enough to work out its report, without the note."""
-    return {k: exp[k] for k in ('name', 'lever', 'expected', 'profiles', 'started_at', 'created_at', 'config_at_start')}
+    out = {k: exp[k] for k in ('name', 'lever', 'expected', 'profiles', 'started_at', 'created_at', 'config_at_start')}
+    return dict(out, decision=exp['decision']) if exp.get('decision') else out  # one started by an earlier version has none
+
+
+def moved(home, exp):
+    """Note the decision date of a running experiment against its finding, if it has one: the reports that follow a finding read this log."""
+    path, fid = log_path(home), of_experiment(home, exp['name'])
+    if fid:
+        with outcomes._locked(path):
+            _usable(home)
+            _append(home, dict(event='date', finding=fid, name=exp['name'], at=time.time(), decision=exp['decision']))
+    return fid
 
 
 def of_experiment(home, name):
@@ -169,14 +184,15 @@ def conclude(home, exp, behind=()):
         x = mine(_usable(home))
     if x is None or x.get('result'):
         return x and x['result']
-    if json.loads(json.dumps(period(exp))) != x['exp']:
+    same = lambda e: {k: v for k, v in json.loads(json.dumps(e)).items() if k != 'decision'}  # noqa: E731 - the store has the last date
+    if same(period(exp)) != same(x['exp']):
         raise LogError(f"{exp['name']} is not as it was recorded against {x['finding']} (start, lever or profiles differ); no result was recorded")
     projects.make_key(home)  # a result kept under a key that is not stored could be compared with nothing
     data = Data(home, exp['stopped_at'], behind)
     if data.blind:
         raise LogError(f"{data.blind}; no result was recorded. {data.again(exp['name'])}")
     r = data.report(exp)
-    o = dict(event='result', finding=x['finding'], name=exp['name'], at=time.time(), stopped_at=exp['stopped_at'], **ex.summary(r),
+    o = dict(event='result', finding=x['finding'], name=exp['name'], at=time.time(), stopped_at=exp['stopped_at'], judged_to=ex.judged_to(exp, exp['stopped_at']), **ex.summary(r),
              warnings=r['config_warnings'])
     if _period_state(r['verdict']) == 'verified':
         o['kept'] = ex.kept(exp, data.rows, data.meta, data.mult, home, r)
@@ -244,7 +260,9 @@ def _period(x, links, data):
         if data.blind:
             return dict(out, state='running', verdict=None, reason=data.blind)
         live = data.report(dict(e, stopped_at=None))
-        return dict(out, state='running', verdict=live['verdict'], reason='so far; the result is recorded when it is stopped',
+        out['decision_at'], waits = live['decision']['at'], live['decision']['state'] == 'waiting'
+        return dict(out, state='running', verdict=live['verdict'], reason=f"the verdict comes on {ex._date(out['decision_at'])}" if waits else
+                    'the result is recorded when it is stopped' if out['decision_at'] else 'so far; the result is recorded when it is stopped',
                     warnings=live['config_warnings'], _next=live['next'])
     out.update(state=_period_state(r['verdict']), verdict=r['verdict'], reason=r['note'] or None, rel=r['rel'], interval_rel=r['interval_rel'],
                sessions=r['sessions'], quality=r['quality'], outcomes=r['outcomes'], warnings=r['warnings'])
@@ -257,7 +275,7 @@ def _period(x, links, data):
         m = dict(result='cannot_tell', reason=data.blind)
     else:
         try:
-            m = data.monitor(dict(e, stopped_at=r['stopped_at']), r['kept'], others)
+            m = data.monitor(dict(e, stopped_at=r.get('judged_to', r['stopped_at']), decision=None), r['kept'], others)
             m['notes'] = [w for w in m['notes'] if w not in r['warnings']]
         except (KeyError, TypeError, ValueError):  # written by something else, or not whole although its checksum is
             return dict(out, state='withheld', verdict=None, reason='what its result was measured against cannot be read')
@@ -435,7 +453,7 @@ def _next(fid, rule, state, tried, f, view):
         return step('Finish the scheduled runs.', f'tokenscope compress-experiment report {name}')
     if state == 'running':
         clear = _period_state(last['verdict'] or '') in ('verified', 'rejected')
-        return step('The result is clear so far. Stop the experiment to record it.' if clear else (last.get('_next') or ['Keep it running.'])[0],
+        return step('The result is clear. Stop the experiment to record it.' if clear else (last.get('_next') or ['Keep it running.'])[0],
                     f'tokenscope experiment {"stop" if clear else "report"} {name}')
     if state == 'verified':
         if last['kind'] == 'period':

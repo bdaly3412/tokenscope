@@ -115,11 +115,12 @@ def test_start_says_until_when_and_how_to_keep_the_calls(tmp_path, clock, capsys
     home = tmp_path / 'home'
     for _ in write(clock, home, -3, 0, lambda d: 10000):
         pass
-    out, until = start(capsys, tmp_path, home), ex._date(CHANGE + 3.5 * DAY)
-    assert f'compare it until {until}: agent:bot keeps its calls for 7 days' in out and ex._date(CHANGE + 7 * DAY) in out
+    out = start(capsys, tmp_path, home)
+    assert f'the verdict comes on {ex._date(CHANGE + 3 * DAY)}' in out  # three days before it too: those are stored for another day
+    assert f'Run it by {ex._date(CHANGE + 4 * DAY)}: agent:bot keeps its calls for 7 days' in out
     assert 'TOKENSCOPE_STUDY=1 tokenscope init' in out and core.RETENTION in out
     assert json.loads(start(capsys, tmp_path, home, '--json'))['comparable'] == dict(
-        until=CHANGE + 3.5 * DAY, gone_at=CHANGE + 7 * DAY, profile=BOT, kept_seconds=7 * DAY)
+        until=CHANGE + 4 * DAY, gone_at=CHANGE + 7 * DAY, profile=BOT, kept_seconds=7 * DAY)
     none = str(tmp_path / 'none')
     init = ['init', '--home', str(home), '--claude-dir', none, '--codex-dir', none, '--opencode-dir', none]
     monkeypatch.setenv(core.STUDY, '1')
@@ -127,7 +128,8 @@ def test_start_says_until_when_and_how_to_keep_the_calls(tmp_path, clock, capsys
     assert main(init) == 0 and 'agent:bot now keeps all its calls for a study' in capsys.readouterr().err
     assert main(init) == 0 and 'study' not in capsys.readouterr().err
     monkeypatch.delenv(core.STUDY)  # noted in the ledger, so the program that records needs no variable
-    assert 'compare it until' not in start(capsys, tmp_path, home)
+    out = start(capsys, tmp_path, home)
+    assert f'the verdict comes on {ex._date(CHANGE + 14 * DAY)}' in out and 'Run it by' not in out
     for day in write(clock, home, 0, 16, lambda d: 6000):
         r = judge(home, clock[0])
         assert day == 1 or day > 3 or r['verdict'].startswith('improved'), day

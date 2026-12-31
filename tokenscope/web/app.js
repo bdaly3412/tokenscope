@@ -993,7 +993,7 @@ function renderChange(d) {
     grid.append(el('div', 'nm', r.name), el('div', 'v', r.before == null && r.after == null ? '' : [show(r.before), ' to ', el('b', '', show(r.after))], el('span', '', r.pct == null ? '' : signed(r.pct))), el('div', 'ax', mark));
   }
   settle(sec, intro(n, el('label', '', 'Changed on', select)), grid,
-    el('p', 'hint', `This shows a difference, not its cause: the work itself may have changed. ${n < 7 ? `With ${n} days on each side, one busy day can make it. ` : ''}Today is left out because it is still running.`));
+    el('p', 'hint', `This shows a difference, not its cause: the work itself may have changed. It is no verdict either: the command tokenscope experiment gives one, on a date fixed in advance. ${n < 7 ? `With ${n} days on each side, one busy day can make it. ` : ''}Today is left out because it is still running.`));
 }
 
 // ---- models and tools ----

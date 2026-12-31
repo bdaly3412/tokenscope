@@ -29,7 +29,8 @@ def sessions(profile, n, t0, shape, tag):
 
 
 EXP = dict(name='e', lever='idle_compact_after_seconds', expected=None, profiles=['p'], started_at=T + 10 * DAY,
-           created_at=T, stopped_at=T + 11 * DAY, config_at_start={'p': {'idle_compact_after_seconds': 3600}})
+           created_at=T, stopped_at=T + 11 * DAY, decision=dict(at=T + 11 * DAY, set_at=T, moved=[]),
+           config_at_start={'p': {'idle_compact_after_seconds': 3600}})
 
 
 def build(before_shape, after_shape, n_before=30, n_after=30, control=((1000, 0, 1000), (1000, 0, 1000))):

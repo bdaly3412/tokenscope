@@ -261,7 +261,7 @@ A finding is a hypothesis. This is how one gets from "found" to an end, and how 
 tokenscope optimise --status                       # 1. pick a finding; each one shows its next command
 # 2. make the change yourself, then record it against the finding at once:
 tokenscope experiment start r04-698fc5-1 --lever stable-prompt-prefix --from now --profile default --finding R04-698fc5
-# 3. work as usual and record outcomes (tokenscope outcome run|record), then:
+# 3. work as usual and record outcomes (tokenscope outcome run|record), then, on the decision date that `start` printed:
 tokenscope experiment stop r04-698fc5-1            # records the result against the finding
 tokenscope optimise --explain R04-698fc5           # 4. the whole path: found, tried, verdict, does it still hold, next command
 ```
@@ -281,9 +281,9 @@ tokenscope optimise --explain R04-698fc5           # 4. the whole path: found, t
 
 | State | When |
 | --- | --- |
-| `planned`, `running` | recorded, no result yet. The verdict of a running experiment is shown as "so far", and not at all while the newest usage of an agent [is missing](commands.md#automatic-update) |
+| `planned`, `running` | recorded, no result yet. A running experiment is `not due yet` until its decision date (`decision_at`), and has no verdict while the newest usage of an agent [is missing](commands.md#automatic-update) |
 | `verified` | `experiment report` says exactly `improved`: at least 10% cheaper per call, less spent per accepted task, pass rate held. Or `eval compare` says `improvement`, cost per accepted attempt included, and its interval rules out a 10-point drop in pass rate. Or `compress-experiment report` recommends an arm |
-| `unconfirmed` | cheaper on one measure only, such as `improved per recorded call (quality not checked)`, `improved (control not checked)` or `improved (projects not known)` |
+| `unconfirmed` | cheaper on one measure only, such as `improved per recorded call (quality not checked)`, `improved (control not checked)`, `improved (projects not known)` or `improved (decision date not fixed in advance)` |
 | `rejected` | quality regressed, or the cost rose |
 | `inconclusive` | anything else, `no detectable change` included |
 | `no_longer_holds` | it was verified, and later evidence shows that it is over |
@@ -293,14 +293,14 @@ Earlier experiments stay listed with their own state. The state never changes th
 
 **Suites.** For a finding that asks for a paired comparison, record the suite before you run it: `tokenscope experiment link ID --eval BASE HEAD` (run ids; `eval run --run-id HEAD`) or `--compress NAME`.
 
-**No picking afterwards.** An experiment that had begun more than a minute before it was linked, or whose `--from` lies in the past, can be linked (`experiment link ID --experiment NAME`), but is marked `linked_after_start` everywhere. A before/after result is recorded once, when the experiment is stopped, and is not replaced. Decide how long it runs before you start: stopping at the first good day makes a chance result more likely.
+**No picking afterwards.** An experiment that had begun more than a minute before it was linked, or whose `--from` lies in the past, can be linked (`experiment link ID --experiment NAME`), but is marked `linked_after_start` everywhere. A before/after result is recorded once, when the experiment is stopped, and is not replaced. Its [decision date](experiments.md#the-decision-date) is fixed when it starts: there is no verdict before it, stopping earlier gives none, and a saving with a date that was moved or set late stays `unconfirmed`.
 
 **Does it still hold?** Shown only for a verified improvement:
 
-- Before/after: calls made since the stop (the last 7 days, or as long as the measured period if that is longer) are compared for cost with the period *before the change*, whose numbers are kept with the result because the ledger forgets them. The later calls are priced with the model multipliers kept there, not with today's. The pass rate is compared with the period after the change. The answer is `no_longer_holds` only if cost per answered call is surely no longer 10% below the earlier period, or the pass rate surely fell; `holds` needs everything `improved` needs; the rest is `cannot_tell`. The rule is in [measurement.md](measurement.md#does-an-improvement-still-hold).
+- Before/after: calls made since the decision date (the last 7 days, or as long as the measured period if that is longer) are compared for cost with the period *before the change*, whose numbers are kept with the result because the ledger forgets them. The later calls are priced with the model multipliers kept there, not with today's. The pass rate is compared with the period after the change. The answer is `no_longer_holds` only if cost per answered call is surely no longer 10% below the earlier period, or the pass rate surely fell; `holds` needs everything `improved` needs; the rest is `cannot_tell`. The rule is in [measurement.md](measurement.md#does-an-improvement-still-hold).
 - Different work is not a regression. If the model mix or project mix shifted by more than 15 points, the projects are not known (OTLP sources, SDK events without `project`, and ingested agents whose own session files are gone), or a control profile may have risen as well, the answer is `cannot_tell`, with what was seen. A change of work inside the same projects cannot be seen at all. Calls after another linked experiment began on the same profiles are left out.
 - Suites say nothing about later use. Run the same suite and change again and link it with the same base: that result answers the question, unless it ran on other models. Then the answer is `cannot tell`.
-- Every look is one 90% interval. Looking daily makes a false alarm more likely, so test again before you act on one.
+- Every look is one 90% interval. Looking daily makes a false alarm [several times more likely](measurement.md#one-look-on-a-fixed-date), so test again before you act on one.
 
 **Ids.** `R04-698fc5` is a hash of the rule and what the finding is about: the tool, model, project, stratum or experiment, the profiles you asked for (`--profile`), and for R01, R02 and R15 whose tool results were read. Dates, the window, row order and sizes are not in it. So the same problem keeps its id, and `--profile coder` gives another id than all profiles together: pass the same options again, or use `--status`, which lists every recorded finding with the options it was found with. The ids of R01, R02 and R15 change once when a home that had only Hermes results starts to record Claude Code. Group ids (`G-…`) follow the group's first finding and are not stable.
 

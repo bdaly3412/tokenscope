@@ -5,8 +5,9 @@ change, never that the change caused it. Tokenscope never edits Hermes config; t
 only records it and reads `config.yaml` (values of five keys) to check it was really set.
 
 ```
-tokenscope experiment start E1 --lever idle_compact_after_seconds=3600 --from now --profile default --note "..."
+tokenscope experiment start E1 --lever idle_compact_after_seconds=3600 --from now --profile default --decide 14d --note "..."
 tokenscope experiment list
+tokenscope experiment decide E1 WHEN                                            # set or move the decision date; every move stays on record
 tokenscope experiment report E1 [--control PROFILE] [--results FILE ...] [--json]
 tokenscope experiment stop E1
 tokenscope experiment start E1 --lever ... --from now --finding R04-698fc5      # the finding this change is meant to fix
@@ -16,7 +17,8 @@ tokenscope compress-audit [--days 30] [--profile P] [--json]
 
 State is `~/Documents/TokenScope-Reports/experiments.json` (`--store` overrides), written atomically (temp file +
 `os.replace`). `--from` is ISO-8601 (naive = local time) or `now`. `--lever KEY[=VALUE]`: a dotted name is reduced to its
-last part (`compression.threshold_tokens` -> `threshold_tokens`); `=VALUE` is what you expect to be set.
+last part (`compression.threshold_tokens` -> `threshold_tokens`); `=VALUE` is what you expect to be set. `--decide` is the
+[decision date](#the-decision-date): days after the start, such as `14d`, or a time.
 
 **Against a finding.** `start --finding ID` records the experiment against an `optimise` finding, and `stop` then records its
 result there; `link` does the same for a suite, or for an experiment that already began, which is marked as such. The finding's
@@ -45,7 +47,7 @@ tokenscope outcome record --id fix-142 --passed --session <session-id>
 # 2. Note the moment you change one thing
 tokenscope experiment start cap-output --lever tool_output_limit --from now --profile agent:claude-code
 
-# 3. Once you have done more work, read it in and compare
+# 3. On the decision date that `start` printed, read the new work in and compare
 tokenscope init
 tokenscope experiment report cap-output
 ```
@@ -55,7 +57,7 @@ skip step 3's `init`. **Before a Hermes study longer than three days, run `TOKEN
 ([why](#when-calls-expire)).
 
 The report is built to resist a flattering reading. From the synthetic demo (14 days of data, all three profiles, change
-marked five days back), abridged:
+marked five days back with `--decide now`), abridged:
 
 ```text
 VERDICT: no detectable change
@@ -64,15 +66,42 @@ quality: unclear (cannot yet rule out a pass-rate drop over 10 points)
   before: 7/10 passed (70.0%), weighted per verified success 1,202,221.5
   after: 8/10 passed (80.0%), weighted per verified success 976,152.5
 cost per accepted task: unclear (-226,069.0 units, 90% -1,067,232.8..+362,299.5)
-NEXT: record more outcomes: the pass rate cannot yet rule out a drop
+NEXT: record more outcomes: the pass rate cannot yet rule out a drop (only those of work done up to the decision date count)
 ```
 
 Cost per success looks 19% lower and more tasks passed. With ten outcomes a side that could still be noise, so TokenScope does
 not call it an improvement.
 
+## The decision date
+
+An experiment gets its verdict on one day, fixed when it starts. A 90% interval is made for one look: where nothing changed, one look calls
+the cost lower in about 6% of experiments, and a look on each of days 3 to 14 in about 21%
+([measured](measurement.md#one-look-on-a-fixed-date)). With the date, looking daily finds no more than looking once.
+
+- **`--decide WHEN`** sets it. Without it, it is 14 days after the start (whole weeks, so weekdays and weekends weigh the same on both
+  sides), or earlier if the calls are not kept for that long: [three days](#when-calls-expire) for Hermes and SDK calls at the default. A
+  date that does not fit is refused, and the message says the latest one that does.
+- **Before it** the report shows every figure and interval, and the verdict is `not due yet`. There is no `improved`, `worse` or
+  `no detectable change` in any line. What would prevent a verdict anyway, such as `inconclusive (session ids missing)`, is shown at
+  once, so that you can put it right. A pass rate that has fallen is a **warning** under `NEXT`, so that you can look at the failed
+  tasks early. It is no verdict: with daily looks it appears in about 15% of experiments where nothing changed.
+- **From the date on** the period up to the date is judged, and as much time before the change. Calls after it are in no comparison, so a later
+  report judges the same period. It can still differ when something about that period changed: outcomes you record later that belong or may belong to it, calls
+  read in late, or calls that expired. `stop` keeps the verdict; run it by the time that `start` names.
+- **Stopping before the date** gives `inconclusive (stopped before the decision date)`: to stop on a good day is a look like any other.
+- **Moving it** (`decide`) is allowed while the experiment runs. Each move is kept, with when it was made, and is shown in the report,
+  in `optimise --explain` and in the kept result.
+- **Only a date fixed in advance verifies.** If it was set or moved after a tenth of the period had passed, or the start was dated back that far, the
+  figures could be seen first. Then a saving reads `improved (decision date not fixed in advance)`, which stays `unconfirmed`.
+- **An experiment that 0.10.0 started** has no date. It is judged up to the day you look, as before, and its best result is that same limited
+  one, before and after you stop it. `decide` gives it a date, but not one fixed in advance. 0.10.0 can read a store with dates, and ignores them.
+
+`decision` in JSON holds the date (`at`), `state` (`waiting`, `due`, `stopped_early` or `none`), `fixed_in_advance`, `set_at` and `moved`. The date fixes when you
+look, not what you look at: several experiments on one change, or another `--control` or `--results` after the date, are several looks.
+
 ## Method
 
-- **Windows.** AFTER = start .. stop (or now). BEFORE = the same length immediately before start. Also a 14-day
+- **Windows.** AFTER = start .. decision date (or stop, or now, if earlier). BEFORE = the same length immediately before start. Also a 14-day
   baseline immediately before start. Only the affected profile(s) are compared.
 - **Normalised metrics** (so volume does not confound): weighted units per main call; per main-session-hour; cache_write,
   cache_read and output share of weighted units; mean/median prompt per call; calls per session; sessions above 160K;
@@ -178,22 +207,23 @@ not call it an improvement.
 ## When calls expire
 
 A report compares as much time before the change as after it, so both periods are stored whole for half as long as calls are kept:
-**three and a half days for Hermes and SDK calls**, which are kept for seven, and 45 days for calls ingested from agent files.
-`experiment start` gives the date (`comparable` in JSON).
+**three and a half days for Hermes and SDK calls**, which are kept for seven, and 45 days for calls ingested from agent files. The latest
+decision date leaves you a day to read the verdict: three days after the start, or 44.5. `experiment start` says until when both periods
+are whole (`comparable` in JSON).
 
 **To compare for longer, keep the calls before they expire.** `TOKENSCOPE_STUDY=1 tokenscope init` notes a
 [study](everyday-use.md#study-mode) in every ledger, also for the calls that are already there. A longer `TOKENSCOPE_RETENTION_SECONDS`
 helps only Hermes and SDK calls made after you set it.
 
-After that date the verdict is `inconclusive (calls no longer stored)`, however few or many calls are left, and running longer does not
+After that the verdict is `inconclusive (calls no longer stored)`, however few or many calls are left, and running longer does not
 help. The report then adds two things:
 
 - **The periods that are still whole** (`stored_comparison`): the longest equal periods next to the change, for example the last two days
   before it and the first two after it. All the rules above apply to them, the task guard included. The clock alone sets their length: the time
   up to which calls are gone. Nothing the calls say moves them, and you cannot choose them. They get shorter every day, so at 12 sessions a day there is an answer until
   day 5. It is an answer about those days only. It does not replace the verdict, is not kept as the result of the experiment, and verifies no
-  finding: the days just before a change may not be like the longer period. If you look on several days, chance alone finds more, as with every
-  report you repeat.
+  finding: the days just before a change may not be like the longer period. The day you look sets their length, so a saving always reads
+  `decision date not fixed in advance`, and before the decision date there is no answer here either.
 - **What the daily history can say** (`history`): `tokenscope history --days N`, with N the days since the change, when its sums hold every
   day of both periods. It compares a week at least. Hermes adds its calls by itself; for [SDK calls](history.md) run `tokenscope history update`
   before they expire. If it cannot answer either, the report says why.

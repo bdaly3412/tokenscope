@@ -1086,6 +1086,9 @@ def build(home, only=None, days=28, now=None, store=None, _read=None, behind=())
 
     results, why = _experiments(home, store or STORE, names, first * DAY)
     notes += [why] if why else []
+    if answer in ('yes', 'no'):
+        notes.append('this is one look at two periods that move every day. Run daily, it finds a change by chance several times as often: for a verdict on a change you '
+                     'made, `tokenscope experiment start` fixes one date in advance')
 
     def period(a, b, side):
         gaps, whole = _coverage(active, a, b)

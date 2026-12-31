@@ -414,7 +414,7 @@ def test_conclusions_are_refused_without_every_ledger(one_corrupt_ledger, tmp_pa
 def experiment_report(calls_after, passed_after=30):
     """30 one-session tasks a side. Before: 1 call of 1000 each. After: `calls_after` calls of 400 each."""
     s = 1_000_000.0 + 10 * DAY
-    exp = dict(EXP, started_at=s, profiles=['a'])
+    exp = dict(EXP, started_at=s, profiles=['a'], decision=dict(at=s + 5 * DAY, set_at=s, moved=[]))
     rows, tasks = [OLD], []
     for i in range(30):
         rows.append(row(f'b{i}', 0, s - 5 * DAY + 3600 * 4 * i, 1000))

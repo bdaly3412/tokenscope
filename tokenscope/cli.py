@@ -607,12 +607,17 @@ def _experiment(args, parser):
             found = args.finding and findings.discover(sources.hermes_home(args.home), args.finding, args.days, args.project, args.profile, args.claude_dir)
             if found and findings.of_experiment(sources.hermes_home(args.home), args.name):
                 raise ValueError(f'experiment {args.name!r} is already recorded against a finding')
-            e = ex.start(args.store, args.name, args.lever, args.from_, args.profile, args.note, sources.hermes_home(args.home))
+            e = ex.start(args.store, args.name, args.lever, args.from_, args.profile, args.note, sources.hermes_home(args.home), decide=args.decide)
             home = sources.hermes_home(args.home)
-            print(json.dumps(dict(e, comparable=ex.comparable(home, e['profiles'], e['started_at'])), indent=2) if args.json else
+            print(json.dumps(dict(e, comparable=ex.comparable(home, e['profiles'], e['started_at'], e['decision']['at'])), indent=2) if args.json else
                   '\n'.join([f"recorded {e['name']}: {e['lever']} on {','.join(e['profiles'])} (config unchanged by tokenscope)", *ex.start_lines(e, home)]))
             if found:
                 _linked(findings.link(sources.hermes_home(args.home), found, 'period', e['name'], exp=findings.period(e)), args.json)
+        elif args.action == 'decide':
+            home = sources.hermes_home(args.home)
+            e = ex.decide(args.store, args.name, args.when, home)
+            findings.moved(home, e)
+            print('\n'.join([f"decision date of {e['name']}: {ex.decision(e, time.time())['note']}", *ex.start_lines(e, home)]))
         elif args.action == 'link':
             home = sources.hermes_home(args.home)
             e = ex.find(args.store, args.experiment) if args.experiment else None
@@ -622,7 +627,7 @@ def _experiment(args, parser):
             if e:
                 _linked(findings.link(home, found, 'period', e['name'], exp=findings.period(e)))
                 if e['stopped_at'] is not None:
-                    _concluded(findings.conclude(home, e, refresh.behind(args, e['stopped_at'])))
+                    _concluded(findings.conclude(home, e, refresh.behind(args, ex.judged_to(e, e['stopped_at']))))
             elif args.eval:
                 _linked(findings.link(home, found, 'eval', args.eval[1], base=args.eval[0], head=args.eval[1]))
             else:
@@ -630,8 +635,10 @@ def _experiment(args, parser):
         elif args.action == 'stop':
             e = ex.stop(args.store, args.name)
             print(f"stopped {e['name']}")
+            if (when := ex.decision(e, e['stopped_at']))['state'] == 'stopped_early':
+                print(f"no verdict: it was due on {ex._date(when['at'])}, and an experiment that is stopped when it looks good finds more by chance")
             home = sources.hermes_home(args.home)
-            late = refresh.behind(args, e['stopped_at'])
+            late = refresh.behind(args, ex.judged_to(e, e['stopped_at']))
             o, damaged = findings.conclude(home, e, late), findings.load(home)[1]
             _concluded(o)
             from . import health
@@ -657,7 +664,7 @@ def _experiment(args, parser):
             sources.require_readable(home)
             r = ex.report(e, sources.load_attempts(home), sources.load_sessions(home),
                           cfg.get('multipliers') or {}, home, control=args.control, now=now, tasks=tasks, outcomes_reason=why,
-                          missing=refresh.missing(refresh.behind(args, e['stopped_at'])))
+                          missing=refresh.missing(refresh.behind(args, ex.judged_to(e, now) if ex.decision(e, now)['state'] == 'due' else e['stopped_at'])))
             fid = findings.of_experiment(home, e['name'])
             from . import health
 
@@ -1105,6 +1112,8 @@ def build_parser():
     x.add_argument('--lever', required=True, help='config key, optionally =expected value (e.g. idle_compact_after_seconds=3600)')
     x.add_argument('--from', dest='from_', required=True, help='ISO-8601 time (naive = local) or now')
     x.add_argument('--profile', action='append', help='affected profile (repeatable; default: default)')
+    x.add_argument('--decide', metavar='WHEN', help='when the verdict comes: days after the start such as 14d, or an ISO-8601 time '
+                   '(default 14d, or as long as fits how long calls are kept). Until then the report shows figures and no verdict')
     x.add_argument('--note')
     x.add_argument('--json', action='store_true')
     x.add_argument('--finding', metavar='ID', help='the `tokenscope optimise` finding this change is meant to fix')
@@ -1116,6 +1125,9 @@ def build_parser():
     what.add_argument('--eval', nargs=2, metavar=('BASE', 'HEAD'), help='run ids of `eval run`, made or to be made')
     what.add_argument('--compress', metavar='NAME', help='a `compress-experiment` id, run or to be run')
     _finding_view(x)
+    x = xa.add_parser('decide', help='set or move the decision date of a running experiment; every move stays on record')
+    x.add_argument('name')
+    x.add_argument('when', metavar='WHEN', help='days after the start such as 14d, an ISO-8601 time, or now')
     xa.add_parser('stop', help='end an experiment and keep its result').add_argument('name')
     xa.add_parser('list', help='every experiment recorded').add_argument('--json', action='store_true')
     x = xa.add_parser('report', help='compare before and after')

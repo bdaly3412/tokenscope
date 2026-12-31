@@ -51,10 +51,11 @@ def extra_sections(home, out, profiles, days, now):
                     tasks, why = experiment.load_outcomes(home, window_start=experiment.window_start(e, now))
                     st = experiment.status(e, rows, meta, cfg.get('multipliers') or {}, home, now, tasks=tasks, outcomes_reason=why)
                     iv = '' if st['rel'] is None else f" {pct(st['rel'])} (90% interval {pct(st['interval_rel'][0])}..{pct(st['interval_rel'][1])})"
+                    due = f" (due {experiment._date(st['decision']['at'])})" if st['decision']['state'] == 'waiting' else ''
                     c = st['control']
                     ctl = ('no control with data' if not c else f"control profile change ({c['profile']}) " +
                            ('n/a' if c['rel'] is None else f"{pct(c['rel'])} (90% {pct(c['interval_rel'][0])}..{pct(c['interval_rel'][1])})"))
-                    lines.append(f"- {st['name']} ({st['lever']}): {st['days_elapsed']}d elapsed, verdict {st['verdict']}{iv}, min data {st['min_data']} "
+                    lines.append(f"- {st['name']} ({st['lever']}): {st['days_elapsed']}d elapsed, verdict {st['verdict']}{due}{iv}, min data {st['min_data']} "
                                  f"(sessions before/after {st['sessions'][0]}/{st['sessions'][1]}); {ctl}; quality {st['quality']}; association, not proof")
         except Exception as error:
             lines += ['', '## Experiments', '', f'unavailable ({type(error).__name__})']
