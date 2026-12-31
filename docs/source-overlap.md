@@ -54,12 +54,14 @@ records the same calls through a different writer is not matched unless it was m
 
 ## What `doctor` reports
 
-Run `tokenscope doctor`. It checks the ledger of the running Hermes profile, else of `HERMES_HOME`, else of the default
-Hermes home; `--home`, `TOKENSCOPE_HOME` or `--db <ledger>` choose another. Only counts leave the check, never IDs, values or agent names.
+Run `tokenscope doctor`. It checks every ledger of the default home (Hermes profiles and ingested agents); `--home` or
+`TOKENSCOPE_HOME` choose another home, and `--db <ledger>` checks one ledger. The overlap checks give only counts, never
+IDs or values. The top-level fields below describe one ledger (`db_path`: a damaged one first, else the running Hermes
+profile's or the home's own, else the first found); `ledgers` has each ledger's own `possible_source_overlap`.
 
-- `possible_source_overlap`: pairs inside the selected ledger. Counts are rows of the left-hand format with at least one
+- `possible_source_overlap`: pairs inside that ledger. Counts are rows of the left-hand format with at least one
   possible match (`otlp/otlp`: rows that have a later match).
-- `possible_cross_ledger_overlap`: pairs across all ledgers of the selected ledger's home, which is what reports sum
+- `possible_cross_ledger_overlap`: pairs across all ledgers of that ledger's home, which is what reports sum
   (excluded profiles and agents are left out). Counts are rows of the first family in a pair (`x/x`: of the earlier
   ledger). When something is found, `warnings` says so too. `not_checked`: the file is not in a home's layout.
 - `matched_rows`, in both: distinct rows on either side of a match, each counted once. The `pairs` counts are not additive.

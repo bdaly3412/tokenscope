@@ -41,7 +41,7 @@ def _doctor_db(home=None):
     return sources.hermes_home(home) / 'tokenscope' / 'ledger.sqlite3'
 
 
-def _health(db_path, doctor=False):
+def _health(db_path, doctor=False, cross=True):
     result = {'mode': 'observe', 'db_path': str(db_path), 'ledger': 'not_initialized',
               'observer_liveness': 'unknown', 'counters': {}, 'last_completion_at': None}
     with reader(db_path) as db:
@@ -68,19 +68,74 @@ def _health(db_path, doctor=False):
                     result['measurement_health'] = core._measurement_health(db)
                 except sqlite3.Error:
                     result['measurement_health'] = core._measurement_health(None, 'unavailable')
-                from .source_overlap import cross_ledger_overlap, possible_overlap
+                from .source_overlap import possible_overlap
                 try:
                     result["possible_source_overlap"] = possible_overlap(db)
                 except sqlite3.Error:
                     result["possible_source_overlap"] = {"state": "unavailable", "note": "Ledger metadata could not be read."}
-                try:
-                    result["possible_cross_ledger_overlap"] = cross_ledger_overlap(db_path)
-                except (OSError, sqlite3.Error):
-                    result["possible_cross_ledger_overlap"] = {"state": "unavailable", "note": "The home could not be read."}
+                if cross:
+                    result["possible_cross_ledger_overlap"] = _cross_overlap(db_path)
             else:
                 state = 'unsupported_schema' if result['schema_version'] > LEDGER_SCHEMA_VERSION else 'unavailable'
                 result['measurement_health'] = core._measurement_health(None, state)
     return result
+
+
+def _cross_overlap(db_path):
+    from .source_overlap import cross_ledger_overlap
+
+    try:
+        return cross_ledger_overlap(db_path)
+    except (OSError, sqlite3.Error):
+        return {"state": "unavailable", "note": "The home could not be read."}
+
+
+def _damaged(health):
+    """Whether this ledger fails `doctor`."""
+    return (health['integrity'] != 'ok' or health.get('journal_mode') != 'wal'
+            or health.get('schema_version', 0) > LEDGER_SCHEMA_VERSION)
+
+
+def _doctor_home(home=None):
+    """Every ledger of the home, read only, and whether `doctor` passes: none damaged and at least one found. The top-level
+    fields describe one of them, as before there was a `ledgers` list: a damaged one first, so a caller that reads only
+    those sees the failure, else the one `_doctor_db` names, else the first found."""
+    from . import sources
+
+    own = _doctor_db(home)
+    root = own.parents[1]
+    if not home and root.parent.name == 'profiles':  # inside a Hermes profile: the others are beside it
+        root = root.parent.parent
+    found = [(name, folder / 'tokenscope' / 'ledger.sqlite3') for name, folder in sources.profile_dirs(root)]
+    found = [(name, path) for name, path in found if path.is_file()]
+    if own.is_file() and own not in [path for _, path in found]:  # excluded from reports, but it is the one asked about
+        found.insert(0, (sources.shown(own.parents[1].name), own))
+    ledgers = []
+    for name, path in found:
+        try:
+            health = _health(path, doctor=True, cross=False)
+        except (OSError, sqlite3.Error) as error:
+            health = {'db_path': str(path), 'ledger': 'unavailable', 'integrity': 'not_checked',
+                      'error': 'ledger_unavailable', 'type': type(error).__name__,
+                      'measurement_health': core._measurement_health(None, 'unavailable')}
+        ledgers.append({'name': name, **health, 'damaged': _damaged(health)})
+    bad = [entry for entry in ledgers if entry['damaged']]
+    top = dict(next(iter(bad + [e for e in ledgers if e['db_path'] == str(own)] + ledgers), None)
+               or _health(own, doctor=True))
+    top.pop('damaged', None)
+    good = next((entry['db_path'] for entry in ledgers if not entry['damaged']), None)
+    if good:
+        top['possible_cross_ledger_overlap'] = _cross_overlap(good)
+    top.update(_doctor_extras(max((path for _, path in found), key=core.ledger_bytes, default=own)))
+    if not ledgers:
+        top['warnings'].append('no ledger found: record with the Hermes plugin or run `tokenscope init`')
+    top['warnings'] += [f"ledger {entry['name']} fails the check (damaged, unreadable, not in WAL mode or newer than this tokenscope): see `ledgers`"
+                        for entry in bad]
+    top['warnings'] += _overlap_warnings(top)
+    top['warnings'] += [f"ledger {entry['name']}: {warning}" for entry in ledgers if entry['db_path'] != top['db_path']
+                        for warning in _overlap_limit_warnings(entry)]
+    top['ledgers'] = ledgers
+    return top, not ledgers or bool(bad)
 
 
 FIX_SHIM = 'uv tool install --force --reinstall git+https://github.com/bdaly3412/tokenscope  (or pipx install --force ...)'
@@ -182,6 +237,15 @@ def _overlap_limit_warnings(health):
     checks = (('possible_source_overlap', 'in this ledger'), ('possible_cross_ledger_overlap', 'across ledgers'))
     return [f'the overlap check {where} was incomplete: {describe_limits(health[key])} ({key})'
             for key, where in checks if health.get(key, {}).get('limits_hit')]
+
+
+def _overlap_warnings(health):
+    """What `doctor` warns about the overlap checks of one ledger and its home."""
+    out = []
+    if health.get('possible_cross_ledger_overlap', {}).get('state') == 'possible_overlap':
+        out.append('some requests may be recorded in more than one ledger, so reports may count them twice '
+                   '(possible_cross_ledger_overlap; nothing was removed)')
+    return out + _overlap_limit_warnings(health)
 
 
 V2 = {'tools', 'projects', 'waste', 'windows', 'today', 'week', 'context', 'whatif', 'compress-audit', 'models', 'sessions', 'trend',
@@ -1532,9 +1596,11 @@ def _dispatch(args, parser, ingest_timeout):
         if args.command == 'doctor':
             if args.db and args.home:
                 parser.error('--db already names the ledger; drop --home or --db')
-            db = args.db or _doctor_db(args.home)
-        else:
-            db = args.db or _default_db()
+            if not args.db:
+                data, failed = _doctor_home(args.home)
+                print(json.dumps(data, indent=2))
+                return int(failed)
+        db = args.db or _default_db()
         if args.command == 'stats':
             data = summary(db)
         elif args.command == 'diagnose':
@@ -1566,13 +1632,9 @@ def _dispatch(args, parser, ingest_timeout):
             health = _health(db, doctor=args.command == 'doctor')
             if args.command == 'doctor':
                 health.update(_doctor_extras(db))
-                if health.get('possible_cross_ledger_overlap', {}).get('state') == 'possible_overlap':
-                    health['warnings'].append('some requests may be recorded in more than one ledger, so reports may count '
-                                              'them twice (possible_cross_ledger_overlap; nothing was removed)')
-                health['warnings'] += _overlap_limit_warnings(health)
+                health['warnings'] += _overlap_warnings(health)
             print(json.dumps(health, indent=2))
-            return int(args.command == 'doctor' and (health['integrity'] != 'ok' or health.get('journal_mode') != 'wal'
-                                                     or health.get('schema_version', 0) > LEDGER_SCHEMA_VERSION))
+            return int(args.command == 'doctor' and _damaged(health))
         if args.command in ('stats', 'diagnose'):
             from .health import for_ledger
 
