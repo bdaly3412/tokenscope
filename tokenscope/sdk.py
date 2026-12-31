@@ -758,17 +758,20 @@ def track(agent, *, home=None, **fields):
     try:
         yield event
     except BaseException as error:
-        status = getattr(error, 'status_code', None)
-        event.update(outcome='failure', error_type=type(error).__name__,
+        try:
+            status = getattr(error, 'status_code', None)
+        except Exception:  # noqa: BLE001 - a property of the caller's class
+            status = None
+        event.update(outcome='failure', error_type=identifier(type(error).__name__),  # a name outside ASCII is unknown
                      status_code=status if type(status) is int and 100 <= status <= 599 else None)
         raise
     else:
         event['outcome'] = 'success'
     finally:
-        # Timing our own start: ended_at = started_at + monotonic elapsed, so a wall-clock step cannot invert it.
-        event['ended_at'] = (event['started_at'] + (time.monotonic() - began)
-                             if own_start and type(event['started_at']) is float else time.time())
-        try:
+        try:  # the caller holds the event and may have left anything in it
+            # Timing our own start: ended_at = started_at + monotonic elapsed, so a wall-clock step cannot invert it.
+            event['ended_at'] = (event['started_at'] + (time.monotonic() - began)
+                                 if own_start and type(event.get('started_at')) is float else time.time())
             record(event, home)
         except LedgerTooNew:
             pass  # connect_writer already warned once for the process; a warning per call would flood the log

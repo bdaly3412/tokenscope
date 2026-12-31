@@ -121,6 +121,27 @@ def test_track_never_raises_or_masks_the_callers_exception(tmp_path, monkeypatch
         raise KeyError('x')  # the caller's error survives
 
 
+@pytest.mark.parametrize('spoil', [lambda call: call.pop('started_at'), lambda call: call.clear()])
+def test_track_survives_an_event_the_caller_spoiled(tmp_path, spoil):
+    with sdk.track('bot', home=tmp_path) as call:
+        spoil(call)
+    with pytest.raises(ZeroDivisionError), sdk.track('bot', home=tmp_path) as call:
+        spoil(call)
+        raise ZeroDivisionError
+
+
+def test_track_reraises_and_records_exceptions_of_any_class(tmp_path):
+    class Odd(Exception):
+        @property
+        def status_code(self):
+            raise RuntimeError('no response yet')
+    for kind in (Odd, type('Zeit\u00fcberschreitung', (Exception,), {})):  # an identifier is ASCII: the name is unknown, the call is not
+        with pytest.raises(kind), sdk.track('bot', home=tmp_path):
+            raise kind('x')
+    assert sorted((r[3], r[14]) for r in rows(tmp_path) if r[14]) == [('failed', 'Odd')]
+    assert [r[3] for r in rows(tmp_path)] == ['failed', 'failed']
+
+
 def test_track_interval_cannot_invert_on_a_clock_step(tmp_path, monkeypatch):
     real = time.time
     with sdk.track('bot', home=tmp_path):
