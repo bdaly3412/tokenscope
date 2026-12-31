@@ -1,6 +1,6 @@
 # `tokenscope optimise`: real-environment validation
 
-Status: one environment validated (environment A, 2026-12-14). Environment B, an independent Hermes install, has not been run yet; the procedure is below. No experiment has been run, so **no improvement is claimed**.
+Status: **the advice has been validated in one environment only** (environment A, 2026-12-14: one Hermes installation, reviewed by its owner). Claude Code, Codex and OpenCode findings have not been reviewed against real use by anyone independent. Environment B, someone else on their own machine, is open: [how to do it](#environment-b-about-30-minutes) takes about 30 minutes. No experiment has been run, so **no improvement is claimed**.
 
 ## Environment A
 
@@ -68,16 +68,135 @@ Nothing has been run. Running it spends Max quota and needs the owner's go-ahead
 | Confounders | Task difficulty mix, Hermes or model upgrades between blocks, idle gaps (keep sessions active), cache state at block start |
 | Commands | `tokenscope outcome run`, `tokenscope outcomes --group-by profile`, `tokenscope optimise --explain R04` before and after |
 
-## Environment B: procedure
+## Environment B: about 30 minutes
 
-No access to the other owner's data or machine is needed or requested. On that machine:
+For someone who did not build TokenScope and has used Claude Code, Codex, OpenCode or Hermes on their own machine for a few days. You need no knowledge of TokenScope. We want to know whether its advice is right.
+
+TokenScope reads your agent's local history. It calls no model, sends nothing anywhere and changes nothing in your agent. It keeps a small ledger of its own with usage counts.
+
+**Two rules for what you send back.** The reports on your screen name your folders, projects, files, models and tool servers, so **do not paste or screenshot them**. Only two things leave your machine, both of which you read first: the file from `tokenscope share`, and the form below.
+
+### 1. Install (5 minutes)
+
+You need Python 3.11 or newer and Git. Install the `main` branch: the last release, 0.10.0, has no `share` command, no OpenCode reader and no tool-output findings for Codex.
+
+Linux or macOS:
 
 ```bash
-pip install tokenscope-ai                 # in a virtual environment
-tokenscope optimise --all                 # read it; nothing is changed or sent anywhere
-tokenscope optimise --json > optimise.json
-# Share only this anonymous summary, if you choose to:
-python -c "import json;d=json.load(open('optimise.json'));print(d['coverage']['covered_days'],d['observed']['calls'],len(d['profiles']));[print(f['rule'],f['status'],f['evidence_level'],f['impact']['metric'],f['impact'].get('share_of_window_input') or f['impact'].get('share_of_window_weighted')) for f in d['findings']]"
+mkdir tokenscope-review && cd tokenscope-review
+python3 -m venv .venv && . .venv/bin/activate
+pip install git+https://github.com/bdaly3412/tokenscope
 ```
 
-For each finding, note: was it already known, new and plausible, or wrong? Was the action something you could do?
+Windows (PowerShell):
+
+```powershell
+mkdir tokenscope-review; cd tokenscope-review
+py -3 -m venv .venv; .venv\Scripts\Activate.ps1
+pip install git+https://github.com/bdaly3412/tokenscope
+```
+
+**Hermes only:** TokenScope sees Hermes calls from the day its plugin is installed, not earlier ones. Run `hermes plugins install bdaly3412/tokenscope --enable`, restart Hermes, work for a few days, then put `hermes tokenscope` wherever the steps below say `tokenscope` and skip `init`.
+
+### 2. Read your agents' history (2 minutes)
+
+```bash
+tokenscope init
+```
+
+It lists each agent as found or not found. Note any agent you use that it did not find; that is a result. This output shows folder paths, so keep it to yourself.
+
+### 3. Read the findings (10 minutes)
+
+```bash
+tokenscope optimise --all
+```
+
+Each finding starts with `PRIORITY n`, a status in brackets and an id such as `R01-3d2e01`. The `R01` part is the rule. For the evidence, the risks and how to check the advice:
+
+```bash
+tokenscope optimise --explain R01-3d2e01     # use an id from your own list
+```
+
+| Word | Means |
+| --- | --- |
+| `INVESTIGATE` | worth your time, TokenScope thinks |
+| `OBSERVATION` | seen, but no change is recommended |
+| `COLLECT EVIDENCE` | it says it cannot judge yet |
+| observed, inferred, insufficient evidence | how sure it says it is |
+| weighted units | a number for comparing, not money |
+| up to | an upper bound, not a measurement of waste |
+
+No calls, or very few (under about 50)? Add `--days 30` here and in step 5. Fewer findings, or none, is also a result.
+
+Not every agent can show everything. Codex has no whole-file read tool, so the repeated-read rule (R02) does not apply to it. A missing finding of a rule is not proof that there is nothing to find.
+
+### 4. Fill in the form (10 minutes)
+
+Copy this into a text file. Use one row for each `PRIORITY` number. Write no paths, project, file, tool server or client names, no session or finding ids and nothing from a prompt. Leave out anything you do not want published.
+
+```text
+TokenScope review, environment B
+
+I did not build TokenScope:          yes / no
+Agents I use:                        Claude Code / Codex / OpenCode / Hermes
+Agents `init` did not find:
+Roughly how I use them:              (for example "daily, mostly coding, 2 months")
+Days asked for (--days):             7
+TokenScope commit:                   (the line `pip freeze` prints)
+
+ n | rule | verdict                      | could you act on the advice? | comment (optional)
+ 1 |      | known / new / wrong / unsure | yes / no / already done      |
+ 2 |      | known / new / wrong / unsure | yes / no / already done      |
+
+What did you expect to see and did not?
+
+For each wrong finding: why is it wrong? Say what really happened, in general words.
+
+I agree to publish this form:            yes / no
+I agree to publish the share file:       yes / no
+Publish my GitHub name with them:        yes / no
+```
+
+- **known**: true, and you knew it already.
+- **new**: you did not know it, and it sounds right.
+- **wrong**: it describes something that did not happen, calls something a problem that is not one, or gives advice that would hurt your work.
+- **unsure**: you cannot tell. That is better than a guess.
+
+`pip freeze` prints one line: the public repository address and the commit you installed. Hermes users can write the date they installed the plugin instead.
+
+### 5. Make the file that is safe to share (3 minutes)
+
+Run it straight after step 3, with the same `--days` if you changed it:
+
+```bash
+tokenscope share > tokenscope-share.json
+```
+
+Open the file and read it. It holds the TokenScope and Python versions, the operating system family, today's date, counts of calls and tool results for each agent, what each agent records, and for each finding only the rule, status, evidence level and share of input. It is built from a list of allowed fields, so your names, paths, ids and prompts are never read into it. Its findings are in the same order as your `PRIORITY` numbers.
+
+### 6. Send it
+
+Attach the form and the share file to a comment on [issue #278](https://github.com/bdaly3412/tokenscope/issues/278), or give them to whoever asked you. Send only the parts you agreed to publish.
+
+To remove everything afterwards, delete the `tokenscope-review` folder. TokenScope's ledger is in the `tokenscope` folder inside `.hermes` in your home folder (on Windows it can be `%LOCALAPPDATA%\hermes`). Delete it only if you had not used TokenScope before.
+
+## After a review (for the maintainer)
+
+Add the result to this page as environment B: agents, window, counts, and every verdict, the wrong and unsure ones included. Publish only what the reviewer agreed to.
+
+Open one issue for each wrong or useless finding:
+
+1. State the rule, the agent and the commit, what the finding claimed, and what really happened. No names from the reviewer's machine.
+2. Write the smallest made-up data with the same shape (how many calls, which sizes, what order) as a new case in [`tests/test_rec_accuracy.py`](../tests/test_rec_accuracy.py). Add its expected result to the table at the top of that file first.
+3. Check that the case fails before anyone changes a rule.
+
+For example, if a reviewer said that R02 was wrong because twelve equal-sized reads were different parts of one large file:
+
+```python
+def test_25_different_parts_of_a_large_file_are_not_repeated_reads():
+    reads = [result('a', 'read_file', 8_000, T0 + 30 * i + 1, path='/work/app/big.log') for i in range(12)]
+    assert not pick(run(dict(rows=long_rows(), results=reads)), 'R02')
+```
+
+This case fails today: read offsets are not recorded, which the finding itself lists as a limitation. It is an illustration, not a reported result. A case that needs a whole home, such as one about reading an agent's own files, can be built with `tests/synthetic_homes.py`.

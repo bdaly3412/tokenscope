@@ -42,7 +42,7 @@ tokenscope share > tokenscope-share.json
 ```
 
 `share` is built from an allowlist, not by redacting: it copies out versions, OS family, per-agent ledger row counts,
-coverage counts, capability levels and, per finding, only the rule, status, evidence level and share of window input.
+coverage and data-trust counts, capability levels, the date and, per finding, only the rule, status, evidence level and share of window input.
 Paths, project and session identifiers, model, tool, server and file names, finding ids and all free text cannot
 appear, because they are never read into the output (`tests/test_share.py` plants each of them and checks). Read the
 file before you post it, then attach it to an issue.
@@ -51,6 +51,9 @@ For scripts, validate the export against [the share v1 schema](../schemas/share.
 Check `optimise.error` first. A null value means the analysis completed. On failure,
 `optimise` contains only the error class and elapsed seconds. A null ledger row count
 means the ledger could not be read. An empty ledger has a count of zero.
+
+Is the advice itself right? That has been checked in one environment so far. To review it on your own machine, which takes
+about 30 minutes, follow [environment B](recommendations-validation.md#environment-b-about-30-minutes).
 
 ## What this does not establish
 
