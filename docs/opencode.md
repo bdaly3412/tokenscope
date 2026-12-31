@@ -39,7 +39,7 @@ Prompts, replies, tool calls and their output, error messages, titles, directori
 
 ## Running it again
 
-An [automatic update](commands.md#automatic-update) reads only messages made or updated since a day before the last read (`time_created`, `time_updated`), and nothing when the database file has not changed; `tokenscope ingest opencode` reads them all. A database without those columns is always read whole.
+An [automatic update](commands.md#automatic-update) reads only sessions with a message or a total that changed since a day before the last read (`time_created`, `time_updated`), and nothing when the database file has not changed; `tokenscope ingest opencode` reads them all. A database without those columns is always read whole.
 
 Calls are kept for [90 days, counted from the call](sdk.md#calls-read-from-an-agents-own-files), so running it again changes no total.
 

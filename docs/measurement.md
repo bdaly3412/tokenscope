@@ -244,7 +244,7 @@ The interval formula follows from linearity, as described above; there is no mac
 | `export`, `task inspect`, `task export` | the text line on stderr, so the data keeps its format |
 | `report` (HTML) | a "Data" section above the figures, always, with the state and reasons |
 | `share` | `data_trust` as counts only: no reason text and no ledger names. `capture` counts the ledgers per state |
-| Standalone dashboard, Hermes web tab, desktop tab | above the figures, for the selected scope and period, with what to do and everything `health` shows. The Hermes tabs open only the profiles they are authorised for |
+| Standalone dashboard, Hermes web tab, desktop tab | above the charts (standalone: right under the total) for the selected scope and period, with what to do and everything `health` shows. The Hermes tabs open only the profiles they are authorised for |
 | MCP tools | at the start of the text and as `data_trust`; Hermes profile names are sent as `hermes`, in `capture` as well |
 | Weekly digest (`scripts/tokenscope_digest.py`) | the text line under the title |
 | SDK | `home_health` and `measurement_health` are the data view; the other calls only write |

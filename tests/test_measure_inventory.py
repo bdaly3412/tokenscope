@@ -68,6 +68,7 @@ RAW = {
     ('attrib.py', 'waste_report'): 'known writes only; the others are `unknown` rebuilds',
     ('breakdown.py', '_sums'): 'a sum per counter with `unknown_rows` beside it, null when no call reported it',
     ('breakdown.py', '_session'): 'counts rebuilds, with `cache_write_unknown_calls` beside them',
+    ('breakdown.py', '_cache_day'): 'only calls with known usage, `unknown_calls` beside the sums',
     ('breakdown.py', 'models_report'): 'a mean prompt over the calls that reported one, `unknown_rows` beside it',
     ('cachebust.py', 'report'): 'only pairs that reported both cache counters; the others are `cache_fields_missing`',
     ('capture.py', 'check'): 'what the totals hold beyond the recorded calls; null when one gap has no known size',

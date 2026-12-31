@@ -43,4 +43,4 @@ The standalone server adds `updates` to `/api/sources` and returns it from `POST
 - `note`: text to show beside the time, or `null` when there is nothing to say.
 - `state`: `updated` (new files were read), `current` (nothing new, or looked at less than 60 s ago), `stored` (not looked at since the server started), `running` (still going on in the background), `busy`, `failed`, `unreadable`, `read_only`, `missing`, `other_folder`, `unlinked`, `off`.
 
-A page sends `POST /api/update` with the `X-TokenScope-Token` header and no body when it opens, and `POST /api/update?force=1` for Refresh, waits for the answer, then loads its data. It shows one line per entry.
+A page sends `POST /api/update` with the `X-TokenScope-Token` header and no body when it opens, and `POST /api/update?force=1` for Refresh, waits for the answer, then loads its data. `scripts/preview_dashboard.py` has no such route and reads no agent files.

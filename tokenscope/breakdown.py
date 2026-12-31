@@ -9,13 +9,15 @@ from pathlib import Path
 
 from . import projects
 from .attrib import tree_ids, weighted_bounds, weighted_or_none
-from .diagnose import DEFAULT_WEIGHTS, LABEL
+from .diagnose import DEFAULT_WEIGHTS, LABEL, _multiplier
 from .measure import cache_read_share as _cache_share  # over the calls that reported both; used by mcpserver too
 from .measure import (UNBOUNDED, add, answered, figure, model_of, pct_range, pct_range_text, public, session_key,
                       session_meta, shared_ids, span_text, usage_known)
 from .sources import change_coverage, sid8
 
 REBUILD_MIN = 30_000  # cache-write tokens that count as a rebuild (diagnose's rebuild_min)
+MAX_POINTS = 48  # calls of one session sent to a chart, and as many cache rebuilds beside them
+MAX_SIZES = 1000  # sessions sent to a chart, largest prompt first
 FIELDS = ('input_tokens', 'output_tokens', 'cached_input_tokens', 'cache_write_tokens', 'reasoning_tokens')
 BARS = '▁▂▃▄▅▆▇█'
 MAX_DAYS = 366
@@ -116,11 +118,18 @@ def _session(key, rs, meta, mult, project, shared):
                 delegated=bool(m and m['parent']))
 
 
+def _rebuilt(row):
+    return row['cache_write_tokens'] is not None and row['cache_write_tokens'] >= REBUILD_MIN
+
+
 def _profile_calls(rows):
-    """Bound chart payload per visible session. Keep observed endpoints and peak, never prompt content."""
+    """Bound chart payload per visible session. Keep observed endpoints, the peak and the calls that rebuilt the cache (the
+    largest MAX_POINTS of them), never prompt content."""
     ordered = sorted(rows, key=lambda r: r['started_at'])
     last = len(ordered) - 1
-    indices = {round(i * last / 46) for i in range(47)} if last >= 48 else set(range(last + 1))
+    indices = {round(i * last / (MAX_POINTS - 2)) for i in range(MAX_POINTS - 1)} if last >= MAX_POINTS else set(range(last + 1))
+    rebuilds = sorted((i for i in range(last + 1) if _rebuilt(ordered[i])), key=lambda i: -ordered[i]['cache_write_tokens'])
+    indices.update(rebuilds[:MAX_POINTS])
     indices.add(max(range(last + 1), key=lambda i: ordered[i]['input_tokens'] if ordered[i]['input_tokens'] is not None else -1))
     points = []
     for i in sorted(indices):
@@ -131,6 +140,14 @@ def _profile_calls(rows):
     sums, missing = _sums(rows)
     return dict(points=points, tokens={k: v if not missing[k] else None for k, v in sums.items()},
                 cache_share=_cache_share(rows))
+
+
+def _sizes(sessions):
+    """Where every session stands for the size chart: MAX_SIZES of them, largest prompt first, and how many are left out."""
+    sized = sorted((s for s in sessions if s['peak_prompt_tokens'] is not None), key=lambda s: -s['peak_prompt_tokens'])
+    keep = ('session', 'profile', 'first_call', 'peak_prompt_tokens')
+    return dict(sessions=[{k: s[k] for k in keep} for s in sized[:MAX_SIZES]], left_out=len(sized[MAX_SIZES:]),
+                size_unknown=len(sessions) - len(sized))
 
 
 def sessions_report(rows, meta, multipliers=None, top=10, tree=False, home_dir=None, *, profile_calls=False):
@@ -161,7 +178,7 @@ def sessions_report(rows, meta, multipliers=None, top=10, tree=False, home_dir=N
         ranked = [(_session(key, rs, meta, multipliers, of[key], shared), rs) for key, rs in by.items()]
         ranked.sort(key=lambda pair: heaviest(pair[0]))
         out = [dict(summary, **_profile_calls(rs)) for summary, rs in ranked[:top]]
-        return {'label': LABEL, 'tree': False, 'total_sessions': len(ranked), 'sessions': out}
+        return {'label': LABEL, 'tree': False, 'total_sessions': len(ranked), 'sessions': out, 'sizes': _sizes([s for s, _ in ranked])}
     else:
         out = [_session(key, rs, meta, multipliers, of[key], shared) for key, rs in by.items()]
     out.sort(key=heaviest)
@@ -187,13 +204,38 @@ def _midnight(day, local):
     return datetime.datetime.combine(day, datetime.time(), None if local else UTC).timestamp()
 
 
-def trend_report(rows, meta, days=14, now=0, multipliers=None, local=False, *, covered_from, seen=None):
+def _by_agent(rows, meta, mult):
+    """{profile: its calls and weighted units}; a profile without calls is absent."""
+    groups = defaultdict(list)
+    for r in rows:
+        groups[r['profile']].append(r)
+    out = {}
+    for name, rs in groups.items():
+        w, unknown = _wsum(rs, meta, mult)
+        out[name] = dict(calls=len(rs), weighted=None if w is None else round(w), weighted_unknown_rows=unknown)
+    return out
+
+
+def _cache_day(rows, meta, mult):
+    """What the calls of a day read from the cache and what they wrote to it again, in tokens and weighted units. Only calls
+    with known usage count; `unknown_calls` are the others, so each figure is a lower bound when there are any."""
+    known = [r for r in rows if usage_known(r)]
+    again = [r for r in known if _rebuilt(r)]
+
+    def units(rs, field, weight):
+        return round(sum(r[field] * DEFAULT_WEIGHTS[weight] * _multiplier(_model(r, meta), mult) for r in rs))
+    return dict(read_units=units(known, 'cached_input_tokens', 'cache_read'), rebuilds=len(again),
+                rebuilt_tokens=sum(r['cache_write_tokens'] for r in again), rebuilt_units=units(again, 'cache_write_tokens', 'cache_write'),
+                unknown_calls=len(rows) - len(known))
+
+
+def trend_report(rows, meta, days=14, now=0, multipliers=None, local=False, *, covered_from, seen=None, detail=False):
     """Daily buckets. `covered_from` is sources.profile_starts ({profile: epoch of its first row}), or one epoch for
     every profile; None or {} means no ledger (required: pass 0 to treat every day as covered). A day without calls
     that some profile's record does not reach is unknown (calls/weighted/tokens None, covered False); one with calls
     keeps them as a lower bound and names the missing profiles. A day whose rows all lack usage has weighted None.
     change_pct compares the last 7 days with the 7 before (sources.change_coverage). `seen`, a dict, receives
-    {day: profiles with calls} from the same pass."""
+    {day: profiles with calls} from the same pass. `detail` adds `agents` and `cache` to each covered day, for a chart."""
     days = max(1, min(int(days), MAX_DAYS))
     today = _day(now, local)
     dates = [today - datetime.timedelta(days=days - 1 - i) for i in range(days)]
@@ -224,7 +266,8 @@ def trend_report(rows, meta, days=14, now=0, multipliers=None, local=False, *, c
                         weighted=None if w is None else round(w), weighted_unknown_rows=w_unknown,
                         input_tokens=sums['input_tokens'] if rs else 0, output_tokens=sums['output_tokens'] if rs else 0,
                         cache_read_share=_cache_share(rs), **({'unrecorded_profiles': missing} if missing else {}),
-                        **({'unknown_rows': unreported} if unreported else {})))  # calls without the field: its sum is a lower bound
+                        **({'unknown_rows': unreported} if unreported else {}),  # calls without the field: its sum is a lower bound
+                        **(dict(agents=_by_agent(rs, meta, multipliers), cache=_cache_day(rs, meta, multipliers)) if detail else {})))
     pct, pct_bounds, uncovered, silent = None, None, [], []
     if days >= 14:
         earlier, later = ({r['profile'] for d in part for r in by[d]} for part in (dates[-14:-7], dates[-7:]))

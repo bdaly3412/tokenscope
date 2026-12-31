@@ -73,7 +73,7 @@ SDK_HELPERS = {'setup_key', 'setup_hash', 'setup_word', 'validate', 'ledger_path
                'folder_id', 'last_read', 'checkpoint_path', 'file_key', 'file_mark', 'load_checkpoint', 'save_checkpoint'}
 # every route is a part of one of three pages, each of which shows /trust above all of them
 PAGE_ROUTES = {'overview', 'models', 'sessions', 'trend', 'anomalies', 'tools', 'waste', 'optimise', 'recommendations',
-               'context', 'windows'}
+               'context', 'windows', 'composition'}
 
 
 def commands(parser=None, path=()):

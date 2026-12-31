@@ -48,16 +48,16 @@ Each profile's record starts at its own first row ([who is counted](measurement.
 
 The usage of Claude Code, Codex and OpenCode is copied from their own files into TokenScope's ledgers. A report, the dashboard (when it starts, when the page opens and when you press Refresh) and an MCP tool do this first, for the files that changed. You need `tokenscope ingest` only in scripts, for a folder that is not the default, or to read every file again. Agents that Hermes, the SDK or OTLP record are written live and need no update.
 
-The last line of a text report, a line on the dashboard page and the `updates` field of an MCP result say when each agent was last brought up to date. That is the time of the last read that took in every new file. With `--json` nothing is added to the output; if the update did not work, one line on stderr says so.
+The last line of a text report, `tokenscope health`, the bar of the dashboard and the `updates` field of an MCP result say when each agent was last brought up to date. That is the time of the last read that took in every new file. With `--json` nothing is added to the output; if the update did not work, one line on stderr says so.
 
 **Which agents.** Only one that this home has already ingested, from the folder in use now. `tokenscope init` or `tokenscope ingest <agent>` adds one.
 
 - A demo home, and a ledger filled only by the SDK, OTLP or Hermes, is left exactly as it is.
-- The ledger notes a hash of the folder its calls came from together with its own path. If `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `OPENCODE_DATA_DIR` (or `XDG_DATA_HOME`) now point elsewhere, or you ingested with `--claude-dir`, `--codex-dir` or `--opencode-dir`, or the home was copied or moved, nothing is read and the report says so. Set the variable, or run `tokenscope ingest <agent>` once to use the new folder.
-- A ledger written by an earlier version has no such note. Run `tokenscope ingest <agent>` once.
+- The ledger notes the folder its calls came from, as a hash made with the home's [key](projects.md#the-key). If `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `OPENCODE_DATA_DIR` (or `XDG_DATA_HOME`) now point elsewhere, or you ingested with `--claude-dir`, `--codex-dir` or `--opencode-dir`, or the home was copied or moved, nothing is read and the report says so. Set the variable, or run `tokenscope ingest <agent>` once to use the new folder.
+- A ledger written by an earlier version has no such note. It is taken up by itself when two things hold: it is in the home you use without `--home`, and every session it recorded is in the agent's folder. Agents name sessions at random, so they came from there. Else the report says to run `tokenscope ingest <agent>` once, for example because old transcripts are gone.
 - Where a report takes `--profile`, only the profiles you name are updated, unless the report reads others as well. With `--db` nothing is updated.
 
-**What it does.** It compares the size and time of each file with those of the last read. If something changed, one background ingest reads those files only. It shares the lock of the [plugin hooks](plugins.md), so two never run at once, and a call read twice is counted once. An agent looked at less than 60 seconds ago is not looked at again, except by the Refresh button. If nothing changed for a day it runs anyway, so that calls past [their time](sdk.md#calls-read-from-an-agents-own-files) are deleted.
+**What it does.** It compares the size and time of each file with those of the last read. If something changed, one background ingest reads those files only. Codex and OpenCode sessions that changed are also [compared with their own totals](measurement.md#calls-that-were-never-recorded); an OpenCode session is read whole for that. It shares the lock of the [plugin hooks](plugins.md), so two never run at once, and a call read twice is counted once. An agent looked at less than 60 seconds ago is not looked at again, except by the Refresh button. If nothing changed for a day it runs anyway, so that calls past [their time](sdk.md#calls-read-from-an-agents-own-files) are deleted.
 
 **When it does not work,** the report shows what is stored and says why: another ingest holds the lock, a file cannot be read, the home cannot be written, or time ran out. A report waits 2 seconds at most. A slower ingest continues in the background, and the next report has its calls.
 
@@ -73,16 +73,16 @@ The last line of a text report, a line on the dashboard page and the `updates` f
 | `hook` | no | it is itself a background ingest |
 | `export` | no | it copies the ledger as it is, so two exports of the same ledger are equal. Run `ingest` before it |
 | `share` | no | what leaves your machine is what your reports showed you, not something newer |
-| `status`, `doctor`, `health`, `stats`, `diagnose`, `cachebust` | no | they show the state they find |
+| `status`, `doctor`, `health` (and `sdk.home_health`), `stats`, `diagnose`, `cachebust` | no | they show the state they find |
 
-**Measured** on synthetic data (Linux, 24 cores, Python 3.13; 60,000 calls per agent; 2,000 transcripts and 2,000 rollouts, 517 MB with a 60,000-message OpenCode database), December 2026. The time added to a report:
+**Measured** on synthetic data (Linux, 24 cores, Python 3.13; 60,000 calls per agent in 2,000 sessions; 705 MB of transcripts, rollouts and an OpenCode database), December 2026. The time added to a report:
 
 | Case | Added |
 | --- | --- |
 | looked less than 60 s ago | under 0.01 s |
-| nothing new, all three agents | 0.10 to 0.13 s |
-| one changed file or message in one agent | 0.20 to 0.27 s |
-| 200 changed files in each of two agents | 0.7 s |
-| every file must be read again | 2.0 s, the limit; the ingest ended in the background about 2 s later |
+| nothing new, all three agents | 0.07 to 0.11 s |
+| one changed file or session in one agent | 0.18 to 0.34 s; 1.1 s once, when a ledger was added to the daily history for the first time |
+| 200 changed files in each of two agents | 0.5 s |
+| every file must be read again, as after an update from the last release | 2.0 s, the limit; the rest took 3 s in the background |
 
-The limit is 2 seconds: the ordinary cases took less than a sixth of it here, which leaves room for slower machines and larger histories.
+The limit is 2 seconds: the ordinary cases took less than a fifth of it here, which leaves room for slower machines and larger histories.

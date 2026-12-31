@@ -51,7 +51,7 @@ MAX_HANDLERS = 16
 HEADER_DEADLINE = 5.0  # seconds from accept to a fully read request line + headers (slowloris)
 REVALIDATE_MIN = 5.0  # an unknown source re-reads the ledger list at most this often
 TOKEN_HEADER = 'X-TokenScope-Token'
-KNOWN_LABELS = {'agent:claude-code': 'Claude Code', 'agent:codex': 'Codex'}
+KNOWN_LABELS = {'agent:claude-code': 'Claude Code', 'agent:codex': 'Codex', 'agent:opencode': 'OpenCode'}
 
 # route -> (default days or None when the builder takes none, builder(home, only, days, now), cached)
 ROUTES = {
@@ -60,9 +60,10 @@ ROUTES = {
     'overview': (7, lambda h, o, d, n: dd.overview(h, o, d, n), True),
     'models': (7, lambda h, o, d, n: dd.models(h, o, d, n), True),
     'sessions': (7, lambda h, o, d, n: dd.sessions(h, o, d, n, profile_calls=True), True),
-    'trend': (14, lambda h, o, d, n: dd.trend(h, o, d, n), True),
+    'trend': (14, lambda h, o, d, n: dd.trend(h, o, d, n, detail=True), True),
     'anomalies': (28, lambda h, o, d, n: dd.anomalies_report(h, o, d, n), True),
     'tools': (7, lambda h, o, d, n: dd.tools(h, o, d, n, trips=True), True),
+    'composition': (7, lambda h, o, d, n: dd.composition(h, o, d, n), True),
     'waste': (7, lambda h, o, d, n: dd.waste(h, o, d, n), True),
     'optimise': (7, lambda h, o, d, n: dd.optimise(h, o, d, n), True),
     'recommendations': (7, lambda h, o, d, n: dd.recommendations(h, o, d, n, context=False), True),

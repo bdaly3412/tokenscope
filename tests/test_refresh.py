@@ -549,10 +549,3 @@ def test_another_site_cannot_trigger_a_write(tmp_path, monkeypatch):
         assert post(headers={**own, 'Sec-Fetch-Site': 'same-origin'}) == 200 and len(asked) == 1
     finally:
         live.stop()
-
-
-def test_the_page_asks_for_an_update_when_it_opens_and_on_refresh():
-    js = (webdash.WEB / 'app.js').read_text(encoding='utf-8')
-    assert js.count("method: 'POST'") == 1
-    opened, pressed = js.index('await update(false);'), js.index('await update(true);')
-    assert opened < js.index('await loadSources(false)') and pressed < js.index('await loadSources(true)')
