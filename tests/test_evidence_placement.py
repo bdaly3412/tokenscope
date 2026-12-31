@@ -3,6 +3,7 @@
 Losing early calls, session ids or a task's link moves things between sides, days and groups. That may withdraw a claim,
 never make or flip one. Rows go through the real writer into SQLite, reports come from the CLI.
 """
+import itertools
 import json
 import random
 import sqlite3
@@ -2286,3 +2287,92 @@ def test_a_rebuild_whose_call_lost_its_session_id_is_not_taken_for_none(tmp_path
     assert sql(home, f'UPDATE requests SET session_id = NULL WHERE {rebuilt} AND CAST(started_at - ? AS INTEGER) % 60 >= 15', CHANGE + DAY) == 20
     r = verdict(home, capsys)
     assert not r['verdict'].startswith('improved') and r['after']['compression_unreported'] == 20
+
+
+# --- 15. lost records that turned an inconclusive experiment into an improved one (#279) ---------------------------------
+
+MAY_HAVE_MOVED = 'inconclusive (control may have moved similarly)'
+BUSY = {'its calls': lambda home: sql(home, 'DELETE FROM requests', profile='busy'),
+        'its ledger': lambda home: (home / 'profiles' / 'busy' / 'tokenscope' / 'ledger.sqlite3').unlink()}
+
+
+def aux_row(sid, kind, t, units):
+    return dict(main_row('p', sid, float(t)), kind=kind, ended_at=t + 1.0, model='m', aux_task=None, event_id=f'{sid}-{kind}-{t}',
+                input_tokens=round(units) + 1, output_tokens=0, cached_input_tokens=0, cache_write_tokens=0)
+
+
+def auxiliary_world(seed):
+    """Two periods in which a few dear auxiliary calls decide how wide the interval is."""
+    rng, meta, sides = random.Random(seed), {}, []
+    spread, f, known = rng.choice((0, .1, .3)), rng.choice((.55, .7, .8, 1.2, 1.35, 1.6)), rng.random() < .6
+    share, p, most, uneven = rng.choice((1, 3, 8)), rng.choice((.08, .2, .6)), rng.choice((1, 4, 12)), rng.choice((0, .7, 1.4))
+    aux, step, n, linked = rng.choice((f, f, 1)), rng.choice((60, 900, 7200, 20_000)), rng.choice((12, 30, 45)), rng.random() < .6
+    for side, g, ag in ((0, 1, 1), (1, f, aux)):
+        rows = []
+        for i in range(n):
+            t0, size, sid = side * 10_000_000 + i * step + DAY * (i % 4), rng.lognormvariate(0, spread), f's{side}-{i}'
+            t = t0
+            for k in range(rng.randint(1, 3)):
+                t = t0 + k * 20
+                rows.append(aux_row(sid, 'main', t, 1000 * g * size))
+            if rng.random() < p:
+                for _ in range(rng.randint(1, most)):
+                    t += 5
+                    rows.append(aux_row(sid, 'auxiliary', t, 1000 * share * ag * rng.lognormvariate(0, uneven) * (size ** 2 if linked else 1)))
+            if known:
+                meta[sid] = listed('p', started=t0 - 1, last=t, calls=None)
+        sides.append(sorted(rows, key=lambda r: r['started_at']))
+    return rng, sides, meta
+
+
+def erase_auxiliary(rows):
+    for r in rows:
+        r['session_id'] = r['session_id'] if r['kind'] == 'main' else None
+
+
+@pytest.mark.parametrize('first', range(0, 150, 30))
+def test_auxiliary_calls_that_lose_their_session_id_create_no_claim(first):
+    """Read as units of their own they narrowed the interval: 4 of these 150 worlds then made a claim that is not there."""
+    said, tried = lambda sides, meta: ex.compare(*(ex.window_metrics(r, meta, {}, 0, 1e9) for r in sides))['verdict'], 0
+    for seed in range(first, first + 30):
+        rng, sides, meta = auxiliary_world(seed)
+        if said(sides, meta).startswith(('improved', 'worse')):
+            continue
+        tried += 1
+        for i in rng.choice(((0,), (1,), (0, 1), (0, 1))):
+            erase_auxiliary(sides[i])
+        assert not said(sides, meta).startswith(('improved', 'worse')), seed
+    assert tried >= 10
+
+
+def test_every_way_to_share_out_calls_of_unknown_session_spreads_them_less():
+    """Against each way of giving up to 5 calls to 4 sessions, some of which had ended or not begun."""
+    def spread(costs, counts, ratio):
+        return sum((c - ratio * n) ** 2 for c, n in zip(costs, counts))
+    tried = 0
+    for seed in range(400):
+        rng = random.Random(seed)
+        side = [(rng.choice((100, 500, 1000, 4000)), rng.randint(0, 4)) for _ in range(4)]
+        calls = [(rng.choice((10, 300, 3000)), [i for i in range(4) if rng.random() < .6] or [0]) for _ in range(rng.randint(1, 5))]
+        used, counts, total = [c for c, _ in side], [n for _, n in side], sum(c for c, _ in calls)
+        if not sum(counts):
+            continue
+        ratio, most = (sum(used) + total) / sum(counts), ex._attach(side, [sum(c for c, may in calls if i in may) for i in range(4)], total)
+        assert sum(most) == pytest.approx(sum(used) + total)
+        for way in itertools.product(*(may for _, may in calls)):
+            costs = list(used)
+            for (c, _), i in zip(calls, way):
+                costs[i] += c
+            assert spread(costs, counts, ratio) <= spread(most, counts, ratio) * (1 + 1e-9), seed
+            tried += 1
+    assert tried > 500
+
+
+def test_a_frozen_window_keeps_what_its_calls_without_a_session_may_be():
+    _, sides, meta = auxiliary_world(3)
+    erase_auxiliary(sides[0])
+    m = dict(ex.window_metrics(sides[0], meta, {}, 0, 1e9), no_longer_stored_before=None)
+    back = ex.thaw(json.loads(json.dumps(ex.freeze(m))))
+    assert m['_adrift'] and all(ex._side(back, dear, True) == ex._side(m, dear, True) for dear in (True, False))
+    old = {k: v for k, v in ex.freeze(m).items() if k != '_adrift'}  # by a version that did not set them apart
+    assert ex._side(ex.thaw(old), True, True) == [(u[2], u[3], u[5]) for u in m['_units']]

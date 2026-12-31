@@ -15,7 +15,10 @@ import re
 import shutil
 import tempfile
 import time
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
+from itertools import accumulate
+from operator import itemgetter
 from pathlib import Path
 from statistics import mean, median
 
@@ -306,10 +309,11 @@ def _consumption(inw, meta, mult, weights, caps, lost, gaps):
     counts as an answer on the side said to be dear, and not on the side said to be cheap (_side). So does a `lost` call
     (window_metrics), which may have cost anything from 0 up. A session's gap raises the most it can have used and nothing else:
     the count stays that of the answers its source stored, so work moved into calls it does not store is a cost. A call without a session id is a unit of its own: compare()
-    makes no claim while a main call has none, so this is left for auxiliary calls, which routinely have none."""
-    units, price, n, spent = {}, {}, Counter(), 0.0
+    makes no claim while a main call has none. Auxiliary calls routinely have none: they come last, and _side() adds them to the
+    sessions that _adrift says may have made them."""
+    units, adrift, price, n, spent = {}, {}, {}, Counter(), 0.0
     for k, r in enumerate(inw):
-        u = units.setdefault(_unit(r, k), [0.0, 0.0, 0.0, 0.0, 0, 0])
+        u = (units if r['session_id'] or r['kind'] == 'main' else adrift).setdefault(_unit(r, k), [0.0, 0.0, 0.0, 0.0, 0, 0])
         model = model_of(r, meta)
         if model not in price:
             price[model] = _multiplier(model, mult), modelcaps.resolve(caps, model)[0]
@@ -336,19 +340,88 @@ def _consumption(inw, meta, mult, weights, caps, lost, gaps):
         u = units.setdefault(key, [0.0, 0.0, 0.0, 0.0, 0, 0])
         u[1], u[3], spent = u[1] + most, u[3] + most, spent + most
     beyond = sum(gaps.values())
+    reach = _reach(units, [(inw[k], u) for (_, _, k), u in adrift.items()], inw, meta) if adrift else None
+    units.update(adrift)
     sure, most, least = (sum(u[i] for u in units.values()) for i in (4, 5, 2))
     return dict(answered_calls=sure, outcome_unknown_calls=most - sure, failed_calls=n['failed'], transcript_calls=n['transcript'],
                 consumed_at_least=round(least), consumed_per_answered_call_at_least=round(least / most, 2) if most else None,
                 unbounded_answered_calls=n['blind', 'answer'], unbounded_failed_calls=n['blind', 'failed'],
                 unbounded_other_calls=n['blind', 'other'], calls_not_in_ledger=sum(lost.values()), capture_gap_sessions=len(gaps),
                 capture_gap_at_most=None if beyond == UNBOUNDED else round(beyond), _short={p for p, _ in lost},
-                _loggers={p for p, _ in lost}, _units=list(units.values()), _spent=spent, _rows=len(inw), _profiles={r['profile'] for r in inw})
+                _loggers={p for p, _ in lost}, _units=list(units.values()), _adrift=reach, _spent=spent, _rows=len(inw), _profiles={r['profile'] for r in inw})
+
+
+def _span(meta, key, last=None):
+    """From when to when the session (profile, id) may have made a call: what its own profile recorded, without an end that is not."""
+    began, seen = (outcomes._recorded(meta, key, k) or None for k in ('started', 'last'))
+    if seen is None or began is not None and seen < began:
+        return -UNBOUNDED if began is None else began, UNBOUNDED
+    return -UNBOUNDED if began is None else began, max(seen, last or seen) + outcomes.EARLY_S
+
+
+def _reach(units, calls, inw, meta):
+    """[[least, most]] for each of the `units`: what the auxiliary `calls` without a session id, [(row, its unit)], that it may
+    have made have used together. A call summed up by day (history.py) says its day only."""
+    last, by = {}, defaultdict(list)
+    for r in inw:
+        if r['session_id']:
+            last[session_key(r)] = max(r['started_at'], last.get(session_key(r), r['started_at']))
+    for r, u in calls:
+        by[r['profile'], 43200 if str(r.get('event_id') or '').startswith('day-') else 0].append((r['started_at'], u[2], u[3]))
+    sums = {k: (sorted(t for t, *_ in v), [list(accumulate(x, initial=0)) for x in zip(*(
+        (lo, 0 if hi == UNBOUNDED else hi, hi == UNBOUNDED) for _, lo, hi in sorted(v)))]) for k, v in by.items()}
+    out = []
+    for key in units:
+        began, end = _span(meta, key, last.get(key))
+        both = [0.0, 0.0]
+        for slack in (0, 43200) if key[1] else ():
+            if (key[0], slack) in sums:
+                at, parts = sums[key[0], slack]
+                i, j = bisect_left(at, began - slack), bisect_right(at, end + slack)
+                lo, hi, open_ = (x[max(i, j)] - x[i] for x in parts)
+                both = [both[0] + lo, UNBOUNDED if open_ else both[1] + hi]
+        out.append(both)
+    return out
+
+
+def _attach(side, reach, total):
+    """The costs of the units `side`, [(cost, count)], with the `total` used by calls of unknown session shared out so that no way of giving each
+    call to a session that may have made it (`reach`: the most each unit can get) spreads the units further around their ratio.
+
+    The variance of the ratio grows with the sum of (cost - ratio x count)^2. A unit that is `above` the ratio by a and gets x adds
+    x(2a + x) to that, at most x(2a + reach), so filling up the units with the largest 2a + reach gives a sum that no real way exceeds. The last
+    one may be filled in part and then add less than that: the difference is made up by moving cost between two units, which
+    leaves the total as it was."""
+    count, used = sum(n for _, n in side), sum(c for c, _ in side) + total
+    if used == UNBOUNDED:  # no claim can rest on this side
+        return [UNBOUNDED] * len(side)
+    ratio = used / count if count else 0
+    above, left, short = [c - ratio * n for c, n in side], total, 0.0
+    most = [min(r, total) for r in reach]
+    top = max(range(len(side)), key=above.__getitem__)
+    for i in sorted(range(len(side)), key=lambda i: -(2 * above[i] + most[i])):
+        x = min(most[i], left)
+        short += x * (most[i] - x)
+        above[i], left = above[i] + x, left - x
+    above[top] += left  # no session of this period made these
+    hi, lo = (pick(range(len(side)), key=above.__getitem__) for pick in (max, min))
+    if short and hi != lo:
+        gap = above[hi] - above[lo]
+        move = (math.sqrt(gap * gap + 2 * short) - gap) / 2
+        above[hi], above[lo] = above[hi] + move, above[lo] - move
+    return [x + ratio * n for x, (_, n) in zip(above, side)]
 
 
 def _side(m, dear, everything=False):
-    """One side of a claim about cost per answered main call: what those calls used, or everything consumed."""
+    """One side of a claim about cost per answered main call: what those calls used, or everything consumed. An auxiliary call
+    without a session id may be of any session that ran then, so it is no unit: read as one it would narrow the interval."""
     lo, hi, n = 2 if everything else 0, 3 if everything else 1, 5 if dear else 4
-    return [(u[lo], u[hi], u[n]) for u in m['_units'] if everything or u[5]]
+    units, reach = m['_units'], m.get('_adrift')  # a window frozen before calls were set apart has none
+    if everything and reach:
+        units, calls, end = units[:len(reach)], units[len(reach):], 2 if dear else 3
+        cost = _attach([(u[end], u[n]) for u in units], [r[end - 2] for r in reach], sum(u[end] for u in calls))
+        return [(c, c, u[n]) for c, u in zip(cost, units)]
+    return [(u[lo], u[hi], u[n]) for u in units if everything or u[5]]
 
 
 def _best(m, dear, everything=False):
@@ -1202,7 +1275,8 @@ _SETS = ('_short', '_loggers', '_profiles')
 def freeze(m):
     """window_metrics as JSON: sets as lists, "no upper end" as null."""
     out = {k: sorted(v) if k in _SETS else v for k, v in m.items()}
-    out['_units'] = [[None if x == UNBOUNDED else x for x in u] for u in m['_units']]
+    for k in ('_units', '_adrift'):
+        out[k] = m[k] and [[None if x == UNBOUNDED else x for x in u] for u in m[k]]
     out['_spent'] = None if m['_spent'] == UNBOUNDED else m['_spent']
     return out
 
@@ -1210,9 +1284,10 @@ def freeze(m):
 def thaw(d):
     """The metrics freeze() wrote. KeyError, TypeError or ValueError when they are not whole."""
     out = {k: set(v) if k in _SETS else v for k, v in d.items()}
-    out['_units'] = [[UNBOUNDED if x is None else x + 0 for x in u] for u in d['_units']]
+    for k in ('_units', '_adrift'):  # _adrift: not in a window frozen by an earlier version
+        out[k] = d.get(k) and [[UNBOUNDED if x is None else x + 0 for x in u] for u in d[k]]
     out['_spent'] = UNBOUNDED if d['_spent'] is None else d['_spent'] + 0
-    if any(len(u) != 6 for u in out['_units']) or any(len(x) != 2 for x in d['_per_session']) or len(d['_rebuild']) != 4:
+    if any(len(u) != 6 for u in out['_units']) or any(len(u) != 2 for u in out['_adrift'] or ()) or any(len(x) != 2 for x in d['_per_session']) or len(d['_rebuild']) != 4:
         raise ValueError('not a frozen window')
     for k in (*_SETS, '_sessions', '_rows', 'active_days', 'answered_calls', 'model_mix', 'calls_without_session', 'calls_not_in_ledger'):
         out[k]
