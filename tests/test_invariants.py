@@ -380,6 +380,7 @@ ALLOWED = [
     (('codex',), None, r'repeated_file_reads|\bR02\b', 'Codex has no whole-file read tool (`capabilities`)'),
     (INGESTED, r'last_successful_ingestion_at|rows_sampled|capabilities\.@\.reasons|^notes|\.bytes$', None,
      'how the rows came here, and the reasons themselves'),
+    (('claude-code', 'codex'), r'prompt_start', None, 'Hermes does not record what a session starts with (`support.prompt_start.reason`)'),
     (INGESTED, r'(^|\.)main$', None, 'the main chat is the one of the default Hermes profile'),
 ]
 
@@ -430,16 +431,19 @@ def shrunk(before, after):
             yield path + '[]', len(doc)
         elif isinstance(doc, (int, float)) and not isinstance(doc, bool):
             yield path, doc
+    if set(after) == {'said'} != set(before):
+        return ['no answer at all']
     a, b = dict(sizes(before)), dict(sizes(after))
     return [f'{k}: {v} -> {b[k]}' for k, v in a.items() if k in b and abs(b[k]) < abs(v)]
 
 
 def new_words(before, after):
-    """What the second document says is missing and the first did not, in a sentence or in a field for it (`unreadable_ledgers`).
-    The label of a session without a project says nothing."""
+    """What the second document says is missing and the first did not, in a sentence or in a field for it (`unreadable_ledgers`,
+    `unmatched_sessions`). The label of a session without a project alone says nothing about, say, tool results."""
     old = set(walk(before))
-    return [v for k, v in walk(after) if (k, v) not in old and v and not str(v).startswith('unmatched') and (
-        re.search('unread|missing|incomplete|not_read', k) or isinstance(v, str) and SAYS.search(v))]
+    new = [(k, v) for k, v in walk(after) if (k, v) not in old and not str(v).startswith('unmatched')]
+    return [(k, v) for k, v in new if v is None and k.startswith('ledger_rows')  # `share`: the rows of this ledger are unknown
+            or v and (re.search('unread|missing|incomplete|not_read|unmatched', k) or isinstance(v, str) and SAYS.search(v))]
 
 
 def lose(h, agent, how):

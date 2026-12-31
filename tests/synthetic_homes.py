@@ -317,7 +317,7 @@ class Home:
         if name == 'export':
             doc = dict(rows=[json.loads(x) for x in out.splitlines()])
         else:
-            doc = Page(out).data if name == 'report' else json.loads(out)
+            doc = Page(out).data if name == 'report' else json.loads(out or '{}')  # nothing: it refused, `said` has the reason
         return dict(doc, said=self.stderr)
 
     def once(self, surface, agent=None):
