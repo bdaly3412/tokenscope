@@ -428,8 +428,11 @@ def _v2(args):
         oldest = now - (args.days + reach + 2) * 86400
         every = sources.load_attempts(home, None if tasks else only, None if tasks else oldest)  # the report keeps the answers
         rows = [r for r in every if r['started_at'] >= oldest and (not only or r['profile'] in only)]
-        data = anomalies.report(rows, sources.load_sessions(home), now, args.days, mult, args.local,
-                                covered_from=sources.profile_starts(home, only),
+        meta, starts = sources.load_sessions(home), sources.profile_starts(home, only)
+        data = anomalies.report(rows, meta, now, args.days, mult, args.local, covered_from=starts,
+                                # the daily history has UTC days; a ledger that cannot be read is not made up for by it
+                                past=None if args.local or lost else anomalies.past_of(
+                                    home, only, rows, starts, now, args.days, meta=meta, multipliers=mult, seasonal=args.seasonal),
                                 threshold=args.threshold or cfg.get('threshold', 3.5),
                                 min_baseline=args.min_baseline or cfg.get('min_baseline'), recent_days=args.recent_days,
                                 seasonal=args.seasonal, by_project=args.by_project, project_cfg=cfg, tasks=tasks, task_rows=every,
@@ -450,7 +453,12 @@ def _v2(args):
         print(json.dumps(data, indent=2) if args.json else text)
         if not args.fail_on_anomaly:
             return 0
-        return 1 if anomalies.has_high(data) else gate.UNKNOWN_STRICT if lost or late else 0  # "nothing unusual" was not established
+        if anomalies.has_high(data):
+            return 1
+        unknown = anomalies.not_judged(data, strict=True) if args.strict else []
+        for line in unknown:
+            print(f'tokenscope anomalies: {line}', file=sys.stderr)
+        return gate.UNKNOWN_STRICT if lost or late or unknown else 0  # "nothing unusual" was not established
     elif args.command == 'latency':
         from . import latency
 
@@ -492,7 +500,7 @@ def _v2(args):
                                      meta=sources.load_sessions(home, folders=False), route_limits=cfg.get('routes'))
         text = '\n'.join([f"weighted units ({data['label']}); reserve {data['interactive_reserve']:.0%} for interactive; "
                           'account not in ledgers, route = provider is the finest grain; limits from flags or limits.json, else unknown'] +
-                         [f"{route}: {n} used {attrib.used_text(w)}{_left_out(w['unknown_usage_calls'])} limit {w['limit']} pct {attrib.pct_text(w, 'pct_of_limit')} peak {_num(w['peak_in_data'])}"
+                         [f"{route}: {n} used {attrib.used_text(w)}{_left_out(w['unknown_usage_calls'])} limit {w['limit']} pct {attrib.pct_text(w, 'pct_of_limit')} peak {'at least ' if w['peak_lower_bound'] else ''}{_num(w['peak_in_data'])}"
                           for route, ws in data['routes'].items() for n, w in ws.items()])
     from . import health
 
@@ -589,7 +597,9 @@ def _experiment(args, parser):
             if found and findings.of_experiment(sources.hermes_home(args.home), args.name):
                 raise ValueError(f'experiment {args.name!r} is already recorded against a finding')
             e = ex.start(args.store, args.name, args.lever, args.from_, args.profile, args.note, sources.hermes_home(args.home))
-            print(json.dumps(e, indent=2) if args.json else f"recorded {e['name']}: {e['lever']} on {','.join(e['profiles'])} (config unchanged by tokenscope)")
+            home = sources.hermes_home(args.home)
+            print(json.dumps(dict(e, comparable=ex.comparable(home, e['profiles'], e['started_at'])), indent=2) if args.json else
+                  '\n'.join([f"recorded {e['name']}: {e['lever']} on {','.join(e['profiles'])} (config unchanged by tokenscope)", *ex.start_lines(e, home)]))
             if found:
                 _linked(findings.link(sources.hermes_home(args.home), found, 'period', e['name'], exp=findings.period(e)), args.json)
         elif args.action == 'link':
@@ -963,6 +973,8 @@ def build_parser():
                              help='result file (as for `outcomes`, repeatable): pass rate on flagged days vs baseline days')
             sub.add_argument('--recent-days', type=_positive_int, default=7, help='sessions active in the last N days (default 7)')
             sub.add_argument('--fail-on-anomaly', action='store_true', help='exit 1 when a HIGH anomaly is flagged (for cron)')
+            sub.add_argument('--strict', action='store_true',
+                             help='with --fail-on-anomaly: exit 4 when nothing is flagged but the last whole day, or every session, could not be judged')
         if name in ('trend', 'anomalies'):
             sub.add_argument('--local', action='store_true', help='local-time days (default UTC)')
         if name == 'whatif':
@@ -1718,6 +1730,8 @@ def _dispatch(args, parser, ingest_timeout, person):
                        'Hermes stops its hook within 5 s and deletes the digests it wrote since'}
         print(json.dumps(out, indent=2))
         return 0
+    if args.command == 'anomalies' and args.strict and not args.fail_on_anomaly:
+        _leaf(parser, args).error('--strict needs --fail-on-anomaly')
     if args.command in V2 and getattr(args, 'action', None) != 'inspect':
         return _v2(args)
     try:

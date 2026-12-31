@@ -25,7 +25,7 @@ FACTS = {
     'output_tokens_per_s.output_unknown': 'counts streamed calls only', 'output_tokens_per_s.too_short': 'timestamps',
     'baseline_days': 'days', 'days_scored': 'days', 'idle_days': 'days', 'uncovered_days': 'days', 'uncovered_days[]': 'days',
     'excluded_not_covered': 'periods', 'excluded_unknown': 'periods', 'periods_used': 'periods',
-    'metrics_scored': 'how much could be scored', 'common_profiles': 'how much could be compared',
+    'metrics_scored': 'how much could be scored', 'project_days.judged': 'how much could be judged', 'common_profiles': 'how much could be compared',
     'counts.ok': 'rules', 'compression_events': 'auxiliary calls', 'compression_experiments': 'stored experiments',
     'data_trust.undated_calls': 'rows by whether they have a usable start time; no usage counter',
     'model_resolved_from_state_db': 'calls', 'fingerprint_rows': 'calls', 'offset_s': 'a time',

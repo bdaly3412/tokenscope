@@ -10,6 +10,7 @@ from test_measurement_integrity import Ledger, cli, usage
 from tokenscope import compressexp as cx
 
 T0 = 1_800_000_000
+pytestmark = pytest.mark.usefixtures('after_the_data')
 # prompt, cache read, cache write, output: a configuration that halves every token class is cheaper at every price
 FULL, HALF = (1000, 600, 100, 100), (500, 300, 50, 50)
 

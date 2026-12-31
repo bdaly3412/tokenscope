@@ -4,16 +4,18 @@ import argparse
 import json
 import math
 import os
+import random
 import re
 import subprocess
 import sys
 import time
+import types
 from pathlib import Path
 
 import pytest
 
 from tokenscope import optimise as op
-from tokenscope import outcomes
+from tokenscope import outcomes, whatif
 
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = json.loads((ROOT / 'schemas' / 'recommendations.json').read_text(encoding='utf-8'))
@@ -1058,6 +1060,90 @@ def test_exposure_split_takes_only_the_later_calls_it_needs():
     r['later_calls'] = 9  # more later calls than the ledger has: the shortfall is unattributed, never guessed
     out = exposure_split(S(), [r])
     assert out['unattributed_tokens'] == 100 * (1 + 9 - 4) and out['cache_read_tokens'] == 150
+
+
+def split_by_walking(s, rs):
+    """The definition of exposure_split: for each result, every later call one by one."""
+    ix = s.calls_index()
+    read = write = fresh = unatt = 0.0
+    for r in rs:
+        n, later, ts = r['chars'] // 4, r['later_calls'], r['ts']
+        starts, calls = ix.get(r['session'], ([], []))
+        taken = [] if ts is None else [c for at, c in zip(starts, calls) if at > ts][:later]
+        unatt += n * (later - len(taken))
+        for c in taken:
+            inp, cr, cw = c['input_tokens'], c['cached_input_tokens'], c['cache_write_tokens']
+            if not inp or cr is None or cw is None:
+                unatt += n
+                continue
+            fr, fw = min(cr, inp) / inp, min(cw, inp - min(cr, inp)) / inp
+            read, write, fresh = read + n * fr, write + n * fw, fresh + n * (1 - fr - fw)
+    known = not unatt or read or write or fresh
+    return [round(x) if known else None for x in (read, write, fresh)] + [round(unatt)]
+
+
+def random_session(rng, n=60):
+    """(calls, tool results): equal timestamps, sizes and cache counters that are missing, results cut short by a compaction."""
+    at, rows, results = T0, [], []
+    for i in range(n):
+        at += rng.choice((0, 0, 1, 60))
+        size = rng.choice((None, 0, 100, rng.randrange(1, 200_000), rng.randrange(1, 200_000)))
+        rows.append(dict(row('s', i, at, size or 0), input_tokens=size, cached_input_tokens=rng.choice((None, 0, (size or 0) // 3, size or 0, (size or 0) + 5)),
+                         cache_write_tokens=rng.choice((None, 0, (size or 0) // 2))))
+        for _ in range(rng.randrange(3)):
+            cut = rng.random() < 0.5
+            results.append(dict(session=rng.choice(('s', 's', 's', 'gone')), tool='read_file', chars=rng.randrange(60_000), path=None, bounded=cut,
+                                ts=rng.choice((None, at, at, at + 0.5)), later_calls=rng.randrange(4) if cut else n - i + rng.randrange(3)))
+    return rows, results
+
+
+def test_exposure_split_is_what_walking_every_later_call_gives():
+    known = 0
+    for seed in range(60):
+        rows, results = random_session(random.Random(seed))
+        s = snap(rows=rows, results=results)
+        got = op.exposure_split(s, s.rs)
+        assert [got[k] for k in ('cache_read_tokens', 'cache_write_tokens', 'uncached_tokens', 'unattributed_tokens')] == split_by_walking(s, s.rs), seed
+        known += bool(got['cache_read_tokens'] and got['unattributed_tokens'])
+    assert known == 60  # both parts were put to the test every time
+
+
+class Counted(float):
+    """A start time that counts how often it is compared."""
+    n = 0
+
+    def _count(name):
+        def compare(self, other):
+            Counted.n += 1
+            return getattr(float, name)(self, other)
+        return compare
+    __lt__, __le__, __gt__, __ge__ = map(_count, ('__lt__', '__le__', '__gt__', '__ge__'))
+
+
+@pytest.mark.parametrize('report', ['exposure_split', 'whatif', 'profile --session'])
+def test_a_report_does_not_walk_through_a_session_again_for_each_tool_result(report):
+    """#256: a session of 8,900 calls took minutes. The work is counted, so a slow machine changes nothing."""
+    reads = [0]
+
+    class Call(dict):
+        def __getitem__(self, key):
+            reads[0] += 1
+            return dict.__getitem__(self, key)
+
+    def work(n):
+        rows = [Call(row('s', i, T0 + i, 50_000, read=40_000, write=10_000), started_at=Counted(T0 + i)) for i in range(n)]
+        results = [dict(session='s', tool='read_file', chars=90_000, path=None, bounded=False, ts=T0 + i + 0.5, later_calls=n - i - 1) for i in range(n)]
+        s = types.SimpleNamespace(calls_index=lambda: {'s': ([r['started_at'] for r in rows], rows)})
+        reads[0] = Counted.n = 0
+        if report == 'exposure_split':
+            assert op.exposure_split(s, results)['unattributed_tokens'] == 0
+        elif report == 'whatif':
+            whatif.whatif(rows, results, {}, 7)
+        else:
+            assert len(op.profile.build(rows, {}, results, session='s')['timeline']) == n
+        return reads[0] + Counted.n
+    small, large = work(200), work(800)
+    assert large < 6 * small, f'{small} steps for 200 calls, {large} for 800'
 
 
 def test_a_call_that_lacks_one_counter_is_not_said_to_have_reported_no_usage():

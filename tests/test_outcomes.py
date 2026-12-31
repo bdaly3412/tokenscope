@@ -9,6 +9,7 @@ from tokenscope.cli import main
 from tokenscope.core import record
 
 NOW = 1_800_000_000.0
+pytestmark = pytest.mark.usefixtures('after_the_data')
 
 
 def call(db, n, sid, start, out=1000):

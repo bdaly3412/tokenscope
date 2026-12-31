@@ -21,6 +21,7 @@ import importlib.util
 import os
 import sys
 import threading
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Annotated
 
@@ -236,6 +237,7 @@ CACHE_STALE = 900
 # under ~1 MB; keys are route x profile set x clamped days (a profile switch can never hit another profile's entry). One computation per key at a time (single flight).
 ROUTE_CACHE_MAX = 256
 _route_cache = None
+_route_turns = None
 _init_guard = threading.Lock()
 SCAN_IDLE_GRACE = 5.0  # seconds without a running route before the shared scans are released
 _active = 0  # routes running right now
@@ -253,6 +255,16 @@ def _routes():
     _route_cache.ttl = CACHE_TTL  # a no-op unless CACHE_TTL changed (then entries stored under the old TTL go)
     _route_cache.stale = CACHE_STALE
     return _route_cache
+
+
+def _turns():
+    global _route_turns
+    if _route_turns is None:
+        with _init_guard:
+            if _route_turns is None:
+                from tokenscope.fanout import Turns
+                _route_turns = Turns()
+    return _route_turns
 
 
 def _release_scans():
@@ -406,7 +418,8 @@ def _v2(refresh, name, profile, scope, days, build, fresh=None):
         days = dashboard_data.clamp_days(days)
 
         def compute():
-            return {"status": "ok", "scope": info, **build(dashboard_data, root, only, days)}
+            with nullcontext() if name in dashboard_data.NO_TURN else _turns().turn(heavy=name in dashboard_data.HEAVY):
+                return {"status": "ok", "scope": info, **build(dashboard_data, root, only, days)}
         with _busy():
             # context carries chat age: never cached. Everything else is cached per route + profile set + days:
             # fresh for CACHE_TTL, then served stale (labelled `data_age_s`) for up to CACHE_STALE while ONE background

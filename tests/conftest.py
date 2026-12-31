@@ -1,6 +1,7 @@
 import importlib.util
 import os
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -89,6 +90,14 @@ def _no_real_agent_data(monkeypatch, tmp_path_factory):
     empty = tmp_path_factory.getbasetemp() / 'no-agent-data'
     for name in ('CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'OPENCODE_DATA_DIR', 'XDG_DATA_HOME'):
         monkeypatch.setenv(name, str(empty))
+
+
+@pytest.fixture
+def after_the_data(monkeypatch):
+    """For tests that write their calls around a fixed time, 1.8e9: the clock is past it, whatever the real one says. A call later
+    than the clock has no usable start time and is in no report."""
+    real = time.time
+    monkeypatch.setattr(time, 'time', lambda: max(real(), 1_800_000_000 + 86400))
 
 
 @pytest.fixture(autouse=True)

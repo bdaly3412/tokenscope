@@ -16,6 +16,7 @@ those and waits LIMIT seconds for it at most. It never raises and never fails th
 import json
 import os
 import sqlite3
+import stat
 import sys
 import threading
 import time
@@ -27,6 +28,7 @@ from . import claudecode, codex, core, hookrun, opencode, sdk, sources
 
 SWITCH = 'TOKENSCOPE_AUTO_INGEST'
 LIMIT = 2.0  # seconds a report waits at most; docs/commands.md has the measurements behind it
+WAIT = 60.0  # the same for a command whose exit code or kept result is the answer (`decides`)
 PAUSE = hookrun.DEBOUNCE_SECONDS
 DAY = 86400
 AGENTS = {'claude-code': ('Claude Code', claudecode, 'CLAUDE_CONFIG_DIR'), 'codex': ('Codex', codex, 'CODEX_HOME'),
@@ -40,18 +42,20 @@ WHY = {
     'failed': 'the automatic update failed; `tokenscope ingest {agent}` says why',
     'unreadable': 'some of its files could not be read; `tokenscope ingest {agent}` counts them',
     'read_only': 'the TokenScope folder cannot be written',
+    'ledger_unreadable': 'its ledger could not be read; `tokenscope health` checks it',
     'missing': 'its folder was not found',
     'other_folder': 'its calls came from another folder than the one in use now. Set {variable}, or run `tokenscope ingest {agent}` '
                     'to use this one',
     'unlinked': 'run `tokenscope ingest {agent}` once: it is not known which folder its calls came from',
 }
-TROUBLE = ('running', 'busy', 'failed', 'unreadable', 'read_only')  # what went wrong in this run, said even beside JSON
+TROUBLE = ('running', 'busy', 'failed', 'unreadable', 'read_only', 'ledger_unreadable')  # what went wrong in this run, said even beside JSON
 
 # Commands that report usage and so bring it up to date first. docs/commands.md says why the others do not.
 REPORTS = {'today', 'week', 'models', 'sessions', 'trend', 'tools', 'projects', 'waste', 'windows', 'whatif', 'compress-audit',
            'anomalies', 'latency', 'context', 'profile', 'optimise', 'composition', 'history', 'report', 'check', 'outcomes',
            'counterfactual'}
 NESTED = {'budgets': {'suggest'}, 'experiment': {'report', 'stop', 'link'}, 'route': {'simulate', 'recommend'}, 'task': {'show'}}
+WAITS = {'check', 'anomalies', 'budgets', 'experiment', 'route'}  # they take --wait, and wait by themselves when `decides`
 EVERY_PROFILE = {'outcomes', 'counterfactual', 'anomalies', 'optimise', 'optimize'}  # --profile does not limit all they read
 
 
@@ -99,6 +103,8 @@ class _Agent:
         self.hooks = home / 'tokenscope' / 'hooks'
         self.lock, self.note = self.hooks / f'{name}.lock', self.hooks / f'{name}.auto'
         self.proc, self.waited, self.changed, self.ours = None, False, True, None
+        self.blind = False  # the ledger could not be read just now
+        self.ran = False  # an update that an earlier report started was still running
 
     def noted(self):
         try:
@@ -114,6 +120,8 @@ class _Agent:
         """Whether this ledger was filled from an agent's files. Sets the time it was last brought up to date, and the state
         when that rules out an update."""
         with core.reader(self.ledger) as db:
+            if db is None:
+                raise FileNotFoundError(self.ledger)
             read = sdk.file_meta(db).get('read')
             if type(read) is not dict or not read or not self.folder:
                 self.state = 'unlinked'  # by a version that did not note the folder, or the key of the note is gone
@@ -127,6 +135,19 @@ class _Agent:
         if self.state is None and not self.root.exists():
             self.state = 'missing'
         return True
+
+    def seen(self):
+        """look(), or `blind` when the ledger cannot be read. That may be over in a moment: on Windows an ingest that just ended or was
+        killed can still have it open. The caller tries again; a ledger that is damaged or not ours to read has its state at once."""
+        self.blind = False
+        try:
+            return self.look()
+        except Exception as exc:  # noqa: BLE001
+            self.blind = True
+            if (not isinstance(exc, (OSError, sqlite3.Error)) or self.ledger.exists() and not os.access(self.ledger, os.R_OK)
+                    or (getattr(exc, 'sqlite_errorcode', None) or 0) & 0xff in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)):
+                self.state = 'ledger_unreadable'
+            return True
 
     def link(self):
         """Whether every session of the calls read from files is in the folder in use now, so that they came from there."""
@@ -157,8 +178,9 @@ class _Agent:
         """Start the ingest once the lock is free, then see whether it has ended."""
         if self.proc is not None:
             if self.proc.poll() is not None:
-                self.look()
-                self.state = self.noted().get('result') or 'failed'
+                self.seen()
+                if not self.blind:
+                    self.state = self.noted().get('result') or 'failed'
             return
         hookrun._state_dir(self.home)
         now = time.time()
@@ -167,7 +189,9 @@ class _Agent:
             return
         try:
             if self.waited:  # whoever held the lock may have taken everything in
-                self.look()
+                self.seen()
+                if self.blind:
+                    return
                 self.check()
                 if not self.changed:
                     self.nothing_new(now)
@@ -176,34 +200,43 @@ class _Agent:
             self.write(tried=now)
             command = hookrun._python(hookrun._LOAD + 'from tokenscope.refresh import child; sys.exit(child(sys.argv[1:]))',
                                       'tokenscope.refresh')
-            self.proc = hookrun._popen([*command, self.name, str(self.home), str(self.root)], self.hooks)
+            self.proc = hookrun._popen([*command, self.name, str(self.home), str(self.root), str(os.getpid())], self.hooks)
             with suppress(OSError):
                 hookrun._hand_over(self.lock, self.proc.pid)
         finally:
             if self.proc is None:
-                self.lock.unlink(missing_ok=True)
+                hookrun._release(self.lock)
 
 
-def _agents(home, only):
-    """The agents of the home whose ledgers were filled from files, looked at."""
+def _agents(home, only, until):
+    """The agents of the home whose ledgers were filled from files, looked at. One whose ledger cannot be read, tried again until
+    then, is among them and says so: left out, it would pass for up to date."""
     for name, directory in sources.profile_dirs(home, only):
         ledger, agent = directory / 'tokenscope' / 'ledger.sqlite3', name.removeprefix('agent:')
         if name == agent or agent not in AGENTS or not ledger.is_file():
             continue
-        with suppress(OSError, sqlite3.Error):  # the report says itself that a ledger cannot be read
-            found = _Agent(home, agent, ledger)
-            if found.look():
-                yield found
+        found = _Agent(home, agent, ledger)
+        while filled := found.seen():
+            if not found.blind or found.state == 'ledger_unreadable':
+                break
+            if time.monotonic() >= until:
+                found.state = 'ledger_unreadable'
+                break
+            found.state = None
+            time.sleep(0.02)
+        if filled:
+            yield found
 
 
-def update(home, only=None, *, on=None, force=False, limit=None):
+def update(home, only=None, *, on=None, force=False, limit=None, longer=None):
     """Bring the agents of ``home`` up to date and return [{agent, label, state, updated_at, note}], one for each agent whose
-    ledger was filled from its files. ``force``: also when that was done less than PAUSE ago. ``on`` False only looks."""
+    ledger was filled from its files. ``force``: also when that was done less than PAUSE ago. ``on`` False only looks. ``longer``:
+    asked once, with the labels of the agents that are not done when the limit is over; returns the seconds to wait in all."""
     began, now = time.monotonic(), time.time()
     deadline, half = (began + (LIMIT if limit is None else limit) / d for d in (1, 2))
     home = Path(home).absolute()
     try:
-        agents = list(_agents(home, only))
+        agents = list(_agents(home, only, half))
     except Exception:  # noqa: BLE001 - never the reason a report fails
         return []
     todo, on = [], enabled() if on is None else on
@@ -216,6 +249,8 @@ def update(home, only=None, *, on=None, force=False, limit=None):
             a.state = 'off'
         if a.state is None and not force:
             a.rest(now)
+            if longer and a.state in TROUBLE:  # what a report was content with is no answer: see it through
+                a.ran, a.state = a.state == 'running', None
         if a.state is None:
             todo.append((a, linking, threading.Thread(target=a.link if linking else a.check, daemon=True)))
             todo[-1][2].start()
@@ -229,6 +264,7 @@ def update(home, only=None, *, on=None, force=False, limit=None):
             waiting.append(a)
         else:
             a.nothing_new(now)
+    pause = 0.01
     while waiting:
         for a in waiting:
             try:
@@ -238,11 +274,15 @@ def update(home, only=None, *, on=None, force=False, limit=None):
             except Exception:  # noqa: BLE001
                 a.state = 'failed'
         waiting = [a for a in waiting if a.state is None]
-        if not waiting or time.monotonic() >= deadline:
+        if not waiting:
             break
-        time.sleep(0.01)
+        if longer and time.monotonic() >= deadline:
+            deadline, longer, pause = began + longer([AGENTS[a.name][0] for a in waiting]), None, 0.1
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(pause)
     for a in waiting:
-        a.state = 'running' if a.proc else 'busy'
+        a.state = 'ledger_unreadable' if a.blind else 'running' if a.proc or a.ran else 'busy'
         if a.proc:  # the dashboard and the MCP server live on: a killed child nobody waits for looks alive, and so does its lock
             threading.Thread(target=a.proc.wait, daemon=True).start()
     return [entry(a) for a in agents]
@@ -256,7 +296,8 @@ def entry(a):
 
 
 def child(argv):
-    """The detached ingest: ``<agent> <home> <folder>``. Reads the files that changed, notes how it ended, frees the lock."""
+    """The detached ingest: ``<agent> <home> <folder> <pid of who started it>``. Reads the files that changed, notes how it
+    ended, frees the lock."""
     name, home, root = argv[0], Path(argv[1]), Path(argv[2])
     started, result, a = time.time(), 'failed', None
     core.WRITER_TIMEOUT = LIMIT  # a person's ingest or a hook may hold the ledger for a moment
@@ -276,7 +317,7 @@ def child(argv):
         if a is not None:
             with suppress(OSError):
                 a.write(tried=started, result=result)
-            hookrun._release(a.lock)
+            hookrun._release(a.lock, *argv[3:], wait=hookrun.RELEASE_WAIT_SECONDS)
     return 0
 
 
@@ -301,13 +342,22 @@ def line(entries, now=None):
 # ---- the command line ---------------------------------------------------------------------------------------------------
 
 def add_flags(commands):
-    """``--no-ingest`` on every command that brings the data up to date."""
+    """``--no-ingest`` on every command that brings the data up to date, ``--wait`` on those whose exit code or result is kept."""
+    def seconds(text):
+        value = float(text)
+        if not 0 <= value < 1e6:  # nor nan
+            raise ValueError
+        return value
     for name in {*REPORTS, *NESTED, 'dashboard', 'mcp'}:
         parser = commands.choices[name]
         for sub in ([p for a in parser._actions if type(a.choices) is dict for n, p in a.choices.items() if n in NESTED[name]]
                     if name in NESTED and name != 'budgets' else [parser]):
             sub.add_argument('--no-ingest', action='store_true',
                              help=f'show what is stored, without reading new agent files first ({SWITCH}=0 does it for every command)')
+            if name in WAITS and not sub.prog.endswith((' report', ' simulate')):
+                sub.add_argument('--wait', type=seconds, metavar='SECONDS',
+                                 help=f'wait at most this long for new agent files to be read (default {WAIT:g} where the exit code or a kept '
+                                      f'result depends on it, else {LIMIT:g}, which is also the least)')
 
 
 def applies(args):
@@ -316,6 +366,52 @@ def applies(args):
     if name == 'history':
         return action is None
     return name in REPORTS and action != 'inspect' or action in NESTED.get(name, ())
+
+
+def decides(args):
+    """Whether something goes by the exit code of this command, or it keeps what it finds: it then waits for the answer. A plain
+    `check` does not: it passes on unknown, and is what fits a hook."""
+    if args.command == 'anomalies':
+        return args.fail_on_anomaly or bool(getattr(args, 'strict', False))
+    return bool(args.command == 'check' and args.strict or args.command in ('budgets', 'route') and getattr(args, 'write', None)
+                or args.command == 'experiment' and args.action in ('stop', 'link'))
+
+
+def in_a_hook():
+    """Whether an agent runs this as its hook or status line, which must not take long. Agents write JSON to the stdin of those,
+    and no command here that updates first reads stdin, so it is still there. Claude Code also names the project in the environment."""
+    if os.environ.get('CLAUDE_PROJECT_DIR'):
+        return True
+    with suppress(Exception):  # no stdin, or one that cannot be asked
+        fd = sys.stdin.fileno()
+        if not (stat.S_ISFIFO(mode := os.fstat(fd).st_mode) or stat.S_ISSOCK(mode)):
+            return False
+        if os.name == 'nt':
+            import ctypes
+            import msvcrt
+            left = ctypes.c_ulong()
+            return bool(ctypes.windll.kernel32.PeekNamedPipe(ctypes.c_void_p(msvcrt.get_osfhandle(fd)), None, 0, None, ctypes.byref(left), None)
+                        and left.value)
+        import fcntl
+        import struct
+        import termios
+        return struct.unpack('i', fcntl.ioctl(fd, termios.FIONREAD, b'\0' * 4))[0] > 0
+    return False
+
+
+def patience(args):
+    """``longer`` of update() for this command: None when it answers with what it has after LIMIT."""
+    asked = getattr(args, 'wait', None)
+    if asked is None and (not decides(args) or in_a_hook()) or asked is not None and asked <= LIMIT:
+        return None
+
+    def longer(labels):
+        if asked is None and in_a_hook():  # its input may have come only now
+            return 0
+        most = WAIT if asked is None else asked
+        print(f"tokenscope: waiting for the new files of {', '.join(labels)} to be read, {most:g} seconds at most (--wait)", file=sys.stderr, flush=True)
+        return most
+    return longer
 
 
 def behind(args, until=None):
@@ -334,7 +430,11 @@ def around(args, run):
     """Bring the data up to date, run the report (which finds how that went in ``behind``), then say how old it is: in the text,
     or beside JSON and HTML on stderr when the update did not work."""
     only = None if args.command in EVERY_PROFILE | set(NESTED) else getattr(args, 'profile', None)
-    told = update(sources.hermes_home(getattr(args, 'home', None)), only, on=enabled() and not args.no_ingest)
+    try:
+        told = update(sources.hermes_home(getattr(args, 'home', None)), only, on=enabled() and not args.no_ingest, longer=patience(args))
+    except KeyboardInterrupt:
+        print('tokenscope: stopped before an answer; the files are still read in the background', file=sys.stderr)
+        return 130
     args.updates = told
     code = run()
     if getattr(args, 'json', False) or getattr(args, 'stdout', False):

@@ -232,9 +232,10 @@ def test_summary_route_still_routed(api):
                                                     "/recommendations"}
 
 
-def test_idle_chat_never_leads_or_recommends(api):
+def test_idle_chat_never_leads_or_recommends(api, monkeypatch):
     from tokenscope import dashboard_data as dd, summary
     late = NOW + 7 * 3600  # everything in make_home is now more than 6 hours old
+    monkeypatch.setattr('time.time', lambda: late)
     r = dd.context(api.home, None, late)
     assert r["status"] == "idle" and all(c["status"] == "idle" for c in r["chats"]) and r["stale_s"] == summary.STALE_S
     assert "context" not in [x["kind"] for x in dd.recommendations(api.home, None, 7, late)["recommendations"]]
@@ -245,9 +246,10 @@ def test_idle_chat_never_leads_or_recommends(api):
     assert rec["evidence"]["profile"] == "coder" and rec["evidence"]["pct"] == 106  # >100%: the cap is not a hard limit
 
 
-def test_context_rec_is_never_served_from_the_recommendation_cache(api):
+def test_context_rec_is_never_served_from_the_recommendation_cache(api, monkeypatch):
     from tokenscope import dashboard_data as dd
     late = NOW + 7 * 3600
+    monkeypatch.setattr('time.time', lambda: late)
     cached = dd.recommendations(api.home, None, 7, late, context=False)  # what the route caches
     assert "context" not in [r["kind"] for r in cached["recommendations"]]
     call(api.home / "profiles" / "coder" / "tokenscope" / "ledger.sqlite3", 30, "kid3", late - 60, late - 59, 170_000)

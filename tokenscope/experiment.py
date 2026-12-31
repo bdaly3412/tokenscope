@@ -19,7 +19,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from statistics import mean, median
 
-from . import capture, claims, compress, modelcaps, outcomes, projects, sources
+from . import capture, claims, compress, history, modelcaps, outcomes, projects, sources
 from .attrib import _weighted
 from .diagnose import DEFAULT_WEIGHTS, _multiplier, usage_known
 from .measure import (UNBOUNDED, answered, bounds, cache_write, claim_bounds, figure, from_transcript, model_of, session_key,
@@ -151,6 +151,34 @@ def stop(path, name, now=None):
     return exp
 
 
+def comparable(home, profiles, start):
+    """Until when both periods of an experiment that began at `start` are stored whole: a report compares as much time before it as after,
+    so half of what the profile that keeps its calls for the shortest time keeps. dict(until, gone_at: when the last call from before
+    the change goes, profile, kept_seconds); None when nothing expires or no ledger says."""
+    limits = [(min(start + keep / 2, start + max(start - gone, 0)), start + keep, name, keep)
+              for name, (keep, gone) in history.keeps(home, profiles).items() if keep is not None]
+    return dict(zip(('until', 'gone_at', 'profile', 'kept_seconds'), min(limits))) if limits else None
+
+
+def _date(t):
+    return f'{datetime.datetime.fromtimestamp(t):%Y-%m-%d %H:%M}'
+
+
+def start_lines(exp, home, now=None):
+    """What `experiment start` says about how long the change can be judged, while its calls can still be kept."""
+    limit, now = comparable(home, exp['profiles'], exp['started_at']), now or time.time()
+    if limit is None:
+        return []
+    keep = f"{limit['profile']} keeps its calls for {limit['kept_seconds'] / 86400:g} days"
+    return [(f"compare it until {_date(limit['until'])}: {keep}, and a report needs as much time before the change as after it. "
+             if limit['until'] > now else f"the period before the change is no longer stored whole (since {_date(limit['until'])}): {keep}. ")
+            + f"Then the part it can still use gets shorter, and on {_date(limit['gone_at'])} nothing from before the change is left",
+            f'to compare for longer, keep the calls before they expire: {KEEP}']
+
+
+KEEP = ('run `TOKENSCOPE_STUDY=1 tokenscope init` once, and every ledger keeps its calls until you end the study. For another time set a longer '
+        'TOKENSCOPE_RETENTION_SECONDS before the calls are made')
+
 RESULT = ('verdict', 'note', 'rel', 'interval_rel', 'sessions', 'quality', 'outcomes', 'cost_per_accepted')
 
 
@@ -161,8 +189,9 @@ def home_id(home):
 
 def summary(r):
     """The lines of a report worth keeping after the ledger has lost the calls behind it."""
-    v, q = r['vs_same_length'], r['quality']
-    return dict(verdict=r['verdict'], note=v['note'], rel=v['rel'], interval_rel=v['interval_rel'], sessions=v['sessions'], quality=q['status'],
+    v, q, part = r['vs_same_length'], r['quality'], r['stored_comparison']
+    note = v['note'] + (f"; {_part_text(part)}" if part else '')
+    return dict(verdict=r['verdict'], note=note, rel=v['rel'], interval_rel=v['interval_rel'], sessions=v['sessions'], quality=q['status'],
                 outcomes=[q['before']['outcomes'], q['after']['outcomes']], cost_per_accepted=(q['cost_per_accepted'] or {}).get('result'))
 
 
@@ -436,8 +465,11 @@ def _rebuild(before, after):
 
 
 def _enough(before, after):
-    n = min(before['_sessions'], after['_sessions'])
-    return n >= MIN_SESSIONS or (n >= MIN_SESSIONS_DAYS and min(before['active_days'], after['active_days']) >= MIN_DAYS)
+    return _plenty((before['_sessions'], after['_sessions']), (before['active_days'], after['active_days']))
+
+
+def _plenty(sessions, days):
+    return min(sessions) >= MIN_SESSIONS or (min(sessions) >= MIN_SESSIONS_DAYS and min(days) >= MIN_DAYS)
 
 
 def _control(control, before, after):
@@ -492,10 +524,11 @@ def compare(before, after, control=None):
     out = dict(verdict='too little data', sessions=(before['_sessions'], after['_sessions']), days=(before['active_days'], after['active_days']),
                break_even_per_failed_call=None, diff=None, rel=None, interval_rel=None,
                note='need >=30 sessions each side, or >=10 sessions and >=3 active days each side')
+    if not _enough(before, after) and _deleted(before, after):  # more time cannot bring them back
+        return dict(out, verdict=DELETED, note=f'{_deleted(before, after)}, and too few are left to compare')
     if not _enough(before, after):
         loose = before['calls_without_session'] + after['calls_without_session']
         out['note'] += f'; {loose} calls without a session id do not count as sessions' if loose else ''
-        out['note'] += f'; {_deleted(before, after)}' if _deleted(before, after) else ''
         return out
     silent, bt, base = _missing(before, after), bootstrap(sb, sa), _ratio(sb) if sb else 0
     seen = bt is not None and base > 0
@@ -983,7 +1016,9 @@ def next_steps(r, short=(), missing=None):
             out.append('no ledger data before the start, so this can never conclude: revert the lever for a baseline period, '
                        f'`tokenscope experiment stop {name}`, then start a new experiment when you re-apply it')
         else:
-            out.append(f'keep it running: {sb} sessions before / {sa} after; need >=30 each side (or >=10 and >=3 active days)')
+            limit = r['comparable']
+            out.append(f'keep it running: {sb} sessions before / {sa} after; need >=30 each side (or >=10 and >=3 active days)'
+                       + (f". Both periods are stored whole until {_date(limit['until'])}: to run longer, {KEEP}" if limit and r['running'] else ''))
     if q['status'] == 'not checked':
         out.append(f"record one outcome per agent session: `tokenscope outcome record --id ID --passed|--failed --session SID` "
                    f"(or `tokenscope outcome run --session SID -- <your test command>`; without --session it only joins calls made "
@@ -1004,8 +1039,12 @@ def next_steps(r, short=(), missing=None):
     elif v.startswith('inconclusive (some usage unknown)'):  # a control cannot recover what was never reported
         out.append('some usage is unknown: find the provider or route that reports none, then compare windows without it')
     elif v.startswith(DELETED):
-        out.append('TokenScope deleted calls of these periods: `tokenscope history` compares periods from the daily sums it keeps for longer; '
-                   'for the next experiment set TOKENSCOPE_RETENTION_SECONDS to at least twice its length')
+        out.append('calls of these periods have been deleted, so running longer does not help')
+        out.append(f'for the next experiment, {KEEP}')
+        h = r['history']
+        out.append(f"`tokenscope history --days {h['days']}` can still answer" + (f", from {h['from_day']} on" if h['from_day'] else '')
+                   + ': its daily sums hold every day before and since the change' + ('' if r['running'] else ', but its later period ends today, not when you stopped') if h['can'] else
+                   f"`tokenscope history` cannot answer either: {h['why']}")
     elif v.startswith(NO_IDS):
         out.append('some calls name no session: record each with its session id (`session_id` in the SDK), then compare periods recorded that way')
     elif v == 'inconclusive (outcome store damaged)':
@@ -1043,7 +1082,37 @@ def _controls(rows, lost, affected, a, b):
     return [p for p, n in most.most_common() if n >= (top[0][1] if top else 1)]
 
 
-def report(exp, rows, meta, mult, home, control=None, now=None, tasks=None, outcomes_reason=None, missing=None):
+def _stored_part(exp, cut, length, again):
+    """The same report over the longest equal periods beside the change that are stored whole, or None: the change is the inner end of
+    both, and their length is set by the time up to which calls are gone (`cut`), never by what the calls say. It is an answer about these
+    periods only, so it stands beside the verdict and does not replace it. `again`: report() of an experiment."""
+    s = exp['started_at']
+    if cut is None or cut >= s:
+        return None
+    size = min(length, s - cut)
+    r = again(dict(exp, stopped_at=s + size))
+    v = r['vs_same_length']
+    return dict(before_from=s - size, change=s, after_to=s + size, days=round(size / 86400, 2), verdict=r['verdict'], quality=r['quality']['status'],
+                **{k: v[k] for k in ('note', 'rel', 'interval_rel', 'sessions')}, active_days=v['days'])
+
+
+def _part_text(p):
+    iv = '' if p['rel'] is None else f" {100 * p['rel']:+.1f}% (90% interval {100 * p['interval_rel'][0]:+.1f}..{100 * p['interval_rel'][1]:+.1f}%)"
+    return (f"only {p['days']:g} day{'s' * (p['days'] != 1)} each side of the change can still be compared whole ({_date(p['before_from'])} .. {_date(p['after_to'])}): "
+            f"{p['verdict']}{iv}; sessions {p['sessions'][0]}/{p['sessions'][1]}" + (f"; {p['note']}" if p['note'] else ''))
+
+
+def _history(home, exp, meta, now):
+    """Can `tokenscope history` compare the days since the change with as many before it? dict(days, can, why, from_day: None, or the day
+    from which on it can, because it compares a week at least)"""
+    last, change = history.day_of(now), history.day_of(exp['started_at'])
+    days = max(history.MIN_PERIOD, last - change)
+    why = (f'it compares {history.MAX_PERIOD} days at most' if days > history.MAX_PERIOD else
+           history.unrecorded(home, exp['profiles'], change - days, last, meta, now))
+    return dict(days=days, can=why is None, why=why, from_day=history.day_text(change + days) if change + days > last else None)
+
+
+def report(exp, rows, meta, mult, home, control=None, now=None, tasks=None, outcomes_reason=None, missing=None, *, _part=False):
     """tasks: outcome tasks (outcomes.load_store / load_tasks) for the quality guard; None = none recorded.
     rows: every attempt in the ledger. With only the recent ones, a long session seems to have lost its earlier calls.
     missing: refresh.missing, the newest usage that is not in the ledger yet. It could turn any verdict, so none is given."""
@@ -1100,8 +1169,14 @@ def report(exp, rows, meta, mult, home, control=None, now=None, tasks=None, outc
              project_mix_flag=None if moved is None else doubt == OTHER_WORK, capture=capture.beside(home, exp['profiles'], s - length), confounders=conf, config_warnings=config_warnings(exp, home),
              threshold=f'>=10% fewer weighted units per call, 90% interval excluding 0, no rise in compression-after-rebuilds, less spent per accepted task, and pass '
                        f'rate held: >={QUALITY_MIN} outcomes each side, 90% interval rules out a drop over {100 * QUALITY_MARGIN:.0f} points')
-    if missing and cmp_['verdict'] != 'too little data':
+    if missing and cmp_['verdict'] not in ('too little data', DELETED):
         r['verdict'] = NOT_READ
+    if _part:
+        return r
+    over = capture.gone_before(cut, exp['profiles'], s - length, e)
+    r['stored_comparison'] = _stored_part(exp, over, length, lambda x: report(x, rows, meta, mult, home, control, now, tasks, outcomes_reason, missing, _part=True))
+    r['comparable'] = comparable(home, exp['profiles'], s)
+    r['history'] = _history(home, exp, meta, now) if over is not None else None
     r['next'] = next_steps(r, sorted(before['_short'] | after['_short']), missing)
     return r
 
@@ -1111,7 +1186,7 @@ def status(exp, rows, meta, mult, home, now=None, tasks=None, outcomes_reason=No
     r = report(exp, rows, meta, mult, home, now=now, tasks=tasks, outcomes_reason=outcomes_reason)
     v, c = r['vs_same_length'], r['neutral_control']
     return dict(name=r['name'], lever=r['lever'], running=r['running'], days_elapsed=r['days_elapsed'], verdict=r['verdict'],
-                min_data='met' if v['verdict'] != 'too little data' else 'not met', sessions=v['sessions'],
+                min_data='met' if _plenty(v['sessions'], v['days']) else 'not met', sessions=v['sessions'],
                 rel=v['rel'], interval_rel=v['interval_rel'], control=c, quality=r['quality']['status'], next=r['next'], note=r['note'])
 
 
@@ -1271,6 +1346,8 @@ def render(r):
     iv = '' if v['interval_rel'] is None else f" {100 * v['rel']:+.1f}% (90% interval {100 * v['interval_rel'][0]:+.1f}..{100 * v['interval_rel'][1]:+.1f}%)"
     L.append(f"cost vs same-length before: {v['verdict']}{iv}; sessions {v['sessions'][0]}/{v['sessions'][1]}, active days "
              f"{v['days'][0]}/{v['days'][1]}" + (f"; {v['note']}" if v['note'] else ''))
+    if r['stored_comparison']:
+        L.append('  ' + _part_text(r['stored_comparison']))
     w = r['vs_14d_baseline']
     L.append(f"vs 14d baseline: {w['verdict']}" + ('' if w['rel'] is None else f" {100 * w['rel']:+.1f}% (90% {100 * w['interval_rel'][0]:+.1f}..{100 * w['interval_rel'][1]:+.1f}%)"))
     c = r['neutral_control']

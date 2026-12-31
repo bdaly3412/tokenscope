@@ -37,7 +37,7 @@ Leave `TOKENSCOPE_CONTEXT_FIXTURE_PORT` unset. A ledger too large for the defaul
 
 ### Study mode
 
-`TOKENSCOPE_STUDY=1` keeps every call of a ledger, however old. Set it for one write, for example `TOKENSCOPE_STUDY=1 tokenscope ingest codex`, or in the environment that starts Hermes. **The ledger notes the study**, and from then on no hook, automatic update, SDK program or Hermes observer deletes a call from it, whatever its own environment says.
+`TOKENSCOPE_STUDY=1` keeps every call of a ledger, however old. Set it for one write, for example `TOKENSCOPE_STUDY=1 tokenscope ingest codex`, or `TOKENSCOPE_STUDY=1 tokenscope init` for every ledger in the home, those of Hermes and the SDK included. It also works in the environment that starts Hermes. **The ledger notes the study**, and from then on no hook, automatic update, SDK program or Hermes observer deletes a call from it, whatever its own environment says.
 
 - **A study does not end when you unset the variable.** To end it, run one `tokenscope ingest <agent>` with `TOKENSCOPE_STUDY=0`, or `tokenscope init` for every ledger in the home, those of Hermes included. Nothing else ends it. First remove `TOKENSCOPE_STUDY=1` from every environment that still has it, or the next write starts the study again.
 - Ending it deletes the calls that are past their retention time, and says how many. An ingest without the variable tells you the number beforehand. To keep them, [export](export.md) first. For Claude Code, Codex and OpenCode you can instead set a longer `TOKENSCOPE_RETENTION_SECONDS` in the same command.

@@ -16,7 +16,7 @@
         "properties": {
           "agent": { "type": "string" },
           "label": { "type": "string" },
-          "state": { "type": "string", "enum": ["running", "busy", "failed", "unreadable", "read_only"],
+          "state": { "type": "string", "enum": ["running", "busy", "failed", "unreadable", "read_only", "ledger_unreadable"],
             "description": "After running and busy, the same check can answer in a moment." },
           "updated_at": { "type": ["number", "null"], "description": "When it was last brought up to date (epoch seconds)." },
           "note": { "type": "string" }

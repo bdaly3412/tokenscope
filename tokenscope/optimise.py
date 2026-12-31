@@ -126,6 +126,9 @@ def _source_of(profile_name):
 class Snapshot:
     """Everything the rules read, loaded once for one bounded window. Rows are the ledger's successful calls."""
 
+    one_project = False  # a view of for_project
+    not_judged = ()      # set by R08: what its silence says nothing about
+
     def __init__(self, home, only=None, days=7, now=None, source='hermes', claude_dir=None, multipliers=None,
                  scope_sessions=False, *, include_shared_evidence=True, codex_dir=None, opencode_dir=None):
         self.home, self.days, self.source = Path(home), _bound_days(days), source
@@ -327,6 +330,7 @@ class Snapshot:
             x, attr = self.project_of(sid, profile)
             return attr != 'unavailable' and x == label
         v = copy.copy(self)
+        v.one_project = True
         rows, results = self.recorded
         v.rows = [r for r in rows if mine(r['session_id'], r.get('profile'))]
         v.all_rows = [r for r in self.all_rows if mine(r['session_id'], r.get('profile'))]
@@ -417,7 +421,7 @@ def coverage(s):
         gaps_over_12h=len(gaps), longest_gap_hours=round(max(gaps) / 3600, 1) if gaps else None,
         gap_note='a gap means no call was recorded: idle use and an inactive observer look the same',
         outcomes=dict(tasks=len(s.tasks), joined=len(s.tied), note=s.outcome_note),
-        compression_experiments=len(s.experiments),
+        compression_experiments=len(s.experiments), not_judged=list(s.not_judged),
         not_assessed=['semantic cache (R11): run `tokenscope cache-sim`; offline simulation, kept out of the fast report',
                       'tool time: no source records when a tool started or finished',
                       'latency beyond R13 (per-model percentiles): run `tokenscope latency`'])
@@ -833,28 +837,33 @@ def exposure_split(s, rs):
     assumed spread evenly through each later prompt (an apportionment, not a measurement). Exposure that cannot be joined
     to recorded per-call cache fields (no ledger session such as a Claude Code subagent, fewer ledger calls than
     transcript turns, cache fields not reported) is `unattributed`, never guessed."""
-    ix = s.calls_index()
-    read = write = fresh = unatt = 0.0
+    ix, unatt = s.calls_index(), 0
+    turns = defaultdict(lambda: defaultdict(int))  # {session: {call: result tokens first re-sent there, less those last re-sent before it}}
     for r in rs:
         n, later = r['chars'] // 4, r['later_calls']
         if not later or not n:
             continue
-        starts, calls = ix.get(r['session'], ([], []))
-        ts = r.get('ts')
-        if not isinstance(ts, (int, float)):
-            taken = []
-        else:  # one slice of `later` calls: `calls[k:][:later]` copied the session's whole tail for every result
-            k = bisect.bisect_right(starts, ts)
-            taken = calls[k:k + later]
-        unatt += n * (later - len(taken))
-        for c in taken:
-            inp, cr, cw = c['input_tokens'], c['cached_input_tokens'], c['cache_write_tokens']
-            if not inp or cr is None or cw is None:
-                unatt += n
-                continue
-            fr = min(cr, inp) / inp
-            fw = min(cw, inp - min(cr, inp)) / inp
-            read, write, fresh = read + n * fr, write + n * fw, fresh + n * (1 - fr - fw)
+        starts, ts = ix.get(r['session'], ((), ()))[0], r.get('ts')
+        k = bisect.bisect_right(starts, ts) if isinstance(ts, (int, float)) else len(starts)
+        end = min(k + later, len(starts))
+        unatt += n * (later - (end - k))
+        if k < end:
+            turns[r['session']][k] += n
+            turns[r['session']][end] -= n
+    parts = []  # (cache read, cache write, uncached) tokens of every call that carried any of the results
+    for sid, change in turns.items():
+        calls, held, edges = ix[sid][1], 0, sorted(change)
+        for k, end in zip(edges, edges[1:]):
+            held += change[k]  # whole tokens, so the sum over many results is exact
+            for c in calls[k:end] if held else ():
+                inp, cr, cw = c['input_tokens'], c['cached_input_tokens'], c['cache_write_tokens']
+                if not inp or cr is None or cw is None:
+                    unatt += held
+                    continue
+                fr = min(cr, inp) / inp
+                fw = min(cw, inp - min(cr, inp)) / inp
+                parts.append((held * fr, held * fw, held * (1 - fr - fw)))
+    read, write, fresh = map(math.fsum, zip(*parts)) if parts else (0, 0, 0)
     known = not unatt or read or write or fresh  # nothing could be split: the parts are unknown, not 0
     return dict(cache_read_tokens=round(read) if known else None, cache_write_tokens=round(write) if known else None,
                 uncached_tokens=round(fresh) if known else None, unattributed_tokens=round(unatt),
@@ -1383,11 +1392,17 @@ def r07_failures(s):
 
 
 def r08_anomalies(s):
+    lost = getattr(s, 'blind', ())
     try:
+        # by day the history is of a whole profile, so the view of one project has its stored calls only
+        past = None if s.starts is None or lost or s.one_project else anomalies.past_of(
+            s.home, s.only, s.all_rows, s.starts, s.now, s.days, meta=s.meta, multipliers=s.mult)
         a = anomalies.report(s.all_rows, s.meta, s.now, s.days, s.mult,
-                             covered_from=s.start if s.starts is None else s.starts, lost=getattr(s, 'blind', ()))
-    except Exception:  # noqa: BLE001 - anomalies with too little data must not break the report
+                             covered_from=s.start if s.starts is None else s.starts, lost=lost, past=past)
+    except Exception as e:  # noqa: BLE001 - anomalies with too little data must not break the report
+        s.not_judged = [f'whether a day or session is unusual could not be worked out ({type(e).__name__})']
         return []
+    s.not_judged = anomalies.not_judged(a)
     alerts = a.get('alerts') or []  # zero/near-zero baselines are already abstained or labelled new_activity centrally
     if not alerts:
         return []
@@ -2432,13 +2447,14 @@ def render(doc, top=DEFAULT_TOP, show_all=False):
               f"  {c['unknown_usage_calls'] + c['unknown_usage_calls_left_out']:,} calls with missing or contradictory usage"
               + (f" ({c['unknown_usage_calls_left_out']:,} of them among the attempts left out)" if c['unknown_usage_calls_left_out'] else ''),
               f"  Verified outcomes: {c['outcomes']['joined']} joined task(s)" if c['outcomes']['joined'] else '  Verified outcomes: none recorded']
+    lines += [f'  Not checked for unusual use: {x}' for x in c['not_judged']]
     if c['gaps_over_12h']:
         lines.append(f"  {c['gaps_over_12h']} gap(s) over 12h with no calls (longest {c['longest_gap_hours']}h)")
     u = doc.get('usage_context')
     if u:
         b = u['baseline']
         lines += ['', 'Workload (your own observed usage)',
-                  f"  {figure(u['weighted_units'], o['unweighed_calls'])} weighted units (proxy, not billing), {_n(u['weighted_per_active_day'])} per active day over {u['active_days']} day(s)"
+                  f"  {figure(u['weighted_units'], o['unweighed_calls'])} weighted units (proxy, not billing), {figure(u['weighted_per_active_day'], o['unweighed_calls'])} per active day over {u['active_days']} day(s)"
                   + (f"; {b['change_ratio']:+.0%} vs your own {b['active_days']} earlier active days ({_n(b['weighted_per_active_day'])}/day)" if b['change_ratio'] is not None
                      else f"; {b['basis'].rsplit('; ', 1)[1]}" if 'no change is given' in b['basis'] or b['uncovered_profiles']
                      else '; no baseline yet (needs earlier active days of your own)')]

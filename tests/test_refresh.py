@@ -9,7 +9,7 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import closing
+from contextlib import closing, nullcontext
 from pathlib import Path
 
 import pytest
@@ -345,6 +345,89 @@ def test_an_ingest_killed_after_the_wait_does_not_block_the_next_one(tmp_path, m
     assert lock.exists()  # it had no chance to release it
     os.utime(lock, (time.time() - 60,) * 2)
     assert only(refresh.update(home))['state'] == 'updated' and len(stored(home, 'codex')) == 6
+
+
+def unreadable(monkeypatch, fails, error):
+    """The ledger cannot be read at the looks whose number `fails` holds for; the list returned has one item for each look."""
+    looks, real = [], refresh._Agent.look
+
+    def look(self):
+        looks.append(1)
+        if fails(len(looks)):
+            raise error
+        return real(self)
+    monkeypatch.setattr(refresh._Agent, 'look', look)
+    return looks
+
+
+@pytest.mark.parametrize('error', [sqlite3.OperationalError('disk I/O error'), PermissionError(13, 'in use')])
+@pytest.mark.parametrize('nth', [1, 2])  # before the ingest, and after it has ended
+def test_a_ledger_that_cannot_be_read_for_a_moment_is_read_again(tmp_path, monkeypatch, no_pause, nth, error):
+    """On Windows a process that has just ended or was killed can still have it open (#261)."""
+    root, home = filled('codex', tmp_path, monkeypatch)
+    files('codex', root, {'second': ago(3600)})
+    looks = unreadable(monkeypatch, lambda n: n == nth, error)
+    assert only(refresh.update(home))['state'] == 'updated' and len(looks) == 3 and len(stored(home, 'codex')) == 6
+
+
+def test_a_ledger_that_cannot_be_read_after_another_ingest_is_read_again(tmp_path, monkeypatch, no_pause):
+    root, home = filled('codex', tmp_path, monkeypatch)
+    files('codex', root, {'second': ago(3600)})
+    real, turns = hookrun._acquire, []
+    monkeypatch.setattr(hookrun, '_acquire', lambda *a: turns.append(1) or len(turns) > 1 and real(*a))  # taken the first time
+    looks = unreadable(monkeypatch, lambda n: n == 2, sqlite3.OperationalError('disk I/O error'))
+    assert only(refresh.update(home))['state'] == 'updated' and len(turns) == 3 and len(looks) == 4
+    assert not (home / 'tokenscope' / 'hooks' / 'codex.lock').exists()
+
+
+def test_a_ledger_that_is_away_for_a_moment_takes_no_other_agent_with_it(tmp_path, monkeypatch, no_pause):
+    for agent in ('claude-code', 'codex'):
+        _, home = filled(agent, tmp_path, monkeypatch)
+    real, asked = core.reader, []
+
+    def reader(path):
+        asked.append(1)
+        return nullcontext(None) if len(asked) == 1 else real(path)  # as for a file that is not there
+    monkeypatch.setattr(core, 'reader', reader)
+    assert [e['state'] for e in refresh.update(home)] == ['current', 'current']
+
+
+@pytest.mark.parametrize('first', [0, 1])  # from the start, or from the end of the ingest on
+def test_a_ledger_that_stays_unreadable_is_named_and_no_strict_check_passes(tmp_path, monkeypatch, no_pause, capsys, first):
+    root, home = files('codex', tmp_path / 'codex', {'old': ago(30 * 3600), 'first': ago(7200)}), tmp_path / 'home'
+    monkeypatch.setenv(VARIABLE['codex'], str(root))
+    codex.ingest(codex.default_dir(), home)
+    gate = ['check', '--home', str(home), '--max-day', '100000', '--strict']
+    assert main(gate) == 0
+    files('codex', root, {'second': ago(3600)})
+    looks, clock = unreadable(monkeypatch, lambda n: n > first, sqlite3.OperationalError('disk I/O error')), time.monotonic
+    monkeypatch.setattr(time, 'monotonic', lambda: clock() + 1000 * (len(looks) > first))  # the limit is over at the first failure
+    capsys.readouterr()
+    assert main([*gate, '--wait', '0']) == 4
+    assert 'the newest usage of Codex is missing' in (out := capsys.readouterr().out) and refresh.WHY['ledger_unreadable'] in out
+    idle(home, 'codex')
+
+
+def test_a_damaged_ledger_is_named_at_once(tmp_path, monkeypatch):
+    _, home = filled('codex', tmp_path, monkeypatch)
+    ledger = Path(sdk.ledger_path(home, 'codex'))
+    for name in ('-wal', '-shm'):
+        ledger.with_name(ledger.name + name).unlink(missing_ok=True)
+    ledger.write_bytes(b'not a database' * 100)
+    looks = unreadable(monkeypatch, lambda n: False, None)
+    assert only(refresh.update(home))['state'] == 'ledger_unreadable' and len(looks) == 1
+
+
+def test_the_lock_is_released_when_the_hand_over_never_came(tmp_path, monkeypatch, no_pause):
+    """A venv's python.exe on Windows is a launcher, so the ingest is not the child of who holds the lock. If that one lives on, as the
+    dashboard does, a lock left behind would look alive for hours (#261)."""
+    root, home = filled('codex', tmp_path, monkeypatch)
+    files('codex', root, {'second': ago(3600)})
+    launcher, real = [sys.executable, '-c', 'import subprocess, sys; sys.exit(subprocess.call(sys.argv[1:]))'], hookrun._popen
+    monkeypatch.setattr(hookrun, '_popen', lambda cmd, cwd: real([*launcher, *cmd], cwd))
+    monkeypatch.setattr(hookrun, '_hand_over', lambda *a: None)  # the guard was busy for too long
+    assert only(refresh.update(home))['state'] == 'updated'
+    assert not (home / 'tokenscope' / 'hooks' / 'codex.lock').exists()
 
 
 def test_a_folder_that_takes_too_long_to_list_is_left_to_the_ingest(tmp_path, monkeypatch, no_pause):

@@ -771,9 +771,19 @@ def bind_task(db_path, hermes_task_id, task_id):
 
 
 # A usable start time, as `_timestamp` accepts it: a number in range. SQLite orders text and blobs after every number, so
-# the upper bound leaves them out too. UNDATED is every other row; both can use the started_at index.
+# the upper bound leaves them out too.
 DATED = 'started_at >= 0 AND started_at < 100000000000'
-UNDATED = 'started_at IS NULL OR started_at < 0 OR started_at >= 100000000000'
+
+
+def dated(column='started_at'):
+    """SQL for the calls a report can place in time: DATED, and not later than now. A call from a clock that was ahead began at
+    an unknown time; counted as dated, it would be the newest use of every period. `undated` is every other row. Both can
+    use the started_at index."""
+    return f'{column} >= 0 AND {column} <= {time.time()!r}'
+
+
+def undated():
+    return f'started_at IS NULL OR started_at < 0 OR started_at > {time.time()!r}'
 
 
 @contextmanager
