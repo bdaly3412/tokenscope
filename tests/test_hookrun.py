@@ -520,3 +520,28 @@ def test_the_switch_to_wal_waits_out_another_writer_instead_of_failing_at_once(m
     with pytest.raises(sqlite3.OperationalError):
         core._switch_to_wal(Db())  # out of time: the caller sees the busy error, as for any write
     assert Db.calls == 1
+
+
+@pytest.mark.parametrize('ahead', (3600, 30 * 86400))
+def test_files_dated_by_a_clock_that_was_ahead_hold_no_later_hook_back(spawned, monkeypatch, tmp_path, ahead):
+    now = time.time()
+    assert hookrun.trigger('codex', now=now + ahead)  # it ran while the clock was wrong, and its child was killed
+    lock = _hooks(tmp_path) / 'codex.lock'
+    lock.write_text('999999999')  # no such process
+    os.utime(lock, (now + ahead, now + ahead))
+    assert not hookrun._lock_is_live(lock, now)
+    assert hookrun.trigger('codex', now=now)
+    assert len(spawned) == 2
+
+
+def test_a_file_time_a_moment_ahead_of_the_clock_is_a_new_one(spawned, monkeypatch, tmp_path):
+    now = time.time()  # the clock of a file system is finer than that of the process, or a little ahead of it
+    assert hookrun.trigger('codex', now=now)
+    lock, stamp = _hooks(tmp_path) / 'codex.lock', _hooks(tmp_path) / 'codex.stamp'
+    lock.write_text('')
+    os.utime(lock, (now + 1, now + 1))
+    assert hookrun._lock_is_live(lock, now)
+    lock.unlink()
+    (_hooks(tmp_path) / 'codex.ok').write_text('')
+    os.utime(stamp, (now + 1, now + 1))
+    assert not hookrun.trigger('codex', now=now)

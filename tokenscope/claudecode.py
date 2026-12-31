@@ -296,7 +296,7 @@ def ingest(claude_dir, home=None, since_days=None, dry_run=False, now=None, chan
         if mark is None or done.get(name) != mark:
             last = _file_events(path, skipped, found, claims, key)
             try:
-                if last and now - path.stat().st_mtime < IN_PROGRESS:
+                if last and abs(now - path.stat().st_mtime) < IN_PROGRESS:  # later than that: a clock that was ahead
                     deferred.add(last)
                     continue
             except OSError:

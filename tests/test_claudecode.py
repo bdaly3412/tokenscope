@@ -677,3 +677,13 @@ def test_optimise_reads_transcripts_only_for_a_home_that_recorded_claude_code(tm
     assert results_read('--claude-dir', str(tmp_path / 'projects')) == demo_only + 1  # a folder named is a folder read
     assert run(capsys, '--home', str(home))[0] == 0
     assert results_read() == demo_only + 1  # this home now records Claude Code
+
+
+def test_a_file_time_ahead_of_the_clock_does_not_hold_the_last_response_back(tmp_path):
+    proj, now = write(tmp_path, [asst(0, 'm1', 'r1'), asst(1, 'm2', 'r2')]), time.time()
+    (path,) = proj.rglob('*.jsonl')
+    os.utime(path, (now + 5, now + 5))  # a file server whose clock is a little ahead: it may still be written
+    assert claudecode.ingest(proj, tmp_path / 'h', now=now)['skipped'] == {'in_progress': 1}
+    os.utime(path, (now + 40 * 86400, now + 40 * 86400))  # copied from a machine with a wrong clock, or this clock was set back
+    out = claudecode.ingest(proj, tmp_path / 'h', now=now, changed=True)
+    assert out['skipped'] == {} and len(ledger(tmp_path / 'h')) == 2

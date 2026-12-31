@@ -103,6 +103,7 @@ def _lock_is_live(path, now):
         pid = int(path.read_text(encoding='ascii').strip() or 0)
     except (OSError, ValueError):
         pid = 0
+    age = abs(age)  # a file from before the clock was set back is no newer than one of now
     if age < YOUNG_LOCK_SECONDS:  # just taken or just handed to the child: the pid may be half-written
         return True
     return pid > 0 and age < STALE_LOCK_SECONDS and _alive(pid)  # an old empty lock is a crashed owner's
@@ -293,7 +294,7 @@ def trigger(agent, event=None, now=None):
         try:
             ok = directory / f'{agent}.ok'
             wait = DEBOUNCE_SECONDS if ok.exists() else RETRY_FULL_SECONDS
-            if stamp.exists() and now - stamp.stat().st_mtime < wait:
+            if stamp.exists() and abs(now - stamp.stat().st_mtime) < wait:  # abs: as for the lock
                 _release(lock)
                 return False
             proc = _spawn(agent, _since_days(ok, now), directory)
