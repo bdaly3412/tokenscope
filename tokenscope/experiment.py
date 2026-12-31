@@ -533,7 +533,7 @@ def compare(before, after, control=None):
         return dict(out, verdict='inconclusive (some usage unknown)',
                     note='; '.join(['compressions with unknown rebuild status: the saving cannot be confirmed', *notes]))
     if mix_shift(before, after) > MIX_FLAG:
-        return dict(out, verdict='inconclusive (model mix shifted)', note='; '.join(notes))
+        return dict(out, verdict=OTHER_MODELS, note='; '.join(notes))
     if rebuild:
         limits.append('rebuild not assessed')
         notes.append('no compression before the change to compare rebuilds with' if sum(after['_rebuild'][:3]) else
@@ -557,14 +557,28 @@ def mix_shift(before, after):
 
 OTHER_WORK = 'the project mix shifted: other work, or a removed worktree that is known by its path alone'
 SHIFTED, UNPLACED = 'inconclusive (project mix shifted)', 'projects not known'
+OTHER_MODELS = 'inconclusive (model mix shifted)'
 
 
-def _same_work(v, doubt):
+def _swapped(before, after):
+    """Did the two periods use other models? Not when one of them has no calls to say so."""
+    return bool(before['model_mix'] and after['model_mix']) and mix_shift(before, after) > MIX_FLAG
+
+
+def _tests_model(lever):
+    """Is the model, or the routing, the change under test? `default` is what start() leaves of `model.default`."""
+    return lever == 'default' or not {'model', 'models', 'route', 'router', 'routing'}.isdisjoint(re.split('[^a-z]+', lever.lower()))
+
+
+def _same_work(v, doubt, swapped=False):
     """compare()'s answer `v`, as far as the projects of its two periods allow (`doubt`: work_doubt of them). Other projects can
     make calls cheaper or dearer, or hide a change, so no answer is left when they shifted. Projects that are not known show no
-    shift and rule none out: that limits 'improved', as an unchecked control does."""
-    if not doubt or not v['verdict'].startswith(('improved', 'worse', 'no detectable change')):
+    shift and rule none out: that limits 'improved', as an unchecked control does. `swapped`: other models, which no change
+    under test explains, leave no answer either."""
+    if not (doubt or swapped) or not v['verdict'].startswith(('improved', 'worse', 'no detectable change')):
         return v
+    if swapped:
+        return dict(v, verdict=OTHER_MODELS)
     if doubt == OTHER_WORK:
         verdict = SHIFTED
     elif not v['verdict'].startswith('improved'):
@@ -919,16 +933,16 @@ def load_outcomes(home, results=None, window_start=None):
         return None, f'outcomes unreadable ({type(e).__name__}); `tokenscope outcomes` shows why'
 
 
-def gated(verdict, q, other_work=False):
+def gated(verdict, q, other=None):
     """Cost verdict after the task guard. The cost verdict is per call; a lever that makes calls cheaper but needs more of
     them is no improvement. So plain 'improved' needs quality 'held' AND less spent per accepted task; without that
-    evidence it reads 'improved per call (...)'. A quality regression is always surfaced; with
-    `other_work` (the project mix shifted) it does not say that the change caused it, so it rejects nothing."""
+    evidence it reads 'improved per call (...)'. A quality regression is always surfaced; on
+    `other` ('work' or 'models': that mix shifted) it does not say that the change caused it, so it rejects nothing."""
     s, cost = q['status'], (q.get('cost_per_accepted') or {}).get('result')
     if verdict.startswith('improved') and str(q.get('reason')).startswith(outcomes.DAMAGED):
         return 'inconclusive (outcome store damaged)'  # an unread task may be the regression that rejects it
-    if s == 'regressed' and other_work:
-        return f'{verdict} (quality regressed on other work)'
+    if s == 'regressed' and other:
+        return f'{verdict} (quality regressed on other {other})'
     if s == 'regressed':
         return 'rejected (quality regressed)' if verdict.startswith('improved') else f'{verdict} (quality regressed)'
     if not verdict.startswith('improved'):
@@ -983,6 +997,9 @@ def next_steps(r, short=()):
         out.append('compare two periods that the same source recorded, for the same profiles')
     elif v.startswith(SHIFTED):  # more of the same two periods changes nothing
         out.append('the two periods worked on different projects: compare periods that worked on the same ones')
+    elif v.startswith(OTHER_MODELS):
+        out.append('the model is the change under test: compare both on the same tasks (`tokenscope eval`)' if _tests_model(r['lever']) else
+                   'the two periods used different models: compare periods that used the same ones')
     elif v.startswith('inconclusive'):
         out.append('run longer, or name an unaffected profile with --control')
     elif v in ('worse', 'no detectable change') and r['running']:
@@ -1027,14 +1044,16 @@ def report(exp, rows, meta, mult, home, control=None, now=None, tasks=None, outc
         return same, longer, _apart(old, new) if old and new and same in (None, OTHER_WORK) else None
 
     doubt, doubt14, moved = work(exp['profiles'])  # moved: None when the projects are not known, or one side has no calls
+    swapped = lambda b, a: not _tests_model(exp['lever']) and _swapped(b, a)  # noqa: E731
     tried = []
     for name in [control] if control else _controls(rows, lost, exp['profiles'], s - length, e) or [None]:
         ctl, cpair, cpair14 = None, None, None
         if name:
             cb, ca, cbase = _compare_profiles(rows, meta, mult, [name], wins, caps, lost, gaps=gaps)
             cpair, cpair14 = (cb, ca), (cbase, ca)
-            ctl = dict(profile=name, **_same_work(compare(cb, ca), work([name])[0]), calls=(cb['calls'], ca['calls']))
-        tried.append((_same_work(compare(before, after, cpair), doubt), _same_work(compare(base, after, cpair14), doubt14), ctl))
+            ctl = dict(profile=name, **_same_work(compare(cb, ca), work([name])[0], _swapped(cb, ca)), calls=(cb['calls'], ca['calls']))
+        tried.append((_same_work(compare(before, after, cpair), doubt, swapped(before, after)),
+                      _same_work(compare(base, after, cpair14), doubt14, swapped(base, after)), ctl))
     # more than one only when calls are missing: each saving must then hold against every one that may have been the busiest
     worst = lambda k: min(tried, key=lambda x: (x[k]['verdict'].startswith('improved'), x[k]['verdict'] == 'improved'))
     (cmp_, _, ctl), cmp14 = worst(0), worst(1)[1]
@@ -1050,7 +1069,7 @@ def report(exp, rows, meta, mult, home, control=None, now=None, tasks=None, outc
     strip = lambda m: {k: v for k, v in m.items() if not k.startswith('_')}
     q = quality(tasks, rows, meta, mult, exp['profiles'], wins, outcomes_reason or (None if tasks else 'no outcomes recorded'), absent, gaps)
     r = dict(name=exp['name'], lever=exp['lever'], profiles=exp['profiles'], running=exp['stopped_at'] is None, note=NOTE,
-             started_at=s, days_elapsed=round(length / 86400, 2), verdict=gated(cmp_['verdict'], q, doubt == OTHER_WORK), vs_same_length=cmp_, vs_14d_baseline=cmp14,
+             started_at=s, days_elapsed=round(length / 86400, 2), verdict=gated(cmp_['verdict'], q, 'models' if swapped(before, after) else 'work' if doubt == OTHER_WORK else None), vs_same_length=cmp_, vs_14d_baseline=cmp14,
              quality=q, before=strip(before), after=strip(after), baseline_14d=strip(base), neutral_control=ctl, model_mix_shift_points=round(shift, 1),
              model_mix_flag=shift > MIX_FLAG, project_mix_shift_points=None if moved is None else round(moved, 1),
              project_mix_flag=None if moved is None else doubt == OTHER_WORK, capture=capture.beside(home, exp['profiles'], s - length), confounders=conf, config_warnings=config_warnings(exp, home),

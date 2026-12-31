@@ -76,9 +76,14 @@ ingested from agent files) unless you raise `TOKENSCOPE_RETENTION_SECONDS`, so a
   same-length and the 14-day comparison). The
   control clears a result only if it surely fell by less than the change did. If it moved the same way the result is
   `inconclusive (control moved similarly)`, or `may have moved` when usage or session ids are missing. A control that is too small, or has
-  unknown usage, calls missing from the ledger or unknown rebuilds, gives `improved (control not checked)`. A model-mix shift above 15 points gives
-  `inconclusive (model mix shifted)`.
-- **Same work.** Each side's main calls are split by [project](projects.md). If a project's share differs by more than 15 points, the
+  unknown usage, calls missing from the ledger or unknown rebuilds, gives `improved (control not checked)`.
+- **Same models.** If a model's share of the main calls differs by more than 15 points between the periods, `improved`, `worse` and
+  `no detectable change` all become `inconclusive (model mix shifted)`, and a pass rate that fell is shown as
+  `(quality regressed on other models)` without rejecting the change. **When the model is the change under test**, the shift is that change:
+  `worse`, `no detectable change` and a rejection on quality stay. `improved` is still withheld, because the two models did different tasks:
+  compare them on the same ones with [`tokenscope eval`](eval.md). TokenScope knows this from the lever's name: `model.default`, or
+  `model`, `route`, `router` or `routing` as a word in the last part of it (`model-choice`).
+- **Same work.** This holds for every lever. Each side's main calls are split by [project](projects.md). If a project's share differs by more than 15 points, the
   periods did different work: `improved`, `worse` and `no detectable change` all become `inconclusive (project mix shifted)`. A
   pass rate that fell is then shown as `(quality regressed on other work)` and does not reject the change. If the projects of more than 15% of
   the calls on a side are not recorded, a shift can be neither shown nor ruled out: `improved` becomes `improved (projects not known)`, and other
