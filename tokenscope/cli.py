@@ -393,7 +393,7 @@ def _v2(args):
                                 covered_from=sources.profile_starts(home, only))
         text = getattr(bd, f'render_{args.command}')(data)
     elif args.command == 'anomalies':
-        from . import anomalies, gate, outcomes
+        from . import anomalies, gate, outcomes, refresh
 
         try:
             cfg = anomalies.load_config(home)
@@ -414,7 +414,8 @@ def _v2(args):
                                 min_baseline=args.min_baseline or cfg.get('min_baseline'), recent_days=args.recent_days,
                                 seasonal=args.seasonal, by_project=args.by_project, project_cfg=cfg, tasks=tasks, task_rows=every,
                                 include_projects=args.include_projects, lost=lost)
-        for q in (x['quality'] for x in data['days'] if (lost or tasks and sources.unreadable(home)) and 'quality' in x):
+        late = refresh.behind(args)
+        for q in (x['quality'] for x in data['days'] if (lost or late or tasks and sources.unreadable(home)) and 'quality' in x):
             q.pop('difference', None), q.pop('difference_ci95', None)  # lost calls move or remove tasks: no comparison
             q['verdict'] = 'record incomplete'
         from . import health
@@ -422,10 +423,14 @@ def _v2(args):
         data, text = health.stamp(data, anomalies.render(data), home, only, oldest, told=bool(lost), window=since)
         if lost:
             data, text = incomplete(data, lost), f"INCOMPLETE: the ledger of {', '.join(lost)} could not be read and was not assessed\n{text}"
+        late = [e for e in late if not only or e['agent'] in only]  # the others only hold calls of the tasks
+        data['not_up_to_date'] = late
+        if late:
+            text = f"INCOMPLETE: the newest usage of {', '.join(e['label'] for e in late)} is missing and was not assessed\n{text}"
         print(json.dumps(data, indent=2) if args.json else text)
         if not args.fail_on_anomaly:
             return 0
-        return 1 if anomalies.has_high(data) else gate.UNKNOWN_STRICT if lost else 0  # "nothing unusual" was not established
+        return 1 if anomalies.has_high(data) else gate.UNKNOWN_STRICT if lost or late else 0  # "nothing unusual" was not established
     elif args.command == 'latency':
         from . import latency
 
@@ -556,7 +561,7 @@ def _experiment(args, parser):
     import sqlite3
     import time
 
-    from . import compressexp, evalharness, experiment as ex, findings, sources
+    from . import compressexp, evalharness, experiment as ex, findings, refresh, sources
 
     try:
         if args.action == 'start':
@@ -576,7 +581,7 @@ def _experiment(args, parser):
             if e:
                 _linked(findings.link(home, found, 'period', e['name'], exp=findings.period(e)))
                 if e['stopped_at'] is not None:
-                    _concluded(findings.conclude(home, e))
+                    _concluded(findings.conclude(home, e, refresh.behind(args, e['stopped_at'])))
             elif args.eval:
                 _linked(findings.link(home, found, 'eval', args.eval[1], base=args.eval[0], head=args.eval[1]))
             else:
@@ -585,7 +590,8 @@ def _experiment(args, parser):
             e = ex.stop(args.store, args.name)
             print(f"stopped {e['name']}")
             home = sources.hermes_home(args.home)
-            o, damaged = findings.conclude(home, e), findings.load(home)[1]
+            late = refresh.behind(args, e['stopped_at'])
+            o, damaged = findings.conclude(home, e, late), findings.load(home)[1]
             _concluded(o)
             from . import health
 
@@ -594,9 +600,9 @@ def _experiment(args, parser):
             if not o and damaged:
                 print(f'note: {damaged}. If this experiment was recorded against a finding, its result was not', file=sys.stderr)
             if 'result' not in e:  # kept with the experiment: the ledger will lose the calls behind it (`tokenscope history`)
-                data = None if o else findings.Data(home, e['stopped_at'])
+                data = None if o else findings.Data(home, e['stopped_at'], late)
                 if data and data.blind:
-                    print(f'note: {data.blind}; the result was not kept. Run the same command again once it can be read', file=sys.stderr)
+                    print(f"note: {data.blind}; the result was not kept. {data.again(e['name'])}", file=sys.stderr)
                 else:
                     ex.keep_result(args.store, e['name'], home, o or ex.summary(data.report(e)))
         elif args.action == 'list':
@@ -609,7 +615,8 @@ def _experiment(args, parser):
             tasks, why = ex.load_outcomes(home, args.results, ex.window_start(e, now))
             sources.require_readable(home)
             r = ex.report(e, sources.load_attempts(home), sources.load_sessions(home),
-                          cfg.get('multipliers') or {}, home, control=args.control, now=now, tasks=tasks, outcomes_reason=why)
+                          cfg.get('multipliers') or {}, home, control=args.control, now=now, tasks=tasks, outcomes_reason=why,
+                          missing=refresh.missing(refresh.behind(args, e['stopped_at'])))
             fid = findings.of_experiment(home, e['name'])
             from . import health
 

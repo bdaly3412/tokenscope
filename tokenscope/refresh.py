@@ -34,10 +34,11 @@ AGENTS = {'claude-code': ('Claude Code', claudecode, 'CLAUDE_CONFIG_DIR'), 'code
 # What a report says beside the time, by state. 'updated' and 'current' (nothing new, or looked less than PAUSE ago) need no words.
 WHY = {
     'off': 'automatic update is off',
-    'running': 'still being brought up to date in the background; the newest calls show next time',
-    'busy': 'another ingest is running',
+    'running': 'still being brought up to date in the background; its newest calls are missing until that ends. Look again in a moment, '
+               'or run `tokenscope ingest {agent}`, which returns when all is read',
+    'busy': 'another ingest is running; look again when it has ended',
     'failed': 'the automatic update failed; `tokenscope ingest {agent}` says why',
-    'unreadable': 'some of its files could not be read',
+    'unreadable': 'some of its files could not be read; `tokenscope ingest {agent}` counts them',
     'read_only': 'the TokenScope folder cannot be written',
     'missing': 'its folder was not found',
     'other_folder': 'its calls came from another folder than the one in use now. Set {variable}, or run `tokenscope ingest {agent}` '
@@ -50,7 +51,7 @@ TROUBLE = ('running', 'busy', 'failed', 'unreadable', 'read_only')  # what went 
 REPORTS = {'today', 'week', 'models', 'sessions', 'trend', 'tools', 'projects', 'waste', 'windows', 'whatif', 'compress-audit',
            'anomalies', 'latency', 'context', 'profile', 'optimise', 'composition', 'history', 'report', 'check', 'outcomes',
            'counterfactual'}
-NESTED = {'budgets': {'suggest'}, 'experiment': {'report', 'stop'}, 'route': {'simulate', 'recommend'}, 'task': {'show'}}
+NESTED = {'budgets': {'suggest'}, 'experiment': {'report', 'stop', 'link'}, 'route': {'simulate', 'recommend'}, 'task': {'show'}}
 EVERY_PROFILE = {'outcomes', 'counterfactual', 'anomalies'}  # --profile does not limit all they read
 
 
@@ -317,11 +318,24 @@ def applies(args):
     return name in REPORTS and action != 'inspect' or action in NESTED.get(name, ())
 
 
+def behind(args, until=None):
+    """The entries of the agents whose newest usage this run could not read. A verdict, an exit code or a result that is kept
+    must not be given without it; a figure is shown, and the line says how old it is. ``until``: the verdict is about calls before
+    that time, so an agent read since then is not missing."""
+    return [e for e in getattr(args, 'updates', ()) if e['state'] in TROUBLE and (until is None or e['updated_at'] is None or e['updated_at'] < until)]
+
+
+def missing(entries):
+    """Why there is no verdict without these agents and what to do about it. None when there are none."""
+    return '; '.join(f"the newest usage of {e['label']} is missing ({e['note']})" for e in entries) or None
+
+
 def around(args, run):
-    """Bring the data up to date, run the report, then say how old it is: in the text, or beside JSON and HTML on stderr when
-    the update did not work."""
+    """Bring the data up to date, run the report (which finds how that went in ``behind``), then say how old it is: in the text,
+    or beside JSON and HTML on stderr when the update did not work."""
     only = None if args.command in EVERY_PROFILE | set(NESTED) else getattr(args, 'profile', None)
     told = update(sources.hermes_home(getattr(args, 'home', None)), only, on=enabled() and not args.no_ingest)
+    args.updates = told
     code = run()
     if getattr(args, 'json', False) or getattr(args, 'stdout', False):
         if bad := line([e for e in told if e['state'] in TROUBLE]):

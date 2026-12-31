@@ -303,6 +303,8 @@ def _write(path, policy, force):
 
 
 def run(args):
+    from . import refresh  # it loads the readers of the agents' files
+
     home = sources.hermes_home(args.home)
     try:
         mult = {**(sources.load_config(home).get('multipliers') or {}), **(args.multipliers or {})}
@@ -327,7 +329,7 @@ def run(args):
         print(f'tokenscope route: could not read the ledger or state ({type(e).__name__})', file=sys.stderr)
         return 3
     try:
-        d = recommend(all_rows, meta, mult, tasks, args, time.time(), stats.get('damaged'))
+        d = recommend(all_rows, meta, mult, tasks, args, time.time(), stats.get('damaged') or refresh.missing(refresh.behind(args)))
         if args.write:
             if d['recommended']:
                 _write(args.write, d['policy'], args.force)

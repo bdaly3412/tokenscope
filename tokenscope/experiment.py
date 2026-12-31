@@ -34,6 +34,7 @@ NOTE = 'association, not proof; proxy, not billing'
 # of (after - before) pass rate rules out a drop larger than QUALITY_MARGIN, 'regressed' when it lies entirely below 0.
 QUALITY_MIN, QUALITY_MARGIN, Z90 = 10, 0.10, 1.6449
 NO_IDS = 'inconclusive (session ids missing)'
+NOT_READ = 'inconclusive (newest usage not read)'
 HUGE = 1e18  # stands for a cost without an upper end when the question is whether any value could show a change
 
 
@@ -957,9 +958,9 @@ def gated(verdict, q, other=None):
     return f'{verdict[:-1]}; {tag})' if verdict.endswith(')') else f'{verdict} ({tag})'
 
 
-def next_steps(r, short=()):
+def next_steps(r, short=(), missing=None):
     """Plain next actions for the guided baseline -> change -> verify loop. `short`: profiles whose ledger lacks counted calls."""
-    name, v, q, out = r['name'], r['verdict'], r['quality'], []
+    name, v, q, out = r['name'], r['verdict'], r['quality'], [missing] if missing else []
     if r['config_warnings']:
         out.append('check the lever is really applied (see WARNING lines), then re-run the report')
     if r['vs_same_length']['verdict'] == 'too little data':
@@ -1001,7 +1002,7 @@ def next_steps(r, short=()):
     elif v.startswith(OTHER_MODELS):
         out.append('the model is the change under test: compare both on the same tasks (`tokenscope eval`)' if _tests_model(r['lever']) else
                    'the two periods used different models: compare periods that used the same ones')
-    elif v.startswith('inconclusive'):
+    elif v.startswith('inconclusive') and v != NOT_READ:
         out.append('run longer, or name an unaffected profile with --control')
     elif v in ('worse', 'no detectable change') and r['running']:
         out.append(f'nothing saved so far: consider reverting, then `tokenscope experiment stop {name}`')
@@ -1025,9 +1026,10 @@ def _controls(rows, lost, affected, a, b):
     return [p for p, n in most.most_common() if n >= (top[0][1] if top else 1)]
 
 
-def report(exp, rows, meta, mult, home, control=None, now=None, tasks=None, outcomes_reason=None):
+def report(exp, rows, meta, mult, home, control=None, now=None, tasks=None, outcomes_reason=None, missing=None):
     """tasks: outcome tasks (outcomes.load_store / load_tasks) for the quality guard; None = none recorded.
-    rows: every attempt in the ledger. With only the recent ones, a long session seems to have lost its earlier calls."""
+    rows: every attempt in the ledger. With only the recent ones, a long session seems to have lost its earlier calls.
+    missing: refresh.missing, the newest usage that is not in the ledger yet. It could turn any verdict, so none is given."""
     now = now or time.time()
     s, e = exp['started_at'], min(exp['stopped_at'] or now, now)
     length = max(e - s, 0)
@@ -1076,7 +1078,9 @@ def report(exp, rows, meta, mult, home, control=None, now=None, tasks=None, outc
              project_mix_flag=None if moved is None else doubt == OTHER_WORK, capture=capture.beside(home, exp['profiles'], s - length), confounders=conf, config_warnings=config_warnings(exp, home),
              threshold=f'>=10% fewer weighted units per call, 90% interval excluding 0, no rise in compression-after-rebuilds, less spent per accepted task, and pass '
                        f'rate held: >={QUALITY_MIN} outcomes each side, 90% interval rules out a drop over {100 * QUALITY_MARGIN:.0f} points')
-    r['next'] = next_steps(r, sorted(before['_short'] | after['_short']))
+    if missing and cmp_['verdict'] != 'too little data':
+        r['verdict'] = NOT_READ
+    r['next'] = next_steps(r, sorted(before['_short'] | after['_short']), missing)
     return r
 
 

@@ -26,6 +26,9 @@ profiles you name; add `--days`, `--project` or `--claude-dir` if it was found w
 Record your outcomes before you stop: the result is recorded once, and the ledger keeps its rows for 7 days (90 for calls
 ingested from agent files) unless you raise `TOKENSCOPE_RETENTION_SECONDS`, so a before window longer than that is only partly there.
 `stop` also keeps the result of any experiment beside it in `experiments.json`; [`tokenscope history`](history.md) lists it.
+Because a kept result is final, `stop` and `link` keep none while the newest usage of an agent [could not be read](commands.md#automatic-update).
+The experiment is stopped all the same: run `tokenscope experiment stop NAME` again, and the result covers the time up to the first stop. With
+`--no-ingest` it is worked out from what is stored. `report` then says `inconclusive (newest usage not read)`.
 
 ## Method
 

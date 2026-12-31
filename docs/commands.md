@@ -70,13 +70,28 @@ The last line of a text report, `tokenscope health`, the bar of the dashboard an
 
 **When it does not work,** the report shows what is stored and says why: another ingest holds the lock, a file cannot be read, the home cannot be written, or time ran out. A report waits 2 seconds at most. A slower ingest continues in the background, and the next report has its calls.
 
+**No verdict without the newest usage.** The figures are still shown, but what you or a script would act on is held back while an agent the command reads is not up to date for one of these reasons:
+
+| Command | What it does then |
+| --- | --- |
+| `check` | every rule that is not a breach is `unknown`: exit 4 with `--strict`, 0 without. A breach stays a breach |
+| `anomalies --fail-on-anomaly` | exit 4 when no high anomaly is found |
+| `experiment stop`, `experiment link` | the experiment is stopped or linked, but no result is kept. Run `experiment stop NAME` again |
+| `experiment report` | the verdict is `inconclusive (newest usage not read)` |
+| `optimise`, with `--status` and `--explain` | a running experiment has no verdict yet, and whether an improvement still holds is `cannot tell` |
+| `history` | `CANNOT TELL`, if the agent was not read since the last full day ended |
+| `outcomes --baseline`, `counterfactual`, `route simulate`, `route recommend` | no comparison, no quality verdict, nothing recommended or written |
+| `budgets suggest --write` | nothing is written, exit 3 |
+
+Usually this is the first update after a long time, which takes more than 2 seconds. Run the command again in a moment, or run `tokenscope ingest <agent>`, which returns when all is read. If a file can never be read, `tokenscope ingest <agent>` counts it: correct its permissions or move it away. `--no-ingest` gives the verdict on what is stored. An experiment that was stopped before the last update is not affected.
+
 **What it cannot show yet.** The newest response in a Claude Code transcript is left out until the file has been quiet for two minutes or another response follows, because it may still be growing.
 
 **To switch it off,** pass `--no-ingest`, or set `TOKENSCOPE_AUTO_INGEST=0` for every command, the dashboard and the MCP server. It does not affect `ingest`, `init` or the plugin hooks.
 
 | Command | Updates first | Why |
 | --- | --- | --- |
-| Reports: `today`, `week`, `models`, `sessions`, `trend`, `tools`, `projects`, `waste`, `windows`, `whatif`, `compress-audit`, `anomalies`, `latency`, `context`, `profile`, `optimise`, `composition`, `history`, `report`, `outcomes`, `counterfactual`, `route`, `task show`, `budgets suggest`, `experiment report`, `experiment stop` | yes | they show usage. `experiment stop` keeps its result, so it must see the newest calls |
+| Reports: `today`, `week`, `models`, `sessions`, `trend`, `tools`, `projects`, `waste`, `windows`, `whatif`, `compress-audit`, `anomalies`, `latency`, `context`, `profile`, `optimise`, `composition`, `history`, `report`, `outcomes`, `counterfactual`, `route`, `task show`, `budgets suggest`, `experiment report`, `experiment stop`, `experiment link` | yes | they show usage. `experiment stop` and `link` keep a result, so they must see the newest calls |
 | `check` | yes | a gate that reads old data passes a budget that is already spent. A CI job whose home never ingested an agent reads nothing; set the variable where the verdict must depend on the stored rows only |
 | `statusline` | no | it runs at every prompt and must answer at once; the plugin hooks keep its ledger current |
 | `hook` | no | it is itself a background ingest |

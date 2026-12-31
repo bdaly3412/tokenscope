@@ -91,7 +91,7 @@ Outside the contract, on purpose: source readers and `export` (they pass on each
 
 A session is `(profile, session id)`. Ids are not assumed unique across profiles. Delegation and task outcomes are recorded with the bare id, so when several profiles share one, TokenScope does not guess: those sessions stay out of delegation trees and those tasks are unjoined. Project and model come from the session's own `state.db` when an id is shared.
 
-A ledger that exists but cannot be read is named in `unreadable_ledgers`. Totals are then lower bounds, `check` cannot answer `ok`, and `outcomes`, `experiment report`, `counterfactual` and `route` refuse to conclude.
+A ledger that exists but cannot be read is named in `unreadable_ledgers`. Totals are then lower bounds, `check` cannot answer `ok`, and `outcomes`, `experiment report`, `counterfactual` and `route` refuse to conclude. When the update before a report could not read the newest usage of an agent, [no verdict is given either](commands.md#automatic-update); totals are then those of the time the report names.
 
 ## Who is counted
 

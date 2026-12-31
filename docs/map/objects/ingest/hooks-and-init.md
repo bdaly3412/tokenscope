@@ -6,7 +6,7 @@ verified: 2026-12-26 514bcda
 title: hooks-and-init
 description: Non-blocking agent hook ingest, the automatic update before a report, and first-run `init`
 files: [tokenscope/hookrun.py, tokenscope/refresh.py, tokenscope/init.py]
-tests: [tests/test_hookrun.py, tests/test_refresh.py, tests/test_init.py, tests/test_plugins.py, tests/test_share.py]
+tests: [tests/test_hookrun.py, tests/test_refresh.py, tests/test_stale_verdicts.py, tests/test_init.py, tests/test_plugins.py, tests/test_share.py]
 ---
 
 # hooks-and-init
@@ -28,6 +28,7 @@ A hook must never slow or fail its host: it exits 0, waits for nothing, and over
 - `tokenscope/refresh.py:update` lists the files, and starts a child under the same lock only when some changed. It waits up to `tokenscope/refresh.py:LIMIT`, then leaves the child to finish; `<agent>.auto` holds the result. Never raises.
 - It reads an agent only if the ledger was filled from the folder in use now (`tokenscope/sdk.py:last_read`), so a demo or copied home stays as it is. A ledger without that note is matched by its sessions (`tokenscope/refresh.py:_sessions`).
 - Which commands do it: `tokenscope/refresh.py:applies`, from `tokenscope/refresh.py:REPORTS`.
+- A command that judges, exits by the data or keeps a result must ask `tokenscope/refresh.py:behind` first: those agents' newest usage is missing.
 - `tokenscope/init.py:collect` runs each agent isolated, then `tokenscope/init.py:first_finding` calls `optimise.build`. `--dry-run` writes nothing. Errors report the class name only. It calls adapters directly, so it keeps the 50 ms busy wait, unlike `tokenscope ingest`.
 
 ## Connected to
@@ -39,7 +40,7 @@ A hook must never slow or fail its host: it exits 0, waits for nothing, and over
 
 ## If you change this
 
-- **Hits:** the `hook` command line is called by installed plugins that update separately, so keep `tokenscope hook <agent> --event X` working (`tests/test_plugins.py`). A new report command belongs in `REPORTS`, or in the docs table as a deliberate no. A new hook agent needs `tokenscope/hookrun.py:AGENTS`, the CLI choices and a plugin. `init` depends on each adapter's discovery and `ingest` signature; `tokenscope/share.py` imports `tokenscope/init.py:_count`.
+- **Hits:** the `hook` command line is called by installed plugins that update separately, so keep `tokenscope hook <agent> --event X` working (`tests/test_plugins.py`). A new report command belongs in `REPORTS`, or in the docs table as a deliberate no; if it gives a verdict, in the table of verdicts too (`tests/test_stale_verdicts.py`). A new hook agent needs `tokenscope/hookrun.py:AGENTS`, the CLI choices and a plugin. `init` depends on each adapter's discovery and `ingest` signature; `tokenscope/share.py` imports `tokenscope/init.py:_count`.
 - **Does not hit:** `plugin.yaml:provides_hooks` and `__init__.py:register` are Hermes, not this. Parsing fixes belong in the adapters.
 
 ## Surfaces

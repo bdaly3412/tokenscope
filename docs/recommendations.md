@@ -265,7 +265,7 @@ tokenscope optimise --explain R04-698fc5           # 4. the whole path: found, t
 
 | State | When |
 | --- | --- |
-| `planned`, `running` | recorded, no result yet. The verdict of a running experiment is shown as "so far" |
+| `planned`, `running` | recorded, no result yet. The verdict of a running experiment is shown as "so far", and not at all while the newest usage of an agent [is missing](commands.md#automatic-update) |
 | `verified` | `experiment report` says exactly `improved`: at least 10% cheaper per call, less spent per accepted task, pass rate held. Or `eval compare` says `improvement`, cost per accepted attempt included, and its interval rules out a 10-point drop in pass rate. Or `compress-experiment report` recommends an arm |
 | `unconfirmed` | cheaper on one measure only, such as `improved per call (quality not checked)`, `improved (control not checked)` or `improved (projects not known)` |
 | `rejected` | quality regressed, or the cost rose |
