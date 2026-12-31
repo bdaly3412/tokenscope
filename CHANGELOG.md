@@ -5,6 +5,7 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 ## [Unreleased]
 
 ### Changed
+- [Recommendations validation](docs/recommendations-validation.md) says the advice has been validated in one environment only, and replaces the old Hermes-only procedure with a review of about 30 minutes for Claude Code, Codex, OpenCode and Hermes, with a form and only `tokenscope share` output to send back.
 - The README is shorter and starts with what TokenScope shows and the commands to run. It describes the published release; everything that is only on `main` is in one section, and `tests/test_readme.py` checks that the section names every unreleased command and source. Details moved to the pages that own them.
 - The [documentation index](docs/README.md) is grouped and lists every page. `tests/test_docs_links.py` checks that, and that every link and anchor between the pages resolves.
 - `docs/install.md` installs and updates from PyPI.
@@ -119,6 +120,7 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 - `today` and `optimise` name no largest model or project when several are exactly level.
 - `Infinity` in `limits.json` counts as not given. A multiplier of `Infinity` crashed the usage reports.
 - A change that rounds to nothing reads `+0.0%`, not `-0.0%`.
+- `optimise` and the Hermes tabs say "the record starts later than that" instead of "retention-limited" when the oldest call is later than the window start. That is also so when you only began to use the agent then.
 - `check` compares the exact share of the context window with `max_context_pct`. It compared a rounded one, so 80.4% passed a limit of 80.
 - The dashboard no longer shows figures from before an update after it. An answer that was still being computed when new usage was read in was kept for 30 seconds and shown, even when you had pressed Refresh.
 - The dashboard's usage sections no longer wait for the transcripts of another range. An answer that was being computed when you chose a longer range held the others up until all files of that range were read, although its own were read already.

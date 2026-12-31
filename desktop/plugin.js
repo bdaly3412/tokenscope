@@ -483,7 +483,7 @@ function Finding({ g, rank }) {
 function Optimise({ res }) {
   return h(Async, { res, label: "evidence-based recommendations" }, (d) => {
     const fs = d.findings || [], cov = d.coverage || {};
-    const head = h("p", { className: "ts-fine" }, cov.covered_days + " of " + cov.requested_days + " days observed" + (cov.retention_limited ? " (retention-limited)" : "") + ". Use the local CLI for shared outcomes and experiments.");
+    const head = h("p", { className: "ts-fine" }, cov.covered_days + " of " + cov.requested_days + " days observed" + (cov.retention_limited ? " (the record starts later than that)" : "") + ". Use the local CLI for shared outcomes and experiments.");
     const gap = unread(d);
     if (!fs.length) return h(Fragment, null, h(Note, { kind: gap ? "empty" : "ok" }, d.conclusion === "no_data" ? "No calls recorded in the last " + d.days + " days." : gap || "No sufficiently supported optimisation recommendation is available."), head);
     return h(Fragment, null, head, gap ? h("p", { className: "ts-fine" }, gap) : null,
