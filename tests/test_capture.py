@@ -477,3 +477,14 @@ def test_a_gap_can_only_take_a_claim_away():
         assert short == plain or not short.startswith(('improved', 'worse')), (plain, short)
         claims += short.startswith('improved')
     assert claims  # some savings are large enough to survive
+
+
+def test_a_session_without_any_count_is_not_said_to_be_compared_with_a_total():
+    unsized = dict(missing=capture.UNSIZED, first=None, last=None)
+    line = capture.compared('codex', capture.summary({'a': unsized}))
+    assert 'compared with' not in line and 'at least' not in line
+    assert line == "codex: 1 sessions made calls and left no count of tokens, so what they used is not known"
+    whole = dict(missing=dict.fromkeys(capture.COUNTERS, 0), first=None, last=None)
+    assert capture.compared('codex', capture.summary({'a': unsized, 'b': whole})) == (
+        "compared with codex's own totals: 1 sessions, 0 with use that is not in its recorded calls; "
+        '1 sessions made calls and left no count of tokens, so what they used is not known')
