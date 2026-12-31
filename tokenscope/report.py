@@ -11,7 +11,7 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-from . import breakdown as bd, export, sources
+from . import breakdown as bd, export, health, sources
 from .attrib import NO_PROJECT
 
 UTC = datetime.timezone.utc
@@ -275,6 +275,14 @@ def _recommendations(home, only, days, now, multipliers):
                                                                            'Details'], rows, {0}))
 
 
+def _data_health(found):
+    """Whether the figures below can be trusted, said above them."""
+    why = ''.join(f'<li>{e(r)}</li>' for r in found['reasons'])
+    return (f'<h2>Data</h2><p><strong>{e(health.HEADLINES.get(found["state"], found["state"]))}.</strong> '
+            'This is about what was recorded; run <code>tokenscope health</code> for each ledger.</p>'
+            + (f'<ul>{why}</ul>' if why else ''))
+
+
 def build(home, only=None, days=14, now=None, multipliers=None, include_session_ids=False, include_projects=False):
     """The report as one HTML string, or None when no ledger exists under `home`."""
     import time
@@ -348,7 +356,7 @@ def build(home, only=None, days=14, now=None, multipliers=None, include_session_
             '<meta name="viewport" content="width=device-width,initial-scale=1"><title>TokenScope report</title>'
             f'<style>{CSS}</style></head><body><h1>TokenScope report</h1>'
             '<p class="proxy"><strong>Weighted units are a proxy, not billing.</strong></p>'
-            f'<dl class="stats">{stats}</dl><dl class="meta">{meta_dl}</dl>{"".join(sections)}'
+            f'{_data_health(health.trust(home, only, first_day))}<dl class="stats">{stats}</dl><dl class="meta">{meta_dl}</dl>{"".join(sections)}'
             '<p class="note">Unknown means the ledger did not record it; it is never counted as zero. Generated offline by '
             'tokenscope from the local ledger.</p></body></html>\n')
 

@@ -152,10 +152,15 @@ def _suggest(args):
             code = gate.CONFIG
     elif args.write:
         print('tokenscope budgets: nothing to write: no rule has enough history', file=sys.stderr)
+    from . import health
+
+    found = health.trust(home, args.profile, now - args.days * 86400)
     if args.json:
         print(json.dumps(dict(label=LABEL, days=args.days, percentile=args.percentile, headroom=args.headroom,
-                              budgets=budgets, rules=detail, written=written, **notes), indent=2))
+                              budgets=budgets, rules=detail, written=written, data_trust=found, **notes), indent=2))
         return code
+    if warn := health.line(found):
+        print(warn)
     print(f'tokenscope budgets suggest: weighted units are a proxy, not billing ({LABEL})')
     print(f'history: last {args.days} days, p{args.percentile:g} of each rolling period x {args.headroom:g} headroom, '
           'rounded up to 2 significant figures')
