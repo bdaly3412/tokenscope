@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -62,6 +63,23 @@ def idle(home, agent):
 def only(entries):
     (e,) = entries
     return e
+
+
+@pytest.mark.parametrize('agent', AGENTS)
+def test_calls_a_report_dropped_while_the_clock_was_ahead_come_back(tmp_path, monkeypatch, no_pause, agent):
+    day, real = 86400, time.time
+    now, home = real(), tmp_path / 'home'
+    root = files(agent, tmp_path / agent, {'old': ago(60 * day), 'new': ago(7200)})
+    monkeypatch.setenv(VARIABLE[agent], str(root))
+    MODULE[agent].ingest(MODULE[agent].default_dir(), home)
+    assert len(stored(home, agent)) == 6
+    MODULE[agent].ingest(MODULE[agent].default_dir(), home, now=now + 60 * day, **({} if agent == 'codex' else {'changed': True}))
+    assert len(stored(home, agent)) == 3  # to that clock they were past their 90 days
+    assert only(refresh.update(home, on=False))['updated_at'] is None  # not "just now", for the next 60 days
+    e = only(refresh.update(home))
+    assert e['state'] == 'updated' and len(stored(home, agent)) == 6 and abs(e['updated_at'] - real()) < 60
+    files(agent, root, {'later': ago(3600)})
+    assert only(refresh.update(home))['state'] == 'updated' and len(stored(home, agent)) == 9
 
 
 # ---- new calls appear, with no ingest ----------------------------------------------------------------------------------
@@ -298,6 +316,25 @@ def test_a_busy_lock_and_a_slow_ingest_are_waited_for_no_longer_than_the_limit(t
     assert only(refresh.update(home, force=True, limit=30))['state'] == 'updated' and len(stored(home, 'codex')) == 6
 
 
+def test_an_ingest_killed_after_the_wait_does_not_block_the_next_one(tmp_path, monkeypatch, no_pause):
+    """The dashboard and the MCP server do not end, so nothing else would collect their child: its lock would look alive for hours."""
+    root, home = filled('codex', tmp_path, monkeypatch)
+    files('codex', root, {'second': ago(3600)})
+    started, real = [], hookrun._popen
+    monkeypatch.setattr(hookrun, '_popen', lambda *a: started.append(real(*a)) or started[-1])
+    lock = home / 'tokenscope' / 'hooks' / 'codex.lock'
+    with closing(sqlite3.connect(sdk.ledger_path(home, 'codex'), isolation_level=None)) as db:
+        db.execute('BEGIN IMMEDIATE')  # the child waits for the ledger
+        assert only(refresh.update(home, limit=0.2))['state'] == 'running'
+        os.kill(started[0].pid, signal.SIGTERM)
+        until = time.monotonic() + 10
+        while hookrun._alive(started[0].pid) and time.monotonic() < until:
+            time.sleep(0.02)
+    assert lock.exists()  # it had no chance to release it
+    os.utime(lock, (time.time() - 60,) * 2)
+    assert only(refresh.update(home))['state'] == 'updated' and len(stored(home, 'codex')) == 6
+
+
 def test_a_folder_that_takes_too_long_to_list_is_left_to_the_ingest(tmp_path, monkeypatch, no_pause):
     root, home = filled('codex', tmp_path, monkeypatch)
     files('codex', root, {'second': ago(3600)})
@@ -434,6 +471,24 @@ def test_only_recent_and_updated_opencode_messages_are_read(tmp_path, monkeypatc
     message('open', now - 5 * day, now - 40, now - 40)  # finished days later
     assert run(changed=True) == (2, ['new', 'old', 'open'])  # sessions that changed, whole: their totals are compared
     assert run() == (0, ['new', 'old', 'open', 'other'])  # `tokenscope ingest opencode` reads all of it
+
+
+def test_a_second_opencode_database_is_read_whole(tmp_path, monkeypatch, no_pause):
+    root, home = tmp_path / 'opencode', tmp_path / 'home'
+    root.mkdir()
+    monkeypatch.setenv(VARIABLE['opencode'], str(root))
+
+    def database(name, session, at):
+        data = {'time': {'created': at * 1000, 'completed': at * 1000 + 9}, 'model': {'id': 'm'},
+                'tokens': {'input': 10, 'output': 5, 'reasoning': 0, 'cache': {'read': 0, 'write': 0}}}
+        with closing(sqlite3.connect(root / name)) as db, db:
+            db.execute('CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER, '
+                       'time_created INTEGER, time_updated INTEGER, data TEXT)')
+            db.execute("INSERT INTO session_message VALUES (?, ?, 'assistant', 1, ?, ?, ?)", (f'{session}-1', session, int(at * 1000), int(at * 1000), json.dumps(data)))
+    database('opencode.db', 'new', time.time() - 7200)
+    opencode.ingest(root, home)
+    database('opencode-beta.db', 'old', time.time() - 20 * 86400)
+    assert only(refresh.update(home))['state'] == 'updated' and len(stored(home, 'opencode')) == 2
 
 
 def gaps(home, agent):

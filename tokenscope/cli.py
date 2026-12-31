@@ -95,9 +95,14 @@ def _cross_overlap(db_path):
 
 
 def _damaged(health):
-    """Whether this ledger fails `doctor`."""
-    return (health['integrity'] != 'ok' or health.get('journal_mode') != 'wal'
-            or health.get('schema_version', 0) > LEDGER_SCHEMA_VERSION)
+    """Why this ledger fails `doctor`, None when it does not."""
+    if health['integrity'] != 'ok':
+        return 'it cannot be read' if health['integrity'] == 'not_checked' else 'it is damaged'
+    if health.get('schema_version', 0) > LEDGER_SCHEMA_VERSION:
+        return 'a newer tokenscope wrote it: upgrade this one'
+    if health.get('journal_mode') != 'wal':
+        return 'it is not in WAL mode: the next ingest or recorded call sets it'
+    return None
 
 
 def _doctor_home(home=None):
@@ -122,18 +127,19 @@ def _doctor_home(home=None):
             health = {'db_path': str(path), 'ledger': 'unavailable', 'integrity': 'not_checked',
                       'error': 'ledger_unavailable', 'type': type(error).__name__,
                       'measurement_health': core._measurement_health(None, 'unavailable')}
-        ledgers.append({'name': name, **health, 'damaged': _damaged(health)})
+        ledgers.append({'name': name, **health, 'damaged': _damaged(health) is not None, 'reason': _damaged(health)})
     bad = [entry for entry in ledgers if entry['damaged']]
     top = dict(next(iter(bad + [e for e in ledgers if e['db_path'] == str(own)] + ledgers), None)
                or _health(own, doctor=True))
     top.pop('damaged', None)
+    top.pop('reason', None)
     good = next((entry['db_path'] for entry in ledgers if not entry['damaged']), None)
     if good:
         top['possible_cross_ledger_overlap'] = _cross_overlap(good)
     top.update(_doctor_extras(max((path for _, path in found), key=core.ledger_bytes, default=own)))
     if not ledgers:
         top['warnings'].append('no ledger found: record with the Hermes plugin or run `tokenscope init`')
-    top['warnings'] += [f"ledger {entry['name']} fails the check (damaged, unreadable, not in WAL mode or newer than this tokenscope): see `ledgers`"
+    top['warnings'] += [f"ledger {entry['name']} fails the check: {entry['reason']}"
                         for entry in bad]
     top['warnings'] += _overlap_warnings(top)
     top['warnings'] += [f"ledger {entry['name']}: {warning}" for entry in ledgers if entry['db_path'] != top['db_path']
@@ -1648,7 +1654,7 @@ def _dispatch(args, parser, ingest_timeout):
                 health.update(_doctor_extras(db))
                 health['warnings'] += _overlap_warnings(health)
             print(json.dumps(health, indent=2))
-            return int(args.command == 'doctor' and _damaged(health))
+            return int(args.command == 'doctor' and _damaged(health) is not None)
         if args.command in ('stats', 'diagnose'):
             from .health import for_ledger
 
