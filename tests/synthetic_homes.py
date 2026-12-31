@@ -237,7 +237,7 @@ class Home:
                     data['tokens'] = dict(input=c.fresh, reasoning=0, cache=dict(read=c.read, write=c.write),
                                           **({} if c.out is None else {'output': c.out}))
                 db.execute('INSERT OR REPLACE INTO session_message VALUES (?, ?, ?, ?, ?, ?)',
-                           (f'message-{c.n}', c.session, 'compaction' if c.kind == 'auxiliary' else 'assistant', c.n, 0,
+                           (f'message-{c.n}', c.session, 'compaction' if c.kind == 'auxiliary' else 'assistant', c.n, ms(c.at or 0),
                             json.dumps(dict(data, status='completed') if c.kind == 'auxiliary' else data)))
             db.commit()
 
@@ -297,7 +297,8 @@ class Home:
             with self.world():
                 service = webdash.Service(self.home, lambda: self.now)
                 try:
-                    return service.handle(name, dict(days=[str(days)], **({'source': [ledger]} if ledger else {})))[1]
+                    answer = service.handle(name, dict(days=[str(days)], **({'source': [ledger]} if ledger else {})))[1]
+                    return json.loads(json.dumps(answer))  # as the browser gets it
                 finally:
                     service.close()
         words, known = name.split(), {o for a in COMMANDS[name]._actions for o in a.option_strings}

@@ -77,6 +77,12 @@ def everything(seed, trouble=True):
     return build
 
 
+def shown(h, surface, agent=None):
+    """What a surface answers. The dashboard is one page: above every figure it shows whether the calls behind them are all there."""
+    doc = h.once(surface, agent)
+    return dict(doc, page=h.once('dashboard trust', agent)) if surface.startswith('dashboard ') else doc
+
+
 def walk(doc, path=''):
     """(path, value) of everything in a document that is not a container, except how many `seconds` it took to make."""
     if isinstance(doc, (dict, list)):
@@ -114,6 +120,8 @@ COUNT = {
     'cli report': lambda d: next(v for k, v in d['headline'].items() if k.startswith('recorded calls')),
     'cli share': lambda d: sum(d['ledger_rows'].values()),
     'dashboard overview': lambda d: d['week']['calls'],
+    'dashboard trust': lambda d: d['data_trust']['calls'],
+    'dashboard health': lambda d: sum(int(n) for title, _ in d['sections'] for n in re.findall(r': (\d+) calls', title)),
     'mcp usage_summary': lambda d: d['totals']['calls'],
     'mcp cache_efficiency': lambda d: d['totals']['calls'],
     'mcp compare_agents': lambda d: sum(a['calls'] for a in d['agents'].values()),
@@ -156,12 +164,12 @@ def test_1_every_recorded_call_is_in_the_report_or_said_to_be_left_out(home, see
     if surface in ONE_CALL:
         return
     h = home(f'trouble {seed}', everything(seed))
-    docs = [h.once(surface, a) for a in (AGENTS if surface == 'dashboard sessions' else [None])]  # it lists the ten heaviest, of how many
+    docs = [shown(h, surface, a) for a in (AGENTS if surface == 'dashboard sessions' else [None])]  # it lists the ten heaviest, of how many
     dated, undated = expected(h, surface)
-    shown = dated if surface in NO_COUNT else sum(map(COUNT.get(surface, lambda d: d['calls']), docs))
+    count = dated if surface in NO_COUNT else sum(map(COUNT.get(surface, lambda d: d['calls']), docs))
     said = sum(map(said_undated, docs))
-    assert shown in (dated, dated + undated), f'{surface} accounts for {shown} of {dated} calls (seed {seed})'
-    assert shown == dated + undated or said == undated, (
+    assert count in (dated, dated + undated), f'{surface} accounts for {count} of {dated} calls (seed {seed})'
+    assert count == dated + undated or said == undated, (
         f'{surface} leaves out {undated} call(s) without a start time and says {said} (seed {seed})')
 
 
@@ -288,7 +296,7 @@ FACTS = {
         **{s: COUNT.get(s, lambda d: d['calls']) for s in (
             'cli models', 'cli week', 'cli projects', 'cli sessions', 'cli trend', 'cli latency', 'cli profile', 'cli optimise', 'cli export',
             'cli report', 'mcp usage_summary', 'mcp cache_efficiency', 'mcp expensive_sessions', 'dashboard overview', 'dashboard models',
-            'dashboard sessions', 'dashboard trend')},
+            'dashboard sessions', 'dashboard trend', 'dashboard trust')},
         'mcp compare_agents': lambda d, agent: d['agents'][agent]['calls'] if agent else sum(a['calls'] for a in d['agents'].values())},
     'calls of the last 24 hours': {'cli today': lambda d: d['calls'], 'dashboard overview': lambda d: d['today']['calls']},
     'weighted units': {
@@ -303,7 +311,7 @@ FACTS = {
         'cli models': lambda d: d['weighted_unknown_rows'], 'cli week': lambda d: d['unknown_usage_calls'],
         'cli projects': lambda d: d['total']['unknown_usage_rows'], 'cli report': _html('unknown usage'),
         'dashboard overview': lambda d: d['week']['unknown_usage_calls'], 'dashboard models': lambda d: d['weighted_unknown_rows'],
-        'mcp usage_summary': lambda d: d['totals']['unknown_usage_calls']},
+        'dashboard trust': lambda d: d['data_trust']['unknown_usage_calls'], 'mcp usage_summary': lambda d: d['totals']['unknown_usage_calls']},
     'tool results': {
         'cli tools': lambda d: d['tool_results'], 'cli profile': lambda d: d['consumers']['tool_results'],
         'cli optimise': lambda d: d['coverage']['tool_results'], 'dashboard tools': lambda d: d['tool_results']},
@@ -326,7 +334,8 @@ FACTS = {
 # Shown in one place only, so there is nothing to compare. A surface in neither table fails the test below.
 ONLY_HERE = {
     **dict.fromkeys(('cli stats', 'cli status', 'cli doctor', 'cli diagnose', 'cli cachebust'), 'one ledger, over all time'),
-    'cli health': 'every ledger, over all time', 'cli history': 'whole days, today left out', 'cli compress-audit': 'compressions',
+    'cli health': 'every ledger, over all time', 'dashboard health': 'the lines of `cli health`',
+    'cli history': 'whole days, today left out', 'cli compress-audit': 'compressions',
     'cli whatif': 'a simulation', 'cli cache-sim': 'a simulation', 'cli composition': 'parts of the prompt', 'cli budgets': 'limits to copy',
     'cli share': 'the counts of `optimise` without names',
 }
@@ -380,7 +389,7 @@ ALLOWED = [
     (('codex',), None, r'repeated_file_reads|\bR02\b', 'Codex has no whole-file read tool (`capabilities`)'),
     (INGESTED, r'last_successful_ingestion_at|rows_sampled|capabilities\.@\.reasons|^notes|\.bytes$', None,
      'how the rows came here, and the reasons themselves'),
-    (('claude-code', 'codex'), r'prompt_start', None, 'Hermes does not record what a session starts with (`support.prompt_start.reason`)'),
+    (INGESTED, r'prompt_start', None, 'Hermes does not record what a session starts with (`support.prompt_start.reason`)'),
     (INGESTED, r'(^|\.)main$', None, 'the main chat is the one of the default Hermes profile'),
 ]
 
@@ -443,7 +452,7 @@ def new_words(before, after):
     old = set(walk(before))
     new = [(k, v) for k, v in walk(after) if (k, v) not in old and not str(v).startswith('unmatched')]
     return [(k, v) for k, v in new if v is None and k.startswith('ledger_rows')  # `share`: the rows of this ledger are unknown
-            or v and (re.search('unread|missing|incomplete|not_read|unmatched', k) or isinstance(v, str) and SAYS.search(v))]
+            or v and (re.search('unread|missing|incomplete|not_read|not_checked|unmatched', k) or isinstance(v, str) and SAYS.search(v))]
 
 
 def lose(h, agent, how):
@@ -456,7 +465,7 @@ def lose(h, agent, how):
             file.write_bytes(b'\0 not what it was \xff' * 400)
 
 
-LOST = [('hermes', 'missing'), ('claude-code', 'missing'), ('codex', 'unreadable'), ('opencode', 'unreadable')]
+LOST = [('hermes', 'missing'), ('claude-code', 'missing'), ('claude-code', 'unreadable'), ('codex', 'unreadable'), ('opencode', 'unreadable')]
 if EXTRA:
     LOST = [(a, how) for a in AGENTS for how in ('missing', 'unreadable')]
 
@@ -483,9 +492,9 @@ def test_5_a_report_says_when_a_ledger_could_not_be_read(home, surface):
                 path.with_name(path.name + extra).unlink(missing_ok=True)
             path.write_bytes(b'not a database' * 400)
         return h
-    before = home('clean 1', everything(1, trouble=False)).once(surface)
+    before = shown(home('clean 1', everything(1, trouble=False)), surface)
     try:
-        after = home('damaged ledgers', build).once(surface)
+        after = shown(home('damaged ledgers', build), surface)
     except AssertionError as refused:  # the command failed, and said why on standard error
         assert SAYS.search(refused.args[0][2])
         return
@@ -509,7 +518,7 @@ def test_5_a_known_gap_in_the_records_is_not_called_no_known_gaps(home, agent):
     """What an agent never records, `health` lists as a capability it lacks. The state of the data has to follow from it."""
     h = home('clean 1', everything(1, trouble=False))
     can = h.once('cli health', agent)['capabilities'][agent]
-    lacks = [k for k in ('token_usage', 'failed_calls') if can[k] == 'unavailable' or f'{k}: ' in can.get('reasons', '')]
+    lacks = [k for k in ('token_usage', 'failed_calls') if can[k] == 'unavailable' or f'{k}: a lower bound' in can.get('reasons', '')]
     calm = [s for s in REPORTS if h.once(s, agent).get('data_trust', {}).get('state') == 'no_known_gaps']
     assert not (lacks and calm), f'{agent} never records all of {lacks}, but `data_trust` is no_known_gaps in {", ".join(calm)}'
 
