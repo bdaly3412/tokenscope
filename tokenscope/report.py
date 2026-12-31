@@ -259,18 +259,20 @@ def _recommendations(home, only, days, now, multipliers):
     session ids). A failure leaves a note; the rest of the report still renders."""
     from . import optimise as op
     try:
-        doc = op.build(home, only, days, now, multipliers=multipliers)
+        doc = op.build(home, only, days, now, 'all', multipliers=multipliers)  # as `optimise` and the dashboard: every agent's tool output
     except Exception as exc:  # noqa: BLE001 - the report must render without recommendations
         return f'<h2>Recommendations</h2><p class="note">Not available ({e(type(exc).__name__)}).</p>'
     fs = doc['findings'][:op.DEFAULT_TOP]
+    unread = sources.not_checked_text(doc['coverage']['tool_output'])
+    unread = unread and f'<p class="note">{e(unread)}</p>'
     if not fs:
         return ('<h2>Recommendations</h2><p>' + ('No calls in this window.' if doc['conclusion'] == 'no_data' else
-                'No sufficiently supported optimisation recommendation is available.') + '</p>')
+                'No sufficiently supported optimisation recommendation is available.') + '</p>' + unread)
     rows = [[f['priority'], op.clean(f['title'], 120), op._TIER_TEXT[f['status']].capitalize(),
              op._LEVEL_TEXT[f['evidence_level']], op._impact_line(f) or 'unknown', f['recommendation']['action'],
              f"tokenscope optimise --explain {f['id']}"] for f in fs]
     return ('<h2>Recommendations</h2><p class="note">From <code>tokenscope optimise</code>. Sizes overlap and are not additive; '
-            'nothing is changed automatically. Verify a change before adopting it.</p>'
+            'nothing is changed automatically. Verify a change before adopting it.</p>' + unread
             + _table(f'Top {len(fs)} of {len(doc["findings"])} findings', ['#', 'Finding', 'Priority', 'Evidence', 'Size', 'Action',
                                                                            'Details'], rows, {0}))
 

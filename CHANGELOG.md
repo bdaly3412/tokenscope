@@ -27,6 +27,7 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 - `compress-experiment plan` says how many different tasks a quality claim needs, has the power figures in `--json`, and no longer understates the runs per arm. `eval` manifests and the report also record models, prompt sizes, compressions and check time ([protocols](docs/experiment-protocols.md) for #144, #145, #146).
 
 ### Fixed
+- The recommendations in the HTML `report` use the tool output of every agent (#226), as `optimise` and the dashboard do. They used only Hermes', so findings about Claude Code, Codex and OpenCode were missing. Where tool output could not be read, the section says so.
 - The sessions of the standalone dashboard and MCP `expensive_sessions` say how many calls name no session (#225; `unattributed`, as in `sessions --json`). Those calls were left out without a word.
 - `latency` says how many auxiliary calls, such as compactions, it leaves out (#224), as a line and as `auxiliary_calls_left_out` in JSON. It counted main calls only and did not say that there were others.
 - The dashboard no longer marks an estimated size as measured: a tool output finding (R01) now says it was seen in your data and its size is estimated, in the Hermes tabs too. In the session charts every cache rebuild is drawn, also when it falls between the sampled calls, and OpenCode is shown by its name (#203).
