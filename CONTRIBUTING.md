@@ -30,6 +30,18 @@ If a rule cannot hold for your report, add it to the table of that rule in the t
 
 The test writes one made-up workload as the data of all four agents (`tests/synthetic_homes.py`). A failure names the seed. `TOKENSCOPE_INVARIANT_SEEDS=5 python -m pytest -q -n auto tests/test_invariants.py` adds five larger random homes.
 
+### Measurement rules version
+
+Stored results say under which version of the measurement rules they were made (`RULES` in `tokenscope/pricing.py`), and results of two versions are [not compared for cost](docs/measurement.md#stored-results). **Raise it by one when the same calls can give another number or verdict than before:**
+
+- a token weight, or a threshold or assumed limit that `pricing.thresholds` lists; add a new one to that list;
+- how a missing counter is bounded, which calls count as answers, or how calls are given to an attempt or a period;
+- the statistics behind a verdict.
+
+Then add an entry for the new number to `VERSIONS` in `tests/test_pricing.py`, and leave the old entries as they are. That test fails when a weight, a threshold or the price of a sample call changes without a new version. It cannot see the other cases, so check those yourself.
+
+Do not raise it for a change of text, speed or layout, or for a new report. When a reader takes other token counts out of the same files, raise only its number in `READERS`. Several changes in one release need one new version. Say in `CHANGELOG.md` that older results are no longer compared for cost.
+
 ## Your first PR
 
 1. Pick an issue labelled [good first issue](https://github.com/bdaly3412/tokenscope/labels/good%20first%20issue), or fix a typo or unclear sentence in the docs. Comment on the issue so nobody duplicates the work.

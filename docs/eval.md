@@ -50,7 +50,7 @@ completion, whatever passed; 3 on a bad suite or unusable store.
 `suite`, `run`, `task`, `attempt`, `config`, plus the attempt's time window), so `tokenscope outcomes --group-by label:config`
 works on eval data; and a manifest `<home>/tokenscope/eval/<run_id>.json` with the suite name, the suite sha256 (canonical
 JSON without `config`), the label, env **keys with the sha256 of each value** (unsalted: a low-entropy value can be confirmed by guessing, so do not put secrets in `config.env`), times, and per attempt: task, attempt, pass,
-reason, exit codes, the seconds the check took (`check_s`, part of the wall time), and the cost block. **Never stored:** prompts, responses, child output, env values.
+reason, exit codes, the seconds the check took (`check_s`, part of the wall time), and the cost block. It also says [how the run was priced](#prices), with the model names in your `multipliers`. **Never stored:** prompts, responses, child output, env values.
 
 ## Cost per attempt
 
@@ -66,6 +66,8 @@ joined to the attempt and weighted with the existing proxy (`diagnose.DEFAULT_WE
   upwards (`capture_gap`: the most it can be). The manifest keeps the capture state of the profiles (`capture`), and `compare` prints it.
 - `models`, `first_prompt_tokens`, `peak_prompt_tokens` (main calls) and `compressions` (recorded compression calls) show how the attempt ran.
   `null` is unknown: an unreported size, no calls, or (for compressions) any agent but Hermes.
+- `by_model` holds the units of each model before its multiplier, so that a run can be [priced again](#prices). Per manifest, `pricing` says with
+  which weights, multipliers, thresholds and versions it was priced.
 - Token totals are given for known attempts only; TTFC samples come from recorded `first_chunk_at`.
 
 **Scoping.** Rows of a session that started before the attempt (or was delegated from one) cannot belong to it and are
@@ -113,12 +115,26 @@ Both cost verdicts follow the claim rules in [measurement.md](measurement.md). E
 cost is known, and `change_pct_bounds` is the range the change must lie in. An attempt of unknown cost has no upper end, so
 one of them on the cheaper side makes the metric inconclusive.
 
+### Prices
+
+A run stores its cost in weighted units, so a multiplier changed in `limits.json` between two runs must not read as a changed cost.
+`compare` follows [the rule for stored results](measurement.md#stored-results), and `pricing` in the JSON (a `pricing:` line in the text) says which case it is:
+
+| `pricing.status` | Cost |
+|---|---|
+| `same` | compared as stored |
+| `priced again` | the multipliers differed: both runs were priced again with those of one run, HEAD's if it says what every model costs. The figures shown are the new ones |
+| `priced differently` | other token weights, thresholds, measurement rules or reader: `inconclusive`, with what differs |
+| `not recorded` | a run from before the prices were stored, whose tokens do not show them: `inconclusive`, and the figures as stored |
+
+For the last two, make the runs again to get a verdict. Pass rate and times are compared in every case, and the exit code stays 0, or 4 with `--strict`.
+
 `overall` is one word for the comparison: `regression` if any metric regressed, else what `pass_rate` and
 `cost_per_accepted` say. Cheaper attempts alone are not an improvement, because fewer of them may have been accepted.
 
 Verdict per metric: **regression** / **improvement** when the interval excludes 0 and the change is material (pass rate
 10 points; cost, wall time, TTFC 10% of the base mean); **no detectable change** otherwise (this includes a statistically clear change below the materiality threshold); **inconclusive** when either
-side has fewer than 10 samples, missing numbers could overturn the change, the two runs were recorded by different kinds of
+side has fewer than 10 samples, missing numbers could overturn the change, the costs were [not priced alike](#prices), the two runs were recorded by different kinds of
 source (transcripts never show failed calls), or the estimate is material but its interval spans 0. Per-task pass rates are listed (and `regressed_tasks`) but are informational: many tasks means many comparisons.
 Intervals are fixed by the shared helpers (95% / 90%).
 
