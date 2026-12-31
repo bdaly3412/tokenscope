@@ -170,7 +170,7 @@ What `experiment` does when records are gone (#279):
 
 ## Experiments
 
-`improved` needs all of these:
+`improved` needs all of these, on the [decision date](#one-look-on-a-fixed-date):
 
 1. A drop of at least 10% per main call, with a 90% bootstrap interval that excludes 0.
 2. The same drop in **everything consumed per answered main call** (failed and auxiliary calls included), with every missing number set against the claim: the least possible before the change, the most possible after it.
@@ -182,15 +182,47 @@ What `experiment` does when records are gone (#279):
 
 An experiment compares two periods. It describes a difference; without a control it does not show the cause. **Not covered:** other tasks inside the same projects.
 
+### One look, on a fixed date
+
+The 90% interval is made for one look. Every further look is another chance to be wrong, so each experiment has one
+[decision date](experiments.md#the-decision-date), recorded when it starts. Before it there is no verdict, and from it on the
+period up to it is judged, whenever you look.
+
+**The stated rate.** Where nothing changed, plain `improved`, the only verdict that counts as verified, comes in at most 5% of experiments, however often you look: 0.1% (0.0% to 0.4%) measured. The limited
+`improved per recorded call (quality not checked)`, without outcomes and without a control, rests on cost alone and comes in about 6%, a little above the 5% that a 90% interval promises, because the bootstrap is slightly narrow when sessions are uneven.
+`python benchmarks/experiment_looks.py` measures both with the shipped tests on 2,400 synthetic ledgers in which nothing changed (6 sessions a day, decision on day 14; [report](../benchmarks/reports/experiment-looks.json)).
+Share with a false answer, and its 95% range:
+
+| | One look, on day 14 | A look on each of days 3 to 14, without a date | Daily looks with a date |
+|---|---|---|---|
+| Cost alone (`claims.cheaper`, 10% threshold) | 6.3% (5.4% to 7.3%) | 20.6% (19.1% to 22.3%) | the same as one look |
+| Whole verdict, `improved` in any form | 0.4% (0.2% to 0.7%) | 2.5% (2.0% to 3.2%) | 0.4% (0.2% to 0.7%) |
+| Whole verdict, plain `improved` | 0.1% (0.0% to 0.4%) | 1.1% (0.7% to 1.6%) | 0.1% (0.0% to 0.4%) |
+
+The whole verdict is rarer than the cost claim, because the control, the rebuilds, the pass rate and the cost per accepted task have to agree. It also finds less: with 84 sessions a side, a true saving of 25% read `improved` in 8.0% (5.4% to 11.6%) of 300 experiments. `no detectable change` is no evidence that there was none.
+
+**Why a date, and not a test that stays valid at every look.** Such a test needs wider intervals at every look, also for those who look once, and has to hold for four
+checks together (cost, pass rate, cost per accepted task, control). Hermes calls are kept for seven days, which leaves three to judge: too little to pay for it. A date is also easy to check: it is in the record.
+**The date itself** may be set until a tenth of the period has passed. Keeping or shortening the period by what the first day showed gave 6.0% (5.1% to 7.0%) for the cost claim.
+
+**Not covered.** The simulated sessions do not resemble each other within a day, and the work does not drift over the weeks. Real sessions may do both. That makes every interval too narrow, for one look as well.
+Two experiments on one change, or a second report with another control, are two looks.
+
+**What has no date.** These have no natural end, so each look is one look, and the rate above does not hold for repeated ones:
+
+- `history` compares two periods that move every day. A look on each of 14 days found a saving of 10% in the cost of unchanged work in 40.8% (38.9% to 42.8%), and one look in 6.5% (5.6% to 7.6%). Its answer describes those periods. It verifies nothing, no finding uses it, and it says so beside a `yes` or `no`.
+- `experiment.monitor` (next section) is an alarm. When the saving had shrunk to exactly 10%, the edge of the claim, daily looks over four weeks said `no_longer_holds` in 20.7% (19.1% to 22.3%), and one look in 5.2% (4.3% to 6.1%); with a true saving of 20% that lasted, 3.6% (2.9% to 4.4%). So test again before you act on one. `holds` never verifies anything.
+- The dashboard's **Before and after** gives differences and no verdict.
+
 ### Does an improvement still hold?
 
-`experiment.monitor` asks it for a finding's verified before/after experiment, about the calls made since it was stopped. There is no new test: cost goes through `claims.cheaper`, the pass rate through the quality guard.
+`experiment.monitor` asks it for a finding's verified before/after experiment, about the calls made since the period it was judged on. There is no new test: cost goes through `claims.cheaper`, the pass rate through the quality guard.
 
 - **`no_longer_holds`** needs one of two things shown. Either cost per answered call is surely above 90% of the period before the change, per answered main call and for everything consumed, with every missing number set against that answer; the claim was "at least 10% less", so this refutes it. Or the pass rate surely fell since the measured period (90% interval below 0).
 - **`holds`** needs what `improved` needs against the period before the change, and the pass rate held.
 - **`cannot_tell`** is everything else: too little data, unknown usage that could change the answer, a shifted model or project mix, projects that are not recorded or were [stored by an older version or under another key](projects.md), a control that may have risen by 10% as well, another linked change that began while the experiment ran.
 
-A dearer period than the measured one is not enough: part of the gain may be left. The numbers of the period before the change are kept with the result, per session and without ids, and later calls are priced with the multipliers kept there, so a changed multiplier alone never changes the answer. If the result was kept without them or under other rules ([stored results](#stored-results)), cost says nothing and only the pass rate can end the improvement. **Not covered:** a change of work inside the same projects; a lever or model version that changed without a record (a changed Hermes lever is named beside the answer); and repeated looks, which are not corrected for.
+A dearer period than the measured one is not enough: part of the gain may be left. The numbers of the period before the change are kept with the result, per session and without ids, and later calls are priced with the multipliers kept there, so a changed multiplier alone never changes the answer. If the result was kept without them or under other rules ([stored results](#stored-results)), cost says nothing and only the pass rate can end the improvement. **Not covered:** a change of work inside the same projects; a lever or model version that changed without a record (a changed Hermes lever is named beside the answer); and [repeated looks](#one-look-on-a-fixed-date), which are not corrected for.
 
 ## Stored results
 

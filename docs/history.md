@@ -13,6 +13,8 @@ The ledger keeps each call for 7 days, or 90 when it was ingested from an agent'
 
 The verdict is the one [`experiment report`](experiments.md) would give for the same calls: same thresholds, same intervals, and `yes` needs outcomes that show quality held and less used per accepted task. So [record outcomes](outcomes.md), or the answer stays "cannot tell".
 
+Both periods move with every day, and each run is one look at them. Run daily, it finds a change by chance [several times as often](measurement.md#one-look-on-a-fixed-date) as run once. For a verdict on a change you made, use [`experiment`](experiments.md#the-decision-date), which has a date fixed in advance.
+
 It is also "cannot tell" when:
 
 - a day in either period was not wholly recorded, for any profile with calls in them. No change figure is given then;
