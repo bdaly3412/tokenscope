@@ -21,10 +21,10 @@ Cost alone rewards doing the job badly, so savings are gated on quality. You app
 
 - `experiment.py`: record a lever change, compare before vs after: `tokenscope/experiment.py:start`, `tokenscope/experiment.py:report`, `tokenscope/experiment.py:quality`, `tokenscope/experiment.py:gated`.
 - Its store is outside the Hermes home, in Documents: `tokenscope/experiment.py:STORE`. `stop` keeps the result there: `tokenscope/experiment.py:keep_result`.
-- Lost records are set against an improvement: `tokenscope/experiment.py:_controls`, `tokenscope/experiment.py:_attach`, `tokenscope/experiment.py:_orphans`. Rules: [measurement.md](../../../measurement.md#lost-records).
+- Lost records are set against an improvement: `tokenscope/experiment.py:_controls`, `tokenscope/experiment.py:_attach`, `tokenscope/experiment.py:_orphans`. ([rules](../../../measurement.md#lost-records)).
 - `evalharness.py`: runs a suite, writes a manifest without prompts or output, compares two runs: `tokenscope/evalharness.py:run_suite`, `tokenscope/evalharness.py:compare_runs`. Cost is attributed by time window, concurrent activity included.
 - `compressexp.py`: order-balanced arms, each block one eval run: `tokenscope/compressexp.py:run_experiment`, `tokenscope/compressexp.py:report`. Declared conditions are judged in `tokenscope/compressexp.py:_conditions`; only `met` can lead to a recommendation, and `tokenscope/compressexp.py:_stop_if_void` ends the runs early. LLM attempts need `--confirm-spend`.
-- Directions in `experiment` and `eval` cost come from `tokenscope/claims.py:cheaper`, with missing numbers set against them: `tokenscope/experiment.py:compare`, `tokenscope/evalharness.py:cost_bounds`. In paired arms one pair of unknown cost leaves no direction: `tokenscope/paired.py:left_out`. Use that was never stored widens these, and a period with deleted calls has no verdict (`tokenscope/experiment.py:DELETED`; [health](../reports/health.md)). Nor does one scheduled pair that is missing: `tokenscope/compressexp.py:_scheduled`.
+- Directions in `experiment` and `eval` cost come from `tokenscope/claims.py:cheaper`, with missing numbers set against them: `tokenscope/experiment.py:compare`, `tokenscope/evalharness.py:cost_bounds`. In paired arms one pair of unknown cost leaves no direction: `tokenscope/paired.py:left_out`. Use that was never stored widens these, and a period with deleted calls has no verdict (`tokenscope/experiment.py:DELETED`; [health](../reports/health.md)). Nor does a missing scheduled pair: `tokenscope/compressexp.py:_scheduled`.
 - Runs priced with other multipliers are priced again, or get no cost verdict: `tokenscope/evalharness.py:priced_alike` ([measurement](../reports/measurement.md)).
 - `paired.py`: paired log-ratio statistics, stdlib only: `tokenscope/paired.py:ratio_interval`, `tokenscope/paired.py:pairs_needed`, `tokenscope/paired.py:verdict`.
 - All three report what was measured on this machine, not proof: `tokenscope/experiment.py:NOTE`.
@@ -35,7 +35,7 @@ Cost alone rewards doing the job badly, so savings are gated on quality. You app
 - **owns:** experiments.json, eval manifests, compression experiment manifests.
 - **owned-by:** [answer-a-report](../../processes/answer-a-report.md) for the reading half.
 - **joins:** [finding-lifecycle](finding-lifecycle.md), [gates-outcomes](../reports/gates-outcomes.md), [loaders](../ledger/loaders.md), [cache-analysis](../reports/cache-analysis.md).
-- **looks-like-but-is-not:** [lab](lab.md) is an unwired sandbox. `compress-audit` (`tokenscope/compress.py:audit`) observes past events; `compress-experiment` runs new ones.
+- **looks-like-but-is-not:** [lab](lab.md) is an unwired sandbox. `compress-audit` (`tokenscope/compress.py:audit`) observes past events.
 
 ## If you change this
 
