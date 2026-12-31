@@ -121,8 +121,8 @@ Rules: time to first chunk (pre-generation delay), total duration and tool time 
 
 `tokenscope optimise --project NAME` runs every rule on one project's sessions (reusing the already loaded snapshot) and adds R14. NAME is a project as `tokenscope projects` lists it: a folder name, or `name~identifier` when several have that name ([rules](projects.md)); paths are rejected and never printed. The document gains a `project` block:
 
-- `attribution_sessions`: sessions by `explicit` (state.db recorded a git repository root), `inferred` (only the working directory) or `unavailable`;
-- `unallocated`: calls whose project is unknown (Claude Code and SDK sources have no state.db session, sessions missing from state.db, the home folder). They are counted and shown, never assigned to the requested project or any other;
+- `attribution_sessions`: sessions by `explicit` (state.db recorded a git repository root, or an SDK event named the project), `inferred` (only the working directory) or `unavailable`;
+- `unallocated`: calls whose project is unknown (no folder is recorded and no SDK event named a project, or the home folder). They are counted and shown, never assigned to the requested project or any other;
 - `status`: `ok`, `not_found` or `ambiguous` (both exit 2 in text mode; `matches` lists the projects of that name, and no rule runs), or `attribution_unavailable` (no session of the window could be attributed; no rule runs).
 
 Each project finding carries `scope.project` and `scope.project_attribution`; its id differs from the same rule over all work, and from the same rule in another project of that name. R14 abstains below 80% attributed calls and without comparable projects.
@@ -210,7 +210,7 @@ The observer keeps 7 days by default (`TOKENSCOPE_RETENTION_SECONDS`), an ingest
 | Token usage | per call | per response | per response | per assistant message and compaction (a lower bound) | per event, if sent |
 | Cache accounting | route-dependent (`partial` when some routes omit it) | where the transcript records it | where the session records it | where the session records it | if sent |
 | Tool attribution (R01, R02, R15) | state.db tool results | transcripts (`--source claude-code`, or `all`, the default, once the home has ingested Claude Code or with `--claude-dir`) | rollout files (`--source all`); no R02 | database (`--source all`) | unavailable |
-| Project attribution (R14) | state.db git root or cwd | transcript `cwd` | `session_meta.cwd` | session `directory` | unavailable |
+| Project attribution (R14) | state.db git root or cwd | transcript `cwd` | `session_meta.cwd` | session `directory` | the event's `project`, if sent |
 | Delegation (R06) | state.db parent sessions | unavailable: subagent calls are recorded under the parent's session | subagent threads that name their parent | sessions with `parent_id` | unavailable |
 | Failed calls (R07) | observer hook (`api_request_error`) | unavailable | unavailable | errored messages | unavailable in this report |
 | Verified outcomes | only when recorded (`tokenscope outcome`, `eval`) | same | same | same | same |
@@ -281,7 +281,7 @@ Earlier experiments stay listed with their own state. The state never changes th
 **Does it still hold?** Shown only for a verified improvement:
 
 - Before/after: calls made since the stop (the last 7 days, or as long as the measured period if that is longer) are compared for cost with the period *before the change*, whose numbers are kept with the result because the ledger forgets them. The pass rate is compared with the period after the change. The answer is `no_longer_holds` only if cost per answered call is surely no longer 10% below the earlier period, or the pass rate surely fell; `holds` needs everything `improved` needs; the rest is `cannot_tell`. The rule is in [measurement.md](measurement.md#does-an-improvement-still-hold).
-- Different work is not a regression. If the model mix or project mix shifted by more than 15 points, the projects are not known (SDK and OTLP sources, and ingested agents whose own session files are gone), or a control profile may have risen as well, the answer is `cannot_tell`, with what was seen. A change of work inside the same projects cannot be seen at all. Calls after another linked experiment began on the same profiles are left out.
+- Different work is not a regression. If the model mix or project mix shifted by more than 15 points, the projects are not known (OTLP sources, SDK events without `project`, and ingested agents whose own session files are gone), or a control profile may have risen as well, the answer is `cannot_tell`, with what was seen. A change of work inside the same projects cannot be seen at all. Calls after another linked experiment began on the same profiles are left out.
 - Suites say nothing about later use. Run the same suite and change again and link it with the same base: that result answers the question.
 - Every look is one 90% interval. Looking daily makes a false alarm more likely, so test again before you act on one.
 

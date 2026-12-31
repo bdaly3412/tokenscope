@@ -87,7 +87,7 @@ ingested from agent files) unless you raise `TOKENSCOPE_RETENTION_SECONDS`, so a
   periods did different work: `improved`, `worse` and `no detectable change` all become `inconclusive (project mix shifted)`. A
   pass rate that fell is then shown as `(quality regressed on other work)` and does not reject the change. If the projects of more than 15% of
   the calls on a side are not recorded, a shift can be neither shown nor ruled out: `improved` becomes `improved (projects not known)`, and other
-  verdicts stay. That is always so for SDK and OTLP sources and for work in the home folder. The 14-day baseline and the control are
+  verdicts stay. That is always so for OTLP sources, for SDK events without a `project` and for work in the home folder. The 14-day baseline and the control are
   checked the same way, each with its own projects. In `--json`: `project_mix_shift_points` and `project_mix_flag`, `null` when not known.
 - **Calls that were never recorded.** The verdict is followed by the [capture state](measurement.md#calls-that-were-never-recorded) of each profile. Use that the
   source counted and stored no call for is set against the claim (`capture_gap_sessions`, `capture_gap_at_most` per side). `not_checked`

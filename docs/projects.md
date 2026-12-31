@@ -24,6 +24,15 @@ Also:
 - Work in your home folder is `no project (home folder)`. A repository in the home folder itself (dotfiles) is ignored, or every folder below it would be one project.
 - A network path (`\\server\share`) is never opened. Its project is the recorded folder.
 
+## When the source names the project
+
+An [SDK event](sdk.md) can carry `project`. For a session whose folder is not recorded, that name is the project:
+
+- The agent's ledger keeps the name as it was sent, so reports show it while the ledger holds the calls. The [daily history](history.md) keeps the identifier only.
+- Of a name with slashes the last part is shown: `acme/shop` reads `shop`, and is another project than `other/shop`.
+- It is never the project of a folder, also when both are called `shop`: they read `shop~3f9a1c2b` and `shop~90d1e2f3`.
+- If a session's calls name several, the last one counts. A session without `project` stays `unmatched`, and a call without a session id is in no project.
+
 ## When the folder is gone
 
 A removed worktree, or a transcript from another machine, leaves only a path. Then:
@@ -40,7 +49,7 @@ A removed worktree, or a transcript from another machine, leaves only a path. Th
 
 ## The key
 
-`<home>/tokenscope/project.key` holds 32 random bytes, one key for all profiles of a home. A path can often be guessed, so an unkeyed hash of it could be reversed. The file is readable by you alone where the system supports that; on Windows it inherits the permissions of its folder. Someone with the key and the history file can check a guess. `share` and `export` contain neither names nor identifiers of projects.
+`<home>/tokenscope/project.key` holds 32 random bytes, one key for all profiles of a home. A path can often be guessed, so an unkeyed hash of it could be reversed. The file is readable by you alone where the system supports that; on Windows it inherits the permissions of its folder. Someone with the key and the history file can check a guess. `share` and `export` contain neither names nor identifiers of projects. MCP tools name a project only inside a finding that is about it.
 
 Only commands that write to the home make the key: the Hermes plugin, `ingest`, `history update` and stopping an experiment that is linked to a finding. Reports only read. Without a key (a new or read-only home, `demo`) they still tell projects apart, but `project_id` is `null`, the letters after `~` are new in every report, and hidden names read `project 1`, `project 2`.
 

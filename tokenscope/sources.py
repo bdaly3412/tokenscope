@@ -1,5 +1,6 @@
 """Read-only loaders over every Hermes profile (ledgers + state.db). Fail soft; never emits prompts or replies."""
 
+import contextlib
 import functools
 import hashlib
 import itertools
@@ -342,6 +343,7 @@ def load_sessions(home, only=None, dirs=None, *, strict=False):
     Hermes itself counted in it and `messages` how many messages it holds; None when the state.db has no such column or value.
     Sessions of ingested agents get an entry from the agent's own files (``dirs``: {agent: directory}, else its default):
     cwd, the parent it names, and ``parent_known`` (the files could say whether there is one). Held in memory only.
+    A session whose SDK events named a project, and whose folder is not known, has that name in ``project``.
     ``projects.of(result)`` tells the project of each.
     Strict exposure capture reads Hermes state.db metadata only (the source of its tool rows), propagating read failures."""
     from .projects import Sessions  # it reads a key through cachebust, which imports this module
@@ -376,17 +378,37 @@ def load_sessions(home, only=None, dirs=None, *, strict=False):
             continue
     if strict:
         return meta
-    for agent, wanted in agent_sessions(home, only).items():
-        try:
-            mod = _adapter(agent)
-            found = mod.session_meta(mod.default_dir((dirs or {}).get(agent)), wanted)
-        except (OSError, sqlite3.Error, ValueError):
-            continue
-        name = f'agent:{agent}'
-        for sid, m in found.items():
+    said, wanted = _named_projects(home, only), agent_sessions(home, only)
+    for agent in {**wanted, **said}:
+        found = {}
+        if agent in wanted:
+            with contextlib.suppress(OSError, sqlite3.Error, ValueError):
+                mod = _adapter(agent)
+                found = mod.session_meta(mod.default_dir((dirs or {}).get(agent)), wanted[agent])
+        name, named = f'agent:{agent}', said.get(agent, {})
+        for sid in {**found, **named}:
+            m = found.get(sid) or dict(cwd=None, parent=None, parent_known=False)
             add(name, sid, dict(profile=name, model=None, cwd=m['cwd'], root=None, parent=m['parent'], started=None,
-                                last=None, calls=None, messages=None, parent_known=m['parent_known']))
+                                last=None, calls=None, messages=None, parent_known=m['parent_known'],
+                                **({'project': named[sid]} if sid in named and not m['cwd'] else {})))
     return meta
+
+
+def _named_projects(home, only=None):
+    """{agent: {session id: the project its SDK events named last}}, as the ledger holds it: the name as it was sent (docs/sdk.md)."""
+    out = {}
+    for name, d in profile_dirs(Path(home), only):
+        if not name.startswith('agent:'):
+            continue
+        with contextlib.suppress(OSError, sqlite3.Error, ValueError), reader(d / 'tokenscope' / 'ledger.sqlite3') as db:
+            # few ledgers name any: ask the short table first. One from before it has no such table, which is an error here
+            named = "instr(setup, '\"project\":')"
+            if db is None or not db.execute(f'SELECT 1 FROM setups WHERE {named} LIMIT 1').fetchone():
+                continue
+            rows = db.execute(f'''SELECT session_id, setup, max(started_at) FROM requests JOIN setups ON setups.id = setup_id
+                WHERE {named} AND session_id IS NOT NULL AND {DATED} GROUP BY session_id''')
+            out[name.removeprefix('agent:')] = {sid: p for sid, setup, _ in rows if (p := json.loads(setup).get('project'))}
+    return out
 
 
 # ---- ingested agents: what their own files say, read at report time, never stored ----------------------------------

@@ -288,14 +288,14 @@ class Snapshot:
 
     def project_of(self, sid, profile=None):
         """(label, attribution) of a session. explicit: state.db recorded a git repo root; inferred: only a working
-        directory; unavailable: no state.db session, or the home folder. A label is the name of a folder, never a path, and
-        stands for one project of this snapshot (projects.labels). Several profiles can use one id, also in the form
+        directory; unavailable: no state.db session, or the home folder. A project that the source named is explicit. A label is
+        the name of a folder or the one given, never a path, and stands for one project of this snapshot (projects.labels). Several profiles can use one id, also in the form
         separate_sessions gives it, so name the profile: without it such an id has the project they agree on, or none."""
         if (profile, sid) not in self._proj:
             own = (sid or '').removesuffix(f'@{profile}')
             m = session_meta(self.meta, (profile, own if own in self.shared else sid), self.shared if profile is not None else ()) if sid else None
             p = projects.of(self.meta).project(m)
-            self._proj[profile, sid] = (self.projects().get(p.id, (p.name,))[0], 'unavailable' if p.id is None else 'explicit' if m['root'] else 'inferred')
+            self._proj[profile, sid] = (self.projects().get(p.id, (p.name,))[0], 'unavailable' if p.id is None else 'explicit' if m['root'] or not m['cwd'] else 'inferred')
         return self._proj[profile, sid]
 
     def projects(self):
@@ -469,7 +469,7 @@ def capabilities(s):
                 reasons['failed_calls'] = 'a failed Codex turn carries no usage and is not recorded as a call'
             elif kind == 'opencode':
                 reasons['failed_calls'] = 'no errored message in this window'
-        placed = sum(bool(m.get('cwd') or m.get('root')) for m in metas)
+        placed = sum(bool(m.get('cwd') or m.get('root') or m.get('project')) for m in metas)
         projects = level(placed, len(keys))
         if kind in sources.RESULT_AGENTS and projects != 'available':
             reasons['project_attribution'] = f'{len(keys) - placed} of {len(keys)} sessions have no directory on record'
@@ -1994,9 +1994,9 @@ def project_block(s, name):
     ids = {label: projects.of(s.meta).public(p) for label, p in s.projects().values()}
     return dict(requested=clean(name), status=status, matches=[clean(k) for k in named], attribution_sessions=attr_sessions,
                 unallocated=dict(calls=un['calls'], share_of_calls=_share(un['calls'], total),
-                                 note='calls whose session has no state.db project (Claude Code and SDK sources, home folder, sessions missing from state.db); '
+                                 note='calls whose session has no recorded folder and names no project, or ran in the home folder; '
                                       'never assigned to any project'),
-                attribution_note='explicit = git repository root recorded; inferred = working directory only; unavailable = neither',
+                attribution_note='explicit = git repository root recorded, or the project named by the SDK event; inferred = working directory only; unavailable = neither',
                 projects=[dict(project=clean(k), project_id=ids[k], attribution=t['attribution'], sessions=len(t['sessions']), calls=t['calls'])
                           for k, t in sorted(tab.items(), key=lambda kv: (-kv[1]['calls'], kv[0]))[:10]]), named[0] if len(named) == 1 else None
 
@@ -2397,7 +2397,7 @@ def render(doc, top=DEFAULT_TOP, show_all=False):
                   f"  sessions by attribution: {a['explicit']} explicit, {a['inferred']} inferred, {a['unavailable']} unavailable",
                   f"  unallocated (never assigned to a project): {u['calls']:,} calls ({_pct(u['share_of_calls'])})", '']
         if p['status'] != 'ok':
-            return '\n'.join(lines + [('No session of this window could be attributed to any project (state.db session metadata is needed)'
+            return '\n'.join(lines + [('No session of this window could be attributed to any project (neither a folder nor a project name is recorded)'
                                        if p['status'] == 'attribution_unavailable' else
                                        f"{clean(p['requested'])} is the name of {len(p['matches'])} projects. Name one: {', '.join(p['matches'])}"
                                        if p['status'] == 'ambiguous' else

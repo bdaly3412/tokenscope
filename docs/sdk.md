@@ -30,7 +30,7 @@ One JSON object per LLM call. Unknown keys are rejected. A missing field is stor
 | `config_version` | no | Your own name for the configuration this call ran with, such as a commit id. [History](#history) uses it |
 | `agent_version`, `effort`, `permission_mode`, `sandbox`, `mode`, `cache_ttl`, `instructions` | no | Other parts of the setup, in your own words. Identifiers of at most 64 characters: send a hash of instructions, not the text |
 | `mcp_servers`, `context_window` | no | Integers: how many MCP servers were there, and the size of the context window |
-| `project` | no | Identifier of the project the session worked on. Without it history cannot tell whether the work was the same |
+| `project` | no | Identifier of the project the session worked on. Reports [show it](projects.md#when-the-source-names-the-project). Without it neither `history` nor `experiment report` can tell whether the work was the same |
 
 The last four rows are new: versions before them reject an event that has them.
 
@@ -64,7 +64,7 @@ If the same agent is also recorded by `ingest claude-code` or `ingest otlp`, sen
 
 ## Privacy
 
-Only identifiers, numbers and timestamps are stored. Strings that are not identifiers (spaces, URLs, over 256 characters) and unknown keys are rejected, and a rejection message never repeats the value. The setup fields and `project` are stored as sent. There are no fields for prompts, responses, account ids or money (weighted units are a proxy, not cost). Validation is by shape, not meaning: an identifier may contain `@`, `:` and `/`, so an email or a key-shaped string sent in `session_id` or `model` would be stored as given, as would one in a setup field. Send opaque ids there, never an email, account id or secret.
+Only identifiers, numbers and timestamps are stored. Strings that are not identifiers (spaces, URLs, over 256 characters) and unknown keys are rejected, and a rejection message never repeats the value. The setup fields and `project` are stored as sent, and reports on this machine show the project; `share` and `export` do not. There are no fields for prompts, responses, account ids or money (weighted units are a proxy, not cost). Validation is by shape, not meaning: an identifier may contain `@`, `:` and `/`, so an email or a key-shaped string sent in `session_id` or `model` would be stored as given, as would one in a setup field. Send opaque ids there, never an email, account id or secret.
 
 ## Python
 
