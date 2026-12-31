@@ -2451,7 +2451,7 @@ def render(doc, top=DEFAULT_TOP, show_all=False):
               cache_line, f"  {o['calls']:,} recorded calls",
               f"  {sources.left_out_text(c['failed_calls_left_out'], c['other_attempts_left_out'])}", '',
               'Coverage', f"  {c['covered_days']:g} of {c['requested_days']:g} requested days observed"
-              + (' (retention-limited)' if c['retention_limited'] else ''),
+              + (' (the record starts later than that)' if c['retention_limited'] else ''),
               f"  {c['unknown_usage_calls'] + c['unknown_usage_calls_left_out']:,} calls with missing or contradictory usage"
               + (f" ({c['unknown_usage_calls_left_out']:,} of them among the attempts left out)" if c['unknown_usage_calls_left_out'] else ''),
               f"  Verified outcomes: {c['outcomes']['joined']} joined task(s)" if c['outcomes']['joined'] else '  Verified outcomes: none recorded']

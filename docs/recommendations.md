@@ -381,6 +381,6 @@ Not in the allowlist, on purpose: `toolsets` (documented, but no rule can yet ju
 | `No sufficiently supported optimisation recommendation is available` | Data exists, but nothing passed a rule's evidence gate. This is a valid result. |
 | `No change is recommended yet` | Only observations or evidence-collection items. |
 | `Rules that failed: R08 (…)` | One rule hit unexpected data; the others ran. Please report it with `--json` output. |
-| `(retention-limited)` | The window is longer than the ledger. |
+| `(the record starts later than that)` | The oldest stored call is later than the start of the window: older calls were deleted, or you started using the agent then. |
 
 Real-environment results: [recommendations-validation.md](recommendations-validation.md).
