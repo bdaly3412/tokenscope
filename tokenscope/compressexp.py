@@ -268,12 +268,17 @@ def min_tasks(margin):
 
 
 def quality_bound(diffs):
-    """Lower end of the 95% Student-t interval over `diffs`, each task's pass rate under the arm minus the baseline's, with
-    one added task in which the arm loses everything. The added task keeps a few clean tasks from claiming too much: it
-    holds the false-claim rate at 2.5% where repeats of the same tasks do not (benchmarks/noninferiority_power.py)."""
+    """How much worse the arm may be on tasks like these: the lower of two 95% bounds. `diffs` is each task's pass rate under
+    the arm minus the baseline's.
+    1. The lower end of a Student-t interval over them, with one added task in which the arm loses everything.
+    2. The exact binomial bound on the share of tasks lost. The first alone is wrong in up to 4.6% at 5 points, when an arm
+       breaks tasks and gains none. Gains cancel losses here, except the largest one: one lucky task would hide a broken one.
+    Together they are wrong in at most 2.5% of experiments (benchmarks/noninferiority_power.py)."""
     d = [*diffs, -1.0]
     n, m = len(d), sum(d) / len(d)
-    return m - paired.t_quantile(0.975, n - 1) * math.sqrt(sum((x - m) ** 2 for x in d) / (n - 1) / n)
+    t = m - paired.t_quantile(0.975, n - 1) * math.sqrt(sum((x - m) ** 2 for x in d) / (n - 1) / n)
+    lost = max(0.0, max(0.0, *diffs) - sum(diffs))
+    return min(t, -paired.share_upper(lost, len(diffs)))
 
 
 def _pct(x):

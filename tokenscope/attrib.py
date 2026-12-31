@@ -24,6 +24,12 @@ def tool_group(name):
     return f'mcp:{parts[1]}' if name.startswith('mcp__') and len(parts) > 2 else name
 
 
+def least(row, key):
+    """The tokens under `key` as text: the least they can be when some of the row's results held an image."""
+    n = row.get('image_results')
+    return f'{row[key]:,}' if not n else 'unknown' if not row[key] else f'at least {row[key]:,}'
+
+
 def tool_sizes(t):
     """{field: text} of a `tools_report` row. An image has no recorded size, so with one the figures are the least it can be."""
     keys = ('result_tokens', 'reread_tokens', 'max_result_tokens')
@@ -38,7 +44,7 @@ def images_text(t):
 def waste_size(f):
     """The tokens of a `waste_report` finding as text: the least it can be when some of its results held an image."""
     n = f.get('image_results')
-    return f"{f['tokens']:,} tokens" if not n else f"{'unknown' if not f['tokens'] else 'at least ' + format(f['tokens'], ',')} tokens ({n:,} held images, size not recorded)"
+    return f"{least(f, 'tokens')} tokens" + (f' ({n:,} held images, size not recorded)' if n else '')
 
 
 def tools_report(results, top=10):

@@ -34,7 +34,8 @@ def test_guarded_rule_is_the_shipped_verdict():
             want = ni.guarded(d, margin)
             assert (got['verdict'] == 'non-inferior within margin') is want
             seen.add(want)
-        assert got['quality_bound'] == pytest.approx(ni.bound_t([*d, -1.0]), abs=1e-4)
+        assert got['quality_bound'] == pytest.approx(ni.bound_guarded(d), abs=1e-4)
+        assert ni.guarded(d, margin) is (tasks >= ni.least_tasks(margin) and ni.bound_guarded(d) >= -margin)
         assert got['tasks_for_quality'] == ni.least_tasks(margin)
         assert ni.code_bound(cells, f'{i}:x:q', 200) == pytest.approx(got['interval95'][0], abs=1e-4)
     assert seen == {True, False}
@@ -55,6 +56,27 @@ def test_false_claims_at_the_margin():
     for m in ni.MARGINS:
         assert max(ni.exact_false_claims(m, n, 1, 'guarded') for n in ni.sizes_for(m)) <= 0.0255
     assert not ni.guarded([0.0] * 35, 0.10) and ni.guarded([0.0] * 36, 0.10)
+
+
+def test_the_shipped_rule_keeps_its_rate_and_the_one_before_it_did_not():
+    """Exact worst cases of the committed report, recomputed where they are: tasks lost at the margin, with and without tasks gained."""
+    worst = REPORT['false_claims']['exact']['worst_with_gains']
+    assert set(worst) == {str(m) for m in ni.EXACT_MARGINS}
+    for margin, rules in worst.items():
+        assert rules['guarded']['rate'] <= 0.025 < rules['added_t']['rate']
+        for name, rule in (('guarded', ni.guarded), ('added_t', ni.added_t)):
+            at = rules[name]
+            assert ni.exact_with_gains(float(margin), at['tasks'], rule, ni.GAINS) == pytest.approx(at['rate'], abs=1e-5)
+    # without gains it is the plain binomial sum
+    assert ni.exact_with_gains(0.05, 100, ni.added_t, (0.0,)) == pytest.approx(ni.exact_false_claims(0.05, 100, 1, 'added_t')) == pytest.approx(0.0371, abs=1e-4)
+
+
+def test_share_upper_matches_the_exact_binomial_interval():
+    assert paired.share_upper(0, 36) == pytest.approx(1 - 0.025 ** (1 / 36)) and paired.share_upper(5, 5) == 1.0
+    assert paired.share_upper(1, 100) == pytest.approx(0.054459, abs=1e-5) and paired.share_upper(5, 100) == pytest.approx(0.112835, abs=1e-5)
+    for k, n in ((0, 72), (3, 90), (11, 400)):
+        assert ni.binomial_below(k, n, paired.share_upper(k, n)) == pytest.approx(0.025, abs=1e-9)
+    assert paired.share_upper(1, 50) < paired.share_upper(1.5, 50) < paired.share_upper(2, 50)
 
 
 @pytest.mark.parametrize('shape', [*ni.NULLS, *ni.SUITE])

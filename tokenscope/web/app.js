@@ -45,6 +45,9 @@ function num(n, { pct = false, full = false } = {}) {
   return s;
 }
 const atLeast = (n, partial) => partial && n != null ? el('span', '', el('small', '', 'at least '), num(n)) : num(n);
+// An image in a tool result has no recorded size: with one, 0 is unknown and any other size is the least it can be.
+const least = (n, images) => (images && !n ? 'unknown' : atLeast(n, images));
+const imagesNote = (rows, name) => { const held = rows.filter((r) => r.image_results).map((r) => `${r[name]} (${exact(r.image_results)})`); return held.length ? `Results that held images, whose size is not recorded: ${held.join(', ')}.` : null; };
 const signed = (v) => { const r = Math.round(v); return (r > 0 ? '+' : r < 0 ? '\u2212' : '') + exact(Math.abs(r)) + '%'; };
 const plural = (n, word) => `${exact(n)} ${word}${n === 1 ? '' : 's'}`;
 const range = (days) => (days === 1 ? 'the last 24 hours' : `the last ${days} days`);
@@ -650,6 +653,11 @@ function anomalyLine(d) {
     as.sessions === 'nothing_to_assess' ? 'No sessions in this window to assess.' : null].filter(Boolean).join(' ');
   return [done.join(' \u00b7 '), true, sub || null];
 }
+// What the heading speaks for. A value can be judged without a score, so this counts what was judged, not what was scored.
+function judgedLine(d, exact) {
+  const of = (k, word) => `${exact(d.judged[k].judged)} of ${exact(d.judged[k].of)} ${word}`;
+  return d.judged ? `Judged: ${of('days', 'days')}, ${of('sessions', 'sessions')}. A value equal to a flat baseline is judged without a score.` : '';
+}
 const fmt = (name, v) => (v == null ? null : /share|rate/.test(name) ? Math.round(v * 100) + '%' : compact(v));
 function drawUnusual() {
   const d = tl.unusual, body = tl.more.lastChild, head = tl.more.firstChild;
@@ -662,8 +670,8 @@ function drawUnusual() {
   const skipped = Object.entries(s.metrics_not_scored || {}).map(([k, v]) => `${exact(v)} metric-days: ${k}`).join('; ');
   body.replaceChildren(...[sub ? el('p', 'hint', sub) : null,
     rows.length ? table('Unusual days and sessions', ['Day or session', 'Measure', 'Value', 'Usually', ['', 'o']], rows, 2) : null,
-    el('p', 'hint', `Compared with your own baseline over ${d.window?.days ?? d.days ?? 14} days. A day is scored only when at least ${d.min_baseline} covered days come before it. `
-      + `Scored: ${exact(s.metrics_scored || 0)} metric-days, ${exact((s.sessions_considered || 0) - (s.sessions_unscored || 0))} of ${plural(s.sessions_considered || 0, 'session')}.${skipped ? ` Not scored: ${skipped}.` : ''}`)].filter(Boolean));
+    el('p', 'hint', `Compared with your own baseline over ${d.window?.days ?? d.days ?? 14} days. A day is judged only when at least ${d.min_baseline} covered days come before it. `
+      + `${judgedLine(d, exact)}${skipped ? ` Without a score: ${skipped}.` : ''}`)].filter(Boolean));
 }
 
 // ---- findings ----
@@ -769,7 +777,7 @@ function renderContext(data, ctx) {
   const rows = [...parts].sort((a, b) => b.est_resent_tokens - a.est_resent_tokens).map((p) => {
     const bar = el('div', 'hb');
     bar.style.width = (100 * p.est_resent_tokens) / most + '%';
-    const row = cells([p.component, p.est_resent_tokens ? bar : '', num(p.est_resent_tokens), num(p.est_tokens), p.est_tokens ? Math.round(p.est_resent_tokens / p.est_tokens) + '\u00d7' : num(null)]);
+    const row = cells([p.component, p.est_resent_tokens ? bar : '', least(p.est_resent_tokens, p.image_results && !p.est_resent_tokens), least(p.est_tokens, p.image_results), p.est_tokens && !p.image_results ? Math.round(p.est_resent_tokens / p.est_tokens) + '\u00d7' : num(null)]);
     row.children[1].className = 'w';
     row.children[3].className = 'o';
     return row;
@@ -780,7 +788,7 @@ function renderContext(data, ctx) {
     l ? el('div', '', el('h3', '', 'The largest prompt, opened: ', num(l.measured_prompt_tokens), ' tokens'),
       el('p', 'sub', `Session ${l.session}, ${short(l.profile)}${l.subagent ? ' (a subagent)' : ''}, call ${exact(l.request)}. \u201cNot named\u201d is the system prompt, messages, replies and the error of the estimate.`), promptBar(l, ctx)) : null,
     el('div', '', el('h3', '', `Sent again, ${range(data.days)}`), el('p', 'sub', 'Estimated size of each part, times the later calls that carried it. An upper bound where no compaction was recorded.'),
-      el('div', 'gapt', table('Parts sent again', head, rows.slice(0, 8))), rows.length > 8 ? disclose(plural(rows.length - 8, 'smaller part'), table('Smaller parts', head, rows.slice(8))) : null),
+      el('div', 'gapt', table('Parts sent again', head, rows.slice(0, 8))), rows.length > 8 ? disclose(plural(rows.length - 8, 'smaller part'), table('Smaller parts', head, rows.slice(8))) : null, imagesNote(parts, 'component') ? el('p', 'hint', imagesNote(parts, 'component')) : null),
     s.support.state === 'partial' ? el('p', 'hint', `Incomplete: ${s.support.reason}.`) : null, unable);
 }
 let contextWatch = null;
@@ -995,8 +1003,8 @@ function prepareTools(get, days, ctl) {
     if (!data || data.status !== 'ok') return body.replaceChildren(problem(data || { status: 'error' }, 'Tool results', () => refreshAll(true)));
     const gap = unread(data.tool_output);
     if (!data.tool_results) return body.replaceChildren(el('p', 'hint', gap || `No tool results were recorded in ${range(state.days)}.`));
-    const rows = data.tools.map((t) => cells([t.tool, num(t.calls), num(t.result_tokens), el('span', '', t.upper_bound ? 'up to ' : '', num(t.reread_tokens))]));
-    body.replaceChildren(el('div', 'more-body', gap ? el('p', 'hint', gap) : null, el('p', 'hint', 'Sizes are estimated from the length of the text. \u201cSent again\u201d is the size of the results times the later calls: do not add it to measured tokens.'),
+    const rows = data.tools.map((t) => cells([t.tool, num(t.calls), least(t.result_tokens, t.image_results), t.image_results ? least(t.reread_tokens, t.image_results && !(t.upper_bound && t.reread_tokens)) : el('span', '', t.upper_bound ? 'up to ' : '', num(t.reread_tokens))]));
+    body.replaceChildren(el('div', 'more-body', gap ? el('p', 'hint', gap) : null, el('p', 'hint', 'Sizes are estimated from the length of the text. \u201cSent again\u201d is the size of the results times the later calls: do not add it to measured tokens.'), imagesNote(data.tools, 'tool') ? el('p', 'hint', imagesNote(data.tools, 'tool')) : null,
       table('Tools', ['Tool', 'Calls', 'Result tokens (est.)', 'Sent again (est.)'], rows), roundTrips(data.round_trips)));
   }
   report.addEventListener('toggle', load, { signal: ctl.signal });

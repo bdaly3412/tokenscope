@@ -50,7 +50,7 @@ disagree and the run-to-run cost spread, none of which is known today. These run
 
 | Two runs of one task disagree | Tasks | Runs |
 |---|---|---|
-| up to 5% | 56 | 224 |
+| up to 5% | 66 | 264 |
 | up to 13% (planned) | 86 | 344 |
 | up to 26% | 130 | 520 |
 | more | stop: the tasks are too unsteady | |
@@ -71,9 +71,9 @@ arm-blocks, so each starts cold and is warm inside. One run at a time, each arm 
 
 **Primary outcomes.**
 
-1. *Quality*: per task, the arm's pass rate minus the baseline's. The `guarded` rule: Student-t interval over tasks with one added
-   task in which the arm loses everything; the lower end must be at or above the margin. Computed by `guarded()` in
-   `compressexp.py` and applied by the report's `non-inferior` verdict (`quality_bound` in JSON).
+1. *Quality*: per task, the arm's pass rate minus the baseline's. The `guarded` rule: the lower end of a Student-t interval over tasks
+   with one added task in which the arm loses everything, and the exact binomial bound on the share of tasks lost, must both be within
+   the margin. The second was added on 2026-12-31, before any run. Computed by `quality_bound()` in `compressexp.py` and applied by the report's `non-inferior` verdict (`quality_bound` in JSON).
 2. *Cost*: `cost_ratio` and `cost_change` of `compress-experiment report`, weighted units per attempt, failed attempts included. Both must be
    below no change, and the ratio at every price corner.
 
@@ -118,7 +118,7 @@ on average. The report shows the averages but does not judge them. For informati
 batching pilot's size (13,200 units, 4.4 calls), about 7,500 extra tokens make the focused arm 20% cheaper if it behaves the same. For
 the CCE pilot's size it takes about 26,000. **Measure both profiles' first prompt before asking for quota**; below this the saving cannot reach 20%.
 
-**Size.** 86 tasks, 344 runs. At the planned disagreement and the CCE pilot's cost spread, both conditions are met 86% of the time if the arm is truly
+**Size.** 86 tasks, 344 runs. At the planned disagreement and the CCE pilot's cost spread, both conditions are met 84% of the time if the arm is truly
 harmless and 20% cheaper. If tasks are as unsteady as 26%, 60%.
 
 **Tokens.** About 11 million input and 0.3 million output on small tasks. Each extra 10,000 tokens of broad prefix adds about 7.6 million cache reads.

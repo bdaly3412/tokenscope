@@ -5,7 +5,7 @@ import time
 from collections import defaultdict
 
 from . import codex, modelcaps
-from .attrib import _weighted_total, pct_text, projects_report, tools_report, used_text, waste_report, waste_size, weighted_bounds, windows_report
+from .attrib import _weighted_total, least, pct_text, projects_report, tools_report, used_text, waste_report, waste_size, weighted_bounds, windows_report
 from .diagnose import DEFAULT_WEIGHTS, LABEL, usage_known
 from .diagnose import weighted as _weighted
 from .measure import add, answered, figure, model_of, pct_range, pct_range_text, public
@@ -147,7 +147,7 @@ def render(d, name):
              f"({d['label']}), {chg}",
              f"model:   {f(d['by_model'])}", f"profile: {f(d['by_profile'])}",
              f"project: {f([(k, round(100 * v / (d['weighted'] or 1))) for k, v in d['by_project']])}",
-             'tool re-read (est. tokens): ' + (', '.join(f"{t['tool']} {t['reread_tokens']:,}" for t in d['tools'])
+             'tool re-read (est. tokens): ' + (', '.join(f"{t['tool']} {least(t, 'reread_tokens')}" for t in d['tools'])
                                                  or ('not checked' if cov['status'] == 'not_checked' else 'n/a'))]
     lines += [f"waste:   {w['kind']} x{w['count']} = {waste_size(w)}" for w in d['waste'][:3]] or [f'waste:   {none}']
     if d.get('waste_unknown_calls'):

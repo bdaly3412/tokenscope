@@ -9,7 +9,7 @@ import pytest
 
 from test_anomalies import NOW as A_NOW, home_of
 from test_v2 import NOW, call, make_home
-from tokenscope import dashboard_data as dd, webdash
+from tokenscope import anomalies, dashboard_data as dd, webdash
 
 WEB = Path(__file__).resolve().parents[1] / 'tokenscope' / 'web'
 
@@ -29,12 +29,36 @@ def test_long_quiet_history_is_assessed_zero(tmp_path):
 
 
 @pytest.mark.parametrize('s, want', [
-    (dict(metrics_scored=0, sessions_considered=0, sessions_unscored=0), dict(days='insufficient_history', sessions='nothing_to_assess')),
-    (dict(metrics_scored=0, sessions_considered=4, sessions_unscored=4), dict(days='insufficient_history', sessions='insufficient_history')),
-    (dict(metrics_scored=9, sessions_considered=4, sessions_unscored=1), dict(days='assessed', sessions='assessed')),
+    ((None, 0, None), dict(days='insufficient_history', sessions='nothing_to_assess')),
+    ((None, 4, None), dict(days='insufficient_history', sessions='insufficient_history')),
+    ((0, 4, 1), dict(days='assessed', sessions='assessed')),
 ])
 def test_assessment_states(s, want):
-    assert dd.assessment(s) == want
+    days, sessions, unusual = s
+    assert dd.assessment(dict(days=dict(of=9, unusual=days), sessions=dict(of=sessions, unusual=unusual))) == want
+
+
+def test_every_surface_agrees_on_what_was_judged(tmp_path):
+    """Sessions that are all alike have no score, but they are judged: equal to a flat baseline. The text ended with "unscored 7",
+    and the dashboard's JSON and detail said that there was not enough history."""
+    def ask(name, sessions):
+        home = tmp_path / name
+        for i in range(sessions):
+            for k in range(4):
+                call(home / 'tokenscope' / 'ledger.sqlite3', 100 * i + k, f's{i}', NOW - 86400 * 2 + k, NOW - 86400 * 2 + k + 1, 1000)
+        return dd.anomalies_report(home, days=14, now=NOW)
+    alike, few = ask('alike', 9), ask('few', 3)
+    s = alike['judged']['sessions']
+    assert s['judged'] == s['of'] == 9 and s['unusual'] == 0 and alike['summary']['sessions_unscored'] == 9
+    assert alike['assessment']['sessions'] == 'assessed'
+    text = anomalies.render(alike)
+    assert f"none of the {s['of']} sessions judged is unusual" in text and '(unscored' not in text and 'judged without one' in text
+    s = few['judged']['sessions']
+    assert s['judged'] == 0 and list(s['not_judged'])[0].startswith('not enough') and few['assessment']['sessions'] == 'insufficient_history'
+    assert 'no session could be judged' in anomalies.render(few)
+    for d in (alike, few):
+        said = _node_eval('judgedLine', ['judgedLine'], f'judgedLine({json.dumps(d)}, String)')
+        assert f"{d['judged']['sessions']['judged']} of {d['judged']['sessions']['of']} sessions" in said
 
 
 def _node_eval(fn_name, src_names, expr):

@@ -94,16 +94,16 @@ def anomalies_report(home, only=None, days=28, now=None):
     starts = sources.profile_starts(home, _only(only))
     past = None if lost else anomalies.past_of(home, _only(only), rows, starts, now, days, meta=meta, multipliers=mult)
     out = anomalies.report(rows, meta, now, days, mult, covered_from=starts, lost=lost, past=past)
-    return incomplete(dict(out, assessment=assessment(out['summary'])), lost)
+    return incomplete(dict(out, assessment=assessment(out['judged'])), lost)
 
 
-def assessment(s):
-    """Whether days and sessions were actually scored, so a page can say "not enough history" instead of "0 unusual".
-    Each part: 'assessed' (at least one value had a baseline), 'insufficient_history' (values exist, none could be
-    scored) or 'nothing_to_assess' (no sessions in the recent window). A zero count is only meaningful when 'assessed'."""
-    scored_sessions = s['sessions_considered'] - s['sessions_unscored']
-    return dict(days='assessed' if s['metrics_scored'] else 'insufficient_history',
-                sessions='nothing_to_assess' if not s['sessions_considered'] else 'assessed' if scored_sessions else 'insufficient_history')
+def assessment(judged):
+    """Whether days and sessions could be judged, in one word each, from the report's own `judged`: 'assessed', 'insufficient_history'
+    (there are some, but how many are unusual is unknown; `judged` has the reasons) or 'nothing_to_assess' (no sessions in the
+    recent window). Not from the scores: a session equal to a flat baseline has none and is judged. A zero count is only
+    meaningful when 'assessed'."""
+    word = lambda k: 'assessed' if k['unusual'] is not None else 'insufficient_history'
+    return dict(days=word(judged['days']), sessions=word(judged['sessions']) if judged['sessions']['of'] else 'nothing_to_assess')
 
 
 def tools(home, only=None, days=7, now=None, trips=False):
@@ -125,6 +125,11 @@ def tools(home, only=None, days=7, now=None, trips=False):
     return out
 
 
+def _images(f):
+    """How many results of a finding held an image, whose size is not recorded: its tokens are then the least they can be."""
+    return {'image_results': f['image_results']} if f.get('image_results') else {}
+
+
 def waste(home, only=None, days=7, now=None):
     now = now or time.time()
     since = now - days * 86400
@@ -135,7 +140,7 @@ def waste(home, only=None, days=7, now=None):
                **{k: d[k] for k in ('unknown_cache_write_calls', 'idle_gap_rebuilds', 'idle_gap_rebuilds_unknown',
                                     'failed_calls_left_out', 'other_attempts_left_out')},
                 findings=[dict(what=f['kind'].replace('_', ' '), kind=f['kind'], count=f['count'], tokens=f['tokens'],
-                               worst=f['worst'], heuristic=bool(f.get('heuristic')), fix=f['fix']) for f in d['findings']])
+                               worst=f['worst'], heuristic=bool(f.get('heuristic')), fix=f['fix'], **_images(f)) for f in d['findings']])
     return incomplete(out, sources.unreadable(home, _only(only)))
 
 
@@ -240,7 +245,7 @@ def recommendations(home, only=None, days=7, now=None, context=True):
     f = by_kind.get('repeated_file_reads')
     if f:
         add('repeated_reads', f['kind'], 'The same files are read more than once in a session',
-            {'files': f['count'], 'repeat_read_tokens': f['tokens'], 'worst': f['worst']},
+            {'files': f['count'], 'repeat_read_tokens': f['tokens'], 'worst': f['worst'], **_images(f)},
             'Re-use the earlier read or grep for the lines you need.', 'estimate')
     f = next((v for k, v in by_kind.items() if k.startswith('results_over_')), None)
     if f:
