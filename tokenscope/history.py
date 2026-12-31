@@ -904,5 +904,9 @@ def run(args):
               '\n'.join(f'{name}: {what}' for name, what in results) or f'no ledger under {home}')
         return 2 if failed(results) else 0
     data = build(home, args.profile, args.days, store=args.store)
-    print(json.dumps(data, indent=2) if args.json else render(data, args.daily))
+    from . import health
+
+    data, text = health.stamp(data, None if args.json else render(data, args.daily), home, args.profile,
+                              time.time() - 2 * args.days * 86400)  # both periods it compares
+    print(json.dumps(data, indent=2) if args.json else text)
     return 0

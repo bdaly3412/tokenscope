@@ -341,3 +341,20 @@ def optimise(home, only=None, days=7, now=None):
                               failed_calls_left_out=c['failed_calls_left_out']),
                 total=len(doc['findings']), findings=[keep(f) for f in doc['findings'][:MAX_RECS]],
                 note='impacts overlap and are not additive; nothing is changed automatically')
+
+
+def data_trust(home, only=None, days=7, now=None):
+    """Whether the figures of this scope and period can be trusted: the same check, over the same window, as a report's."""
+    from . import health
+
+    found = health.trust(home, _only(only), (now or time.time()) - days * 86400)
+    return dict(days=days, data_trust=found, headline=health.HEADLINES.get(found['state'], found['state']),
+                todo=health.todo(found))
+
+
+def data_health(home, only=None, days=7, now=None, shared=True):
+    """Everything `tokenscope health` shows, as [(heading, lines)]. Slower than ``data_trust``, so pages fetch it apart.
+    ``shared=False``: the Hermes tab, which may open the authorised profiles and nothing else."""
+    from . import health
+
+    return dict(days=days, sections=health.sections(health.view(home, _only(only), days=days, now=now, shared=shared)))

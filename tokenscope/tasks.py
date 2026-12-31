@@ -562,7 +562,10 @@ def run(args):
             print(f'withdrew {args.binding}')
         else:
             data = report(home, args.task_id, sources.load_config(home).get('multipliers') or {})
-            print(json.dumps(data, indent=2) if args.json else render(data))
+            from . import health
+
+            data, text = health.stamp(data, None if args.json else render(data), home)  # a task spans ledgers
+            print(json.dumps(data, indent=2) if args.json else text)
         return 0
     except FileExistsError:
         print(f'tokenscope task: {args.task_id} has another parent or project; use --replace to change it', file=sys.stderr)

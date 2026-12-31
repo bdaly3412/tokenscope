@@ -2443,6 +2443,11 @@ def render(doc, top=DEFAULT_TOP, show_all=False):
     return '\n'.join(lines)
 
 
+def _read(args):
+    """The ledgers the report read."""
+    return [profile.CLAUDE_AGENT] if args.source == 'claude-code' else args.profile
+
+
 def run(args):
     # names from logs can hold characters a legacy console code page (e.g. cp1252) cannot encode: replace, never crash
     if hasattr(sys.stdout, 'reconfigure'):
@@ -2461,25 +2466,33 @@ def run(args):
         return 2
     if getattr(args, 'status', False) and not args.json:
         from . import findings
-        print(findings.render_status(doc))
+        from . import health
+        found = health.trust(home, _read(args), time.time() - args.days * 86400)
+        print('\n'.join(x for x in (health.line(found), findings.render_status(doc)) if x))
         return 0
     if args.explain:
         f = explain(doc, args.explain)
         old = next((x for x in doc['lifecycle']['not_in_report'] if x['id'] == args.explain), None)
         if f is None and old:  # recorded before, and not in this report
             from . import findings
-            print(json.dumps(old, indent=2, allow_nan=False) if args.json else findings.render_absent(old))
+            from . import health
+            old, text = health.stamp(old, None if args.json else findings.render_absent(old), home, _read(args),
+                                     time.time() - args.days * 86400)
+            print(json.dumps(old, indent=2, allow_nan=False) if args.json else text)
             return 0
         if f is None:
             ids = ', '.join(x['id'] for x in doc.get('groups', []) + doc['findings']) or 'none'
             print(f'tokenscope optimise: no single finding {clean(args.explain)!r} in this window (ids: {ids})')
             return 2
-        print(json.dumps(f, indent=2, allow_nan=False) if args.json else
-              '\n'.join(render_group(f, doc) if f['id'].startswith('G-') else render_finding(f, full=True)))
+        from . import health
+        f, text = health.stamp(f, None if args.json else
+                               '\n'.join(render_group(f, doc) if f['id'].startswith('G-') else render_finding(f, full=True)),
+                               home, _read(args), time.time() - args.days * 86400)
+        print(json.dumps(f, indent=2, allow_nan=False) if args.json else text)
         return 0
     from . import health
 
-    only = [profile.CLAUDE_AGENT] if args.source == 'claude-code' else args.profile
+    only = _read(args)
     told = any(n.startswith('INCOMPLETE') for n in doc['notes'])
     doc, text = health.stamp(doc, None if args.json else render(doc, args.top, args.all), home, only,
                              time.time() - args.days * 86400, told)

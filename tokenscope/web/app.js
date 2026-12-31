@@ -77,6 +77,7 @@ async function api(route, extra = {}, signal) {
 
 // ---- section scaffolding ----
 const SECTIONS = {
+  data: document.getElementById('sec-data'),
   ctx: document.getElementById('sec-ctx'), look: document.getElementById('sec-look'), head: document.getElementById('sec-head'),
   usage: document.getElementById('sec-usage'), trend: document.getElementById('sec-trend'), sessions: document.getElementById('sec-sessions'),
   context: document.getElementById('sec-context'), anoms: document.getElementById('sec-anoms'),
@@ -137,6 +138,22 @@ function section(name, routes, render, what, get, ctl) {
 }
 let oldest = 0;
 function noteAge(s) { oldest = Math.max(oldest, s); document.getElementById('age').textContent = `data cached ${oldest}s ago`; }
+
+// ---- can the figures be trusted? ----
+// The server's words and its check (tokenscope/health.py); this only lays them out, above every figure.
+function renderData(t) {
+  const found = t.data_trust;
+  const cls = found.state === 'no_known_gaps' ? 'lead ok' : found.state === 'no_data' ? 'lead quiet' : 'lead warn';
+  const why = found.reasons.length ? found.reasons.join('; ') + '.' : 'This is about what was recorded, not proof that nothing is missing.';
+  settle(SECTIONS.data, el('p', cls, t.headline), el('p', 'note', why),
+    disclose('What to do and what was checked', ...t.todo.map((x) => el('p', 'do', x))));
+}
+function renderChecked(h) {
+  const more = SECTIONS.data.querySelector('.more-body');
+  if (!more) return;
+  if (!h || h.status !== 'ok') return more.append(el('p', 'hint', 'The details could not be loaded; run tokenscope health.'));
+  more.append(...h.sections.flatMap(([title, lines]) => [el('h4', '', title), ...lines.map((x) => el('p', 'hint', x))]));
+}
 
 // ---- attention: context status ----
 function meters(ctx, chats = ctx.chats) {
@@ -773,6 +790,8 @@ function refreshAll(hard = false) {
   const d = { days: state.days }, t = { days: Math.max(state.days, 7) }, a = { days: Math.max(state.days, 14) };
   document.querySelector('#sec-anoms .meta').textContent = a.days + ' days against your baseline';
   document.querySelector('#sec-context .meta').textContent = t.days + ' UTC days';
+  section('data', [['trust', d]], renderData, 'The data check', get, ctl)
+    .then(() => get('health', d)).then((h) => { if (!ctl.signal.aborted) renderChecked(h); });
   section('ctx', [['context']], renderCtx, 'Context status', get, ctl);
   section('head', [['models', d], ['overview', d]], renderHead, 'Overview', get, ctl);
   section('look', [['optimise', d], ['recommendations', d]], (o, r) => renderLook(o, r || {}), 'Findings', get, ctl);
@@ -818,7 +837,10 @@ async function start() {
   seg(document.getElementById('days'), DAY_CHOICES.map((n) => [n, n === 1 ? '24h' : n + 'd']), state.days, () => {});
   const res = await loadSources(false);
   if (!res || res.status !== 'ok') return onboarding(res ? (res.issues || ['the server refused the request']).join('; ') : 'The local server did not answer');
-  if (!res.sources.length) { drawControls(); return onboarding('No ledgers found yet'); }
+  if (!res.sources.length) {
+    const t = await api('trust', { days: state.days }, state.ctl.signal).catch(() => null);  // no list: unreadable, or none?
+    if (t?.data_trust?.state !== 'unreadable') { drawControls(); return onboarding('No ledgers found yet'); }
+  }
   refreshAll();
 }
 start();
