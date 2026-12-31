@@ -6,7 +6,7 @@ verified: 2026-12-26 514bcda
 title: profiler
 description: Context profile, latency, tool round trips and anomaly detection.
 files: [tokenscope/profile.py, tokenscope/latency.py, tokenscope/roundtrip.py, tokenscope/anomalies.py]
-tests: [tests/test_profile.py, tests/test_latency.py, tests/test_roundtrip.py, tests/test_anomalies.py, tests/test_anomalies_p1.py, tests/test_anomalies_states.py, tests/test_json_schemas.py]
+tests: [tests/test_profile.py, tests/test_latency.py, tests/test_roundtrip.py, tests/test_anomalies.py, tests/test_anomalies_p1.py, tests/test_anomalies_states.py, tests/test_short_retention.py, tests/test_json_schemas.py]
 ---
 
 # profiler
@@ -24,6 +24,7 @@ Observed and estimated figures are kept apart: tool sizes are chars/4, and a too
 - `roundtrip.py`: calls that followed tool results, and batching candidates (`tools --round-trips`): `tokenscope/roundtrip.py:analyse`, `tokenscope/roundtrip.py:public`.
 - `anomalies.py`: median/MAD scores of days and sessions against a baseline; today is not scored: `tokenscope/anomalies.py:score`, `tokenscope/anomalies.py:report`, `tokenscope/anomalies.py:load_config`.
 - A day or session with any unknown-usage row has no weighted value: `tokenscope/anomalies.py:_dayval`, `tokenscope/anomalies.py:report`.
+- Days whose calls expired come from the daily history: `tokenscope/history.py:past_days`. What was judged, and what not: `tokenscope/anomalies.py:_kind`; `--strict`: `tokenscope/anomalies.py:not_judged`.
 - `anomalies --fail-on-anomaly` exits 1 on a high flag (`tokenscope/anomalies.py:has_high`); config errors use the `check` code.
 - JSON: `schemas/profile.json:flagged_sessions` (aggregate mode only). Latency, anomalies and round trips have no own schema file; round trips are inside `schemas/tools.json:round_trips`.
 

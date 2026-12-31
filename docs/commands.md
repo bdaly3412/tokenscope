@@ -24,7 +24,7 @@ Each profile's record starts at its own first row ([who is counted](measurement.
 | `tokenscope sessions` | Top sessions by weighted units (`--top`, `--tree` for delegation trees) |
 | `tokenscope trend` | Daily calls and weighted units with a sparkline (`--days`, `--local`) |
 | `tokenscope history` | Is my agent more efficient than in the weeks before (`--days`, `--daily`)? From daily aggregates that outlive the ledger; `history update` writes them ([docs/history.md](history.md)) |
-| `tokenscope anomalies` | Days and sessions unusual compared with your recent baseline (median/MAD score; `--seasonal` weekday baseline, `--by-project` with per-project thresholds, `--outcomes` pass rate on flagged days, `--fail-on-anomaly` for cron; [docs/anomalies.md](anomalies.md)) |
+| `tokenscope anomalies` | Days and sessions unusual compared with your recent baseline (median/MAD score; `--seasonal` weekday baseline, `--by-project` with per-project thresholds, `--outcomes` pass rate on flagged days, `--fail-on-anomaly` for cron, with `--strict` also when nothing could be judged; [docs/anomalies.md](anomalies.md)) |
 | `tokenscope latency` | Time to first chunk, output tokens/s and duration per model, with weighted units per call; retried and untimed calls counted apart ([docs/latency.md](latency.md)) |
 | `tokenscope windows` | Use in rolling 5-hour and weekly windows, against limits if you set them |
 | `tokenscope export --format csv\|jsonl\|otlp-json` | Offline export of ledger rows (ids hashed by default; OTLP spans follow the OTel GenAI conventions, see [docs/export.md](export.md)) |

@@ -535,9 +535,10 @@ function pick(i) {
 function usualLine(day) {
   if (tl.unusual === undefined) return 'Reading your baseline\u2026';
   const found = tl.unusual && (tl.unusual.days || []).find((x) => x.day === day), all = found ? Object.entries(found.metrics) : [];
+  const why = all.length ? all[0][1].reason : null;
   const off = all.filter(([, m]) => m.flagged);
   if (off.length) return off.map(([k, m]) => `Unusually ${m.direction || 'different'} ${titled(k)}: ${fmt(k, m.value)}, usually ${fmt(k, m.baseline_median) ?? 'unknown'}.`).join(' ');
-  return all.some(([, m]) => m.score != null) ? 'Within the usual range.' : tl.unusual ? 'Not enough history to say.' : 'The baseline could not be loaded.';
+  return (found && found.judged) || all.some(([, m]) => m.score != null) ? 'Within the usual range.' : tl.unusual ? `Could not be judged${why ? ': ' + why : ''}.` : 'The baseline could not be loaded.';
 }
 function readDay() {
   const bs = tl.d.buckets, b = bs[tl.day], c = b.cache || {}, last = tl.day === bs.length - 1;
@@ -635,6 +636,11 @@ function anomalyLine(d) {
   const as = d.assessment || { days: s.metrics_scored ? 'assessed' : 'insufficient_history',
     sessions: !s.sessions_considered ? 'nothing_to_assess' : s.sessions_considered - (s.sessions_unscored || 0) > 0 ? 'assessed' : 'insufficient_history' };
   const n = (k, word) => `${k || 0} unusual ${word}${k === 1 ? '' : 's'}`;
+  const kinds = Object.entries(d.judged || {}).filter(([, k]) => k.of && (k.unusual == null || Object.keys(k.not_judged).length)).map(([name, k]) => `${name[0].toUpperCase() + name.slice(1)}: ${k.said}.`).join(' ');
+  if (d.judged) {
+    const said = [['days', 'day'], ['sessions', 'session']].filter(([k]) => d.judged[k].unusual != null).map(([k, word]) => n(d.judged[k].unusual, word));
+    return [said.join(' \u00b7 ') || 'Unusual activity could not be judged', said.length > 0, kinds || (d.judged.sessions.of ? null : 'No sessions in this window to assess.')];
+  }
   if (as.days !== 'assessed' && as.sessions !== 'assessed') return ['Not enough history yet to assess unusual activity', false, null];
   const done = [], notYet = [];
   if (as.days === 'assessed') done.push(n(s.days_flagged, 'day')); else notYet.push('days');

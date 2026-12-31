@@ -18,7 +18,7 @@ WEB = Path(__file__).resolve().parents[1] / 'tokenscope' / 'web'
 
 def test_short_history_is_insufficient_not_zero(tmp_path):
     d = dd.anomalies_report(home_of(tmp_path, oldest=5), days=14, now=A_NOW)
-    assert d['summary']['metrics_scored'] == 0 and d['summary']['days_flagged'] == 0
+    assert d['summary']['metrics_scored'] == 0 and d['summary']['days_flagged'] is None
     assert d['assessment']['days'] == 'insufficient_history'  # "0 unusual days" would be false comfort
 
 

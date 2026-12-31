@@ -126,6 +126,9 @@ def _source_of(profile_name):
 class Snapshot:
     """Everything the rules read, loaded once for one bounded window. Rows are the ledger's successful calls."""
 
+    one_project = False  # a view of for_project
+    not_judged = ()      # set by R08: what its silence says nothing about
+
     def __init__(self, home, only=None, days=7, now=None, source='hermes', claude_dir=None, multipliers=None,
                  scope_sessions=False, *, include_shared_evidence=True, codex_dir=None, opencode_dir=None):
         self.home, self.days, self.source = Path(home), _bound_days(days), source
@@ -327,6 +330,7 @@ class Snapshot:
             x, attr = self.project_of(sid, profile)
             return attr != 'unavailable' and x == label
         v = copy.copy(self)
+        v.one_project = True
         rows, results = self.recorded
         v.rows = [r for r in rows if mine(r['session_id'], r.get('profile'))]
         v.all_rows = [r for r in self.all_rows if mine(r['session_id'], r.get('profile'))]
@@ -417,7 +421,7 @@ def coverage(s):
         gaps_over_12h=len(gaps), longest_gap_hours=round(max(gaps) / 3600, 1) if gaps else None,
         gap_note='a gap means no call was recorded: idle use and an inactive observer look the same',
         outcomes=dict(tasks=len(s.tasks), joined=len(s.tied), note=s.outcome_note),
-        compression_experiments=len(s.experiments),
+        compression_experiments=len(s.experiments), not_judged=list(s.not_judged),
         not_assessed=['semantic cache (R11): run `tokenscope cache-sim`; offline simulation, kept out of the fast report',
                       'tool time: no source records when a tool started or finished',
                       'latency beyond R13 (per-model percentiles): run `tokenscope latency`'])
@@ -1388,11 +1392,17 @@ def r07_failures(s):
 
 
 def r08_anomalies(s):
+    lost = getattr(s, 'blind', ())
     try:
+        # by day the history is of a whole profile, so the view of one project has its stored calls only
+        past = None if s.starts is None or lost or s.one_project else anomalies.past_of(
+            s.home, s.only, s.all_rows, s.starts, s.now, s.days, meta=s.meta, multipliers=s.mult)
         a = anomalies.report(s.all_rows, s.meta, s.now, s.days, s.mult,
-                             covered_from=s.start if s.starts is None else s.starts, lost=getattr(s, 'blind', ()))
-    except Exception:  # noqa: BLE001 - anomalies with too little data must not break the report
+                             covered_from=s.start if s.starts is None else s.starts, lost=lost, past=past)
+    except Exception as e:  # noqa: BLE001 - anomalies with too little data must not break the report
+        s.not_judged = [f'whether a day or session is unusual could not be worked out ({type(e).__name__})']
         return []
+    s.not_judged = anomalies.not_judged(a)
     alerts = a.get('alerts') or []  # zero/near-zero baselines are already abstained or labelled new_activity centrally
     if not alerts:
         return []
@@ -2437,6 +2447,7 @@ def render(doc, top=DEFAULT_TOP, show_all=False):
               f"  {c['unknown_usage_calls'] + c['unknown_usage_calls_left_out']:,} calls with missing or contradictory usage"
               + (f" ({c['unknown_usage_calls_left_out']:,} of them among the attempts left out)" if c['unknown_usage_calls_left_out'] else ''),
               f"  Verified outcomes: {c['outcomes']['joined']} joined task(s)" if c['outcomes']['joined'] else '  Verified outcomes: none recorded']
+    lines += [f'  Not checked for unusual use: {x}' for x in c['not_judged']]
     if c['gaps_over_12h']:
         lines.append(f"  {c['gaps_over_12h']} gap(s) over 12h with no calls (longest {c['longest_gap_hours']}h)")
     u = doc.get('usage_context')

@@ -660,7 +660,52 @@ def _calls(group, prefix, at):
             prompt, r, w = 0, 1, None
         yield dict(event_id=f"{'cc-' if group['transcript'] else 'day-'}{prefix}-{i}", profile=group['profile'], session_id=group['session'],
                    model=group['model'], kind=group['kind'], outcome=group['outcome'], aux_task=None, started_at=at, ended_at=at,
-                   input_tokens=prompt, output_tokens=share(group['output_tokens'], i), cached_input_tokens=r, cache_write_tokens=w)
+                   input_tokens=prompt, output_tokens=share(group['output_tokens'], i), cached_input_tokens=r, cache_write_tokens=w,
+                   reasoning_tokens=share(group['reasoning_tokens'], i))
+
+
+def past_days(home, only, rows, starts, first, now, meta=None, mult=None):
+    """What a report that sums by UTC day needs of the days whose calls have expired, back to day `first`:
+    dict(rows, starts, days={profile: [first day, last day]}, ends={profile: why it goes back no further}).
+
+    `rows` and `starts` (sources.profile_starts) are the ledger's. A day on which some calls may have expired is replaced as a whole,
+    and only by a day that is wholly recorded; the walk back stops at the first that is not, so a profile's start still means that
+    every later day is known. The rows are _calls: right in a day's sums, not one by one."""
+    out, begin, days, ends = rows, dict(starts), {}, {}
+    today = day_of(now)
+    for name, folder in sources.profile_dirs(Path(home), only):
+        last = min(day_of(starts[name]) if name in starts else today, today - 1)
+        store = path_of(Path(folder) / 'tokenscope' / 'ledger.sqlite3')
+        if last < first or not store.is_file():
+            continue
+        with suppress(OSError, sqlite3.Error), closing(sqlite3.connect(store.resolve().as_uri() + '?mode=ro', uri=True, timeout=5)) as db:
+            if _meta(db).get('start', 0) >= last * DAY:  # it began with the ledger: nothing to gain from reading it
+                continue
+        rec = Record(name, folder, now, meta or {})
+        if rec.lost:
+            ends[name] = rec.lost
+            continue
+        by = defaultdict(list)
+        for g in rec.usage:
+            by[g['day']].append(g)
+        day, left, why = last, MAX_CALLS, None
+        while day >= first:
+            left -= sum(g['calls'] for g in by[day])
+            why = (rec.partial(day) or ['the model of some calls was not stored'] * any('maybe' in g and len({*_price(g, mult or {})}) > 1 for g in by[day])
+                   or [f'more than {MAX_CALLS:,} calls'] * (left < 0))
+            if why:
+                break
+            day -= 1
+        if why and rec.start < day * DAY:  # not just the start of the record, which every report shows
+            ends[name] = f'{day_text(day)}: {why[0]}'
+        if day == last:
+            continue
+        out = [r for r in out if r['profile'] != name or r['started_at'] is None or not day < day_of(r['started_at']) <= last]
+        for d in range(day + 1, last + 1):
+            for k, g in enumerate(by[d]):
+                out += _calls(g, f'{name}-{d}-{k}', (d + 0.5) * DAY)
+        begin[name], days[name] = (day + 1) * DAY - 1, [day_text(day + 1), day_text(last)]
+    return dict(rows=out, starts=begin, days=days, ends=ends)
 
 
 def _hashed(live, records):

@@ -91,7 +91,9 @@ def anomalies_report(home, only=None, days=28, now=None):
     from . import anomalies
     rows, meta, mult, now = _breakdown(home, only, days, now, pad=anomalies.BASELINE_DAYS + 2)
     lost = sources.unreadable(home, _only(only))
-    out = anomalies.report(rows, meta, now, days, mult, covered_from=sources.profile_starts(home, _only(only)), lost=lost)
+    starts = sources.profile_starts(home, _only(only))
+    past = None if lost else anomalies.past_of(home, _only(only), rows, starts, now, days, meta=meta, multipliers=mult)
+    out = anomalies.report(rows, meta, now, days, mult, covered_from=starts, lost=lost, past=past)
     return incomplete(dict(out, assessment=assessment(out['summary'])), lost)
 
 
@@ -370,7 +372,7 @@ def optimise(home, only=None, days=7, now=None):
                 tool_output=c['tool_output'],
                 coverage=dict(covered_days=c['covered_days'], requested_days=c['requested_days'],
                               retention_limited=c['retention_limited'], outcomes_joined=c['outcomes']['joined'],
-                              failed_calls_left_out=c['failed_calls_left_out']),
+                              failed_calls_left_out=c['failed_calls_left_out'], not_judged=c['not_judged']),
                 total=len(doc['findings']), findings=[keep(f) for f in doc['findings'][:MAX_RECS]],
                 note='impacts overlap and are not additive; nothing is changed automatically')
 

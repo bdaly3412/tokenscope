@@ -26,7 +26,7 @@ ANNOTATIONS = {'readOnlyHint': True, 'destructiveHint': False, 'openWorldHint': 
 ERR_READ = 'TokenScope could not read the ledgers. Run `tokenscope doctor` for details.'
 ERR_BIG = 'The result was too large. Use a smaller days value, or pick one agent.'
 WORST_KINDS = re.compile(r'idle_gap_cache_rebuilds|results_over_\d+k_tokens|unreferenced_large_results_heuristic')
-PROSE = frozenset({'reasons', 'action', 'fix', 'verify', 'limitations', 'risk', 'note', 'heuristic_note', 'caveat', 'conclusion', 'text', 'title'})
+PROSE = frozenset({'reasons', 'action', 'fix', 'verify', 'limitations', 'risk', 'note', 'heuristic_note', 'caveat', 'conclusion', 'text', 'title', 'not_judged'})
 NOTE = 'Weighted units are a proxy for token load, not billing. Unknown usage is counted, never treated as zero.'
 CAVEATS = {
     'hermes': 'Hermes ledgers record request timing, so latency is available where the route reports it.',
@@ -216,6 +216,7 @@ def recommendations(home, a, now):
                total=d['total'], findings=[{k: f[k] for k in keep} for f in d['findings']], tool_output=_unread(d['tool_output']))
     text = (f"{d['conclusion']}: {d['total']} finding(s), last {a['days']} days. " +
             ' '.join(f"{f['priority']}. {_scrub(f['title'], 'title')} [{f['evidence_level']}]." for f in out['findings']) + f" {d['note']}."
+            + ''.join(f' Not checked for unusual use: {x}.' for x in d['coverage']['not_judged'])
             + (f" {sources.not_checked_text(out['tool_output'])}" if out['tool_output']['not_checked'] else ''))
     return text, out
 

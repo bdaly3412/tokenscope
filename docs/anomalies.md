@@ -6,7 +6,7 @@ from what you usually do, never why, and never that anything was wasted or what 
 
 ```text
 tokenscope anomalies [--days 28] [--threshold 3.5] [--min-baseline 7] [--recent-days 7] [--local]
-                     [--profile P ...] [--home H] [--multipliers JSON] [--json] [--fail-on-anomaly]
+                     [--profile P ...] [--home H] [--multipliers JSON] [--json] [--fail-on-anomaly [--strict]]
                      [--seasonal] [--by-project [--include-projects]] [--outcomes FILE ...]
 ```
 
@@ -19,10 +19,10 @@ that is 0 as well the baseline is flat and **no score** is given. A value is fla
 
 - **Days**: for each covered UTC day (`--local`: local day) in the last `--days` (default 28, ending yesterday; today is
   partial and not scored), weighted units, call count and cache-read share are each compared with the previous 28
-  calendar days that the ledger covers (the ledger's first, partial day is neither baseline nor scored; JSON `excluded.partial_start_day`). Fewer than `--min-baseline` (default 7) baseline values: `not enough history`, no score.
+  calendar days that are recorded (the first, partial day of the record is neither baseline nor scored; JSON `excluded.partial_start_day`). Fewer than `--min-baseline` (default 7) baseline values: `not enough history`, no score.
   A day is compared only with days that every profile active on it was already recorded for: JSON `days[].uncovered_profiles`
   names a profile whose start shortened the baseline, `days[].silent_profiles` one that the baseline has and the day does not.
-  `summary.days_flagged` and `sessions_flagged` are `null` when nothing could be scored because usage is unknown.
+  At the default retention most of these days come [from the daily history](#days-whose-calls-have-expired).
 - **Sessions**: sessions with a call in the last `--recent-days` (default 7) are compared with every session that
   started in the window (8-character ids, as in `sessions`) on weighted units, peak prompt tokens and call count; only
   `high` outliers are listed. Session usage is heavy-tailed (it spans orders of magnitude), so these three are scored
@@ -31,6 +31,44 @@ that is 0 as well the baseline is flat and **no score** is given. A value is fla
 - **Cache rebuild storms**: a session's rebuild *rate* (cache rebuilds, i.e. cache writes of 30,000+ tokens, per call)
   is compared with the rates of sessions in the window that have at least 10 calls. It is flagged only when it also has
   at least 3 rebuilds. A raw rebuild count mostly tracks session length, so it is not used.
+
+## What was judged and what was not
+
+The report starts with one line for each kind: days, sessions and, with `--by-project`, project days. It says how many were
+judged, how many of those are unusual, and how many could not be judged and why. Nothing is said to be usual that was not judged:
+
+```text
+days: no day could be judged: 6 not enough history (needs 7 earlier days), 21 not recorded, 1 only partly recorded
+sessions: none of the 28 sessions judged is unusual compared with your recent baseline
+```
+
+A day, session or project day is judged when at least one of its metrics is. A metric is judged when it has a score. Without a
+score it is judged only against a baseline of about zero, where a small value does not matter, or against a flat baseline that it
+is equal to. If calls could be judged but weighted units on no day at all, the line says that first, and the number is unknown.
+
+JSON `judged`: `{days, sessions, project_days}`, each `{of, judged, unusual, not_judged: {reason: count}, partly: {metric: how many
+of the judged ones lack it}, said}`. `unusual`, `summary.days_flagged` and `summary.sessions_flagged` are `null`, not 0, when
+nothing could be judged. `judged.days.last_day_not_judged` says why yesterday was not judged, and is `null` when it was.
+The dashboard shows the same lines. `optimise` and the MCP server, whose rule R08 looks for unusual use, name what was
+not checked (`coverage.not_judged`).
+
+## Days whose calls have expired
+
+Hermes and the SDK keep calls for 7 days. A day needs 7 whole days before it, so the stored calls alone never judge a day. The
+[daily history](history.md) keeps the sums of each day for longer. Days whose calls have expired are taken from it: weighted units,
+calls and cache-read share of a day come out the same from its sums as from its calls. JSON `window.daily_history` names those days
+for each profile. After the first whole week of recording, one more day can be judged each day.
+
+- A day is taken only as a whole and only if it is wholly recorded. Going back in time, the first day that is not ends the record of that
+  profile, and no earlier day is used. `window.daily_history_ends` and the text say which day and why.
+- **Sessions** are compared with the sessions whose calls are stored. A day's sums hold no largest prompt and no cache rebuild of a
+  session, so it cannot be compared on them.
+- **Project days** use the stored calls only. The daily history is not used for them yet.
+- **`--local`** uses the stored calls. The days of the history are UTC days, and a local day is part of two of them.
+- **Outcomes** (`--outcomes`) are placed on a day by their calls, so the pass rate of a flagged day is compared with the days whose
+  calls are stored.
+
+To have all of this judged on more than a week, keep the calls longer (`TOKENSCOPE_RETENTION_SECONDS`).
 
 ## Seasonal baseline (`--seasonal`)
 
@@ -101,40 +139,54 @@ The reason is then `too uncertain: calls without a session or project`.
 
 JSON `alerts`: `[{scope: day|session|project, key, metric, value, baseline_median, score}]`, **high** flags only, in
 the order days, sessions, projects (project key `<project>@<day>`). `--fail-on-anomaly` exits 1 when any high flag
-exists, projects included. TokenScope sends nothing; a cron recipe:
+exists, projects included. TokenScope sends nothing itself. A script for cron:
 
 ```sh
-# crontab: every morning, mail/POST only when something is flagged
-0 7 * * * umask 077; out=$(mktemp); trap 'rm -f "$out"' EXIT; \
-  tokenscope anomalies --seasonal --by-project --json > "$out" || \
-  jq -c '.alerts[]' "$out" | curl -s -X POST --data-binary @- https://example.invalid/hook
+#!/bin/sh
+# crontab: 0 7 * * * /path/to/this-script
+umask 077
+out=$(mktemp) || exit 3
+trap 'rm -f "$out"' EXIT
+tokenscope anomalies --fail-on-anomaly --strict --json > "$out"
+code=$?
+[ "$code" -ne 1 ] || jq -c '.alerts[]' "$out" | curl -s -X POST --data-binary @- https://example.invalid/hook
+exit "$code"
 ```
 
-(`||` fires on exit 1; a config error exits 3, so check `$?` if you need to tell them apart.)
+Without `--fail-on-anomaly` the command always exits 0. The script sends something on exit 1 only: exit 3 is a config error and
+exit 4 means that part of the answer is missing. Both say why on stderr, which cron mails.
+
+Exit 0 means that nothing high was found in what could be judged. To be told when that says nothing about yesterday, add `--strict`:
+it exits 4, and says why on stderr, when nothing high was found and one of these is true:
+
+- no day could be judged, or the weighted units or calls of yesterday could not;
+- there were sessions, or with `--by-project` project days, and none could be judged.
+
+Without `--strict` what could not be judged does not change the exit code.
 
 ## Unknown is not zero
 
 - A day or session with any call lacking input or output tokens has no weighted value. It is left out of the weighted
   baseline and listed under `excluded.unknown_usage`; its call count still counts.
-- In every mode, days before a project's or the ledger's first row are unknown, not 0, and quality needs tasks: no
+- In every mode, days before a project's first call or the start of the record are unknown, not 0, and quality needs tasks: no
   tasks that day is `no quality data`, never a pass rate.
-- Days before the ledger's first row are not covered: they are not baseline, not candidates, and are listed under
+- Days that are neither in the ledger nor in the daily history are not covered: they are not baseline, not candidates, and are listed under
   `excluded.uncovered`.
 
 ## Output and exit codes
 
 `--json`: `{label, method, threshold, min_baseline, window, days:[{day, metrics:{name:{value, baseline_median,
 baseline_days, score, direction, flagged, reason}}}], sessions:[flagged only], excluded:{uncovered,
-unknown_usage:{days, sessions}}, summary, notes}`. `reason` says why a value has no score.
+unknown_usage:{days, sessions}}, judged, summary, notes}`. Each day also has `judged`. `reason` says why a value has no score.
 
 Exit 0 always for the report. `--fail-on-anomaly` exits 1 when any **high** anomaly is flagged (for cron) and 4 when nothing high was found but a ledger could not be read, or the newest usage of an agent [is missing](commands.md#automatic-update) (`not_up_to_date`; it [waits up to 60 seconds](commands.md#how-long-a-command-waits) for it); low
-anomalies and unscored values never fail it.
+anomalies never fail it, and values that could not be judged only with `--strict` (exit 4, [above](#alerting)).
 
 Dashboard: read-only `GET /anomalies?days` (see [dashboard-v2-api.md](dashboard-v2-api.md)).
 
 ## Limits
 
-- Needs history: a new ledger or a rarely used profile gives mostly `not enough history`.
+- Needs history: in the first week of recording no day can be judged, and a rarely used project gives mostly `not enough active history`.
 - A usage change you made on purpose (a bigger project, a new model) is flagged like any other; the score has no notion of cause.
 - Cache-read share covers only calls that reported cache fields.
 - Seasonal needs about 8 weeks of history; with less, most days say `not enough history`.
