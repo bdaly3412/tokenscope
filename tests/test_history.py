@@ -185,17 +185,103 @@ def test_a_day_is_never_lowered_erased_or_counted_twice_after_its_rows_are_prune
     assert gaps(tmp_path) == {}  # every pruned row had been counted, so the day is still whole
 
 
-def test_rows_that_come_after_a_day_was_closed_mark_it_and_change_nothing(tmp_path):
-    put(tmp_path, ('a', T, SMALL, 's'))
+def batch(name, n, use=SMALL):
+    return [(f'{name}{i}', T + i, use, 's') for i in range(n)]
+
+
+def expired(home, *calls, after):
+    """The calls are counted on day D, their rows expire a week later, and the clock moves on to `after` days."""
+    put(home, *calls)
+    roll(home)
+    prune(home)
+    roll(home, T + 8 * DAY)
+    roll(home, T + after * DAY)
+    return T + after * DAY
+
+
+def close(home, day=D):
+    """As versions that kept no digests after 35 days, and as _trim above the size limit."""
+    sql(store(home), 'UPDATE day SET seen = NULL, gone = NULL WHERE day = ?', day)
+
+
+@pytest.mark.parametrize('after', [8, 36, 390])
+@pytest.mark.parametrize('n', [5, 10, 11])
+def test_late_calls_are_added_however_many_and_however_late(tmp_path, n, after):
+    now = expired(tmp_path, *batch('old', 10), after=after)
+    put(tmp_path, *batch('new', n))
+    for _ in range(2):  # their rows expire too
+        roll(tmp_path, now)
+        rows = usage_rows(tmp_path, D)
+        assert sum(r['calls'] for r in rows) == 10 + n and sum(r['input_tokens'] for r in rows) == (10 + n) * 20_000
+        assert sql(store(tmp_path), 'SELECT calls FROM day WHERE day = ?', D) == [(10 + n,)] and gaps(tmp_path) == {}
+        prune(tmp_path)
+
+
+@pytest.mark.parametrize('after', [8, 36, 390])
+def test_counted_calls_that_come_again_change_nothing_alone_or_among_new_ones(tmp_path, after):
+    now = expired(tmp_path, *batch('old', 10), after=after)
+    before = usage_rows(tmp_path, D)
+    for part in (4, 10):
+        put(tmp_path, *batch('old', part))
+        roll(tmp_path, now)
+        assert usage_rows(tmp_path, D) == before
+        prune(tmp_path)
+        roll(tmp_path, now)
+        assert usage_rows(tmp_path, D) == before and gaps(tmp_path) == {}
+    put(tmp_path, *batch('old', 6), *batch('new', 3))
+    for _ in range(2):
+        roll(tmp_path, now)
+        assert sum(r['calls'] for r in usage_rows(tmp_path, D)) == 13 and gaps(tmp_path) == {}
+        prune(tmp_path)
+
+
+@pytest.mark.parametrize('names', [[('new', 5)], [('new', 10)], [('new', 11)], [('old', 10)], [('old', 5), ('new', 5)]])
+def test_any_row_on_a_day_without_digests_marks_it_and_changes_no_sum(tmp_path, names):
+    now = expired(tmp_path, ('first', T - 2 * DAY, SMALL, 's'), *batch('old', 10), after=40)
+    close(tmp_path)
+    before = usage_rows(tmp_path, D)
+    roll(tmp_path, now)
+    assert gaps(tmp_path) == {} and daily(tmp_path, D, now)['weighted_bounds'][1] is not None  # nothing came: still whole
+    put(tmp_path, *(c for name, n in names for c in batch(name, n)))
+    for _ in range(2):
+        roll(tmp_path, now)
+        x = daily(tmp_path, D, now)
+        assert usage_rows(tmp_path, D) == before and gaps(tmp_path) == {('late', D, D): 0}
+        assert x['calls'] == 10 and x['weighted_bounds'][1] is None and history.GAPS['late'] in x['partly_recorded']['default']
+        prune(tmp_path)
+
+
+def test_late_rows_an_earlier_version_let_pass_are_marked_on_the_first_update(tmp_path):
+    now = expired(tmp_path, *batch('old', 10), after=40)
+    close(tmp_path)
+    put(tmp_path, *batch('new', 5))
+    with closing(sqlite3.connect(ledger(tmp_path))) as db:  # what that version stored after it had looked at the five rows
+        sig = db.execute(f"SELECT {history._SIG.replace('min(event_id), max(event_id), ', '')} FROM requests").fetchone()
+    sql(store(tmp_path), 'UPDATE day SET live = 5, sig = ? WHERE day = ?', json.dumps(sig), D)
+    roll(tmp_path, now)
+    assert gaps(tmp_path) == {('late', D, D): 0}
+
+
+def test_other_calls_in_an_emptied_ledger_are_not_taken_for_the_counted_ones(tmp_path):
+    put(tmp_path, *batch('old', 10, None))
     roll(tmp_path)
     prune(tmp_path)
-    later = T + 40 * DAY
-    roll(tmp_path, later)
-    assert sql(store(tmp_path), f'SELECT seen FROM day WHERE day = {D}') == [(None,)]
-    before = usage_rows(tmp_path, D)
-    put(tmp_path, ('a', T, SMALL, 's'), ('b', T, SMALL, 's'))
-    roll(tmp_path, later)
-    assert usage_rows(tmp_path, D) == before and ('late', D, D) in gaps(tmp_path)
+    put(tmp_path, *batch('new', 10, None))  # the same row numbers, and no usage to tell them apart
+    roll(tmp_path)
+    assert sum(r['calls'] for r in usage_rows(tmp_path, D)) == 20
+
+
+def test_every_late_compression_is_counted(tmp_path):
+    def compressions(name, n):
+        put(tmp_path, *batch(name, n))
+        sql(ledger(tmp_path), "UPDATE requests SET kind = 'auxiliary', aux_task = 'compression'")
+    compressions('old', 5)
+    roll(tmp_path)
+    prune(tmp_path)
+    roll(tmp_path, T + 8 * DAY)
+    compressions('new', 3)
+    roll(tmp_path, T + 40 * DAY)
+    assert sql(store(tmp_path), 'SELECT compressions FROM day WHERE day = ?', D) == [(8,)]
 
 
 # ---- what is missing stays marked --------------------------------------------------------------------------------------
@@ -383,6 +469,31 @@ def test_a_store_over_its_size_loses_its_oldest_days_only(tmp_path, monkeypatch,
     assert daily(tmp_path, days[0] - 1)['calls'] is None
 
 
+def test_above_its_size_the_store_gives_up_old_digests_before_any_day_and_such_a_day_is_marked(tmp_path, monkeypatch):
+    now = T + 60 * DAY
+    put(tmp_path, *[(f'd{d}-{i}', T + d * DAY + i, SMALL, 's') for d in range(60) for i in range(600)])
+    roll(tmp_path, now)
+    prune(tmp_path)
+    roll(tmp_path, now)
+    full, before = store(tmp_path).stat().st_size, usage_rows(tmp_path)
+    assert sql(store(tmp_path), 'SELECT sum(length(seen)), sum(length(gone)) FROM day') == [(60 * 600 * history.DIGEST, 0)]
+    monkeypatch.setattr(history, 'MAX_BYTES', full - 8 * 4096)
+    roll(tmp_path, now)
+    closed = [d for d, in sql(store(tmp_path), 'SELECT day FROM day WHERE seen IS NULL ORDER BY day')]
+    assert closed == list(range(D, D + len(closed))) and 0 < len(closed) < 24  # the oldest, and no more than it takes
+    assert store(tmp_path).stat().st_size <= full - 8 * 4096 and usage_rows(tmp_path) == before and gaps(tmp_path) == {}
+    put(tmp_path, *[(f'late{d}', T + d * DAY, SMALL, 's') for d in (0, 50)])
+    roll(tmp_path, now)
+    assert gaps(tmp_path) == {('late', D, D): 0}
+    assert [sum(r['calls'] for r in usage_rows(tmp_path, D + d)) for d in (0, 50)] == [600, 601]
+    prune(tmp_path)
+    roll(tmp_path, now)
+    monkeypatch.setattr(history, 'MAX_BYTES', full // 3)  # then whole days, never the digests of the last 35
+    roll(tmp_path, now)
+    (first, unclosed), = sql(store(tmp_path), 'SELECT min(day), min(seen IS NOT NULL) FROM day')
+    assert first > D + 60 - history.CLOSE_DAYS and unclosed == 1
+
+
 def test_a_day_with_too_many_groups_keeps_its_sums_but_no_sessions(tmp_path, monkeypatch):
     monkeypatch.setattr(history, 'MAX_GROUPS', 50)
     put(tmp_path, *[(f'e{i}', T - DAY, SMALL, f's{i}') for i in range(80)])
@@ -495,6 +606,23 @@ def test_a_period_that_is_not_wholly_recorded_gets_no_change_figure(tmp_path, br
     assert d['answer'] == 'cannot_tell' and d['verdict'] is None
     assert d['cost']['rel'] is None and d['cost']['interval_rel'] is None and d['cost']['verdict'] == 'withheld'
     assert 'CANNOT TELL' in history.render(d) and '90% interval' not in history.render(d)
+
+
+@pytest.mark.parametrize('n', [1, 2, 3])
+def test_late_calls_on_an_old_day_of_a_comparison_are_in_it_or_withhold_it(tmp_path, n):
+    world(tmp_path, passed=(1, 1), n=56)
+    roll(tmp_path)
+    prune(tmp_path)
+    roll(tmp_path)
+    day = D - 45  # of two calls
+    calls = daily(tmp_path, day)['calls']
+    put(tmp_path, *[(f'late{i}', day * DAY + i, SMALL, 'b11') for i in range(n)])
+    added = ask(tmp_path)
+    assert added['answer'] == 'yes' and daily(tmp_path, day)['calls'] == calls + n
+    close(tmp_path, day)
+    d = ask(tmp_path)
+    assert d['answer'] == 'cannot_tell' and d['verdict'] is None and d['cost']['rel'] is None
+    assert any(history.GAPS['late'] in r for r in d['reasons']) and daily(tmp_path, day)['calls'] == calls
 
 
 def test_nothing_recorded_is_cannot_tell(tmp_path):
