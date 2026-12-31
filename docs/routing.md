@@ -40,6 +40,8 @@ where the policy could move one, they are taken as free before and at their most
 the policy names, at the high end of the band. If a missing call could also stay on its model, the switch penalty can reach it there,
 so then the dearest configured multiplier counts. `capture_gap_simulated_at_most` is that amount (`null`: not known). The recorded calls of such a session have no certain
 position either. `change_pct` is then `null`, `actual_units` is a lower bound, and `saving_established` stays true only if the saving is larger than all of this.
+The calls left of a session that lost calls to deletion (they expired or the ledger was full) have no certain position either: the first one left is not
+taken for the first of the session.
 `profiles_not_recorded` names profiles in which Hermes counted calls and whose ledger has none: the result says nothing about them.
 
 **Hindsight is refused.** A router knows these only before it sends: kind, task, profile, model, prompt size, position.
@@ -63,7 +65,7 @@ all such priced calls are `actual_assumed_multiplier_calls`, and the moved ones 
 ## Quality is not simulated
 
 The report ends with what recorded outcomes say about each routed-to model (tasks it dominated, pass rate with a Wilson 95%
-interval). Tasks that reported no usage count too, and tasks whose model is not established widen every interval. Those are **different tasks** from the calls you moved. The `quality gate` line reads `VERIFIED` only when
+interval). Tasks that reported no usage count too, and tasks whose model is not established widen every interval, those that lost calls to deletion included (`tasks_with_deleted_calls`). Those are **different tasks** from the calls you moved. The `quality gate` line reads `VERIFIED` only when
 `--quality-target` is set and every routed-to model's evidence lower bound reaches it; otherwise `NOT VERIFIED` and the
 savings are not a result. Cheap-looking numbers with a missing quality measure are the failure this tool is built against.
 To test a policy for real, run a paired experiment (`docs/counterfactual-design.md`) or the eval harness (`docs/eval.md`).
@@ -118,6 +120,9 @@ the only file written is the one you name with `--write`.
   `NOT RECOMMENDED`, with the reason, and nothing is written. A task with a gap that could change which model it ran on counts
   against every target. An accepted one whose missing calls may lie on the other side of the cut is no evidence for a model. If only one target fails for this reason, leave it out with `--to` to
   search the others. A larger gap can therefore never turn "not recommended" into "recommended".
+- **Deleted calls** are treated the same way: a task that lost some counts against every target, and an accepted one whose deleted calls may lie
+  on the other side of the cut is no evidence for a model. A `reasons` line gives their number. To keep calls, begin a
+  [study](everyday-use.md#study-mode).
 - **No recommendation** (exit 0): no admissible target or no rule that helps; the reasons are printed (for example
   `haiku: 3 recorded tasks, lower bound 0.44 < 0.80`).
 - **`--write FILE`** writes the recommended policy only when there is one, as JSON `route simulate` accepts. It refuses an

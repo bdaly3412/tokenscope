@@ -152,8 +152,9 @@ cheaper than the task was. So the ledger notes which sessions lost calls and whe
 session is counted in `tasks_with_deleted_calls`. Its cost has no upper end and it counts against every claim: `--baseline` gives no
 direction, and by model or profile it is not placed. Earlier versions deleted calls without that note. Then a task counts when its
 session may have begun before the last of those calls, or, if its start is not recorded, when its first call is less than 30 days after
-it. Calls deleted from before a task's session began change nothing. To keep the calls that a comparison needs, begin a
-[study](everyday-use.md#study-mode) (`TOKENSCOPE_STUDY=1`) before its first task.
+it. Calls deleted from before a task's session began change nothing. Calls that
+`ingest --since` left out count like deleted ones until an `ingest` without it, or with a longer time, has stored them. To keep the
+calls that a comparison needs, begin a [study](everyday-use.md#study-mode) (`TOKENSCOPE_STUDY=1`) before its first task.
 
 **Overlap.** Tasks that share calls (the same session twice, a task on a session and another on its delegated child, or
 overlapping windows) are counted in `overlapping_tasks`. Each ledger call counts once in `total_weighted` and in weighted

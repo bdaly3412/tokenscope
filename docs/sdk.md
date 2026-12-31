@@ -47,6 +47,7 @@ Events you record are kept as in Hermes ledgers (`TOKENSCOPE_RETENTION_SECONDS`,
 `ingest claude-code`, `ingest codex` and `ingest opencode` read files that can be read again. What they store follows from those files and the clock, not from how often they ran:
 
 - A call is kept for 90 days, the longest range the dashboard offers, counted **from the call**, not from the ingest. Whole UTC days are kept, so calls expire once a day. An older call is not stored at any run; `skipped.older_than_kept` counts it.
+- `--since` leaves older calls out. The ledger notes which sessions they belong to, so a task that lost its start this way does not look cheap ([outcomes](outcomes.md)); an ingest that stores the calls removes the note.
 - A stored call stays for its 90 days even if the agent deletes its file earlier.
 - `TOKENSCOPE_RETENTION_SECONDS`, when set, replaces the 90 days, exactly. A longer time brings back the calls the files still hold, a shorter one deletes at the next ingest. The ledger [stores the value](everyday-use.md#retention-and-limits), so an ingest without the variable, such as a plugin's, keeps to it.
 - `TOKENSCOPE_STUDY=1` deletes nothing. The ledger notes it, so plugins and automatic updates keep to it until you [end the study](everyday-use.md#study-mode).
