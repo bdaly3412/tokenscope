@@ -22,7 +22,7 @@ from operator import itemgetter
 from pathlib import Path
 from statistics import mean, median
 
-from . import capture, claims, compress, history, modelcaps, outcomes, pricing, projects, sources
+from . import attrib, capture, claims, compress, history, modelcaps, outcomes, pricing, projects, sources
 from .attrib import _weighted
 from .diagnose import DEFAULT_WEIGHTS, _multiplier, usage_known
 from .measure import (UNBOUNDED, answered, bounds, cache_write, claim_bounds, figure, from_transcript, model_of, session_key,
@@ -793,16 +793,53 @@ def _summary(tasks):
                 cost_unknown=r['unjoined'], tied_by_time=r['links']['time'])
 
 
-def _task_cost(before, after, either=(), doubt=(), strays=0):
+def _adrift(sides, rows, meta, mult, windows):
+    """{id (Python's) of a task: most units} of the auxiliary calls without a session id that its sessions may have made, shared out as
+    _attach does. The least a task used does not change: those calls need not be its own."""
+    by, out = defaultdict(list), {}
+    for r in rows:
+        if not r['session_id'] and r['kind'] == 'auxiliary' and r['started_at'] is not None:
+            by[r['profile']].append(r)
+    if not by:
+        return out
+    when = {p: [r['started_at'] for r in calls] for p, calls in by.items() if calls.sort(key=itemgetter('started_at')) is None}
+    known = {outcomes._key(r): r for r in rows}
+    for tasks, a, b in zip(sides, windows, windows[1:]):
+        side, reach, total = [t for t in tasks if t['link'] == 'session'], [], {}
+        for t in side:
+            last, mine = {}, {}
+            for k in t['rowbounds']:
+                key, at = (k[0], known[k]['session_id']), known[k]['started_at']
+                last[key] = max(at, last.get(key, at))
+            for key, at in last.items():
+                began, end = _span(meta, key, at)
+                at = when.get(key[0], [])
+                mine.update((outcomes._key(r), r) for r in by[key[0]][bisect_left(at, max(began, a)):min(bisect_right(at, end), bisect_left(at, b))])
+            for k, r in mine.items():
+                if k not in total:
+                    total[k] = attrib.task_bounds(r, DEFAULT_WEIGHTS, mult, meta)[2]
+            reach.append(sum(total[k] for k in mine))
+        if total:
+            used = [(sum(x[2] for x in t['rowbounds'].values()), int(bool(t['passed']))) for t in side]
+            for t, (c, _), more in zip(side, used, _attach(used, reach, sum(total.values()))):
+                if more != c:
+                    out[id(t)] = more - c if c != UNBOUNDED else 0.0
+    return out
+
+
+def _task_cost(before, after, either=(), doubt=(), strays=0, adrift=None, unplaced=0):
     """Did everything spent per accepted task fall? 'fell' | 'rose' | 'unclear', with the 90% interval of the difference.
     Unsuccessful tasks are paid for by the accepted ones. Both answers come from claims.cheaper on outcomes.claim_units, so a
     task without calls in the ledger, or tied to them only by time, may have cost anything. `either`: tasks without calls
     that may belong to either side; with one of them there is no claim, nor with `strays` (see _Side). Nor is there one
     when more calls of one side come from transcripts, as for the periods themselves, or may have: how the calls of a task
     were recorded is unknown when they or its link to them are gone, and the ledger does not show what it once held.
-    `doubt`: ids (Python's) of tasks that may not belong to their side; a claim must hold with and without them."""
-    maybe = tuple(outcomes.claim_units([t for t in side if id(t) in doubt]) for side in (before, after))
-    ub, ua = (outcomes.claim_units([t for t in side if id(t) not in doubt]) for side in (before, after))
+    `doubt`: ids (Python's) of tasks that may not belong to their side; a claim must hold with and without them. `adrift`: _adrift().
+    `unplaced`: sessions that any of the tasks may have delegated, because their parent is not known."""
+    adrift, strays = adrift or {}, strays + unplaced
+    lift = lambda t: dict(t, gap={**(t.get('gap') or {}), ('adrift', id(t)): adrift[id(t)]}) if id(t) in adrift else t  # noqa: E731
+    maybe = tuple(outcomes.claim_units([lift(t) for t in side if id(t) in doubt]) for side in (before, after))
+    ub, ua = (outcomes.claim_units([lift(t) for t in side if id(t) not in doubt]) for side in (before, after))
     out = dict(result='unclear', diff=None, interval=None, reason=None, break_even_per_unjoined_task=None,
                tasks_without_calls=sum(not t['rowbounds'] for t in [*before, *after, *either]),
                tasks_tied_by_time=sum(t['link'] == 'window' for t in [*before, *after]))
@@ -835,13 +872,16 @@ def _task_cost(before, after, either=(), doubt=(), strays=0):
         out['reason'] = f"{out['tasks_tied_by_time']} tasks are tied to calls only by time: record outcomes with --session"
     elif differently:
         out['reason'] = differently
+    elif unplaced:
+        out['reason'] = f"{unplaced} session{'s' * (unplaced > 1)} may have been delegated by these tasks: state.db has no entry that names the parent"
     elif doubt or strays:
         out['reason'] = f'{len(doubt) + strays} tasks may also have run outside their side of the change'
     elif any(t.get('stray') for t in [*before, *after]):
         out['reason'] = 'calls without a session id may belong to these tasks'
     elif not exact:
         out['reason'] = ('sessions of these tasks have use that their source counted and stored no call for'
-                         if any(t.get('gap') for t in [*before, *after]) else 'some calls of these tasks reported no usage')
+                         if any(t.get('gap') for t in [*before, *after]) else 'auxiliary calls without a session id may belong to these tasks'
+                         if adrift and all(x[0] == x[2] for t in [*before, *after] for x in t['rowbounds'].values()) else 'some calls of these tasks reported no usage')
     return out
 
 
@@ -912,6 +952,35 @@ class _Side:
                 + min(len(alone), self.strays(passed, shared) + sum(self.named(alone, unlinked, timed))))
 
 
+def _orphans(rows, meta, tasks):
+    """{(profile, session id): (first call, last call)} of the sessions that any of the joined `tasks` may have delegated, because no
+    state.db entry says who did: it is gone, or that of a session above it is. Hermes profiles are one family, each agent is one of its
+    own. Claude Code and SDK sessions name no parent at all, nor does a home without any state.db, so theirs says nothing."""
+    family = lambda p: p if p.startswith('agent:') else ''  # noqa: E731
+    ours, kin, known, since = {family(k[0]) for t in tasks for k in t['rowbounds']}, outcomes.Kin(meta), {}, min((
+        t['began'] for t in tasks if t['began'] is not None), default=UNBOUNDED)
+    ids = {k for t in tasks if t['link'] == 'session' for k in t['rowbounds']}
+    since = min([since, *(r['started_at'] for r in rows if outcomes._key(r) in ids)]) - outcomes.EARLY_S
+    names = {f'agent:{a}' for a in ('codex', 'opencode')}
+    if not any(m.get('profile') and not m['profile'].startswith('agent:') for m in meta.values()):
+        ours.discard('')
+
+    def placed(sid):
+        m = meta.get(sid)
+        return bool(m) and (m.get('parent') is not None or m.get('parent_known', True) or m.get('profile') not in names)
+    out = {}
+    for r in rows:
+        key, at = (r['profile'], r['session_id']), r['started_at']
+        if not key[1] or at is None or at < since or family(key[0]) not in ours or key[0].startswith('agent:') and key[0] not in names:
+            continue
+        if key not in known:
+            known[key] = all(map(placed, kin.above(key[1])))
+        if not known[key]:
+            first, last = out.get(key, (at, at))
+            out[key] = min(first, at), max(last, at)
+    return out
+
+
 def quality(tasks, rows, meta, mult, profiles, windows, reason=None, gone=None, gaps=None):
     """Pass rate and weighted units per verified success, before vs after, from outcomes joined to the ledger. A task
     counts only if it covers at least one call of an affected profile and ALL its calls fall inside one window, so its
@@ -923,7 +992,7 @@ def quality(tasks, rows, meta, mult, profiles, windows, reason=None, gone=None, 
     `gone` (outcomes.may_have_run), may be one of many about one session, so it counts as sharing.
     status: held | regressed | unclear | not checked."""
     b0, a0, e = windows
-    sides, skipped, profiles = {'before': [], 'after': []}, Counter(), set(profiles)
+    sides, skipped, profiles, orphans = {'before': [], 'after': []}, Counter(), set(profiles), {}
     keys, paid, lost, nameless_main = {}, {'before': [], 'after': []}, {'before': [], 'after': [], 'either': []}, set()
     kin, info, joined = outcomes.Kin(meta) if tasks else None, {}, []
 
@@ -937,14 +1006,24 @@ def quality(tasks, rows, meta, mult, profiles, windows, reason=None, gone=None, 
         info = {outcomes._key(r): (r['started_at'], r['profile'], r['session_id']) for r in rows}
         nameless_main = {outcomes._key(r) for r in rows if outcomes.sessionless(r)}
         joined = outcomes.join(tasks, rows, meta, mult, window_profiles=profiles, gaps=gaps)
+        orphans = _orphans(rows, meta, joined)
+        adopted = any(k[0] in profiles for k in orphans)
+        # a child that an affected profile lists, without calls in that ledger: calls under the same id in another may be another session's
+        have = {(r['profile'], r['session_id']) for r in rows}
+        abroad = {sid for sid, names in outcomes._listed(meta).items() for p, m in names.items()
+                  if p in profiles and (p, sid) not in have and m.get('parent') and not outcomes._unused(m)}
         if any(t.get('stray') for t in joined):
             since = min(t['began'] if t['began'] is not None else min(info[k][0] for k in t['rowbounds'])
                         for t in joined if t['link'] == 'session') - outcomes.EARLY_S
             loose = [r['started_at'] for r in rows if outcomes.sessionless(r) and r['started_at'] >= since]
+        else:
+            loose = []
+        if loose or orphans:  # a session whose parent is not known is one task's at most, like a call without a session
+            loose += [at for ends in orphans.values() for at in {*ends}]
             placed = {'before': _Side(b0, a0, loose, root=root), 'after': _Side(a0, e, loose, True, root)}
         for t in joined:
             ks = t['rowbounds']  # every call it covers, known usage or not
-            if ks and t['silent'] and not {info[k][1] for k in ks} & profiles:
+            if ks and (t['silent'] or adopted or not abroad.isdisjoint(info[k][2] for k in ks)) and not {info[k][1] for k in ks} & profiles:
                 # what is left ran in other profiles; the calls that are gone may have been in an affected one, at any time
                 t = dict(t, rowbounds={}, link=None)
                 ks = t['rowbounds']
@@ -1018,10 +1097,12 @@ def quality(tasks, rows, meta, mult, profiles, windows, reason=None, gone=None, 
     # and tasks that may not belong to their side: against 'held' the rejected ones before and the accepted ones after do not
     # an outcome without a session id may name any session that ran by the time it was tested, on either side
     free, loose_ends = [t for t in joined if not t['session_id']], []
+    # a session of unknown parent above or among those of an outcome: the outcome of that parent would share its calls
+    unlinked = len({k[1] for k in orphans} & {up for sid in within for up in kin.above(sid)}) if orphans else 0
     for ts, since in ((early, b0), (late, a0)):
         untied = {id(t) for t in ts if not t['session_id']}
         done = [t['end'] if t['start'] is not None else t.get('recorded_at') for t in free if id(t) not in untied]
-        loose_ends.append((len(untied), sum(x is None or x >= since for x in done)))
+        loose_ends.append((len(untied) + unlinked, sum(x is None or x >= since for x in done)))
     (xb, yb, ub), (xa, ya, ua) = ([s.doubtful(p, shares, *n) for p in (True, False, None)] for s, n in zip(placed.values(), loose_ends))
     unplaced, status = sum(out['unplaced'].values()), 'unclear'
     if min(nb - ub, na - ua) >= QUALITY_MIN:
@@ -1030,7 +1111,8 @@ def quality(tasks, rows, meta, mult, profiles, windows, reason=None, gone=None, 
         status = 'regressed' if best < 0 else 'held' if worst >= -QUALITY_MARGIN else 'unclear'
     out['cost_per_accepted'] = _task_cost(paid['before'], paid['after'], lost['either'],
                                           {id(t) for s in placed.values() for t in s.tasks} - {id(t) for s in placed.values() for t in s.sure},
-                                          sum(s.strays() for s in placed.values()))
+                                          sum(s.strays() for s in placed.values()), _adrift([paid['before'], paid['after']], rows, meta, mult, windows),
+                                          len(orphans))
     nameless = len({id(t) for t in free}) if any(map(sum, loose_ends)) else 0
     if nameless or shares != seen_to:  # what shares a call is one unit: without knowing which do, there is no interval
         out['cost_per_accepted'].update(result='unclear', diff=None, interval=None, reason=(
@@ -1040,6 +1122,7 @@ def quality(tasks, rows, meta, mult, profiles, windows, reason=None, gone=None, 
     because = ' and '.join(x for x in (f'{without} tasks have no calls in the ledger' if without else '',
                                        f'{unplaced} may also have run outside their side of the change' if unplaced else '',
                                        f'{shared} share calls with another' if shared else '',
+                                       f'{len(orphans)} sessions of unknown parent may be theirs' if orphans else '',
                                        f'{nameless} name no session and may share calls with others' if nameless else '') if x)
     out.update(status=status, diff=round(d, 4), interval=(round(lo, 4), round(hi, 4)), reason={
         'regressed': 'pass rate fell (90% interval entirely below 0)',

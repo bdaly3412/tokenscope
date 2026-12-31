@@ -2345,6 +2345,62 @@ def test_an_experiment_without_another_profile_records_no_control(tmp_path):
     assert ex.start(home / 'x.json', 'alone', 'target_ratio', 'now', None, '', home, now=CHANGE)['control_at_start'] is None
 
 
+def used_by_two(home, n, counted, lister='default'):
+    """15 rejected tasks of `helper`, each with a child whose id the ledgers of both profiles use."""
+    w = warmed(home, 'helper')
+    pairs(w, 40)
+    for i in range(15):
+        t = CHANGE + DAY + 5000 + i * 60
+        w.session('helper', f't{i}', t - 1)
+        w.call('helper', f't{i}', t, 100)
+        w.session(lister, f'kid{i}', t + 2, parent=f't{i}')
+        for k in range(n):
+            w.call('default', f'kid{i}', t + 3 + k, 100)
+        w.call('helper', f'kid{i}', t + 9, 100)
+        w.task(f't{i}', False, f't{i}')
+    home = store(w.build().home)
+    if counted:
+        count_calls(home), count_calls(home, 'helper')
+    return home
+
+
+@pytest.mark.parametrize('counted', [True, False])
+@pytest.mark.parametrize('n', [1, 2])
+def test_an_id_of_two_ledgers_stays_in_doubt_when_one_of_them_loses_its_calls(tmp_path, capsys, n, counted):
+    home = used_by_two(tmp_path, n, counted)
+    assert verdict(home, capsys)['verdict'] == 'rejected (quality regressed)'
+    assert sql(home, "DELETE FROM requests WHERE session_id LIKE 'kid%'") == 15 * n
+    r = verdict(home, capsys)
+    lost = r['quality']['without_calls']
+    assert r['quality']['status'] == 'unclear' and lost['either'] + lost['after'] == 15
+    assert 'recorded call' in r['verdict'] or r['verdict'] == UNKNOWN
+
+
+def uncounted(home, kind):
+    """Each session after the change made a cheaper call, and a dear one that Hermes did not count."""
+    w = warmed(home)
+    pairs(w, 40, 1000, 500)
+    for i in range(40):
+        w.call('default', f'b{i}', CHANGE - DAY + i * 60 + 9, 100, kind=kind)
+        w.call('default', f'a{i}', CHANGE + DAY + i * 60 + 9, 1600, kind=kind)
+    return store(w.build().home)
+
+
+SUMMED = {'an id that only the other profile lists': (lambda home: used_by_two(home, 1, True, 'helper'), "session_id LIKE 'kid%'"),
+          'auxiliary calls': (lambda home: uncounted(home, 'auxiliary'), "kind = 'auxiliary'"),
+          'all but one call of each session': (lambda home: uncounted(home, 'main'), 'input_tokens = 1600')}
+
+
+@pytest.mark.parametrize('what', SUMMED)
+def test_lost_calls_that_leave_no_trace_in_state_db_are_missed_by_the_daily_history(tmp_path, capsys, what):
+    build, where = SUMMED[what]
+    home = build(tmp_path)
+    assert not verdict(home, capsys)['verdict'].startswith('improved')
+    text(capsys, 'history', 'update', '--home', home)
+    assert sql(home, f'DELETE FROM requests WHERE {where}') >= 15
+    assert verdict(home, capsys)['verdict'].startswith('inconclusive (calls no longer stored)')
+
+
 @pytest.mark.parametrize('gone', ["kind = 'auxiliary'", 'input_tokens = 3000'], ids=['auxiliary calls', 'all but one call of each session'])
 def test_a_verdict_says_that_it_is_about_the_recorded_calls(tmp_path, capsys, gone):
     """Nothing is left that shows the loss (docs/measurement.md, Claims): the report promises no more than it knows."""
@@ -2425,6 +2481,39 @@ def test_auxiliary_calls_that_lose_their_session_id_create_no_claim(first):
     assert tried >= 10
 
 
+def auxiliary_tasks(home, rng):
+    """Tasks whose sessions made auxiliary calls on both sides of the change; some of those cost more than the rest of the task."""
+    w, share, some = warmed(home), rng.choice((.05, .5, 2, 6)), rng.choice((.1, .5, 1))
+    for side, t0, units in (('b', CHANGE - 1.5 * DAY, 1000), ('a', CHANGE + DAY / 4, rng.choice((300, 600, 800, 1300)))):
+        step = rng.choice((60, 3000))
+        for i in range(30):
+            sid, t = f'{side}{i}', t0 + i * step
+            w.session('default', sid, t - 1)
+            for k in range(2):
+                w.call('default', sid, t + k, units + i % 7)
+            if rng.random() < some:
+                w.call('default', sid, t + 9, round(1000 * share * rng.lognormvariate(0, 1)), kind='auxiliary')
+            w.task(sid, side == 'b' or i >= 3, sid)
+    return finished(w) if rng.random() < .5 else store(w.build().home)
+
+
+@pytest.mark.parametrize('seed', range(30))
+def test_random_loss_of_auxiliary_session_ids_never_creates_or_turns_an_experiment_claim(tmp_path, capsys, seed):
+    rng = random.Random(seed)
+    home = auxiliary_tasks(tmp_path, rng)
+    full, side = experiment_claims(home, capsys), rng.choice(('a%', 'b%', '%'))
+    sql(home, "UPDATE requests SET session_id = NULL WHERE kind = 'auxiliary' AND session_id LIKE ?", side)
+    only_withdrawn(full, experiment_claims(home, capsys), side)
+
+
+def test_dear_auxiliary_calls_that_lose_their_session_id_do_not_make_a_task_cheaper(tmp_path, capsys):
+    home = uncounted(tmp_path, 'auxiliary')
+    assert verdict(home, capsys)['quality']['cost_per_accepted']['result'] == 'rose'
+    assert sql(home, "UPDATE requests SET session_id = NULL WHERE kind = 'auxiliary'") == 80
+    c = verdict(home, capsys)['quality']['cost_per_accepted']
+    assert c['result'] == 'unclear' and c['reason'] == 'auxiliary calls without a session id may belong to these tasks'
+
+
 def test_every_way_to_share_out_calls_of_unknown_session_spreads_them_less():
     """Against each way of giving up to 5 calls to 4 sessions, some of which had ended or not begun."""
     def spread(costs, counts, ratio):
@@ -2458,6 +2547,56 @@ def test_a_frozen_window_keeps_what_its_calls_without_a_session_may_be():
     assert ex._side(ex.thaw(old), True, True) == [(u[2], u[3], u[5]) for u in m['_units']]
 
 
+def delegated(home, dear, mine=True):
+    """40 tasks after the change with two levels of children, the lower at `dear`; not `mine`: 15 rejected tasks of `helper`."""
+    w = warmed(home, 'helper')
+    pairs(w, 40)
+    for i in range(40 if mine else 15):
+        sid, t, p = (f'a{i}', CHANGE + DAY + i * 60, 'default') if mine else (f't{i}', CHANGE + DAY + 5000 + i * 60, 'helper')
+        if not mine:
+            w.session(p, sid, t - 1)
+            w.call(p, sid, t, 100)
+            w.task(sid, False, sid)
+        w.session(p, f'mid{i}', t + 2, parent=sid)
+        w.call('default', f'mid{i}', t + 3, 100)
+        w.session(p, f'low{i}', t + 4, parent=f'mid{i}')
+        w.call('default', f'low{i}', t + 5, dear)
+    return finished(w, 'helper')
+
+
+@pytest.mark.parametrize('lost', ['mid', 'low'])
+def test_a_child_whose_state_db_entry_is_gone_may_belong_to_any_task(tmp_path, capsys, lost):
+    home = delegated(tmp_path, 1500)
+    assert verdict(home, capsys)['quality']['cost_per_accepted']['result'] == 'rose'
+    assert sql(home, f"DELETE FROM sessions WHERE id LIKE '{lost}%'", file='state.db') == 40
+    q = verdict(home, capsys)['quality']
+    assert q['cost_per_accepted']['result'] == 'unclear' and 'state.db has no entry that names the parent' in q['cost_per_accepted']['reason']
+
+
+@pytest.mark.parametrize('lost', ['mid', 'low'])
+def test_a_rejected_task_does_not_disappear_with_the_state_db_entry_of_its_child(tmp_path, capsys, lost):
+    home = delegated(tmp_path, 100, mine=False)
+    assert verdict(home, capsys)['verdict'] == 'rejected (quality regressed)'
+    assert sql(home, f"DELETE FROM sessions WHERE id LIKE '{lost}%'", profile='helper', file='state.db') == 15
+    q = verdict(home, capsys)['quality']
+    assert q['status'] in ('unclear', 'regressed') and q['cost_per_accepted']['result'] == 'unclear'
+
+
+def test_one_session_of_unknown_parent_doubts_one_task(tmp_path, capsys):
+    w = warmed(tmp_path)
+    pairs(w, 60)
+    w.call('default', 'whose', CHANGE + DAY + 30, 100)
+    q = verdict(finished(w), capsys)['quality']
+    assert q['status'] == 'held' and q['cost_per_accepted']['result'] == 'unclear'
+
+
+def test_a_session_of_unknown_parent_from_before_the_tasks_is_none_of_theirs(tmp_path, capsys):
+    w = warmed(tmp_path)
+    pairs(w, 40)
+    w.call('default', 'whose', CHANGE - 20 * DAY, 100)
+    assert verdict(finished(w), capsys)['verdict'] == 'improved'
+
+
 def test_a_control_that_lost_every_call_since_does_not_clear_a_lapse(tmp_path):
     """The control rose with the profile that was changed, so the saving may still be there. Without its calls that is not known."""
     for lost in (False, True):
@@ -2475,3 +2614,19 @@ def test_a_control_that_lost_every_call_since_does_not_clear_a_lapse(tmp_path):
             assert sql(home, "DELETE FROM requests WHERE session_id LIKE 'ctll%'", profile='ctl') == 40
         r = ex.monitor(e, kept, sources.load_attempts(home), meta, {}, home, now=NOW)
         assert r['result'] == 'cannot_tell' and 'the control profile ctl may have risen too' in r['reason'], lost
+
+
+def test_whose_unknown_parent_puts_which_tasks_in_doubt():
+    """Hermes profiles are one family and each agent is its own; Claude Code and SDK sessions never name a parent."""
+    def doubted(task, session, entry=None):
+        rows = [main_row(p, sid, 9000.0) for p, sid in ((task, 't'), (session, 's'))]
+        meta = {'t': dict(profile=task, parent=None, started=9000), 'h': dict(profile='default', parent=None), **({'s': dict(entry, profile=session)} if entry else {})}
+        return bool(ex._orphans(rows, meta, outcomes.join([outcomes._task('t', True, 't')], rows, meta)))
+    assert doubted('default', 'default') and doubted('default', 'helper') and not doubted('default', 'agent:codex')
+    assert not doubted('default', 'default', dict(parent=None)) and doubted('default', 'default', dict(parent='gone'))
+    for agent, names in (('codex', True), ('opencode', True), ('claude-code', False), ('mine', False)):
+        name = f'agent:{agent}'
+        assert not doubted(name, name, dict(parent=None, parent_known=True)) and not doubted(name, 'default')
+        assert doubted(name, name, dict(parent=None, parent_known=False)) == names
+    rows = [main_row('default', sid, 9000.0) for sid in 'ts']  # without any state.db nothing ever named a parent
+    assert not ex._orphans(rows, {}, outcomes.join([outcomes._task('t', True, 't')], rows, {}))
