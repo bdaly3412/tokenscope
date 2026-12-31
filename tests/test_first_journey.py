@@ -49,3 +49,18 @@ def test_outcome_with_the_short_id_that_reports_print_says_it_will_not_join(home
     with home.world():
         assert main(['outcome', command[0], '--session', 'session-11-0', '--replace', '--home', str(home.home), *command[1:]]) == 0
     assert 'short id' not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize('where', ['under a file', 'no permission'])
+def test_demo_that_cannot_write_says_so(tmp_path, capsys, where, monkeypatch):
+    (tmp_path / 'file').write_text('x')
+    out = tmp_path / 'file' / 'sub'
+    if where == 'no permission':
+        out = tmp_path / 'demo'
+
+        def refuse(*a, **kw):
+            raise PermissionError(13, 'Permission denied')
+
+        monkeypatch.setattr('pathlib.Path.mkdir', refuse)
+    assert main(['demo', '--out', str(out)]) == 2
+    assert capsys.readouterr().err.startswith(f'tokenscope demo: cannot write to {out}: ')

@@ -245,6 +245,13 @@ def _refuse(msg):
 
 
 def run(args):
+    try:
+        return _run(args)
+    except OSError as e:
+        return _refuse(f'cannot write to {Path(args.out).absolute()}: {e.strerror or type(e).__name__}')
+
+
+def _run(args):
     given = Path(args.out).absolute()
     if _is_link(given):
         return _refuse(f'{given} is a symlink or junction; give a real directory')
