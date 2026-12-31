@@ -313,8 +313,10 @@ def _session_results(sid, messages, parts, since, big, stats, seen, again):
                 path = next((args[k] for k in ('filePath', 'path') if type(args.get(k)) is str), None)
             elif t['name'] in ('bash', 'shell'):  # 'shell' since OpenCode 2.6
                 family = sources.command_family(args.get('command'))
-            context.result(sid, t['name'], t['text'], ts, path=path.replace('\\', '/') if path else None,
-                           family=family, keep=since is None or (ts or 0) >= since)
+            row = context.result(sid, t['name'], t['text'], ts, path=path.replace('\\', '/') if path else None,
+                                 family=family, keep=since is None or (ts or 0) >= since)
+            if row is not None and t['images']:
+                row['images'] = t['images']
     return context.close()
 
 

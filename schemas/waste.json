@@ -30,6 +30,7 @@
         "kind": { "type": "string" },
         "count": { "type": "integer", "minimum": 0 },
         "tokens": { "type": "integer", "minimum": 0 },
+        "image_results": { "type": "integer", "minimum": 1, "description": "Repeated reads that held an image. Its size is not recorded, so `tokens` is the least it can be. Absent when there are none." },
         "worst": { "type": "string" },
         "fix": { "type": "string" },
         "heuristic": { "type": "boolean" }

@@ -598,6 +598,8 @@ def _results(path, wanted, since, big, stats, seen):
                 name, family = uses.get(cid) or (_call(p)[0], None)
                 row = context.result(sid, name, got[0], ts, family=family,
                                      keep=since is None or (ts or 0) >= since)
+                if row is not None and got[1]:
+                    row['images'] = got[1]
                 if row is not None and cid in asked:
                     row['skip'] = 1  # the next call counted is the one that made this call
     seen |= here

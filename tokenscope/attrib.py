@@ -24,8 +24,25 @@ def tool_group(name):
     return f'mcp:{parts[1]}' if name.startswith('mcp__') and len(parts) > 2 else name
 
 
+def tool_sizes(t):
+    """{field: text} of a `tools_report` row. An image has no recorded size, so with one the figures are the least it can be."""
+    keys = ('result_tokens', 'reread_tokens', 'max_result_tokens')
+    return {k: 'unknown' if t.get('image_results') and not t[k] else f'{t[k]:,}' for k in keys if k in t}
+
+
+def images_text(t):
+    n = t.get('image_results')
+    return f"  (at least: {n:,} held images, size not recorded)" if n else ''
+
+
+def waste_size(f):
+    """The tokens of a `waste_report` finding as text: the least it can be when some of its results held an image."""
+    n = f.get('image_results')
+    return f"{f['tokens']:,} tokens" if not n else f"{'unknown' if not f['tokens'] else 'at least ' + format(f['tokens'], ',')} tokens ({n:,} held images, size not recorded)"
+
+
 def tools_report(results, top=10):
-    agg = defaultdict(lambda: dict(calls=0, result_tokens=0, reread_tokens=0, max_result_tokens=0, upper_bound_calls=0))
+    agg = defaultdict(lambda: dict(calls=0, result_tokens=0, reread_tokens=0, max_result_tokens=0, upper_bound_calls=0, image_results=0))
     for r in results:
         a, t = agg[tool_group(r['tool'])], r['chars'] // 4
         a['calls'] += 1
@@ -33,6 +50,7 @@ def tools_report(results, top=10):
         a['reread_tokens'] += t * r['later_calls']
         a['upper_bound_calls'] += not r.get('bounded')
         a['max_result_tokens'] = max(a['max_result_tokens'], t)
+        a['image_results'] += bool(r.get('images'))
     fam = defaultdict(lambda: dict(calls=0, result_tokens=0, reread_tokens=0, upper_bound_calls=0))
     for r in results:
         if r['tool'] in SHELL_TOOLS:
@@ -194,12 +212,12 @@ def waste_report(rows, results, threshold_tokens=20_000, rebuild_min=30_000, sil
     reads = defaultdict(list)
     for r in results:
         if r['tool'] in READ_TOOLS and r['path']:
-            reads[(r.get('profile'), r['session'], r['path'])].append(r['chars'] // 4)
-    rep = [(Path(p).name, len(v), sum(v[1:])) for (*_, p), v in reads.items() if len(v) > 1]
+            reads[(r.get('profile'), r['session'], r['path'])].append((r['chars'] // 4, bool(r.get('images'))))
+    rep = [(Path(p).name, len(v), sum(t for t, _ in v[1:]), sum(i for _, i in v[1:])) for (*_, p), v in reads.items() if len(v) > 1]
     if rep:
         worst = max(rep, key=lambda x: x[2])
         findings.append(dict(kind='repeated_file_reads', count=len(rep), tokens=sum(x[2] for x in rep),
-                             worst=f'{worst[0]} x{worst[1]}', fix='re-use earlier read / grep the needed lines instead of re-reading'))
+                             worst=f'{worst[0]} x{worst[1]}', **({'image_results': n} if (n := sum(x[3] for x in rep)) else {}), fix='re-use earlier read / grep the needed lines instead of re-reading'))
     big = [r for r in results if r['chars'] // 4 >= threshold_tokens]  # same >= as the unreferenced heuristic
     if big:
         by = defaultdict(int)

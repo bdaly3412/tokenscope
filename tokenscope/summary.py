@@ -5,7 +5,7 @@ import time
 from collections import defaultdict
 
 from . import codex, modelcaps
-from .attrib import _weighted_total, pct_text, projects_report, tools_report, used_text, waste_report, weighted_bounds, windows_report
+from .attrib import _weighted_total, pct_text, projects_report, tools_report, used_text, waste_report, waste_size, weighted_bounds, windows_report
 from .diagnose import DEFAULT_WEIGHTS, LABEL, usage_known
 from .diagnose import weighted as _weighted
 from .measure import add, answered, figure, model_of, pct_range, pct_range_text, public
@@ -111,7 +111,7 @@ def first_action(d):
     `share_basis` and `waste_unknown_calls`. A share of known usage may be any smaller share of the total, so none is tested."""
     best = max(d['waste'], key=lambda f: f['tokens'], default=None)
     if best:
-        return f"{best['kind'].replace('_', ' ')} ({best['tokens']:,} tokens, worst: {best['worst']}): {best['fix']}"
+        return f"{best['kind'].replace('_', ' ')} ({waste_size(best)}, worst: {best['worst']}): {best['fix']}"
     if (d.get('tool_output') or {}).get('not_checked'):
         return NOT_ALL_CHECKED
     if d['by_model'] and d['by_model'][0][1] >= 50 and d.get('share_basis') != 'known usage':  # usage share alone is no evidence for a model change (optimise R05)
@@ -149,7 +149,7 @@ def render(d, name):
              f"project: {f([(k, round(100 * v / (d['weighted'] or 1))) for k, v in d['by_project']])}",
              'tool re-read (est. tokens): ' + (', '.join(f"{t['tool']} {t['reread_tokens']:,}" for t in d['tools'])
                                                  or ('not checked' if cov['status'] == 'not_checked' else 'n/a'))]
-    lines += [f"waste:   {w['kind']} x{w['count']} = {w['tokens']:,} tokens" for w in d['waste'][:3]] or [f'waste:   {none}']
+    lines += [f"waste:   {w['kind']} x{w['count']} = {waste_size(w)}" for w in d['waste'][:3]] or [f'waste:   {none}']
     if d.get('waste_unknown_calls'):
         lines[-1] += f" ({d['waste_unknown_calls']:,} calls did not report cache writes: rebuilds may be missing)"
     if cov['not_checked']:

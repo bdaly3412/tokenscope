@@ -34,7 +34,7 @@ FACTS = {
     'attribution_sessions.inferred': 'sessions by how their project is known', 'attribution_sessions.explicit': 'sessions',
     'attribution_sessions.unavailable': 'sessions',
     'bounded_results': 'tool results', 'cce_calls': 'tool results', 'cce_calls_mcp': 'tool results',
-    'cce_calls_terminal': 'tool results',
+    'cce_calls_terminal': 'tool results', 'image_results': 'tool results that held an image',
     # subsets that sit beside the count of calls that did not report
     'known_calls': 'calls that reported usage: none did, and unknown_usage_calls says so',
     'cache_unreported_calls': 'of the calls that reported usage, those without cache counters',
