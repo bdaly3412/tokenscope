@@ -1499,7 +1499,7 @@ def r08_anomalies(s):
                          metrics_not_scored=(a.get('summary') or {}).get('metrics_not_scored'), window_days=s.days),
         impact=dict(metric='alerts', value=len(alerts), qualifier='observed', share_of_window_input=None,
                     basis='robust z-score outliers; unusual is not the same as wasteful'),
-        action='Open the flagged sessions and check whether the extra use matched extra work.',
+        action='Open the flagged days or sessions and check whether the extra use matched extra work.',
         reason='An outlier against your own history is a place to look first',
         tradeoffs=['An outlier can be legitimate work; reacting to it can cut useful use'],
         verification=dict(method='inspection', commands=['tokenscope anomalies', 'tokenscope profile --session <id>'], automatic=False),

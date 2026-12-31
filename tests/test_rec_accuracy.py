@@ -288,6 +288,11 @@ def test_09_zero_value_baselines_abstain_unless_the_value_is_large():
     assert r08(run(day_rows({**{k: 100 for k in range(20, 1, -1)}, 1: 3000}))) is None  # near-zero baseline, small value
 
 
+def test_an_unusual_day_does_not_send_the_reader_to_flagged_sessions_that_are_not_there():
+    f = r08(run(day_rows({**CYCLE, 1: 200_000})))
+    assert f['observation']['day_alerts'] and f['recommendation']['action'].startswith('Open the flagged days or sessions ')
+
+
 def test_10_sparse_baselines_abstain():
     assert r08(run(day_rows({k: 10_000 for k in range(20, 0, -1) if k % 7 == 1}))) is None
     assert r08(run(day_rows({4: 10_000, 3: 10_100, 2: 10_000, 1: 90_000}))) is None  # too little history
