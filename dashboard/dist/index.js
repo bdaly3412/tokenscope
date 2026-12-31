@@ -92,6 +92,7 @@
     if (!data) return h("p", { className: "ts-loading", role: "status" }, "Loading " + label + "\u2026");
     if (data.status === "unavailable") return h(Note, { kind: "unavailable" }, "TokenScope could not be loaded where the dashboard runs" + (data.issues && data.issues[0] ? " (" + data.issues[0] + ")" : "") + ", so this can\u2019t be read.");
     if (data.status === "error") return h(Note, { kind: "error" }, "This section could not be computed" + (data.issues && data.issues[0] ? " (" + data.issues[0] + ")" : "") + ".");
+    if (phase === "failed") return h(React.Fragment, null, h(Note, { kind: "stale" }, "Showing older data" + (data.scope && data.scope.profile ? " for profile " + data.scope.profile : data.scope && data.scope.mode === "combined" ? " for the combined view" : "") + ", refresh failed."), children(data));
     return children(data);
   }
 
