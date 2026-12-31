@@ -118,6 +118,7 @@
             "integer",
             "null"
           ],
+          "description": "Distinct rows that match at least one other row, in their ledger or in another: both sides of a match are counted, each row once. Not a number of surplus copies. null when it could not be checked.",
           "minimum": 0
         }
       }

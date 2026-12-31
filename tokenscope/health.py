@@ -6,6 +6,7 @@ running now, and a ledger shows only what reached it. Rules: docs/measurement.md
 """
 
 import json
+import os
 import sqlite3
 import time
 from pathlib import Path
@@ -138,10 +139,11 @@ def _ledgers(home, only, now):
 
 
 def _overlap(home, ledgers):
-    """Calls that may be counted twice, as `doctor` finds them: None when that could not be checked."""
+    """Rows that match at least one other row, as `doctor`'s checks find them, each counted once: in its ledger, across
+    ledgers or both. None when that could not be checked."""
     from .source_overlap import cross_ledger_overlap, possible_overlap
 
-    dirs, states, found = dict(sources.profile_dirs(home)), [], 0
+    dirs, states, matched = dict(sources.profile_dirs(home)), [], set()
     present = [_ledger(dirs[e['name']]) for e in ledgers if e['ledger'] == 'readable' and e['name'] in dirs]
     if not present:
         return dict(state='not_checked', rows=None)
@@ -149,17 +151,18 @@ def _overlap(home, ledgers):
     for check, path in checks:
         try:
             if check:
+                ids = set()
                 with core.reader(path) as db:
-                    result = check(db)
+                    result = check(db, ids)
+                matched.update((os.path.abspath(path), i) for i in ids)
             else:
-                result = cross_ledger_overlap(path)
+                result = cross_ledger_overlap(path, matched)
         except (OSError, sqlite3.Error):
             result = dict(state='unavailable')
         states.append(result['state'])
-        found += sum(result.get('pairs', {}).values())
     state = ('possible_overlap' if 'possible_overlap' in states else
              'incomplete' if set(states) - {'none_detected'} else 'none_detected')
-    return dict(state=state, rows=found)
+    return dict(state=state, rows=len(matched))
 
 
 def _capabilities(home, only, days, now, source, claude_dir):
@@ -266,7 +269,7 @@ def render(d):
     dup = d['possible_duplicates']
     lines += ['', f'Calls recorded in the last 24h: {recent}. Whether an agent is recording now is not known.',
               f"Possible double counting: {dup['state'].replace('_', ' ')}"
-              + (f" ({dup['rows']:,} rows)" if dup['rows'] else ''), '',
+              + (f" ({dup['rows']:,} rows each match at least one other row)" if dup['rows'] else ''), '',
               f"Capabilities, last {d['capability_window_days']:g} days:"]
     if d['capabilities'] is None:
         lines.append('  unknown: they could not be read')
