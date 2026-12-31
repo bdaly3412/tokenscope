@@ -4,6 +4,7 @@ build() is pure (rows, session meta and tool results in, a plain dict out) so ot
 results later; render*() print it; run() is the CLI wrapper. Unknown is not zero: a call without reported usage is
 counted, never summed. Weighted units are a proxy, not billing. Tool-result sizes are estimates (chars/4)."""
 
+import bisect
 import json
 import math
 import sys
@@ -222,7 +223,7 @@ def _build_session(rows, meta, results, session, days, multipliers, top):
     starts = [c['started_at'] or 0 for c in calls]
     slots = defaultdict(list)  # tool results land on the next call (they sit in its prompt); None = after the last call
     for r in res:
-        k = sum(s <= (r['ts'] or 0) for s in starts)
+        k = bisect.bisect_right(starts, r['ts'] or 0)
         slots[k if k < len(calls) else None].append(r)
     t0 = starts[0] if starts else 0
     timeline = []

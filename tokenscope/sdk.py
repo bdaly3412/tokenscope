@@ -22,7 +22,7 @@ from pathlib import Path
 from . import sources
 from .core import measurement_health as measurement_health
 from .core import (DATED, HEALTH_RESERVE, RETENTION, SETUP_COUNTS, SETUP_FIELDS, SETUP_WORDS, SPLIT_COLUMNS, STUDY, TOKEN_FIELDS, LedgerFull, LedgerTooNew,
-                   Request, _has_table, _integer, _ledger_version, _timestamp, admit, connect_writer, disk_full, end_study, identifier, insert,
+                   Request, _has_table, _integer, _ledger_version, _stored_settings, _timestamp, admit, connect_writer, disk_full, end_study, identifier, insert,
                    insert_setup, ledger_setting, maintain, max_ledger_bytes, model_id, prune, reader, retention_window, set_meta, study_mode,
                    task_name, writer_transaction)
 
@@ -550,13 +550,17 @@ def _past(db, agent, now):
                       (*ours, keep + DAY, _raised(file_meta(db), low, db), now)).fetchone()[0]
 
 
-def settle_study(name, path, agent=None, dry_run=False, now=None):
+def settle_study(name, path, agent=None, dry_run=False, now=None, begin=False):
     """What a person's own ``ingest`` or ``init`` says about a ledger that notes a study; None for any other. With
     TOKENSCOPE_STUDY=0 it ends the study first. Nothing else does, whatever its environment says: no hook, automatic update,
-    SDK program or observer calls this."""
+    SDK program or observer calls this. ``begin``: TOKENSCOPE_STUDY=1 starts one, for `init`, which writes to no ledger of Hermes or the SDK."""
     given = os.environ.get(STUDY)
     if given == '1':
-        return None
+        with reader(path) as db:
+            if not begin or dry_run or db is None or STUDY in _stored_settings(db):
+                return None
+        connect_writer(path).close()  # it notes the study
+        return f'{name} now keeps all its calls for a study. To end that, run `tokenscope init` once with {STUDY}=0'
     with reader(path) as db:
         if db is None or not study_mode(db):
             return None

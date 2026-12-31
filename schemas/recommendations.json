@@ -58,6 +58,7 @@
           "required": ["tasks", "joined"],
           "properties": { "tasks": { "type": "integer" }, "joined": { "type": "integer" }, "note": { "type": ["string", "null"] } }
         },
+        "not_judged": {"type": "array", "description": "Additive within v1. What could not be compared with a baseline when looking for unusual use (R08), and why. No R08 finding then does not mean usual. [] when every kind was judged or R08 did not run.", "items": {"type": "string"}},
         "not_assessed": { "type": "array", "items": { "type": "string" } }
       }
     },

@@ -117,7 +117,7 @@ tokenscope init
 tokenscope experiment report cap-output
 ```
 
-The session id is your agent's own; for Claude Code it is the transcript's file name. For Hermes, use `--profile default` and skip `init`. **Before a study longer than a few days, raise `TOKENSCOPE_RETENTION_SECONDS`** (for example `7776000`, 90 days). Rows already recorded keep their old expiry. Ingested agents already keep 90 days.
+The session id is your agent's own; for Claude Code it is the transcript's file name. For Hermes, use `--profile default` and skip step 3's `init`. **Before a Hermes study longer than three days, run `TOKENSCOPE_STUDY=1 tokenscope init` once**: its calls are otherwise deleted after seven, and with them the time before the change. Ingested agents keep 90 days.
 
 The report is built to resist a flattering reading. From the synthetic demo† (14 days of data, all three profiles, change marked five days back), abridged:
 

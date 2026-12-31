@@ -40,6 +40,7 @@ RATE_MIN_CALLS = 10  # a rebuild rate over fewer calls is too noisy to score or 
 UNCERTAIN = 'too uncertain: unknown usage'
 UNPLACED = 'too uncertain: calls without a session or project'
 UNREAD = 'a ledger could not be read'
+SHORT = 'not enough history'
 
 
 def _ends(v):
@@ -116,7 +117,7 @@ def _metric(value, own, base, threshold, min_baseline, floor=None, log=False, se
     out = dict(value=value, baseline_median=None, baseline_days=size, score=None, direction=None, flagged=False,
                reason=None, state='expected_variability')
     if size < min_baseline:
-        out.update(reason='not enough history', state='insufficient_baseline')
+        out.update(reason=SHORT, state='insufficient_baseline')
         return out
     base = base if isinstance(base, Baseline) else Baseline(base)
     ml, mh = base.ml, base.mh
@@ -288,11 +289,11 @@ def _days(bs, days, start_day, seasonal, threshold, min_baseline, metrics, spars
     out_days, uncovered, unknown_days, partial, priors = [], [], [], [], {}
     for i in range(len(bs) - days, len(bs)):
         b = bs[i]
+        if b['day'] == start_day:  # the ledger started part-way through it: a low total, or none, would be an artefact
+            partial.append(b['day'])
+            continue
         if not b['covered']:
             uncovered.append(b['day'])
-            continue
-        if b['day'] == start_day:  # the ledger started part-way through it: a low total would be an artefact
-            partial.append(b['day'])
             continue
         cand = ([bs[i - 7 * k] for k in range(1, SEASONAL_WEEKS + 1) if i - 7 * k >= 0] if seasonal
                 else bs[max(i - BASELINE_DAYS, 0):i])
@@ -328,7 +329,7 @@ def _days(bs, days, start_day, seasonal, threshold, min_baseline, metrics, spars
                 again = _metric(x, (own[0], own[1] + more.get(b['day'], 0)), wide, threshold, min_baseline, FLOORS.get(name))
                 if not again['flagged'] or again['direction'] != ms[name]['direction']:
                     _withdraw(ms[name])
-            if sparse and ms[name]['reason'] == 'not enough history':
+            if sparse and ms[name]['reason'] == SHORT:
                 ms[name]['reason'] = 'not enough active history'
         for name, m in ms.items():  # same metric high on the previous scored day too: repeated, not a one-off
             pm = out_days[-1]['metrics'].get(name) if out_days and out_days[-1]['day'] == _prev(b['day']) else None
@@ -436,7 +437,7 @@ def _quality(day, prior, placed, strays=0):
 
 
 def _projects(rows, meta, now, days, mult, local, covered_from, seasonal, threshold, min_baseline, cfg, home_dir, names,
-              span, begins):
+              span, begins, every_day):
     by, found, unmatched = {}, {}, []
     shared, folders = shared_ids(session_key(r) for r in rows if r['session_id']), projects.of(meta)
     for r in rows:
@@ -470,6 +471,7 @@ def _projects(rows, meta, now, days, mult, local, covered_from, seasonal, thresh
         start_day = None if first is None else breakdown._day(first, local).isoformat()
         d, unc, unk, part, _ = _days(t['buckets'][:-1], days, start_day, seasonal, th, mb, PROJECT_METRICS, sparse=True,
                                      seen=seen, begins=begins, more=more)
+        every_day += [x['metrics'] for x in d if x['metrics']['weighted_units']['reason'] != 'idle']
         wm = [x['metrics']['weighted_units'] for x in d if 'baseline_days' in x['metrics']['weighted_units']]
         out.append(dict(project=name, project_id=folders.public(p), threshold=th, min_baseline=mb,
                         active_baseline_days=next((m['baseline_days'] for m in reversed(wm) if m['reason'] != 'idle'),
@@ -478,6 +480,55 @@ def _projects(rows, meta, now, days, mult, local, covered_from, seasonal, thresh
                         days_scored=sum(m['score'] is not None for x in d for m in x['metrics'].values()),
                         unknown_usage_days=sorted(set(unk)), days=[x for x in d if any(m['flagged'] for m in x['metrics'].values())]))
     return out, dict(rows=len(unmatched), sessions=len({r['session_id'] for r in unmatched if r['session_id']}))
+
+
+def _judged(name, m):
+    """Whether a metric entry says that its value is unusual or that it is not. Without a score it does so only against a baseline of
+    about zero (what is not new activity there is too small to matter) or a flat one that the value is equal to."""
+    return (m['score'] is not None or m['flagged'] or m['reason'] == 'flat baseline' and m['value'] == m['baseline_median']
+            or m['reason'] in ('zero baseline', 'near-zero baseline') and (name in FLOORS or not m['value']))
+
+
+def _kind(items, unusual, what, needs, recent=None, lost=False, **more):
+    """What was judged of one kind (days, sessions, project days): {of, judged, unusual, not_judged: {why: how many}, partly:
+    {metric: how many of the judged ones it was not judged on}, said}. items: a dict of metric entries each, or the reason why there
+    are none. An item is judged when one of its metrics is. `unusual` is None, not 0, when weighted units were judged on none."""
+    items, whys, partly, judged, blind = [UNREAD] * len(items) if lost else items, {}, {}, 0, None
+    for ms in items:
+        if isinstance(ms, dict) and any(_judged(*x) for x in ms.items()):
+            judged += 1
+            for name, m in ms.items():
+                if not _judged(name, m):
+                    partly[name] = partly.get(name, 0) + 1
+                    blind = m['reason'] if name == 'weighted_units' else blind
+            continue
+        found = [ms] if isinstance(ms, str) else [m['reason'] for m in ms.values()] or ['unknown usage']
+        why = next((w for w in found if w.startswith('not enough')), found[0])
+        whys[why] = whys.get(why, 0) + 1
+    not_judged = ', '.join(f'{v} {k}' + (f' (needs {needs})' if k.startswith('not enough') else '') for k, v in sorted(whys.items()))
+    unweighed = not unusual and judged and partly.get('weighted_units') == judged
+    if not items:
+        said = f'no {what}s' + (f' {recent}' if recent else '')
+    elif not judged:
+        said = f'no {what} could be judged: {not_judged}'
+    else:
+        said = ((f'weighted units could be judged on no {what} ({blind}); by what could be, ' if unweighed else '')
+                + (f"the only {what} judged is {'' if unusual else 'not '}unusual" if judged == 1 else
+                   f"{unusual or 'none'} of the {judged} {what}s judged {'is' if (unusual or 1) == 1 else 'are'} unusual")
+                + ' compared with your recent baseline'
+                + (f" ({', '.join(f'{k} not judged on {v}'.replace('_', ' ') for k, v in partly.items())})" if partly and not unweighed else '')
+                + (f'; not judged: {not_judged}' if whys else ''))
+    return dict(of=len(items), judged=judged, unusual=unusual if judged and not unweighed else None, not_judged=whys, partly=partly, said=said, **more)
+
+
+def not_judged(d, strict=False):
+    """What `d` cannot call usual, in words: each kind of which nothing could be judged, or no weighted units, and, when `strict`,
+    the last whole day unless both its weighted units and its calls were."""
+    kinds = d.get('judged', {})
+    out = [f"{k.replace('_', ' ')}: {x['said']}" for k, x in kinds.items() if x['unusual'] is None and (x['of'] or k == 'days')]
+    if strict and kinds['days']['unusual'] is not None and kinds['days']['last_day_not_judged']:
+        out.append(f"days: the last one could not be judged: {kinds['days']['last_day_not_judged']}")
+    return out
 
 
 def _alerts(d):
@@ -492,33 +543,47 @@ def _alerts(d):
                for n, m in x['metrics'].items() if hi(m)])
 
 
+def past_of(home, only, rows, starts, now, days, *, meta=None, multipliers=None, seasonal=False):
+    """`past` for report(), given the same rows and starts."""
+    from . import history
+    first = history.day_of(now) - int(days) - (SEASONAL_WEEKS * 7 if seasonal else BASELINE_DAYS)
+    return history.past_days(home, only, rows, starts, first, now, meta, multipliers)
+
+
 def report(rows, meta, now, days=BASELINE_DAYS, multipliers=None, local=False, *, covered_from, threshold=3.5,
            min_baseline=None, recent_days=7, seasonal=False, by_project=False, project_cfg=None, tasks=None,
-           include_projects=False, home_dir=None, task_rows=None, lost=()):
+           include_projects=False, home_dir=None, task_rows=None, lost=(), past=None):
     """`rows` must reach back days + 29 days (days + 58 with seasonal). Today is partial and is neither scored nor baseline.
     min_baseline None: 7 (rolling) or 4 (seasonal). tasks: outcomes.load_tasks result, for the quality view.
     task_rows: every attempt of every profile, to place the tasks by (default: `rows`).
     lost: profiles whose ledger should be in `rows` but could not be read. Their calls belong in every baseline, so nothing
     is flagged and how many are unusual is unknown.
+    past: history.past_days of `rows`, for UTC days. It holds sums of a day, so only days are judged by it.
     `covered_from` is as in breakdown.trend_report. Answered calls are scored; other attempts in `rows` are counted."""
     every, (rows, _, _) = rows, split_answered(rows)
+    attempts, day_rows, day_starts = (past['rows'], split_answered(past['rows'])[0], past['starts']) if past else (every, rows, covered_from)
+    stored = {d for a, b in (past['days'] if past else {}).values() for d in _between(a, b)}
     starts = covered_from if isinstance(covered_from, dict) else {}
     if isinstance(covered_from, dict):
         covered_from = min(covered_from.values(), default=None)
     begins = {p: breakdown._day(t, local).isoformat() for p, t in starts.items()}
+    day_begins, day_from = begins, covered_from
+    if past:
+        day_begins = {p: breakdown._day(t, local).isoformat() for p, t in day_starts.items()}
+        day_from = min(day_starts.values(), default=None)
     reach = SEASONAL_WEEKS * 7 if seasonal else BASELINE_DAYS
     min_baseline = min_baseline or (MIN_BASELINE_SEASONAL if seasonal else MIN_BASELINE)
     days = max(1, min(int(days), breakdown.MAX_DAYS - reach - 1))
     seen = {}
-    t = breakdown.trend_report(rows, meta, days + reach + 1, now, multipliers, local, covered_from=covered_from, seen=seen)
+    t = breakdown.trend_report(day_rows, meta, days + reach + 1, now, multipliers, local, covered_from=day_from, seen=seen)
     bs = t['buckets'][:-1]
-    shares = _share_bounds(rows, local)
+    shares = _share_bounds(day_rows, local)
     for b in bs:
         if b['covered'] and b['day'] in shares:
             b['share_bounds'] = shares[b['day']]
-    start_day = None if covered_from is None else breakdown._day(covered_from, local).isoformat()  # partial: no baseline
+    start_day = None if day_from is None else breakdown._day(day_from, local).isoformat()  # partial: no baseline
     out_days, uncovered, unknown_days, partial, priors = _days(bs, days, start_day, seasonal, threshold, min_baseline,
-                                                               DAY_METRICS, seen=seen, begins=begins)
+                                                               DAY_METRICS, seen=seen, begins=day_begins)
     quality = None
     if tasks is not None:
         task_rows, mine = every if task_rows is None else task_rows, {r['profile'] for r in every}
@@ -539,7 +604,7 @@ def report(rows, meta, now, days=BASELINE_DAYS, multipliers=None, local=False, *
         quality['unjoined'] = quality['tasks'] - quality['joined']
         for x in out_days:
             if any(m['flagged'] and m['direction'] == 'high' for m in x['metrics'].values()):
-                x['quality'] = _quality(x['day'], priors[x['day']], placed, len(loose_at))
+                x['quality'] = _quality(x['day'], [d for d in priors[x['day']] if d not in stored], placed, len(loose_at))  # tasks are placed by their calls
     # sessions: everything started in the window; the recent ones are scored against all of them
     start = now - (days + 1) * 86400
     lately = [r for r in rows if r['started_at'] is not None and r['started_at'] >= start]
@@ -564,7 +629,7 @@ def report(rows, meta, now, days=BASELINE_DAYS, multipliers=None, local=False, *
             s['ends']['cache_rebuild_rate'] = (round(rebuilds / s['calls'], 4),
                                                round((rebuilds + s['cache_write_unknown_calls']) / s['calls'], 4))
     recent = [s for s in srep if s['last_call'] >= _iso(now - recent_days * 86400)]
-    out_sessions, unscored = [], 0
+    out_sessions, unscored, session_metrics = [], 0, []
     bases = {key: [Baseline(b) for b in with_loose([(o['profile'], o['ends'][key]) for o in srep if key in o['ends']], loose, key)]
              for _, key in SESSION_METRICS if any(key in o['ends'] for o in srep)}
     for s in recent:
@@ -591,14 +656,15 @@ def report(rows, meta, now, days=BASELINE_DAYS, multipliers=None, local=False, *
                 if m['direction'] != 'high' or not all(x['flagged'] and x['direction'] == 'high' for x in same):
                     _withdraw(m)
             metrics[name] = m
+        session_metrics.append(metrics if 'weighted_units' in metrics else dict(metrics, weighted_units=dict(score=None, flagged=False, reason='unknown usage')))
         unscored += not any(m['score'] is not None for m in metrics.values())
         if any(m['flagged'] and m['direction'] == 'high' for m in metrics.values()):
             out_sessions.append(dict(session=s['session'], profile=s['profile'], model=s['model'], last_call=s['last_call'],
                                      metrics={k: m for k, m in metrics.items() if m['flagged']}))
-    projects = None
+    projects, project_days = None, []
     if by_project:
         projects, unmatched = _projects(rows, meta, now, days, multipliers, local, covered_from, seasonal, threshold, min_baseline,
-                                        project_cfg, home_dir or Path.home(), include_projects, days + reach + 1, begins)
+                                        project_cfg, home_dir or Path.home(), include_projects, days + reach + 1, begins, project_days)
     if lost:
         for m in (m for x in [*out_days, *(x for p in projects or () for x in p['days'])] for m in x['metrics'].values() if m['flagged']):
             _withdraw(m, UNREAD)
@@ -612,6 +678,18 @@ def report(rows, meta, now, days=BASELINE_DAYS, multipliers=None, local=False, *
             reasons[m['reason']] = reasons.get(m['reason'], 0) + 1
     days_flagged = sum(any(m['flagged'] for m in d['metrics'].values()) for d in out_days)
     scored_count = sum(m['score'] is not None for m in scored)
+    for x in out_days:
+        x['judged'] = not lost and any(_judged(*m) for m in x['metrics'].items())
+    last = next((x['metrics'] for x in out_days if x['day'] == bs[-1]['day']), None)
+    last_why = UNREAD if lost else 'not recorded' if last is None else next(
+        (last[k]['reason'] for k in ('weighted_units', 'calls') if not _judged(k, last[k])), None)
+    same = ' of the same weekday' if seasonal else ''
+    judged = dict(
+        days=_kind([x['metrics'] for x in out_days] + ['not recorded'] * len(uncovered) + ['only partly recorded'] * len(partial), days_flagged, 'day',
+                   f'{min_baseline} earlier days{same}', lost=lost, last_day_not_judged=last_why),
+        sessions=_kind(session_metrics, len(out_sessions), 'session', f'{min_baseline} sessions', f'in the last {recent_days} days', lost))
+    if by_project:
+        judged['project_days'] = _kind(project_days, sum(len(p['days']) for p in projects), 'project day', f'{min_baseline} earlier days{same} on which it was used', lost=lost)
     out = {'label': LABEL, 'method': SEASONAL_METHOD if seasonal else METHOD, 'threshold': threshold,
            'min_baseline': min_baseline,
             'window': {'days': days, 'from': out_days[0]['day'] if out_days else None,
@@ -622,18 +700,19 @@ def report(rows, meta, now, days=BASELINE_DAYS, multipliers=None, local=False, *
             'excluded': {'uncovered': uncovered, 'partial_start_day': partial[0] if partial else None,
                          'unknown_usage': {'days': sorted(set(unknown_days)),
                                            'sessions': sum(bool(s['weighted_unknown_rows']) for s in recent)}},
-            # nothing scored because usage is unknown: how many are unusual is unknown too, not 0
+            'judged': judged,
+            # nothing could be judged: how many are unusual is unknown, not 0
             'summary': {'metrics_scored': scored_count, 'metrics_not_scored': reasons,
-                        'days_flagged': None if lost or not (days_flagged or scored_count) and (reasons.keys() & {'unknown usage', UNCERTAIN})
-                        else days_flagged,
+                        'days_flagged': judged['days']['unusual'],
                         'sessions_considered': len(recent), 'sessions_unscored': unscored,
-                        'sessions_flagged': None if lost or not out_sessions and recent and unscored == len(recent)
-                        and any(s['weighted_unknown_rows'] for s in recent) else len(out_sessions),
+                        'sessions_flagged': judged['sessions']['unusual'] if lost or recent else 0,
                         'states': {k: sum(m['state'] == k for m in scored if 'state' in m)
                                    for k in sorted({m['state'] for m in scored if 'state' in m})}},
             'notes': ['unusual compared with your recent baseline; descriptive, not a cause',
                       'today is partial and not scored', 'weighted units are a proxy, not billing',
                       'cache-read share covers calls that reported cache fields']}
+    if past:
+        out['window'].update(daily_history=past['days'], daily_history_ends=past['ends'])
     if quality is not None:
         out['outcomes'] = quality
         out['notes'].append('quality = pass rate of joined tasks; verdict from a Newcombe 95% interval for the difference; no claim without enough tasks')
@@ -641,12 +720,17 @@ def report(rows, meta, now, days=BASELINE_DAYS, multipliers=None, local=False, *
         out['projects'], out['unmatched'] = projects, unmatched
         out['notes'].append('projects: each scored against its own baseline; unmatched rows (session not in state.db) are counted, not scored')
     since = now - (days + 1) * 86400
-    _, failed, other = split_answered(r for r in every if r.get('outcome', 'success') != 'success' and (r['started_at'] or 0) >= since)
+    _, failed, other = split_answered(r for r in attempts if r.get('outcome', 'success') != 'success' and (r['started_at'] or 0) >= since)
     out.update(failed_calls_left_out=failed, other_attempts_left_out=other)
     if lost:
         out['notes'].append('nothing is flagged: a ledger could not be read, and its calls belong in every baseline')
     out['alerts'] = _alerts(out)
     return out
+
+
+def _between(a, b):
+    a, b = map(datetime.date.fromisoformat, (a, b))
+    return [(a + datetime.timedelta(days=i)).isoformat() for i in range((b - a).days + 1)]
 
 
 def _iso(t):
@@ -702,9 +786,12 @@ def render(d):
     flags += [_line(f"session {s['session']}", n, m) for s in d['sessions'] for n, m in s['metrics'].items()]
     flags += [_line(f"project {p['project']} {x['day']}", n, m) for p in d.get('projects', []) for x in p['days']
               for n, m in x['metrics'].items() if m['flagged']]
-    unread = d['summary']['metrics_not_scored'].get(UNREAD) or d['summary']['sessions_flagged'] is d['summary']['days_flagged'] is None
-    lines += flags or ['whether a day or session is unusual is unknown' if unread else
-                       'no day or session is unusual compared with your recent baseline']
+    kinds = d['judged']
+    if UNREAD in kinds['days']['not_judged']:
+        lines.append(f'whether a day or session is unusual is unknown: {UNREAD}')
+    else:
+        lines += [f"{k.replace('_', ' ')}: {x['said']}" for k, x in kinds.items()]
+    lines += flags
     s, ex = d['summary'], d['excluded']
     lines.append(f"scored {s['metrics_scored']} day values; not scored: "
                  + (', '.join(f'{v} {k}' for k, v in sorted(s['metrics_not_scored'].items())) or 'none')
@@ -718,10 +805,14 @@ def render(d):
     if 'outcomes' in d:
         o = d['outcomes']
         lines.append(f"outcome tasks: {o['tasks']} loaded, {o['joined']} joined to ledger calls, {o['unjoined']} unjoined")
+    for p, (a, b) in w.get('daily_history', {}).items():
+        lines.append(f'{p}: days {a}..{b} come from the daily history, because their calls have expired')
+    if SHORT in kinds['days']['not_judged']:
+        lines += [f'{p}: the daily history goes back no further. {why}' for p, why in w.get('daily_history_ends', {}).items()]
     if ex['uncovered']:
-        lines.append(f"not covered by the ledger (ignored): {len(ex['uncovered'])} days, {ex['uncovered'][0]}..{ex['uncovered'][-1]}")
+        lines.append(f"not recorded (ignored): {len(ex['uncovered'])} days, {ex['uncovered'][0]}..{ex['uncovered'][-1]}")
     if ex.get('partial_start_day'):
-        lines.append(f"ledger started part-way through {ex['partial_start_day']}: that day is not scored")
+        lines.append(f"{ex['partial_start_day']} is only partly recorded: that day is not scored")
     short = sorted({p for x in d['days'] for p in x.get('uncovered_profiles', ())})
     if short:
         lines.append(f"{', '.join(short)} not recorded for part of the baseline: those days are not compared with")

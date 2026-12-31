@@ -201,16 +201,17 @@ def _render_finding(f, home):
 
 
 def settle_studies(args):
-    """Every ledger of the home, those of Hermes and the SDK too: no ingest of a person's can end a study there."""
+    """Every ledger of the home, those of Hermes and the SDK too: no ingest of a person's can start or end a study there."""
     try:
         ledgers = [(name, d / 'tokenscope' / 'ledger.sqlite3') for name, d in sources.profile_dirs(sources.hermes_home(args.home))]
     except Exception:  # noqa: BLE001 - collect says what is wrong with the home
         return
     for name, path in ledgers:
         try:
-            line = sdk.settle_study(name, path, name.partition(':')[2], args.dry_run)
+            line = sdk.settle_study(name, path, name.partition(':')[2], args.dry_run, begin=True)
         except (OSError, sqlite3.Error, ValueError) as exc:
-            line = f'could not end the study in {name}: {core.why(exc)}' if os.environ.get(core.STUDY) == '0' and not args.dry_run else None
+            what = {'0': 'end', '1': 'start'}.get(os.environ.get(core.STUDY))
+            line = f'could not {what} the study in {name}: {core.why(exc)}' if what and not args.dry_run else None
         if line:
             print(f'tokenscope init: {line}', file=sys.stderr)
 

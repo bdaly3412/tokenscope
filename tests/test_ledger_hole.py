@@ -175,3 +175,14 @@ def test_what_reads_the_record_elsewhere_knows_the_hole(tmp_path):
         assert health.trust(h.home, since=noted(h)[0] - 60)['stored_from'] and not health.trust(h.home, since=noted(h)[0])['stored_from']
     used = json.loads(h.cli('optimise', '--days', '7', '--home', h.home, '--json'))
     assert used['coverage']['covered_days'] < 3 and used['usage_context']['baseline']['change_ratio'] is None
+
+
+def test_an_experiment_counts_on_earlier_calls_only_where_the_ledger_has_no_hole(tmp_path):
+    hole, plain = work(tmp_path / 'hole', lambda d: 7 if 10 < d <= 20 else 90), work(tmp_path / 'plain', lambda d: 7)
+
+    def keeps(h, days):
+        with mock.patch('time.time', lambda: NOW), mock.patch.dict(os.environ, {'TOKENSCOPE_RETENTION_SECONDS': str(days * DAY)}):
+            return history.keeps(h.home, ['default'])['default']
+    keep, gone = keeps(hole, 90)
+    assert keep == 90 * DAY and gone == noted(hole)[0] and NOW - 12 * DAY < gone < NOW - 10 * DAY
+    assert keeps(plain, 7) == (7 * DAY, 0)  # what expired by its age is said by the seven days alone

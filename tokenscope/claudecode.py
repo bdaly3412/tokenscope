@@ -13,9 +13,10 @@ import os
 import re
 import sqlite3
 import sys
+import threading
 import time
 from collections import Counter
-from contextlib import closing, suppress
+from contextlib import closing, nullcontext, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -514,18 +515,27 @@ def main_calls(claude_dir, sid):
     return ids
 
 
+_META = threading.Lock()
+
+
 def session_meta(claude_dir, wanted):
     """{session id: dict(cwd, parent, parent_known)} from the main transcript of each wanted session. A subagent's calls
     carry its parent's session id, so there is no child session to name."""
-    out = {}
-    for path in transcripts(claude_dir):
-        if path.stem not in wanted or path.parent.name == 'subagents':
-            continue
-        for obj in _lines(path, Counter(), ('"cwd"',)):
-            if _s(obj.get('cwd')):
-                out[path.stem] = dict(cwd=obj['cwd'], parent=None, parent_known=False)
-                break
+    out, cache = {}, sources.file_cache()
+    with _META if cache else nullcontext():  # hundreds of small reads: threads doing them side by side are far slower
+        for path in transcripts(claude_dir):
+            if path.stem not in wanted or path.parent.name == 'subagents':
+                continue
+            state = cache and sources.file_state(path)
+            cwd = cache.get_or_compute(('cwd', state), lambda path=path: _cwd(path)) if state else _cwd(path)
+            if cwd:
+                out[path.stem] = dict(cwd=cwd, parent=None, parent_known=False)
     return out
+
+
+def _cwd(path):
+    """The folder the first line that names one gives, or ''."""
+    return next((obj['cwd'] for obj in _lines(path, Counter(), ('"cwd"',)) if _s(obj.get('cwd'))), '')
 
 
 def run(args):
@@ -585,12 +595,30 @@ def load_tool_results(claude_dir, since=None, big_tokens=20_000, stats=None, rea
                 pass  # opening it says what is wrong
         paths.append(path)
     out = []
-    for rows, seen, counted in fanout.each(_file_results, paths, since, big_tokens):
+    for rows, seen, counted in _results(paths, since, big_tokens):
         out += rows
         stats.update(counted)
         if read is not None:
             read.update(seen)
     return out
+
+
+def _results(paths, since, big_tokens):
+    """``_file_results`` of each path. Where scans are shared, a file is read for all windows at once and kept until it
+    changes, and ``since`` is applied here: nothing a row says depends on where a window starts."""
+    cache = sources.file_cache()
+    if cache is None:
+        return fanout.each(_file_results, paths, since, big_tokens)
+    with fanout.ONE:  # whoever waits here finds what was read meanwhile
+        keys = [(sources.file_state(p), big_tokens) for p in paths]
+        found = [cache.peek(k) for k in keys]
+        missing = [i for i, hit in enumerate(found) if hit is None]
+        for i, value in zip(missing, fanout.each(_file_results, [paths[i] for i in missing], None, big_tokens)):
+            found[i] = value
+            if keys[i][0] is not None and not value[2]['unreadable_file']:
+                cache.put(keys[i], value)
+    # copies: callers add to their rows
+    return [([dict(r) for r in rows if since is None or (r['ts'] or 0) >= since], seen, counted) for rows, seen, counted in found]
 
 
 def _file_results(path, since, big_tokens):
