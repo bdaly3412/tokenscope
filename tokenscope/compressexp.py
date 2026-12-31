@@ -30,13 +30,16 @@ MAX_BYTES = 1 << 20
 MIN_TASKS = 10  # paired tasks per (arm, type) before any verdict ...
 MIN_PAIRS = 30  # ... and paired attempts
 RESAMPLES = (100, 100000)
-TOP = {'experiment', 'suite', 'arms', 'baseline', 'blocks', 'task_types', 'margin', 'cooldown_s', 'sigma_prior', 'target_saving', 'conditions'}
+TOP = {'experiment', 'suite', 'arms', 'baseline', 'blocks', 'task_types', 'margin', 'cooldown_s', 'sigma_prior', 'target_saving', 'conditions', 'model',
+       'agent_version', 'max_fault_share'}
 ARM = {'label', 'env', 'kind', 'exposure', 'profiles'}
 EXPOSURE = {'tools', 'families', 'expect'}
-CONDITION = {'arm', 'measure', 'per', 'below_baseline_by'}
-MEASURES = {'first_prompt_tokens': 'first prompt'}  # what a condition can be about: recorded per attempt in the eval manifests
+CONDITION = {'arm', 'measure', 'per'}
+BELOW, WITHIN = ('below_baseline_by', 'below_baseline_share'), ('at_least', 'at_most')  # exactly one of the four in a condition
+MEASURES = {'first_prompt_tokens': 'first prompt', 'calls': 'calls', 'compressions': 'compressions'}  # what a condition can be about: recorded per attempt in the eval manifests
 UNITS = {'first_prompt_tokens': ' token'}
-PER = ('pair', 'average')
+WIDE = ('model', 'agent_version', 'max_fault_share')  # declared for the whole experiment, judged over every attempt
+SAME = 'same'
 MET, FAILED, UNKNOWN = 'met', 'failed', 'unknown'
 # an attempt of unknown cost still has all its calls when only their usage or weight is missing; for any other reason some may be lost
 COUNTED = ('usage not reported', 'weight unknown')
@@ -131,6 +134,7 @@ def validate(e):
     t = e.get('target_saving', TARGET_SAVING)
     if not _num(t) or not 0 < t < 1:
         raise ExpError('target_saving: expected a number between 0 and 1')
+    _check_wide(e)
     if 'conditions' in e:
         if not isinstance(e['conditions'], list) or not e['conditions']:
             raise ExpError('conditions: expected a non-empty list')
@@ -157,16 +161,36 @@ def _check_exposure(label, x):
 
 def _check_condition(where, x, arms, baseline):
     """One thing the eval manifests have to show before this experiment says anything about an arm. ExpError unless well formed."""
-    if not isinstance(x, dict) or set(x) != CONDITION:
-        raise ExpError(f'{where}: expected the keys {", ".join(sorted(CONDITION))}')
-    if not isinstance(x['arm'], str) or x['arm'] not in arms or x['arm'] == baseline:
-        raise ExpError(f'{where}: arm must be the label of an arm other than the baseline')
+    bound = [k for k in (*BELOW, *WITHIN) if isinstance(x, dict) and k in x]
+    if not isinstance(x, dict) or not CONDITION <= set(x) or set(x) - CONDITION - {*BELOW, *WITHIN, 'share'} or len(bound) != 1:
+        raise ExpError(f"{where}: expected arm, measure, per and one of {', '.join((*BELOW, *WITHIN))} (+ share)")
+    [k] = bound
+    if not isinstance(x['arm'], str) or x['arm'] not in arms or (k in BELOW and x['arm'] == baseline):
+        raise ExpError(f'{where}: arm must be the label of an arm, and not the baseline with {" or ".join(BELOW)}')
     if not isinstance(x['measure'], str) or x['measure'] not in MEASURES:
         raise ExpError(f"{where}: measure must be one of {', '.join(MEASURES)}")
-    if x['per'] not in PER:
-        raise ExpError(f"{where}: per must be one of {', '.join(PER)}")
-    if not _num(x['below_baseline_by']) or x['below_baseline_by'] <= 0:
-        raise ExpError(f'{where}: below_baseline_by expected a number above 0')
+    each = 'pair' if k in BELOW else 'attempt'
+    if x['per'] not in (each, 'average'):
+        raise ExpError(f"{where}: per must be {each} or average with {k}")
+    top = 1 if k == 'below_baseline_share' else math.inf
+    if not _num(x[k]) or not 0 <= x[k] <= top or (k in BELOW and x[k] == 0):
+        raise ExpError(f"{where}: {k} expected a number {'above 0' if k in BELOW else 'of 0 or more'}" + (', at most 1' if top == 1 else ''))
+    if 'share' in x and (x['per'] == 'average' or not _num(x['share']) or not 0 < x['share'] <= 1):
+        raise ExpError(f'{where}: share expected a number above 0, at most 1, and does not go with an average')
+
+
+def _check_wide(e):
+    """What has to hold for every attempt of the experiment: one model, one agent version, few faults."""
+    if 'model' in e and not (isinstance(e['model'], str) and e['model'].strip()):
+        raise ExpError(f'model: expected the model id of every attempt, or "{SAME}"')
+    v = e.get('agent_version')
+    if 'agent_version' in e and not (
+            isinstance(v, dict) and set(v) == {'cmd', 'expect'} and isinstance(v['cmd'], list) and v['cmd']
+            and all(isinstance(w, str) and w and '\0' not in w for w in v['cmd']) and isinstance(v['expect'], str) and v['expect'].strip()):
+        raise ExpError(f'agent_version: expected {{"cmd": [...], "expect": the first line it prints, or "{SAME}"}}')
+    f = e.get('max_fault_share', 0)
+    if not _num(f) or not 0 <= f < 1:
+        raise ExpError('max_fault_share: expected a number from 0 to below 1')
 
 
 def load(path):
@@ -357,7 +381,7 @@ def plan_text(e, suite, warns):
     wanted = conditions_text(e)
     if wanted:
         lines.append('conditions (one that fails or cannot be judged means no result about the treatment and no recommendation; '
-                     'they are judged after every block, and the runs stop when no arm can meet them):')
+                     'they are also judged between arm-blocks, and the runs stop when no arm can meet them):')
         lines += [f'  - {x}' for x in wanted]
     if not wanted and not any('exposure' in a for a in e['arms'] if a['label'] != e['baseline']):
         lines.append('warning: no arm declares "exposure", so the report cannot check that a treatment arm used the treatment '
@@ -404,7 +428,7 @@ def run_experiment(home, path, confirm, restart, force, show, sleep=time.sleep, 
                         **({'exposure': a['exposure']} if 'exposure' in a else {}),
                         **({'profiles': a['profiles']} if 'profiles' in a else {}))
                    for a in e['arms']],
-             **{k: e[k] for k in ('conditions',) if k in e},
+             **{k: e[k] for k in ('conditions', *WIDE) if k in e},
              schedule=sched, runs={s['run_id']: 'pending' for s in sched},
              started=datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z'))
     cfg = suite['config'].get('env', {})
@@ -417,11 +441,14 @@ def run_experiment(home, path, confirm, restart, force, show, sleep=time.sleep, 
     # when an unusable old manifest occurs late in the schedule.
     completed = {s['run_id']: _eval_done(home, s['run_id'], ssha, s['arm'], env_of[s['arm']],
                                        arm_profiles.get(s['arm']), arm_exposure.get(s['arm'])) for s in sched}
+    version_cmd = e['agent_version']['cmd'] if 'agent_version' in e else None
+    if version_cmd and llm and not all(completed.values()):
+        _check_version(home, e, sp.parent, {**ev.child_env(), **env_of[e['baseline']]}, [r for r, ok in completed.items() if ok])
     ran = False
     for i, s in enumerate(sched):
         rid = s['run_id']
-        if i and s['block'] != sched[i - 1]['block']:
-            _stop_if_void(home, m, s['block'])
+        if i:
+            _stop_if_void(home, m, i)
         if completed[rid]:
             m['runs'][rid] = 'complete'
             log(f'skip {rid}: already complete')
@@ -431,7 +458,8 @@ def run_experiment(home, path, confirm, restart, force, show, sleep=time.sleep, 
             sleep(e['cooldown_s'])
         log(f"run  {rid} (block {s['block']}, arm {s['arm']})")
         ev.run_suite(home, sp, label=s['arm'], run_id=rid, show=show, extra_env={**arm_env[s['arm']], 'TOKENSCOPE_ARM': s['arm']},
-                     profiles=arm_profiles.get(s['arm']), **({'exposure': arm_exposure[s['arm']]} if s['arm'] in arm_exposure else {}))
+                     profiles=arm_profiles.get(s['arm']), **({'exposure': arm_exposure[s['arm']]} if s['arm'] in arm_exposure else {}),
+                     **({'version_cmd': version_cmd} if version_cmd else {}))
         ran = True
         m['runs'][rid] = 'complete'
     m['status'] = 'complete'
@@ -439,20 +467,42 @@ def run_experiment(home, path, confirm, restart, force, show, sleep=time.sleep, 
     return m
 
 
-def _stop_if_void(home, m, block):
-    """Before `block`: Stopped when the finished blocks already fail the conditions for every arm. This look reads what the
-    conditions name and never whether an attempt passed or what it cost, so it cannot favour an arm."""
-    if not m.get('conditions'):
+def _check_version(home, e, base, env, done):
+    """Before any quota is spent: the agent's version can be read and is the one that this experiment declares or started with."""
+    now, want = ev.agent_version(e['agent_version']['cmd'], base, env), e['agent_version']['expect']
+    if now is None:
+        raise ExpError(f"the agent version cannot be read: {e['agent_version']['cmd']} failed or printed nothing. No attempt was started")
+    before = {a.get('agent_version') for r in done for a in ev.load_manifest(home, r)['attempts']} - {None} if want == SAME else {want}
+    if before - {now}:
+        raise ExpError(f"the agent is version {now}; this experiment {'started with' if want == SAME else 'declares'} "
+                       f"{', '.join(sorted(before - {now}))}. No attempt was started")
+
+
+def _stop_if_void(home, m, i):
+    """Before scheduled run `i`: Stopped when the finished runs leave no arm that can still be recommended. What holds for the
+    whole experiment is judged after every arm-block, a condition on an arm when all arms have finished the block. This look
+    reads what the conditions name and never whether an attempt passed or what it cost, so it cannot favour an arm."""
+    if not _declares(m):
         return
-    done = dict(m, schedule=[s for s in m['schedule'] if s['block'] < block])
-    blocked = _not_met(m, _conditions(done, _collect(home, done)[0]))
+    done = dict(m, schedule=m['schedule'][:i])
+    if m['schedule'][i]['block'] == m['schedule'][i - 1]['block']:
+        done['conditions'] = []
+    blocked = _not_met(m, _conditions(done, _collect(home, done)[0], look=True))
     if all(blocked.values()):
         m['status'], m['stopped'] = 'stopped', _why(blocked)
         _save(home, m)
-        raise Stopped(f"stopped before block {block}, the remaining runs were not started: {m['stopped']}")
+        raise Stopped(f"stopped after {i} of {len(m['schedule'])} arm-blocks, the others were not started: {m['stopped']}")
 
 
 # ---- conditions ------------------------------------------------------------------------------------------------------
+
+def _declares(e):
+    return any(k in e for k in ('conditions', *WIDE))
+
+
+def _bound(x):
+    return next(k for k in (*BELOW, *WITHIN) if k in x)
+
 
 def _amount(x, measure):
     unit = UNITS.get(measure, '')
@@ -460,60 +510,127 @@ def _amount(x, measure):
 
 
 def _condition_text(x, baseline):
-    where = 'in every pair' if x['per'] == 'pair' else 'on average over the pairs'
-    return f"{MEASURES[x['measure']]} of {x['arm']} at least {_amount(x['below_baseline_by'], x['measure'])} below {baseline}, {where}"
+    k = _bound(x)
+    each = 'pair' if k in BELOW else 'attempt'
+    size = f'{100 * x[k]:.4g}%' if k == 'below_baseline_share' else _amount(x[k], x['measure'])
+    where = (f'on average over the {each}s' if x['per'] == 'average' else f'in every {each}' if x.get('share', 1) == 1
+             else f"in at least {100 * x['share']:.4g}% of the {each}s")
+    return (f"{MEASURES[x['measure']]} of {x['arm']} at {'most' if k == 'at_most' else 'least'} {size}"
+            + (f' below {baseline}' if k in BELOW else '') + f', {where}')
+
+
+def _wide_text(k, v):
+    if k == 'max_fault_share':
+        return f'at most {100 * v:.4g}% of the attempts stopped by a machine or provider fault before the first answer'
+    what, want = ('model', v) if k == 'model' else ('agent version', v['expect'])
+    return f'one {what} for all attempts' if want == SAME else f'{what} {want} in every attempt'
 
 
 def conditions_text(e):
-    return [_condition_text(x, e['baseline']) for x in e.get('conditions', ())]
+    return [_condition_text(x, e['baseline']) for x in e.get('conditions', ())] + [_wide_text(k, e[k]) for k in WIDE if k in e]
 
 
 def _no_llm(a):
     return (a.get('cost') or {}).get('reason') == 'declared no llm'
 
 
-def _measured(a, measure):
-    """What the manifest recorded for one attempt; None when it did not, or when calls of the attempt may be missing."""
+def _whole(a):
+    """The cost block of an attempt whose calls are all there; {} when some may be missing, or the attempt is."""
     c = (a or {}).get('cost') or {}
-    v = c.get(measure)
-    whole = 'capture_gap' not in c and (c.get('status') == 'known' or c.get('reason') in COUNTED)
-    return v if whole and _num(v) else None
+    return c if 'capture_gap' not in c and (c.get('status') == 'known' or c.get('reason') in COUNTED) else {}
 
 
-def _judge(x, baseline, by, keys):
+def _measured(a, measure):
+    v = _whole(a).get(measure)
+    return v if _num(v) else None
+
+
+def _below_zero(d, look):
+    """Is the mean of `d` below 0? At a look before the end it also has to be clear of the spread (upper end of a Student-t 95%
+    interval): the runs to come may make up for a near miss."""
+    n, m = len(d), sum(d) / len(d)
+    spread = paired.t_quantile(0.975, n - 1) * math.sqrt(sum((x - m) ** 2 for x in d) / (n - 1) / n) if look and n > 1 else 0
+    return m + spread < -1e-9
+
+
+def _judge(x, baseline, by, keys, ahead=1.0):
     """One condition over the scheduled attempts `keys`. A value that is missing leaves it unknown, unless the known ones already
-    fail it: what was not recorded might have been the pair against it."""
-    name, least, n = MEASURES[x['measure']], x['below_baseline_by'], len(keys)
-    pairs = [(_measured(by.get(baseline, {}).get(k), x['measure']), _measured(by.get(x['arm'], {}).get(k), x['measure'])) for k in keys]
-    known = [(b, a) for b, a in pairs if a is not None and b is not None]
-    gaps = [b - a for b, a in known]
-    mean = sum(gaps) / len(gaps) if gaps else None
-    bad, wrong = sum(g < least for g in gaps), sum(g < 0 for g in gaps)
-    unknown = n - len(known)
-    why = []
-    if x['per'] == 'pair' and bad:
-        state = FAILED
-        why.append(f'{bad} of {n} pairs do not meet it' + (f', {wrong} the wrong way round ({name} larger than under {baseline})' if wrong else ''))
-    else:
-        state = UNKNOWN if unknown or not n else MET
-        if x['per'] == 'average' and gaps and mean < least:
-            state = state if unknown else FAILED
-            why.append(f"the gap is too small: {_amount(round(mean, 1), x['measure'])} on average" + (' over the known pairs' if unknown else ''))
+    fail it: what was not recorded might have been the one against it. `ahead`: scheduled attempts of the whole experiment for
+    each one in `keys`. It is above 1 at a look before the end, where only what the rest cannot repair fails."""
+    k, name, n = _bound(x), MEASURES[x['measure']], len(keys)
+    each, want = 'pair' if k in BELOW else 'attempt', x[k]
+    arm = [_measured(by.get(x['arm'], {}).get(i), x['measure']) for i in keys]
+    base = [_measured(by.get(baseline, {}).get(i), x['measure']) for i in keys] if k in BELOW else arm
+    known = [(b, a) for b, a in zip(base, arm) if a is not None and b is not None]
+    # how far each one is on the right side of the bound: below 0 misses it. Nothing cannot be undercut
+    room = [b - a - want if k == 'below_baseline_by' else (b - a - want * b if b else -1.0) if k == 'below_baseline_share'
+            else a - want if k == 'at_least' else want - a for b, a in known]
+    bad, unknown = sum(r < -1e-9 for r in room), n - len(known)
+    average, failed, why = None, False, []
+    if known:
+        total, own = sum(b for b, _ in known), sum(a for _, a in known)
+        average = (total - own if k in BELOW else own) / len(known)
+        if k == 'below_baseline_share':
+            average = 1 - own / total if total else None
+    if x['per'] == 'average':
+        if known and _below_zero(room, ahead > 1):
+            failed = not unknown
+            shown = 'nothing to undercut' if average is None else f'{100 * average:.4g}%' if k == 'below_baseline_share' else _amount(round(average, 1), x['measure'])
+            why.append(('the gap is too small: ' if k in BELOW else '') + f'{shown} on average' + (' over the known ones' if unknown else ''))
+    elif bad:
+        failed = bad > (1 - x.get('share', 1)) * n * ahead + 1e-9
+        if failed or unknown:
+            wrong = sum(a > b for b, a in known)
+            why.append(f'{bad} of {n} {each}s do not meet it' + (f', {wrong} the wrong way round ({name} larger than under {baseline})' if wrong else ''))
     if unknown:
-        why.append(f'{name} unknown for {unknown} of {n} pairs')
+        why.append(f'{name} unknown for {unknown} of {n} {each}s')
     if not n:
         why.append('no scheduled attempt calls a model')
-    return dict(state=state, pairs=n, unknown=unknown, meeting=len(gaps) - bad, mean=None if mean is None else round(mean, 1), why='; '.join(why) or None)
+    return dict(state=FAILED if failed else UNKNOWN if unknown or not n else MET, unit=each, scheduled=n, unknown=unknown,
+                meeting=len(known) - bad, average=None if average is None else round(average, 4), why='; '.join(why) or None)
 
 
-def _conditions(m, by):
-    """Every declared condition judged over all attempts and per task type: another type cannot supply the evidence for one."""
-    types = m['task_types']
+def _judge_wide(k, v, attempts, ahead):
+    """One model, one agent version or few faults over `attempts` (None: not there). Missing values count as in `_judge`."""
+    if k == 'model':  # an attempt that a fault stopped before the first answer used none; the fault condition judges it
+        attempts = [a for a in attempts if (a or {}).get('fault') is not True]
+    n = len(attempts)
+    if k == 'max_fault_share':
+        seen = [(a or {}).get('fault') for a in attempts]
+        faults, unknown, what = sum(x is True for x in seen), sum(type(x) is not bool for x in seen), 'machine fault or failed work'
+        failed = faults > v * n * ahead + 1e-9
+        why = [f'{faults} of {n} attempts'] if failed else []
+    else:
+        if k == 'model':
+            seen = [{base_model(x) for x in _whole(a).get('models') or ()} for a in attempts]
+            unknown, what, want = sum(not x or 'unknown' in x for x in seen), 'model', v if v == SAME else base_model(v)
+        else:
+            seen = [{x} if isinstance(x := (a or {}).get('agent_version'), str) else set() for a in attempts]
+            unknown, what, want = sum(not x for x in seen), 'agent version', v['expect']
+        count = {x: sum(x in s for s in seen) for x in sorted({x for s in seen for x in s} - {'unknown'})}
+        failed = len(count) > 1 if want == SAME else bool(count.keys() - {want})
+        why = ['seen ' + ', '.join(f'{x} in {c}' for x, c in count.items()) + f' of {n} attempts'] if failed else []
+    if unknown:
+        why.append(f'{what} unknown for {unknown} of {n} attempts')
+    if not n:
+        why.append('no scheduled attempt calls a model')
+    return dict(state=FAILED if failed else UNKNOWN if unknown or not n else MET, unit='attempt', scheduled=n, unknown=unknown, why='; '.join(why) or None)
+
+
+def _conditions(m, by, look=False):
+    """Every declared condition judged over all attempts and, for an arm, per task type: another type cannot supply the
+    evidence for one. `look`: the schedule of `m` is only the part that has run."""
+    if not _declares(m):
+        return []
+    types, runs = m['task_types'], m['schedule']
     free = {k[1] for v in by.values() for k, a in v.items() if _no_llm(a)}  # tasks that call no model have nothing to show
     keys = sorted(k for k in _scheduled(m, by) if k[1] not in free)
-    return [dict(condition=x, text=_condition_text(x, m['baseline']), **_judge(x, m['baseline'], by, keys),
-                 by_task_type={t: _judge(x, m['baseline'], by, [k for k in keys if types.get(k[1]) == t]) for t in sorted(set(types.values()))})
-            for x in m.get('conditions', ())]
+    ahead = m['blocks'] * len(m['arms']) / len(runs) if look else 1.0
+    out = [dict(condition=x, text=_condition_text(x, m['baseline']), **_judge(x, m['baseline'], by, keys, ahead),
+                by_task_type={t: _judge(x, m['baseline'], by, [k for k in keys if types.get(k[1]) == t], ahead) for t in sorted(set(types.values()))})
+           for x in m.get('conditions', ())]
+    every = [by.get(s['arm'], {}).get(k) for s in runs for k in keys if k[0] == s['block']]
+    return out + [dict(condition={k: m[k]}, text=_wide_text(k, m[k]), **_judge_wide(k, m[k], every, ahead)) for k in WIDE if k in m]
 
 
 def _not_met(m, judged):
@@ -523,8 +640,8 @@ def _not_met(m, judged):
         for t in sorted(set(m['task_types'].values())):
             out[lab, t] = []
             for c in judged:
-                if c['condition']['arm'] == lab:
-                    bad = next((x for x in (c, c['by_task_type'][t]) if x['state'] != MET), None)
+                if c['condition'].get('arm', lab) in (lab, m['baseline']):  # one without an arm holds for all of them
+                    bad = next((x for x in (c, c.get('by_task_type', {}).get(t, c)) if x['state'] != MET), None)
                     if bad:
                         part = '' if bad is c else f' for {t}'
                         out[lab, t].append(f"{'cannot be judged' if bad['state'] == UNKNOWN else 'failed'}{part}: {c['text']} ({bad['why']})")

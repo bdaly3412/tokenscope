@@ -53,9 +53,10 @@ Leave the terminal open: it prints little until the end, and waits ten minutes b
 cold cache. The same command continues after a stop between arm-blocks; one cut off inside a block needs `--restart`,
 which runs all 144 again. The summary is `experiment-summary.json`.
 
-The treatment has to show: in every pair the focused first prompt is smaller, by 7,500 tokens on average. `experiment.json` declares
-this under `conditions`, and it is judged after the first block and at the end. If it fails or a prompt size is unknown, the runs stop,
-the report says first that there is no result about the treatment and why, nothing is recommended, and the exit code is 1.
+`experiment.json` declares what has to hold: in every pair the focused first prompt is smaller, by 7,500 tokens on average; one model; one
+Claude Code version, so do not update it before the end; at most 3% of the runs stopped by a machine or provider fault. Model, version and
+faults are judged after every 36 runs, the prompts after 72, and all of it at the end. If something fails or is unknown, no more runs
+are started, the report says first that there is no result about the treatment and why, nothing is recommended, and the exit code is 1.
 
 Results stay in `~/.local/share/tokenscope-focused/` (`FOCUSED_STATE` moves it): a TokenScope home of its own, so
 `tokenscope eval list --home ~/.local/share/tokenscope-focused/home` shows the runs.

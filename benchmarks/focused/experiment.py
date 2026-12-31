@@ -4,11 +4,12 @@ normal terminal, where Claude Code is signed in:
     python3 benchmarks/focused/experiment.py                 # checks the graders and prints the plan, calls no model
     python3 benchmarks/focused/experiment.py --confirm-spend # 144 runs on your quota, then the report
 
-It stops at the first fault and keeps every finished arm-block (36 runs); the same command goes on from there. An
-arm-block that was cut off cannot be resumed: --restart then begins the whole experiment again.
+When it is interrupted it keeps every finished arm-block (36 runs); the same command goes on from there. An arm-block that
+was cut off cannot be resumed: --restart then begins the whole experiment again.
 
-After the first block (72 runs) it looks at the conditions of experiment.json, never at pass or cost. If the focused arm
-did not load less, it stops there. Without a result about the treatment it recommends nothing and exits 1.
+Between arm-blocks it looks at the conditions of experiment.json, never at pass or cost: model, agent version and faults
+after every one, the first prompts when both arms have run a block (72 runs). It stops there when they cannot be met any
+more. Without a result about the treatment it recommends nothing and exits 1.
 """
 import argparse
 import json
@@ -17,6 +18,7 @@ import subprocess
 import sys
 import time
 
+import run_task
 import tasks
 
 sys.path.insert(0, str(tasks.ROOT.parent.parent))
@@ -37,6 +39,7 @@ def definitions():
     experiment = dict(experiment='focused-146', suite='suite.json', baseline='broad',
                       arms=[dict(label='broad'), dict(label='focused')], blocks=2,
                       task_types={n: 'python-fix' for n in names()}, margin=0.1, cooldown_s=600, target_saving=0.2,
+                      model=run_task.MODEL, agent_version=dict(cmd=['claude', '--version'], expect='same'), max_fault_share=0.03,
                       conditions=[dict(arm='focused', measure='first_prompt_tokens', per='pair', below_baseline_by=1),
                                   dict(arm='focused', measure='first_prompt_tokens', per='average', below_baseline_by=7500)])
     return suite, experiment
@@ -47,7 +50,7 @@ def prompts(report):
     7,500 on average."""
     pair, average = (next(c for c in report['conditions'] if c['condition'].get('measure') == 'first_prompt_tokens' and c['condition']['per'] == per)
                      for per in ('pair', 'average'))
-    return dict(pairs=pair['pairs'], unknown=pair['unknown'], smaller=pair['meeting'], mean_gap=None if average['mean'] is None else round(average['mean']),
+    return dict(pairs=pair['scheduled'], unknown=pair['unknown'], smaller=pair['meeting'], mean_gap=None if average['average'] is None else round(average['average']),
                 ok=pair['state'] == average['state'] == 'met')
 
 

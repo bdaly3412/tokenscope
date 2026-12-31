@@ -48,29 +48,51 @@ Optional, for cost power and treatment checks (see [experiment design](experimen
 - Arm `exposure`: `{"tools": [...], "families": [...], "expect": "present" | "absent"}`. Tool names and terminal command
   families (`cce`, `git`, ...) whose presence in an attempt's time window shows that the arm's treatment actually happened
   (`present`), or that a control stayed clean (`absent`).
-- `conditions`: what the runs have to show before the experiment says anything about an arm ([below](#conditions)).
+- `conditions`, `model`, `agent_version`, `max_fault_share`: what the runs have to show before the experiment says anything about an
+  arm ([below](#conditions)).
 
 ## Conditions
 
 ```json
+"model": "claude-sonnet-5-6",
+"agent_version": {"cmd": ["claude", "--version"], "expect": "same"},
+"max_fault_share": 0.03,
 "conditions": [
   {"arm": "focused", "measure": "first_prompt_tokens", "per": "pair", "below_baseline_by": 1},
   {"arm": "focused", "measure": "first_prompt_tokens", "per": "average", "below_baseline_by": 7500}
 ]
 ```
 
-This says: in every pair the first prompt of `focused` is smaller than the baseline's, by 7,500 tokens on average. The values come from
-the eval manifests, for every scheduled attempt that calls a model. Each condition is judged over all of them and per task type:
+All of them are optional. The values come from the eval manifests, for every scheduled attempt that calls a model.
 
-- **met**, **failed**, or **unknown** when a value is missing: a prompt size that was not recorded, calls that were lost, a run that is not
-  there. A condition that the known values already fail in some pair is failed.
+| Key of a condition | Value |
+|---|---|
+| `arm` | the arm it is about; the baseline only with `at_least` or `at_most` |
+| `measure` | `first_prompt_tokens`, `calls` or `compressions` (Hermes only; unknown for other agents) |
+| `per` | `pair` (each attempt against its partner in the baseline), `attempt`, or `average` |
+| the bound, one of | `below_baseline_by` (a number) or `below_baseline_share` (0.3 is 30% fewer), for `pair` and `average`; `at_least` or `at_most`, for `attempt` and `average` |
+| `share` | how many of the pairs or attempts have to meet it; 1, the default, is every one |
+
+- `model`: the model id of every recorded call, or `"same"` for one model whichever it is. `[1m]` at the end makes no difference.
+- `agent_version`: `cmd` is run before every attempt that calls a model, in the suite's folder, and the first line it prints is recorded. `expect` is
+  that line, or `"same"`. `run` starts nothing when the version cannot be read or is not the one declared or started with.
+- `max_fault_share`: the most attempts that a machine or provider fault may have stopped before the agent's first answer: the command could not start,
+  or failed without one answered call ([`fault`](eval.md#cost-per-attempt)). A fault after the first answer counts as failed work.
+
+Each is judged over all attempts, and a condition on an arm per task type too:
+
+- **met**, **failed**, or **unknown** when a value is missing: a size that was not recorded, calls that were lost, a run that is not
+  there. Known values that already fail it make it failed.
 - Only `met` can lead to a recommendation. Otherwise the report begins with `no result about the treatment` and why, recommends
-  nothing for that arm and task type, and exits 4 (`no_result`, `conditions` and `conditions_not_met` in JSON).
-- `run` judges them after every finished block too. When no arm can be recommended any more, it does not start the remaining runs and
-  exits 4. The look reads what the conditions name, never whether an attempt passed or what it cost.
+  nothing for that arm and task type, and exits 4 (`no_result`, `conditions` and `conditions_not_met` in JSON). A condition on the
+  baseline, a model, a version or the faults speaks for every arm.
+- `run` judges them between arm-blocks too: the last three after every one, a condition on an arm when all arms have run the
+  block. When no arm can be recommended any more, it does not start the remaining runs and exits 4. A share is counted against the whole
+  experiment, and an average has to miss its bound by more than its spread, so a near miss goes on. The look reads what is
+  declared here, never whether an attempt passed or what it cost.
 - `plan` prints them. They are part of the file, so they cannot change after the first run without `--restart`.
 
-A file without `conditions` works as before.
+A file without any of these works as before.
 
 ## Plan
 
@@ -197,7 +219,7 @@ across types. With several eligible arms the one with the lowest cost ratio is n
 - **Cost attribution** is by time window, minus sessions that started before the attempt (see [eval](eval.md)). Give
   each arm its own Hermes profile and name it in the arm's `"profiles": ["cce-off"]`. On the 2026-12 CCE pilot,
   time-window attribution without that turned a 5% saving into a reported 35% increase.
-- **Model drift.** Pin the model version for the whole experiment. A pair whose attempts have no model in common is counted in
+- **Model drift.** Pin the model version for the whole experiment, and declare `model`. A pair whose attempts have no model in common is counted in
   `other_models`, and with any such pair the arm is not recommended. Kind `other` is exempt: there the model may be what you compare.
 - **Causality, other task types, other models.** A non-inferior verdict speaks for tasks like the ones run, only if they
   are a fair sample of them; at one margin it
