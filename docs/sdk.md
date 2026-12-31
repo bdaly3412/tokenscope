@@ -102,6 +102,15 @@ sdk.bind_task('ship.tests', 'agent:codex', session=thread_id, attempt=2, agent_v
 
 The versions of a binding describe an attempt at a task. [History](#history) does not read them: send `config_version` with the event.
 
+## Outcomes
+
+```python
+sdk.record_outcome('fix-142', True, session='s1', profile='agent:my-bot')   # what `tokenscope outcome record` stores
+sdk.set_outcome_profile(['fix-140', 'fix-141'], 'agent:my-bot')             # for outcomes already stored without one
+```
+
+`record_outcome` also takes `start` and `end` in place of `session`, `score`, `kind`, `labels` and `replace` ([rules](outcomes.md#recording-outcomes-tokenscope-outcome)). `profile` says whose session it is: `agent:<name>` for an SDK agent. It is needed only when several profiles use the same session id. Both write to `<home>/tokenscope/outcomes.jsonl` and raise when they cannot.
+
 ## History
 
 `tokenscope history` [compares two periods](history.md) for an SDK agent as for any other. The same result from Python:

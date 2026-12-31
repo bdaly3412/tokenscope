@@ -106,9 +106,9 @@ unique; `--format auto` picks by content.
 
 | Format | Task | Join key |
 | --- | --- | --- |
-| JSONL, one object per line | `{"id": str, "passed": bool}` | `"session_id"`, or `"started_at"` + `"ended_at"` (ISO-8601, naive = local time, or epoch seconds) |
-| JUnit XML | `classname.name` (just `name` without a classname) is the id; `failure`/`error` = failed; `skipped` ignored | `<property name="hermes_session_id" value=.../>` on the testcase, else `timestamp` + `time` attributes of the testcase |
-| promptfoo JSON | `results.results[]` with boolean `success` (id from `id`, `description`, else `test-<testIdx>`) | `metadata.hermes_session_id`, or `vars.hermes_session_id` (also under `testCase`) |
+| JSONL, one object per line | `{"id": str, "passed": bool}` | `"session_id"`, with an optional `"profile"`; or `"started_at"` + `"ended_at"` (ISO-8601, naive = local time, or epoch seconds) |
+| JUnit XML | `classname.name` (just `name` without a classname) is the id; `failure`/`error` = failed; `skipped` ignored | `<property name="hermes_session_id" value=.../>` on the testcase, with an optional property `hermes_profile`; else `timestamp` + `time` attributes of the testcase |
+| promptfoo JSON | `results.results[]` with boolean `success` (id from `id`, `description`, else `test-<testIdx>`) | `metadata.hermes_session_id`, or `vars.hermes_session_id` (also under `testCase`), with an optional `hermes_profile` in the same places |
 
 XML is parsed with `xml.etree.ElementTree`. Any `DOCTYPE` or `ENTITY` declaration is rejected (text check plus an
 expat-level handler), as is any declared encoding other than UTF-8 or ASCII.
@@ -122,7 +122,15 @@ calls fit the window too. A call's weighted units are known only when all four t
 the call is never added as 0. A task with some such calls is counted in `partially_unknown`, one with no other calls in
 `unknown_usage`. Both stay in the group, `lower_bound` is true, and every cost is then "at least" (not when it holds calls
 tied by time only: see [measurement.md](measurement.md#tasks)). Failed attempts count as
-calls. A task on a session id that several profiles use (in their ledgers or their `state.db` files) is unjoined.
+calls. A task on a session id that several profiles use (in their ledgers or their `state.db` files) is unjoined,
+unless it names the profile.
+
+**Which profile.** Two profiles can use the same session id. Name the profile beside the session id, as reports name it: `default`, a
+Hermes profile, or `agent:NAME`. The task then costs that profile's session and its delegated children only. A pair that no
+ledger has is unjoined, with a reason: TokenScope never falls back to the session id alone. Without a profile, an id that several
+profiles use is unjoined as before, and the report names the profiles it could mean (`unjoined_tasks[].profiles`) and what settles it
+(`settle`). For outcomes in the store that is `tokenscope outcome set-profile`; in a result file, add the profile there. An id that one profile
+uses needs none. A profile without a session id is ignored.
 
 **Calls that were never recorded.** Use of a task's session that its source counted and [stored no call for](measurement.md#calls-that-were-never-recorded)
 raises the upper bound of its cost. The task is counted in `tasks_with_capture_gap`, the cost is a lower bound and `capture` says which
@@ -138,6 +146,14 @@ and partly recorded ones are not placed (`unknown usage`). Calls made after
 a task's result was recorded are counted in its cost and shown in `after_result`: whether they were still that task is not
 recorded. A hand-over to another agent is followed only if a parent session was recorded. Codex names the parent of a
 subagent's thread, but the ledger has no column for it: that use shows up as tied to no task.
+
+**Deleted calls.** TokenScope deletes calls that expired, and a full ledger does not keep the oldest. What is left of a task then looks
+cheaper than the task was. So the ledger notes which sessions lost calls and when the first of those was made. A task with such a
+session is counted in `tasks_with_deleted_calls`. Its cost has no upper end and it counts against every claim: `--baseline` gives no
+direction, and by model or profile it is not placed. Earlier versions deleted calls without that note. Then a task counts when its
+session may have begun before the last of those calls, or, if its start is not recorded, when its first call is less than 30 days after
+it. Calls deleted from before a task's session began change nothing. To keep the calls that a comparison needs, begin a
+[study](everyday-use.md#study-mode) (`TOKENSCOPE_STUDY=1`) before its first task.
 
 **Overlap.** Tasks that share calls (the same session twice, a task on a session and another on its delegated child, or
 overlapping windows) are counted in `overlapping_tasks`. Each ledger call counts once in `total_weighted` and in weighted
@@ -159,7 +175,7 @@ tasks included) and use tied to none. With `--since` it covers calls from that t
 
 **`--baseline`.** A second result set (joined against the same ledger). Over the task ids in both sets it reports the
 difference in cost per accepted task (current minus baseline; `no paired tasks` without a common id). If any of these tasks
-has unknown usage, no calls, or is recorded only in part, the difference is `not known`: the pairs that reported are never
+has unknown usage, no calls, is recorded only in part, or may have lost calls that were deleted, the difference is `not known`: the pairs that reported are never
 compared alone. `difference_bounds` say what it can be. `direction` is `lower` or `higher` only when that holds whatever the
 missing numbers were (`claims.cheaper`) and both sides were recorded the same way: Claude Code and Codex transcripts never
 show failed calls. There is also no direction with fewer than two independent units on a side, or when a task is in one set
@@ -171,12 +187,14 @@ Exit 0 on a report, 3 on unreadable or invalid input (stderr has the reason).
 
 ```text
 tokenscope outcome record --id ID (--passed|--failed) [--score X] [--kind test|exit|review|user|eval]
-                          [--label KEY=VALUE ...] [--session SID | --start T --end T] [--replace] [--home DIR]
-tokenscope outcome run [--id ID] [--kind exit] [--session SID] [--label KEY=VALUE ...] [--home DIR] -- CMD [ARGS...]
+                          [--label KEY=VALUE ...] [--session SID [--profile P] | --start T --end T] [--replace] [--home DIR]
+tokenscope outcome run [--id ID] [--kind exit] [--session SID [--profile P]] [--label KEY=VALUE ...] [--home DIR] -- CMD [ARGS...]
+tokenscope outcome set-profile --id ID [--id ID ...] --profile P [--home DIR]
 ```
 
 These are the only commands that write, and only to `<hermes home>/tokenscope/outcomes.jsonl` (file created 0600 where the OS supports it; the directory is 0700 only if this command creates it, and it usually already exists from the observer). One JSON line per outcome: the JSONL task schema plus `score`, `kind`, `labels`, `recorded_at`.
 `score` is a finite number in [0, 1]; `labels` are at most 16 identifier pairs (letters, digits, `_.:/@+-`; a repeated key is rejected). Identifier-shaped values only (ids, labels, session ids); they may still contain names, e-mail addresses or paths.
+`--profile` says [whose session](#tokenscope-outcomes-cost-per-verified-success) it is; it is needed only when several profiles use the id. `outcome set-profile` adds it to outcomes already in the store, or changes it. All else about them stays, `recorded_at` included. If one of the ids is not in the store or names no session, it exits 3 and changes none. An outcome without a profile keeps working. A version before this one ignores the field.
 `kind=review` is a human or agent accept/reject of a change. Invalid input exits 3 with the reason on stderr; an id already in
 the store exits 2 unless `--replace` (rewrites the store through a temp file and `os.replace`, keeping mode 0600). `outcome run` also takes `--replace` and checks the id **before** launching the command. Check and write happen under an advisory lock on `outcomes.jsonl.lock` (`msvcrt.locking` / `fcntl.flock`); after ~10 s without the lock the command exits 3 with the reason. A torn last line gets a newline before the next append; the reader skips lines that are not JSON at all and counts them as `unreadable_lines`, and `--replace` drops them. Each write re-reads the store under the lock, so it costs O(store size). If the store directory path is a file, that is exit 3 (not 'already recorded'). The reader keeps the **last** line per id and reports `duplicates_ignored` (a crash or an older tool may leave duplicates). The store and `--results` files are limited to 64 MiB and deeply nested JSON is an input error (exit 3).
 
