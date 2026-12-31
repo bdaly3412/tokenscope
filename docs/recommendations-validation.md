@@ -62,7 +62,7 @@ Nothing has been run. Running it spends Max quota and needs the owner's go-ahead
 | Baseline | Current compaction settings of the affected profile |
 | Treatment | One change only, e.g. a higher compaction threshold (or a larger pruning interval if that is the active mechanism; confirm with `tokenscope cachebust on` for one day first, which records digests only) |
 | Workload | Representative tasks from the affected profile, each with a checkable result (tests pass, file produced), run in both arms in interleaved blocks (A, B, B, A). Size: at least 30 tasks per arm (`outcomes.min_reliable_n`). At that size the Wilson 95% half-width on a pass rate is about 15 points, so a tight margin cannot be shown; see acceptance |
-| Outcome | `tokenscope outcome run --task … -- <check>` per task |
+| Outcome | `tokenscope outcome run --id … -- <check>` per task |
 | Metrics | cache-write tokens and weighted units per verified success; pass rate (Wilson 95%) |
 | Acceptance | Predeclared before running. Quality: the **lower bound** of the 95% CI for the pass-rate difference (treatment minus baseline) is above -15 points. With 30–40 paired tasks this is the tightest margin the data can support; showing -5 needs several hundred tasks. Efficiency: the 95% bootstrap CI of cache-write tokens per verified success lies entirely below the baseline's. A result passes only if both hold. Otherwise it is "not shown", not "worse" |
 | Confounders | Task difficulty mix, Hermes or model upgrades between blocks, idle gaps (keep sessions active), cache state at block start |
@@ -73,7 +73,7 @@ Nothing has been run. Running it spends Max quota and needs the owner's go-ahead
 No access to the other owner's data or machine is needed or requested. On that machine:
 
 ```bash
-pip install "git+https://github.com/bdaly3412/tokenscope@feat/optimise"   # or the release that ships optimise
+pip install tokenscope-ai                 # in a virtual environment
 tokenscope optimise --all                 # read it; nothing is changed or sent anywhere
 tokenscope optimise --json > optimise.json
 # Share only this anonymous summary, if you choose to:
