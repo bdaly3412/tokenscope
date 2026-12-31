@@ -52,7 +52,7 @@ REPORTS = {'today', 'week', 'models', 'sessions', 'trend', 'tools', 'projects', 
            'anomalies', 'latency', 'context', 'profile', 'optimise', 'composition', 'history', 'report', 'check', 'outcomes',
            'counterfactual'}
 NESTED = {'budgets': {'suggest'}, 'experiment': {'report', 'stop', 'link'}, 'route': {'simulate', 'recommend'}, 'task': {'show'}}
-EVERY_PROFILE = {'outcomes', 'counterfactual', 'anomalies'}  # --profile does not limit all they read
+EVERY_PROFILE = {'outcomes', 'counterfactual', 'anomalies', 'optimise', 'optimize'}  # --profile does not limit all they read
 
 
 def enabled():

@@ -318,3 +318,14 @@ def test_no_budget_is_written_from_a_ledger_that_is_behind(tmp_path, monkeypatch
     assert test_budgets.run(capsys, 'suggest', '--home', str(home))[0] == 0
     told(monkeypatch)
     assert test_budgets.run(capsys, 'suggest', '--home', str(home), '--write')[0] == 0 and budgets.exists()
+
+
+def test_a_command_whose_verdict_reads_every_ledger_updates_every_agent(monkeypatch):
+    """`optimise --profile X` judges experiments over all of them (#244)."""
+    from tokenscope.cli import build_parser
+
+    asked = []
+    monkeypatch.setattr(refresh, 'update', lambda home, only=None, on=None: asked.append(only) or [])
+    for words in (['optimise', '--profile', 'coder'], ['optimize', '--profile', 'coder'], ['models', '--profile', 'coder']):
+        refresh.around(build_parser().parse_args(words), lambda: 0)
+    assert asked[:2] == [None, None] and asked[2]
