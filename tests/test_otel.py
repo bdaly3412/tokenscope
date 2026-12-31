@@ -322,6 +322,13 @@ def test_spans_with_the_names_of_earlier_conventions(tmp_path):
     assert {tuple(r[k] for k in keep) for r in ledger(tmp_path, 'hermes-agent')} == {('anthropic', 100, 7, 30), ('openai', 200, 0, 0)}
 
 
+def test_an_id_that_is_not_text_does_not_stop_the_batch(tmp_path, capsys):
+    odd = {'traceId': '\ud800', 'spanId': 'x', 'startTimeUnixNano': str(round(WHEN * 1e9)), 'attributes': kv(gen_ai__operation__name='chat')}
+    path = write(tmp_path, span_doc(odd, {**odd, 'traceId': 'a' * 32}), log_doc(request_event(request_id='\ud800'), request_event()))
+    code, out, _ = cli(['ingest', 'otlp', path, '--home', str(tmp_path / 'h')], capsys)
+    assert code == 1 and 'written 3' in out and 'rejected 1' in out  # only the request id is stored, so only that is refused
+
+
 # --- receiver ---------------------------------------------------------------------------------------------------
 
 @pytest.fixture

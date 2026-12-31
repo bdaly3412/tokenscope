@@ -118,7 +118,7 @@ def _millis(v):
 
 
 def _event_id(agent, *parts):
-    return 'otlp-' + hashlib.sha256('\0'.join((agent, *map(str, parts))).encode()).hexdigest()[:32]
+    return 'otlp-' + hashlib.sha256('\0'.join((agent, *map(str, parts))).encode('utf-8', 'surrogatepass')).hexdigest()[:32]
 
 
 # --- mappings -------------------------------------------------------------------------------------------------
