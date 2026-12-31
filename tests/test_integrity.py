@@ -311,8 +311,8 @@ def test_study_mode_keeps_expired_rows_and_doctor_warns(tmp_path, monkeypatch, c
     assert main(['--db', str(path), 'doctor']) == 0
     out = json.loads(capsys.readouterr().out)
     assert out['study_mode'] is True and 'pruning is OFF' in out['warnings'][0] and 'ceiling' in out['warnings'][0]
-    monkeypatch.setenv('TOKENSCOPE_MAX_BYTES', str(256 * 1024))  # the hard size ceiling still applies
-    monkeypatch.setattr(core, 'ledger_bytes', lambda p: 250 * 1024)
+    monkeypatch.setenv('TOKENSCOPE_MAX_BYTES', str(core.MIN_LEDGER_BYTES))  # the hard size ceiling still applies
+    monkeypatch.setattr(core, 'ledger_bytes', lambda p: core.MIN_LEDGER_BYTES - 6 * 1024)
     assert main(['--db', str(path), 'doctor']) == 0
     assert any('above 90%' in w for w in json.loads(capsys.readouterr().out)['warnings'])
 

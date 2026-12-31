@@ -35,7 +35,7 @@ Set in the environment that starts the profile's Hermes processes, then restart 
 
 | Variable | Default | Range |
 | --- | --- | --- |
-| `TOKENSCOPE_MAX_BYTES` | 67,108,864 (64 MiB) | 262,144 to 1,099,511,627,776 |
+| `TOKENSCOPE_MAX_BYTES` | 67,108,864 (64 MiB) | 524,288 (512 KiB) to 1,099,511,627,776 |
 | `TOKENSCOPE_RETENTION_SECONDS` | 604,800 (7 days); 90 days for [calls ingested from agent files](sdk.md#calls-read-from-an-agents-own-files) | 1 to 315,360,000 |
 | `TOKENSCOPE_HISTORY` | on | `0` keeps no [daily history](history.md) |
 | `TOKENSCOPE_AUTO_INGEST` | on | `0`: no report reads new agent files first ([automatic update](commands.md#automatic-update)) |

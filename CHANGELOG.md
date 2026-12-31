@@ -31,6 +31,8 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 - `ingest opencode` no longer slows down with the square of the history where OpenCode has no index on a message's session: 56 seconds became a few on a synthetic database of 60,000 messages.
 ### Fixed
 - **`doctor` checks every ledger of the home**, not one (#230). With only Claude Code, Codex or OpenCode ledgers it said `not_initialized` and exited 1. JSON keeps its fields, which describe one ledger (a damaged one first), and gains `ledgers`, each with a `name` and `damaged`. It fails when a ledger is damaged (also: unreadable, not in WAL mode or newer) or none exists. `--db` is unchanged.
+- `TOKENSCOPE_MAX_BYTES` accepted 256 KiB, but a new ledger could not record a call below 400 KiB, so every call was dropped. The smallest value is now 512 KiB (524,288). **A smaller one records nothing until you raise it**: `ingest`, `init`, `record`, `doctor` and the Hermes log name the setting and its range.
+- Calls that 0.10.0 ingested into a ledger that a newer version had already used kept the 7-day expiry, and Codex calls did not come back after it (#229). The first ingest after the upgrade gives them the 90 days and reads every file once more, so calls that were already deleted return too.
 - The dashboard no longer marks an estimated size as measured: a tool output finding (R01) now says it was seen in your data and its size is estimated, in the Hermes tabs too. In the session charts every cache rebuild is drawn, also when it falls between the sampled calls, and OpenCode is shown by its name (#203).
 ### Fixed
 - An ingest no longer fails for good with `IntegrityError` when a ledger of an earlier version holds a call without a start time.

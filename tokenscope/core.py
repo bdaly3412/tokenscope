@@ -227,12 +227,26 @@ def runtime_setting(name, default, minimum, maximum):
     return value
 
 
+MIN_LEDGER_BYTES = 512 * 1024  # below 400 KiB `admit` refuses the first call of a new ledger of schema 5
+
+
 def max_ledger_bytes():
-    return runtime_setting('TOKENSCOPE_MAX_BYTES', 64 * 1024**2, 256 * 1024, 1024**4)
+    return runtime_setting('TOKENSCOPE_MAX_BYTES', 64 * 1024**2, MIN_LEDGER_BYTES, 1024**4)
 
 
 def retention_window():
     return runtime_setting('TOKENSCOPE_RETENTION_SECONDS', 7 * 86400, 1, 3650 * 86400)
+
+
+def setting_errors():
+    """What is wrong with the settings without which nothing is recorded: their names and ranges, never their values."""
+    out = []
+    for setting in (max_ledger_bytes, retention_window):
+        try:
+            setting()
+        except ValueError as error:
+            out.append(str(error))
+    return out
 
 
 def study_mode():
