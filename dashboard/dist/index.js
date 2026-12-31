@@ -169,6 +169,8 @@
   // What was seen can be a fact while its size is an estimate: the server says which (dashboard_data.plain).
   const sizeMeasured = (f) => (f.plain ? !!f.plain.measured : f.evidence_level === "observed" || f.evidence_level === "experimentally_verified");
   const optLevel = (f) => (OPT_LEVEL[f.evidence_level] || f.evidence_level) + (f.evidence_level === "observed" && !sizeMeasured(f) ? ", its size is estimated" : "");
+  // A ledger that could not be read is not an empty one: its calls are missing from every figure here.
+  const lostText = (names, so) => (names && names.length ? "The ledger of " + names.join(", ") + " could not be read, so " + so + "." : "");
   // What to say where tool results were not all read: "" when they were. Without it an empty list reads as good news.
   function unread(d) {
     const cov = d.tool_output || {}, who = cov.not_checked || [];
@@ -229,6 +231,7 @@
     return h(Async, { res, label: "recommendations" }, (d) => {
       const all = d.recommendations || [];
       const rs = all.filter((r) => !(hideContext && r.kind === "context"));  // the context card above already says it
+      if (!rs.length && d.unreadable_ledgers) return h(Note, { kind: "unavailable" }, lostText(d.unreadable_ledgers, "advice may be missing here"));
       if (!rs.length && unread(d)) return h(Note, { kind: "empty" }, unread(d));
       if (!rs.length) return h(Note, { kind: "ok" }, all.length ? "Nothing else stands out in the last " + d.days + " days." : "Nothing stands out in the last " + d.days + " days. No change is suggested.");
       const [first, ...rest] = rs;
@@ -339,6 +342,7 @@
       const p = d[period];
       const day = period === "today";
       const win = day ? "last 24 hours" : "last " + d.week_days + " days";
+      if (p && !p.calls && p.unreadable_ledgers) return h(Note, { kind: "unavailable" }, lostText(p.unreadable_ledgers, "use in the " + win + " is unknown"));
       if (!p || !p.calls) return h(Note, { kind: "empty" }, "No model calls recorded in the " + win + ".");
       const before = day ? "the 24 hours before" : "the " + d.week_days + " days before";
       const change = isNum(p.change_pct) ? (p.change_pct > 0 ? "+" : p.change_pct < 0 ? "\u2212" : "") + Math.abs(p.change_pct) + "%" : DASH;
@@ -388,10 +392,11 @@
   function Days({ res }) {
     return h(Async, { res, label: "usage by day" }, (d) => {
       const bs = d.buckets || [], scope = d.scope || {}, lost = d.unreadable_ledgers || [], days = bs.map((b) => dayName(b.day)), last = "the last " + d.days + " UTC days";
-      const lostText = lost.length ? "The ledger of " + lost.join(", ") + " could not be read, so its use is missing here. " : "";
+      const missing = lostText(lost, "its use is missing here");
       if (!bs.some((b) => b.calls)) {
+        if (missing) return h(Note, { kind: "unavailable" }, missing);
         const open = bs.filter((b) => !b.covered).length;
-        return h(Note, { kind: "empty" }, lostText + (open === bs.length ? "Nothing is recorded for " + last + "." : "No model calls recorded in " + last + "." + (open ? " " + (open === 1 ? "One of these days is" : open + " of these days are") + " not recorded, so the use there is unknown." : "")));
+        return h(Note, { kind: "empty" }, open === bs.length ? "Nothing is recorded for " + last + "." : "No model calls recorded in " + last + "." + (open ? " " + (open === 1 ? "One of these days is" : open + " of these days are") + " not recorded, so the use there is unknown." : ""));
       }
       const whole = (b) => b.covered && !(b.unrecorded_profiles || []).length && !lost.length;
       const total = bs.map((b) => markOf(whole(b), b.calls, b.weighted, b.weighted_unknown_rows));
@@ -411,7 +416,7 @@
       const key = [[(m) => m.kind === "known" && m.part, "known", "some use is missing: at least this much"], [(m) => m.kind === "unknown", "unknown", "calls that did not report it"], [(m) => m.kind === "gap", "gap", "not recorded, so unknown"]].filter(([is]) => marks.some(is));
       const columns = [["Calls", bs.map((b) => markOf(whole(b), b.calls, b.calls))], ["Weighted units", total], ...(split ? lanes.map((l) => [l.label, l.marks]) : []), ...(cached ? [["Read from cache", read], ["Rebuilt", again], ["Rebuilds", count]] : [])];
       return h(React.Fragment, null,
-        h("p", { className: "ts-fine" }, lostText + "Weighted units per UTC day. " + (lanes.length > 1 ? "All profiles share one scale. " : "") + (max ? "The tallest bar is " + compact(max) + ". " : "") + "Today is still running." + (quiet.length ? " No recorded calls from " + quiet.join(", ") + "." : "")),
+        h("p", { className: "ts-fine" }, (missing ? missing + " " : "") + "Weighted units per UTC day. " + (lanes.length > 1 ? "All profiles share one scale. " : "") + (max ? "The tallest bar is " + compact(max) + ". " : "") + "Today is still running." + (quiet.length ? " No recorded calls from " + quiet.join(", ") + "." : "")),
         h("div", { className: "ts-lanes" },
           lanes.map((l, i) => h(Lane, { key: i, label: l.label, days, rows: [{ marks: l.marks, max }] })),
           cached ? h(Lane, { label: "Cache", days, rows: [{ name: "Read", marks: read }, { name: "Rebuilt", marks: again }], note: "Weighted units on a scale of their own: read above the line, rebuilt below it." }) : null,
@@ -462,6 +467,7 @@
       const all = d.findings || [];
       const fs = all.filter((f) => !skip.has(f.kind));
       if (!all.length && unread(d)) return h(Note, { kind: "empty" }, unread(d) + " No other waste pattern was found.");
+      if (!all.length && d.unreadable_ledgers) return h(Note, { kind: "unavailable" }, lostText(d.unreadable_ledgers, "waste may be missing here"));
       if (!all.length) return d.idle_gap_rebuilds === null && d.unknown_cache_write_calls
         ? h(Note, { kind: "empty" }, "Idle cache rebuilds are unknown: " + d.unknown_cache_write_calls + " calls did not report cache writes. No other waste pattern was found.")
         : h(Note, { kind: "ok" }, "No waste patterns found in the last " + d.days + " days.");
@@ -499,6 +505,7 @@
   function Windows({ res }) {
     return h(Async, { res, label: "subscription windows" }, (d) => {
       const names = Object.keys(d.routes || {});
+      if (!names.length && d.unreadable_ledgers) return h(Note, { kind: "unavailable" }, lostText(d.unreadable_ledgers, "use of its routes is unknown"));
       if (!names.length) return h(Note, { kind: "empty" }, "No routes with recorded usage.");
       const unknown = names.reduce((n, r) => n + Object.keys(d.routes[r] || {}).filter((k) => d.routes[r][k] && !isNum(d.routes[r][k].limit)).length, 0);
       return h(React.Fragment, null,

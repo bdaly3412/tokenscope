@@ -232,3 +232,18 @@ def test_an_older_backend_without_the_daily_split_still_shows_the_total(tab, ans
 def test_both_tabs_say_the_same_thing(answers):
     web, desktop = (show(tab, answers)['shown']['open']['sections'] for tab in TABS)
     assert list(web) == list(desktop) and web == desktop
+
+
+@both
+def test_a_ledger_that_cannot_be_read_is_not_an_empty_one(tab, answers, tmp_path):
+    """Usage said that no calls were recorded, and waste, windows and advice that there was nothing."""
+    db = tmp_path / 'tokenscope' / 'ledger.sqlite3'
+    db.parent.mkdir()
+    db.write_bytes(b'not a database' * 500)
+    only = ['default']
+    lost = dict(overview=dd.overview(tmp_path, only), waste=dd.waste(tmp_path, only), windows=dd.windows(tmp_path, only),
+                recommendations=dd.recommendations(tmp_path, only), trend=dd.trend(tmp_path, only, detail=True))
+    said = show(tab, {**answers, **{k: {**answers[k], **v} for k, v in lost.items()}})['shown']['open']['sections']
+    for name in ('ts-usage', 'ts-waste', 'ts-win', 'ts-first', 'ts-days'):
+        assert 'The ledger of default could not be read' in said[name], (name, said[name])
+        assert not re.search(r'No model calls|No waste|No routes|Nothing', said[name]), (name, said[name])
