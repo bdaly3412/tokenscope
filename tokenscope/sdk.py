@@ -420,14 +420,27 @@ def load_checkpoint(home, agent, now=None):
     return {k: v for k, v in data.items() if type(v) is dict} if type(data) is dict else {}  # an old/foreign one: read all again
 
 
+REPLACE_WAIT = 1.0  # seconds
+
+
 def save_checkpoint(home, agent, data):
-    path = checkpoint_path(home, agent)
+    """Windows refuses to replace a file that another process has open, as a report has that looks for new files. That is over in
+    a moment. If not, the old checkpoint stays: the files that changed since are then read once more, and no call is lost."""
+    path, until = checkpoint_path(home, agent), time.monotonic() + REPLACE_WAIT
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + '.', suffix='.tmp')
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as fh:
             json.dump(data, fh, sort_keys=True)
-        os.replace(tmp, path)
+        while True:
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                if time.monotonic() >= until:
+                    break
+            time.sleep(0.02)
+        os.unlink(tmp)
     except BaseException:
         with suppress(OSError):
             os.unlink(tmp)

@@ -408,3 +408,22 @@ def test_a_total_too_large_to_store_is_not_compared_and_the_calls_stay(tmp_path)
     path.write_text(path.read_text(encoding='utf-8').replace('"total_tokens": 1' + '0' * 30, '"input_tokens": 1' + '0' * 30), encoding='utf-8')
     out = codex.ingest(tmp_path / 'c', tmp_path / 'h')
     assert out['calls'] == len(rows(tmp_path / 'h')) == 1 and out['capture']['sessions_compared'] == 0
+
+
+@pytest.mark.parametrize('times', (3, 10**6))
+def test_a_checkpoint_that_another_process_reads_is_replaced_a_moment_later(tmp_path, monkeypatch, times):
+    """Windows refuses to replace a file that somebody has open, as an automatic update has when a hook's ingest ends."""
+    write(tmp_path / 'c', [meta(), ctx(), use(1, 'r1')])
+    real, tried = os.replace, []
+
+    def replace(a, b):
+        if str(b).endswith('-checkpoint.json') and len(tried) < times:
+            tried.append(b)
+            raise PermissionError(13, 'in use')
+        return real(a, b)
+    monkeypatch.setattr(os, 'replace', replace)
+    monkeypatch.setattr(sdk, 'REPLACE_WAIT', 0.2)
+    out = codex.ingest(tmp_path / 'c', tmp_path / 'h')
+    assert out['written'] == 1 and not list((tmp_path / 'h').rglob('*.tmp'))
+    again = codex.ingest(tmp_path / 'c', tmp_path / 'h')  # without a checkpoint the file is only read once more
+    assert again['written'] == 0 and again.get('unchanged_files', 0) == (1 if times == 3 else 0)
