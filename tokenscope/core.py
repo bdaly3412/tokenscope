@@ -11,6 +11,8 @@ import time
 from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 
+from .measure import from_transcript
+
 logger = logging.getLogger(__name__)
 HOOKS = ('post_api_request', 'api_request_error', 'post_auxiliary_call')
 # Ledger schema version, stored as PRAGMA user_version. Every schema change adds a numbered step to UPGRADE_STEPS below
@@ -711,11 +713,83 @@ def deleted_until(db):
     return max(until, soon[0] if soon else 0.0), False
 
 
+# Which sessions lost calls, beside the requests like REQUEST_TIMING, so no schema step. The session is a hash, '' the calls that
+# named none (not the auxiliary ones, which routinely do not); how: bits, 1 recorded as they were made, 2 read from a transcript.
+DELETED_SESSIONS = '''CREATE TABLE IF NOT EXISTS deleted_sessions (
+    session TEXT PRIMARY KEY, first_at REAL NOT NULL, last_at REAL NOT NULL, how INTEGER NOT NULL
+) WITHOUT ROWID'''
+MAX_DELETED_SESSIONS = 50_000  # about 3 MB; above it the oldest go, and count as deleted without a note
+NOTED = 'deleted_sessions'  # the ledger_meta entry, JSON [the time up to which calls went without a note, how many were deleted by then]
+
+
+def digest(text, chars=16):
+    """How a session id is stored outside its calls: enough to recognise it, not the id itself."""
+    return hashlib.sha256(str(text).encode('utf-8', 'surrogatepass')).hexdigest()[:chars]
+
+
+def _meta_json(db, name):
+    row = db.execute('SELECT value FROM ledger_meta WHERE name = ?', (name,)).fetchone() if _has_table(db, 'ledger_meta') else None
+    try:
+        return json.loads(row[0]) if row else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _deleted_count(db):
+    row = db.execute("SELECT count FROM observer_health WHERE name = 'pruned'").fetchone() if _has_table(db, 'observer_health') else None
+    return row[0] if row else 0
+
+
+def _not_noted(db):
+    """The time up to which calls may be missing from this ledger without an entry in deleted_sessions: an earlier version
+    deleted them, or did not store them because they were too old (`from` of sdk.file_meta). 0 when there are none."""
+    count = _deleted_count(db)
+    try:
+        until, then = _meta_json(db, NOTED)
+        until = float(until)
+    except (TypeError, ValueError):
+        files = _meta_json(db, 'files')
+        until, then = files.get('from') if type(files) is dict else 0, 0
+        until = float(until) if type(until) in (int, float) else 0.0
+    return until if then == count else max(until, (deleted_until(db) or (0.0,))[0])
+
+
+def note_deleted(db, calls, pruned=0):
+    """Remember which sessions lost ``calls``: [(session id or None, start time, read from a transcript)]. Noting a call again
+    changes nothing. ``pruned``: how many calls the caller is about to count as deleted (call this before it does)."""
+    until, seen = _not_noted(db), {}
+    for sid, at, transcript in calls:
+        lo, hi, how = seen.get(sid, (at, at, 0))
+        seen[sid] = min(lo, at), max(hi, at), how | (2 if transcript else 1)
+    if seen:
+        db.execute(DELETED_SESSIONS)
+        db.executemany('''INSERT INTO deleted_sessions VALUES (?, ?, ?, ?) ON CONFLICT (session) DO UPDATE SET
+            first_at = min(first_at, excluded.first_at), last_at = max(last_at, excluded.last_at), how = how | excluded.how''',
+                       [(digest(sid) if sid else '', *x) for sid, x in seen.items()])
+        more = db.execute('SELECT count(*) FROM deleted_sessions').fetchone()[0] - MAX_DELETED_SESSIONS
+        if more > 0:
+            old = db.execute("SELECT session, last_at FROM deleted_sessions WHERE session <> '' ORDER BY last_at LIMIT ?", (more,)).fetchall()
+            db.executemany('DELETE FROM deleted_sessions WHERE session = ?', [(o[0],) for o in old])
+            until = max(until, old[-1][1])
+    set_meta(db, {NOTED: json.dumps([until, _deleted_count(db) + pruned])})
+
+
+def deleted_sessions(db):
+    """({session hash, '' for calls that named none: (first, last start time of its deleted calls, how)}, the time up to which other
+    calls may be missing without such an entry, 0 for none): see note_deleted."""
+    noted = {r[0]: tuple(r[1:]) for r in db.execute('SELECT session, first_at, last_at, how FROM deleted_sessions')} \
+        if _has_table(db, 'deleted_sessions') else {}
+    return noted, _not_noted(db)
+
+
 def prune(db, ids):
-    """Delete the rows of these ``(event_id,)`` with all that belongs to them, count them and note how late they began."""
+    """Delete the rows of these ``(event_id,)`` with all that belongs to them, count them and note how late they began and of
+    which sessions they were."""
     before = deleted_until(db)
-    starts = (db.execute(f'SELECT started_at FROM requests WHERE event_id = ? AND {dated()}', i).fetchone() for i in ids)
-    until = max((s[0] for s in starts if s), default=0.0)
+    found = (db.execute(f'SELECT session_id, started_at, event_id, kind FROM requests WHERE event_id = ? AND {dated()}', i).fetchone() for i in ids)
+    calls = [r for r in found if r]
+    until = max((r[1] for r in calls), default=0.0)
+    note_deleted(db, [(r[0], r[1], from_transcript(r[2])) for r in calls if r[0] or r[3] != 'auxiliary'], len(ids))
     if _has_table(db, 'setups'):
         db.executemany('UPDATE setups SET calls = calls - 1 WHERE id = (SELECT setup_id FROM requests WHERE event_id = ?)', ids)
         db.execute('DELETE FROM setups WHERE calls < 1')

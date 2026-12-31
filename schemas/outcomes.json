@@ -61,7 +61,12 @@
       "items": {
         "type": "object",
         "required": ["id", "reason"],
-        "properties": { "id": { "type": "string" }, "reason": { "type": "string" } }
+        "properties": {
+          "id": { "type": "string" },
+          "reason": { "type": "string" },
+          "profiles": { "type": "array", "items": { "type": "string" }, "description": "Additive. The profiles that use this session id, when the outcome does not say which it means or names one that lacks it." },
+          "settle": { "type": "string", "description": "Additive. What settles it: the command, or what to add to the result file." }
+        }
       }
     },
     "joined": { "type": "integer", "minimum": 0 },
@@ -109,6 +114,7 @@
     "start_not_recorded_tasks": { "type": "integer", "minimum": 0, "description": "Additive. Tasks tied by a session whose start was not recorded." },
     "maybe_started_before_record_tasks": { "type": "integer", "minimum": 0, "description": "Additive. Those of them first seen within an hour of their profile's first ledger row: earlier calls may be missing, so costs have no upper end." },
     "tasks_beside_sessionless_calls": { "type": "integer", "minimum": 0, "description": "Additive. Tasks that ran while a call other than an auxiliary one lacked a session id; it may be theirs, so their costs have no upper end." },
+    "tasks_with_deleted_calls": { "type": "integer", "minimum": 0, "description": "Additive. Tasks with a session whose calls TokenScope deleted, or may have: what is left does not show what they cost, so it has no upper end." },
     "accepted_with_calls": { "type": "integer", "minimum": 0, "description": "Additive. The divisor of weighted_per_success." },
     "total_weighted_bounds": { "$ref": "#/$defs/bounds" },
     "weighted_per_success_bounds": { "$ref": "#/$defs/bounds" },

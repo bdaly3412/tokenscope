@@ -165,6 +165,7 @@ class Snapshot:
         self.meta = sources.load_sessions(self.home, self.only if scope_sessions and source != 'claude-code' else None,
                                           **({'dirs': dirs} if dirs else {}))
         self.gaps = capture.load(self.home, self.attempts, self.mult) if self.tasks else {}
+        self.deleted = outcomes.Deleted.load(self.home) if self.tasks else None
         self.results, read = sources.load_outputs(self.home, self.only, self.since, source=source, claude_dir=claude_dir,
                                                   dirs=dirs)
         self.hermes_results, self.agent_coverage = read['hermes_results'], read['agents']  # Codex and OpenCode
@@ -221,7 +222,8 @@ class Snapshot:
     def _derive(self):
         # A task also paid for its failed attempts and for calls before the window. Rules draw conclusions from joined_all:
         # `joined` has only the tasks with a known cost, and what the others cost could reverse any comparison.
-        self.joined_all = outcomes.join(self.tasks, self.attempts, self.meta, self.mult, gaps=getattr(self, 'gaps', None)) if self.tasks else []
+        self.joined_all = outcomes.join(self.tasks, self.attempts, self.meta, self.mult, gaps=getattr(self, 'gaps', None),
+                                        deleted=getattr(self, 'deleted', None)) if self.tasks else []
         if self.only:
             self.joined_all = [t for t in self.joined_all if outcomes._dominant(t, 1) in (*self.only, 'mixed', 'unknown', outcomes.UNDECIDED)]
         self.joined = [t for t in self.joined_all if t['cost'] is not None]

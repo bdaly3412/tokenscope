@@ -39,7 +39,7 @@ NOT_REPORTS = {f'cli {name}': why for why, names in {
     _TASKS: ('outcomes', 'counterfactual', 'route simulate', 'route recommend', 'experiment list', 'experiment report', 'eval compare', 'eval list',
              'compress-experiment plan', 'compress-experiment report', 'compress-experiment list', 'task show'),
     _WRITES: ('handoff', 'demo', 'experiment start', 'experiment link', 'experiment stop', 'task define', 'task bind', 'task unbind', 'outcome record',
-              'outcome run', 'record', 'eval run', 'compress-experiment run', 'ingest otlp', 'ingest claude-code', 'ingest codex', 'ingest opencode',
+              'outcome run', 'outcome set-profile', 'record', 'eval run', 'compress-experiment run', 'ingest otlp', 'ingest claude-code', 'ingest codex', 'ingest opencode',
               'init', 'hook'),
     _SERVES: ('otlp-receiver', 'dashboard', 'mcp'),
     'settings': ('alert',),

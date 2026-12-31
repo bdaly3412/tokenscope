@@ -21,7 +21,7 @@ from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 
 from . import core, sources
-from .core import TOKEN_FIELDS
+from .core import TOKEN_FIELDS, digest
 from .measure import (add, answered, bounds, cache_read_known, cache_read_share, from_transcript, model_of, public, share_text, span_text, total,
                       usage_known)
 
@@ -74,11 +74,6 @@ class HistoryError(Exception):
 def path_of(ledger):
     ledger = Path(ledger)
     return ledger.with_name(ledger.stem + '-history.sqlite3')
-
-
-def digest(text, chars=16):
-    """How a session id is stored: enough to recognise it, not the id itself. A project: projects.Folders.stamp."""
-    return hashlib.sha256(str(text).encode('utf-8', 'surrogatepass')).hexdigest()[:chars]
 
 
 def day_of(t):

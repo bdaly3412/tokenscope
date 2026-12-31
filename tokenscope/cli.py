@@ -1266,6 +1266,8 @@ def build_parser():
         o.add_argument('--kind', default='exit' if name == 'run' else None, help='test|exit|review|user|eval')
         o.add_argument('--label', action='append', metavar='KEY=VALUE', help='identifier labels, max 16 (repeatable)')
         o.add_argument('--session', help='session id to join to, as the agent names it (Claude Code: the transcript file name)')
+        o.add_argument('--profile', help='whose --session it is, as reports name it: default, a Hermes profile or agent:NAME. Needed only '
+                                         'when several profiles use the id')
         o.add_argument('--home', type=Path, help=HOME_HELP)
         if name == 'record':
             g = o.add_mutually_exclusive_group(required=True)
@@ -1277,6 +1279,10 @@ def build_parser():
         o.add_argument('--replace', action='store_true', help='overwrite an existing id (exit 2 without it)')
         if name == 'run':
             o.add_argument('cmd', nargs=argparse.REMAINDER, help='-- CMD [ARGS...]')
+    o = ot.add_parser('set-profile', help='say whose session outcomes already in the store mean, when several profiles use its id')
+    o.add_argument('--id', required=True, action='append', help='task id, as recorded (repeatable)')
+    o.add_argument('--profile', required=True, help='as reports name it: default, a Hermes profile or agent:NAME')
+    o.add_argument('--home', type=Path, help=HOME_HELP)
     rc = commands.add_parser('record', help='record tokenscope.usage.v1 events (NDJSON or one JSON object) from any agent')
     rc.add_argument('file', nargs='?', help='file of events, or - / omitted for stdin')
     rc.add_argument('--dry-run', action='store_true', help='validate only; write nothing')

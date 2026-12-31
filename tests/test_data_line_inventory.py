@@ -53,6 +53,7 @@ NOT_REPORTS = {
     'ingest codex': 'counts of what was written', 'ingest opencode': 'counts of what was written',
     'otlp-receiver': 'writes; prints no report',
     'outcome record': 'writes an outcome', 'outcome run': 'runs a command and writes its outcome',
+    'outcome set-profile': 'changes stored outcomes, no figure',
     'experiment start': 'writes a record, no figure', 'experiment link': 'writes a record, no figure',
     'experiment list': 'the recorded experiments, no figure',
     'experiment stop': 'ends a record; beside a verdict recorded against a finding it does add the line',
@@ -68,7 +69,7 @@ ALIASES = {'optimize'}
 
 SDK_CARRIES = {'home_health', 'measurement_health',  # data about the data
                'history'}
-SDK_OTHER = {'update_history', 'record', 'record_many', 'track', 'define_task', 'bind_task'}  # write, never read a figure
+SDK_OTHER = {'update_history', 'record', 'record_many', 'track', 'define_task', 'bind_task', 'record_outcome', 'set_outcome_profile'}  # write, never read a figure
 # the rest is what the importers are built from: it reads an agent's own files and ledger bookkeeping, never a figure
 SDK_HELPERS = {'setup_key', 'setup_hash', 'setup_word', 'validate', 'ledger_path', 'request_hash', 'ingest_files', 'record_files', 'file_state', 'file_meta', 'full_text',
                'folder_id', 'last_read', 'read_then', 'checkpoint_path', 'file_key', 'file_mark', 'load_checkpoint', 'save_checkpoint', 'settle_study'}
