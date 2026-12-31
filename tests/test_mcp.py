@@ -163,6 +163,26 @@ def test_subprocess_session_stdout_is_only_jsonrpc_and_eof_exits(home):
     assert parsed[1]['result']['tools'] and 'agents' in parsed[2]['result']['structuredContent']
 
 
+@pytest.mark.parametrize('kind', ('absent', 'file', 'closed'))
+def test_the_server_starts_with_a_home_that_cannot_be_used(tmp_path, kind):
+    # an agent starts its servers once: one that ends here has no tools until the agent starts again
+    folder = tmp_path / 'home'
+    if kind == 'file':
+        folder.write_text('', encoding='utf-8')
+    elif kind == 'closed':
+        folder.mkdir(mode=0o000)
+        folder /= 'inside'
+    try:
+        p = subprocess.run([sys.executable, '-m', 'tokenscope.cli', 'mcp', '--home', str(folder)], capture_output=True, timeout=120,
+                           input=(json.dumps(rpc(1, 'initialize', protocolVersion='2025-06-18')) + '\n').encode())
+    finally:
+        if kind == 'closed':
+            folder.parent.chmod(0o700)
+    assert p.returncode == 0 and json.loads(p.stdout)['result']['serverInfo']
+    assert b'--home' in p.stderr and b'Traceback' not in p.stderr
+    assert not folder.is_dir()  # said, and not made
+
+
 @pytest.mark.parametrize('name', ['context_waste', 'recommendations', 'cache_efficiency'])
 def test_transcript_backed_tools_cap_days_at_30(home, name):
     assert call(home, name, days=30)['isError'] is False
