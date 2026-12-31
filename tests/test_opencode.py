@@ -239,3 +239,48 @@ def test_sessions_without_messages_are_found_in_one_pass():
         db.set_trace_callback(None)
         plan = [r[3] for r in db.execute('EXPLAIN QUERY PLAN ' + ran[-1])]
     assert not any('CORRELATED' in step for step in plan), plan
+
+
+def test_a_text_that_is_not_valid_costs_only_itself(tmp_path):
+    bad = list(assistant('m1', 0))
+    bad[-1] = json.dumps({**json.loads(bad[-1]), 'agent': '\ud83d', 'content': [{'type': 'tool', 'callID': 'c', 'tool': 'bash', 'state': {
+        'status': 'completed', 'input': {}, 'output': 'x', 'time': {'end': 10**400}}}]})
+    root = write_default(tmp_path, [bad, assistant('m2', 5, seq=2)])
+    with sqlite3.connect(root / 'opencode.db') as con:  # bytes that are no UTF-8 in a column of their own
+        con.execute("UPDATE session_v2 SET version = CAST(x'ff31' AS TEXT)")
+    out = opencode.ingest(root, tmp_path / 'h')
+    assert out['written'] == 2 and 'unreadable_db' not in out['skipped']
+    assert len(opencode.load_tool_results(root, {SID})[0]) == 1
+
+
+@pytest.mark.parametrize('mode', ('wal', 'delete'))
+def test_a_message_written_during_the_read_is_no_missing_call(tmp_path, monkeypatch, mode):
+    """The calls and the session's own total are compared, so both must be of one moment."""
+    def data(i):
+        return json.loads(assistant(f'm{i}', i)[-1])
+
+    def turn(db, i):
+        db.execute("INSERT INTO session_message VALUES (?, 's', 'assistant', ?)", (f'm{i}', json.dumps(data(i))))
+        db.execute('INSERT OR REPLACE INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, 1, 1)', ('s', *(i * n for n in (2, 5, 1, 100, 10))))
+    path = tmp_path / 'oc' / 'opencode.db'
+    path.parent.mkdir()
+    writer = sqlite3.connect(path, timeout=0)
+    writer.execute(f'PRAGMA journal_mode={mode}')
+    with writer:
+        writer.execute('CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, data TEXT)')
+        writer.execute('CREATE TABLE session_v2 (id TEXT PRIMARY KEY, tokens_input, tokens_output, tokens_reasoning, tokens_cache_read, '
+                       'tokens_cache_write, time_created, time_updated)')
+        turn(writer, 1)
+    real = opencode._totals
+
+    def totals(db):
+        try:
+            with writer:
+                turn(writer, 2)
+        except sqlite3.OperationalError:
+            assert mode == 'delete'  # without a write-ahead log the writer waits for the reader, a moment
+        return real(db)
+    monkeypatch.setattr(opencode, '_totals', totals)
+    out = opencode.ingest(path.parent, tmp_path / 'h')
+    writer.close()
+    assert (out['calls'], out['capture']['sessions_with_gap'], out['capture']['sessions_compared']) == (1, 0, 1)

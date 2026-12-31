@@ -391,3 +391,53 @@ def test_differently_named_copy_that_lost_a_record_counts_once_in_one_run(tmp_pa
     write(cdir, [meta(), ctx(), count(1, 110)], name='a.jsonl')
     write(cdir, [meta(), ctx(), use(1, 'r1'), count(1, 110)], name='b.jsonl')
     assert codex.ingest(cdir, home)['calls'] == 1
+
+
+@pytest.mark.parametrize('field', ('thread_id', 'response_id'))
+def test_an_id_that_is_no_valid_text_costs_no_other_response(tmp_path, field):
+    bad = use(1, 'r1')
+    bad['payload'][field] = '\ud83d'
+    write(tmp_path / 'c', [meta(), ctx(), bad, use(2, 'r2')])
+    codex.ingest(tmp_path / 'c', tmp_path / 'h')
+    assert len(rows(tmp_path / 'h')) == (1 if field == 'thread_id' else 2)
+
+
+def test_a_total_too_large_to_store_is_not_compared_and_the_calls_stay(tmp_path):
+    write(tmp_path / 'c', [meta(), ctx(), use(1, 'r1'), count(2, 10**30)])
+    path = next((tmp_path / 'c').rglob('*.jsonl'))
+    path.write_text(path.read_text(encoding='utf-8').replace('"total_tokens": 1' + '0' * 30, '"input_tokens": 1' + '0' * 30), encoding='utf-8')
+    out = codex.ingest(tmp_path / 'c', tmp_path / 'h')
+    assert out['calls'] == len(rows(tmp_path / 'h')) == 1 and out['capture']['sessions_compared'] == 0
+
+
+@pytest.mark.parametrize('times', (3, 10**6))
+def test_a_checkpoint_that_another_process_reads_is_replaced_a_moment_later(tmp_path, monkeypatch, times):
+    """Windows refuses to replace a file that somebody has open, as an automatic update has when a hook's ingest ends."""
+    write(tmp_path / 'c', [meta(), ctx(), use(1, 'r1')])
+    real, tried = os.replace, []
+
+    def replace(a, b):
+        if str(b).endswith('-checkpoint.json') and len(tried) < times:
+            tried.append(b)
+            raise PermissionError(13, 'in use')
+        return real(a, b)
+    monkeypatch.setattr(os, 'replace', replace)
+    monkeypatch.setattr(sdk, 'REPLACE_WAIT', 0.2)
+    out = codex.ingest(tmp_path / 'c', tmp_path / 'h')
+    assert out['written'] == 1 and not list((tmp_path / 'h').rglob('*.tmp'))
+    again = codex.ingest(tmp_path / 'c', tmp_path / 'h')  # without a checkpoint the file is only read once more
+    assert again['written'] == 0 and again.get('unchanged_files', 0) == (1 if times == 3 else 0)
+
+
+@pytest.mark.parametrize('kind', ('gone', 'a file'))
+def test_a_codex_folder_that_is_not_there_is_not_read_as_an_empty_one(tmp_path, kind):
+    write(tmp_path / 'c', [meta(), ctx(), use(1, 'r1')])
+    codex.ingest(tmp_path / 'c', tmp_path / 'h', now=T0 + 600)
+    (tmp_path / 'c').rename(tmp_path / 'away')
+    if kind == 'a file':
+        (tmp_path / 'c').write_text('')
+    out = codex.ingest(tmp_path / 'c', tmp_path / 'h', now=T0 + 900)
+    assert out['skipped'] == {'unreadable_dir': 1}  # as for Claude Code and OpenCode
+    assert sdk.last_read(tmp_path / 'h', 'codex', tmp_path / 'c') == T0 + 600  # not brought up to date
+    (tmp_path / 'empty').mkdir()
+    assert codex.ingest(tmp_path / 'empty', tmp_path / 'h')['skipped'] == {}  # Codex was never used: that is known

@@ -1,5 +1,6 @@
 import json
 import sqlite3
+import sys
 import time
 from contextlib import closing
 from pathlib import Path
@@ -960,3 +961,14 @@ def test_a_purge_still_queued_at_close_runs_and_counts_nothing_against_requests(
     assert obs.close(timeout=15)
     assert fingerprints(path) == {} and core.summary(path)['requests'] == 1
     assert not {'dropped', 'write_errors', 'fingerprint_purge_errors'} & set(health(path))
+
+
+@pytest.mark.parametrize('action', ['on', 'off', 'status'])
+def test_the_switch_outside_hermes_says_what_to_pass(monkeypatch, capsys, action):
+    """No Hermes and no --db: the same usage error (exit 2) as the other one-ledger commands, not a traceback."""
+    monkeypatch.setitem(sys.modules, 'hermes_constants', None)
+    monkeypatch.delenv('HERMES_HOME', raising=False)
+    with pytest.raises(SystemExit) as stopped:
+        main(['cachebust', action])
+    assert stopped.value.code == 2
+    assert 'put --db <path to ledger.sqlite3> before the command' in capsys.readouterr().err

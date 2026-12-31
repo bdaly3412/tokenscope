@@ -1,6 +1,6 @@
-# Set up with your agent
+# Set up the Hermes plugin with your agent
 
-TokenScope records **what goes through Hermes**, whichever provider Hermes routes to: Claude via a subscription or the API, Codex/OpenAI, OpenRouter, local models and so on. It does **not** see sessions you run directly in the Claude Code or Codex apps, because those bypass Hermes. Any coding agent can still install TokenScope for you and read its reports.
+This page is for Hermes Agent users: prompts you can paste into any coding agent so that it installs the TokenScope plugin and reads its reports. The plugin records **what goes through Hermes**, whichever provider Hermes routes to: Claude via a subscription or the API, Codex/OpenAI, OpenRouter, local models and so on. Sessions you run directly in Claude Code, Codex or OpenCode bypass Hermes; TokenScope reads those from the agent's own files instead ([install.md](install.md), or the [Claude Code and Codex plugins](plugins.md)).
 
 <details open>
 <summary><b>Hermes Agent</b></summary>

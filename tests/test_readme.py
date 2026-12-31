@@ -57,6 +57,23 @@ def test_every_command_the_readme_names_exists_and_unreleased_ones_are_marked():
         assert command[0] in RELEASED['commands'], command
 
 
+@pytest.mark.docs
+def test_what_is_only_on_main_is_said_in_one_place():
+    """Prose describes the release. The section names every unreleased command and source, so the two tables hold the only marks."""
+    readme = (ROOT / 'README.md').read_text(encoding='utf-8')
+    commands = {*choices(cli.build_parser()), 'statusline'} - {*RELEASED['commands']}
+    source_names = {s['name'] for k, s in sources.SUPPORT.items()
+                    if k not in ('hermes', 'sdk') and k not in RELEASED['ingest'] or s['results'] and k not in RELEASED['tool_output']}
+    assert ('\n## New on main\n' in readme) == bool(commands or source_names)
+    if commands or source_names:
+        section = readme.split('\n## New on main\n')[1].split('\n## ')[0]
+        assert f"not in release {RELEASED['version']}." in section and f"published release, {RELEASED['version']}." in readme
+        assert {c for c in commands if f'`{c}`' not in section} == set()
+        assert {s for s in source_names if s not in section} == set()
+    marked = [line for line in readme.splitlines() if sync.DAGGER in line and not line.startswith(('| `', '| [', '# '))]
+    assert set(marked) <= {'A \u2020 marks what is [new on main](#new-on-main) and not in the release.'}
+
+
 def test_marks_follow_the_record():
     readme = (f"{sync.TABLE[0]}\n{sync.TABLE[1]}\n## Everyday commands\n| `today`\u2020, `health` | x |\n\n"
               "`profile` reads")

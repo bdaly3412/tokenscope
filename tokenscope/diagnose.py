@@ -108,7 +108,8 @@ def diagnose(db_path, state_db=None, weights=None, multipliers=None, cap=200_000
     writers = [r for r in rows if r['cache_write_tokens']]  # rows where the 5m/1h split matters
     silent = silent_writers(rows)
     n_writers = tally(None if (w := cache_write(r, silent)) is None else w > 0 for r in rows)[0]
-    known = None if n_writers is None else sum(r['cache_write_5m_tokens'] is not None and r['cache_write_1h_tokens'] is not None for r in writers)
+    known = None if n_writers is None else sum(
+        r.get('cache_write_5m_tokens') is not None and r.get('cache_write_1h_tokens') is not None for r in writers)  # .get: absent before schema 4
     measured = [r for r in rows if usage_known(r)]  # unknown is not zero: the rest are counted, not summed
     for r in measured:
         name = r['model'] or 'unknown'

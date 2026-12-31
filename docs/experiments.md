@@ -30,6 +30,44 @@ Because a kept result is final, `stop` and `link` [wait up to 60 seconds](comman
 The experiment is stopped all the same: run `tokenscope experiment stop NAME` again, and the result covers the time up to the first stop. With
 `--no-ingest` it is worked out from what is stored. `report` then says `inconclusive (newest usage not read)`.
 
+## Worked example
+
+The number that matters is weighted units per verified success, so record how your tasks ended before you compare.
+`experiment report` reads outcomes only on `main` so far; in release 0.10.0 it does not.
+
+```bash
+# 1. Record how each task ended: a check's exit code, or your own verdict
+tokenscope outcome run --session <session-id> -- pytest -q
+tokenscope outcome record --id fix-142 --passed --session <session-id>
+
+# 2. Note the moment you change one thing
+tokenscope experiment start cap-output --lever tool_output_limit --from now --profile agent:claude-code
+
+# 3. Once you have done more work, read it in and compare
+tokenscope init
+tokenscope experiment report cap-output
+```
+
+The session id is your agent's own; for Claude Code it is the transcript's file name. For Hermes, use `--profile default` and
+skip step 3's `init`. **Before a Hermes study longer than three days, run `TOKENSCOPE_STUDY=1 tokenscope init` once**
+([why](#when-calls-expire)).
+
+The report is built to resist a flattering reading. From the synthetic demo (14 days of data, all three profiles, change
+marked five days back), abridged:
+
+```text
+VERDICT: no detectable change
+cost vs same-length before: no detectable change -0.7% (90% interval -16.4..+15.6%)
+quality: unclear (cannot yet rule out a pass-rate drop over 10 points)
+  before: 7/10 passed (70.0%), weighted per verified success 1,202,221.5
+  after: 8/10 passed (80.0%), weighted per verified success 976,152.5
+cost per accepted task: unclear (-226,069.0 units, 90% -1,067,232.8..+362,299.5)
+NEXT: record more outcomes: the pass rate cannot yet rule out a drop
+```
+
+Cost per success looks 19% lower and more tasks passed. With ten outcomes a side that could still be noise, so TokenScope does
+not call it an improvement.
+
 ## Method
 
 - **Windows.** AFTER = start .. stop (or now). BEFORE = the same length immediately before start. Also a 14-day

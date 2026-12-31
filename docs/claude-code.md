@@ -51,7 +51,7 @@ kept, unless only the other one has all of them. A branched session (`/branch`, 
 parent's lines and names it in `forkedFrom`: such a response belongs to the parent. When copies name different sessions
 without saying where they came from (`--fork-session`), whose response it is was not recorded: it is stored without a
 session, so it counts in totals and belongs to none of them. (A response already stored keeps its session.) A file modified in the last 120 s may still be streaming: its newest response is left out
-(`skipped.in_progress`) and picked up by the next run. A single content block that takes longer than 120 s to
+(`skipped.in_progress`) and picked up by the next run. A file dated more than 120 s ahead of the clock, after the clock was set back, is not held back. A single content block that takes longer than 120 s to
 generate (a long thinking block, a large Write) can still be stored with a partial `output_tokens`; since v0.8.2 a later
 run completes that row in place (`upgraded` in the JSON output): `output_tokens` is raised to the larger value, and a
 row with no input total takes the input counts of a copy that has all of them. A known total is never changed and no second row is added, so ingest stays idempotent and

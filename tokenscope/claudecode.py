@@ -88,6 +88,7 @@ MAX_LINE = 16 * 1024 * 1024  # characters; a longer transcript line is skipped w
 
 
 _BLOB = '{"type":"api-request-blob","sessionId":"'
+_HOLE = '\0\ufeff'  # before the first line after a power cut (the end of the file reads as NUL bytes), and a byte order mark
 
 
 def _lines(path, skipped, keep=None, opener=open):
@@ -112,7 +113,7 @@ def _lines(path, skipped, keep=None, opener=open):
                 if keep and not any(k in raw for k in keep):
                     continue
                 try:
-                    obj = json.loads(raw)
+                    obj = json.loads(raw.lstrip(_HOLE) if raw[0] in _HOLE else raw)
                 except (ValueError, RecursionError):
                     obj = None
                 if type(obj) is dict:
@@ -145,7 +146,7 @@ def _split(usage):
 
 
 def _event_id(rid, mid):
-    return 'cc-' + hashlib.sha256(f'{rid or ""}\n{mid or ""}'.encode()).hexdigest()[:32]
+    return 'cc-' + hashlib.sha256(f'{rid or ""}\n{mid or ""}'.encode('utf-8', 'surrogatepass')).hexdigest()[:32]
 
 
 def _event(obj, ts):
@@ -296,7 +297,7 @@ def ingest(claude_dir, home=None, since_days=None, dry_run=False, now=None, chan
         if mark is None or done.get(name) != mark:
             last = _file_events(path, skipped, found, claims, key)
             try:
-                if last and now - path.stat().st_mtime < IN_PROGRESS:
+                if last and abs(now - path.stat().st_mtime) < IN_PROGRESS:  # later than that: a clock that was ahead
                     deferred.add(last)
                     continue
             except OSError:

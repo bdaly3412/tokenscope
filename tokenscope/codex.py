@@ -54,6 +54,8 @@ def session_files(codex_dir, skipped):
     """``sessions/**`` and ``archived_sessions/*``, plain ``*.jsonl`` and ``*.jsonl.zst`` (links and escapes not
     followed). Codex compresses older rollouts where they are."""
     root = Path(codex_dir)
+    if not root.is_dir():
+        skipped['unreadable_dir'] += 1
     found = transcripts(root / 'sessions', skipped, ('.jsonl', '.jsonl.zst')) if (root / 'sessions').is_dir() else []
     if (root / 'archived_sessions').is_dir():
         found += [p for p in transcripts(root / 'archived_sessions', skipped, ('.jsonl', '.jsonl.zst'))
@@ -250,12 +252,12 @@ def _file_events(path, skipped, stats, related, key):
 
 
 def _record_id(thread, rid):
-    return 'cx-' + hashlib.sha256(f'{thread}\n{rid}'.encode()).hexdigest()[:32]
+    return 'cx-' + hashlib.sha256(f'{thread}\n{rid}'.encode('utf-8', 'surrogatepass')).hexdigest()[:32]
 
 
 def _count_id(session, total):
     """Id of a response known only from a token_count line: its session and running total."""
-    return 'cx-' + hashlib.sha256(f'{session}\ntc\n{total}'.encode()).hexdigest()[:32]
+    return 'cx-' + hashlib.sha256(f'{session}\ntc\n{total}'.encode('utf-8', 'surrogatepass')).hexdigest()[:32]
 
 
 def _accepted(event):

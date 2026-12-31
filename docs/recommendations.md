@@ -5,7 +5,7 @@
 The command is read-only. It makes no network or model calls and never changes configuration, routing or context settings. The commands it suggests are fixed strings, and it runs none of them. Weighted units are a proxy, not billing.
 
 ```bash
-tokenscope optimise                     # top 5 findings, last 7 days, all profiles
+tokenscope optimise                     # top 5 problems (grouped findings), last 7 days, all profiles
 tokenscope optimise --days 30 --all     # every finding; coverage shows what 30 days really means
 tokenscope optimise --profile coder     # one profile (repeatable)
 tokenscope optimise --explain R03       # full evidence, risks and verification plan (finding id or rule)
@@ -15,16 +15,17 @@ tokenscope optimise --source hermes     # leave Claude Code transcripts out
 tokenscope optimise --project myrepo    # one project (directory base name); unattributable work is reported, never assigned
 ```
 
-Example output on the synthetic demo home (`tokenscope demo --out demo --days 365 --seed 1`, then `tokenscope optimise --home demo`), cut to the first finding:
+Example output on the synthetic demo home (`tokenscope demo --out demo --days 365 --seed 1`, then `tokenscope optimise --home demo`), cut to the first problem:
 
 ```text
 TOKENSCOPE / OPTIMISE
 Last 7 days · hermes · 3 profile(s)
 
 Observed usage
-  57.8M input tokens, 1.5M output tokens
+  57,751,051 input tokens, 1,526,690 output tokens
   92.0% of input was cache reads
   1,109 recorded calls
+  answered calls only: 0 failed attempts left out
 
 Coverage
   7 of 7 requested days observed
@@ -32,22 +33,35 @@ Coverage
   Verified outcomes: 14 joined task(s)
   6 gap(s) over 12h with no calls (longest 21.0h)
 
-PRIORITY 1  [INVESTIGATE]  R01-5603fa
-  read_file output is a large share of re-sent context
-  Scope: tool read_file
-  estimated context exposure tokens: up to 26.2M (45.3% of window)
+Workload (your own observed usage)
+  18,664,926 weighted units (proxy, not billing), 2,666,418 per active day over 7 day(s); +9% vs your own 28 earlier active days (2.4M/day)
+  Largest session: 7.7% of weighted units across 28 sessions; largest project acme-api: 86.8%
+  Per verified success: not stated (14 of 30 joined tasks needed)
+  Subscription quota: not observable here. Subscription plan, quota and remaining capacity are not visible to TokenScope: every share here is a share of your own observed usage, and weighted units are a proxy, not billing.
+
+
+PROBLEM 1  [INVESTIGATE]  G-23d065
+  Large cache writes follow idle gaps
+  Scope: association idle, tool mcp:docs, read_file (28 session(s))
+  Observed: cache write tokens: 1.9M (3.4% of window)
+  Why it matters: Large cache writes followed gaps over 5 minutes; some providers expire prompt caches after about 5 minutes by default (e.g. Anthropic)
   Evidence: observed
-  Action: Narrow or paginate the tool's output (offsets, filters, result limits, targeted queries) before it enters context.
-  Risk: A narrower result can omit information the task needed, causing extra calls
-  Overlaps 6 other findings (same sessions; do not add)
-  Inspect: tokenscope tools
+  Possible cause (hypothesis): Sessions went idle past the provider's cache lifetime, so the next call rewrote the prefix.
+  Other explanations: The cache lifetime differs from the assumed 5 minutes; Gaps were waiting for a user, not a scheduling choice
+  Change: Batch related work, or hand off before leaving a session idle past the cache lifetime.
+  Risk: Batching can delay interactive work
+  Verify: before after with outcomes
+  Also: R01-4d5810 Large results from mcp:docs (shares sessions only; sizes not added)
+  Also: R01-5603fa read_file output is a large share of re-sent context (shares sessions only; sizes not added)
+  Also: R02-99d383 The same file is read again with identical size in one session (shares sessions only; sizes not added)
+  Inspect: tokenscope waste
 ```
 
 ## How it works
 
 ```text
 ledger + state.db + tool results + outcomes + compression experiments   (read once: optimise.Snapshot)
-        -> rules R01..R12 (pure functions of the snapshot; reuse attrib, profile, anomalies, outcomes, counterfactual)
+        -> rules R01..R16 (pure functions of the snapshot; reuse attrib, profile, anomalies, outcomes, counterfactual)
         -> evidence and eligibility gates inside each rule (thresholds below; abstain when they are not met)
         -> overlap marking (shared sessions) and deterministic ranking
         -> tokenscope.recommendations.v1  ->  CLI text, --json, dashboard/desktop section, HTML report section

@@ -57,7 +57,7 @@ Same as [claude-code.md](claude-code.md) and [codex.md](codex.md): the ingest re
 
 ## Do not double count
 
-If you already send Claude Code (or Codex) telemetry to TokenScope through OTLP ([otel.md](otel.md)), do not also enable the plugin for that agent: the same calls would be recorded twice.
+If you already send Claude Code (or Codex) telemetry to TokenScope through OTLP ([otel.md](otel.md)), do not also enable the plugin for that agent. A Claude Code request is counted once only when both report the same request ID; Codex files hold none, so its calls would be recorded twice ([source-overlap.md](source-overlap.md)).
 
 ## What the plugins cannot see
 

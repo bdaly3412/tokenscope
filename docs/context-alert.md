@@ -30,6 +30,8 @@ model may be asked to write `<cwd>/.hermes-handoff/LATEST.md` (and suggest a fre
 chat runs in. TokenScope only adds the note; the file is written by the model through its own tools and approvals. `hermes tokenscope alert off` disables it
 for every chat.
 
+`LATEST.md` is not excluded from Git for you: add `.hermes-handoff/` to your ignore rules.
+
 Safety net: `python -m tokenscope handoff --cwd <path>` writes `<cwd>/.hermes-handoff/auto-<timestamp>.md`
 (date, cwd, branch@7-char sha, and the 10 most recently modified file names in the top 2 levels; zero model calls) and
 adds `.hermes-handoff` to the clone's local `.git/info/exclude` only. The helper **never executes git** (no

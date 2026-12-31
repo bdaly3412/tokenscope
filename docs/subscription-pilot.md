@@ -1,4 +1,4 @@
-# Isolated Observe-only subscription pilot (design, not started)
+# Subscription pilot: the original plan, and the pilot as run
 
 Status: **completed — PASS (see [pilot report](pilot-report.md)).** Ran 2026-12-02 to 04 on the owner's everyday work in every profile, fully automated. The `ts-pilot` design below was not used.
 

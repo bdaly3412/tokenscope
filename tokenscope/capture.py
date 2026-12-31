@@ -23,11 +23,12 @@ TABLE = '''CREATE TABLE IF NOT EXISTS session_capture (
 ) WITHOUT ROWID'''
 OWN_TOTALS = {'agent:codex': 'codex', 'agent:opencode': 'opencode'}  # profile: what `ingest` calls the source
 UNSIZED = dict.fromkeys(COUNTERS)
+MOST = 2**53  # tokens a gap can have: more is a broken total, and SQLite could not add such numbers up
 
 
 def shortfall(total, calls):
     """What `total` counts and `calls` (usage dicts) do not, per counter. None when the total cannot vouch for these calls: it
-    lacks input or output, or holds less than they do."""
+    lacks input or output, holds less than they do, or is out of all proportion."""
     out = {}
     for k in COUNTERS:
         have = [c.get(k) for c in calls]
@@ -37,7 +38,7 @@ def shortfall(total, calls):
             out[k] = None
             continue
         out[k] = total[k] - sum(v or 0 for v in have)
-        if out[k] < 0:
+        if not 0 <= out[k] <= MOST:
             return None
     return out
 

@@ -134,9 +134,8 @@ range when a cost is not complete. For each non-baseline arm and task type:
 - Runs priced by an older attribution method (eval manifests without `"attribution": "scoped-v1"`), or over a different
   profile set from the arm's `profiles` (else the suite's `config.profiles` at the first run), are listed under invalid runs. They are not paired, because that would mix
   methods across arms. `run` refuses to resume over them; use `--restart --force`.
-- Runs whose eval manifest is missing, or whose suite hash, label or environment (the arm's stored env hashes and the `TOKENSCOPE_ARM` hash) differs from the experiment
-manifest, are listed
-  (`missing_runs`, `invalid_runs`) and left out. The per-arm cells include attempts left unpaired by that, and the
+- Runs whose eval manifest is missing, or whose suite hash, label or environment (the arm's stored env hashes and the `TOKENSCOPE_ARM` hash) differs from the
+  experiment manifest, are listed (`missing_runs`, `invalid_runs`) and left out. The per-arm cells include attempts left unpaired by that, and the
   text report says so.
 - **Every scheduled pair counts.** `unpaired_attempts` is the number of scheduled pairs of a comparison that are not
   there, because a run of the arm or the baseline is missing, invalid or lost an attempt. They may have been the ones

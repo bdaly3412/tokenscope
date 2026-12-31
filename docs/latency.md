@@ -11,8 +11,8 @@ tokenscope latency [--days 7] [--by model|provider|profile] [--multipliers JSON]
 
 From 0.6 the observer stores Hermes' `first_chunk_at` (the client-side wall-clock time the first stream chunk arrived)
 and `finish_reason` from `post_api_request`, in a side table `request_timing(event_id, first_chunk_at,
-finish_reason)`. The `requests` table is unchanged, so an earlier release still writes to an upgraded ledger after a
-downgrade; after an upgrade back, the observer deletes (once per connection, from housekeeping) timing rows whose request an older release pruned.
+finish_reason)`. The `requests` table is unchanged, so a release from before this table could still write to the
+ledger ([schema 4](core.md) has since ended downgrades); after an upgrade back, the observer deletes (once per connection, from housekeeping) timing rows whose request an older release pruned.
 
 | `first_chunk_at` in the hook | stored | reported as |
 | --- | --- | --- |
