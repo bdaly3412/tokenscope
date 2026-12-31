@@ -458,7 +458,8 @@ jobs:
 
   # What a reader types first, against what the index serves once this run has uploaded. The built files are checked before
   # that by scripts/check_dist.py in `package`. This runs our own published package, so it is after publishing and holds
-  # no permission but reading the repository.
+  # no permission but reading the repository. The script and the README come from the commit of this workflow, not from the
+  # tag: by hand that is main, whose README marks what the latest release does not have yet.
   quickstart:
     needs: [verify, pypi]
     if: needs.verify.outputs.index == 'pypi' && needs.verify.outputs.upload == 'true'
@@ -467,7 +468,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.verify.outputs.sha }}
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -475,10 +475,6 @@ jobs:
       # The one install without a hash: what a reader gets is whatever the index calls latest.
       - name: the README's Quick start against the latest tokenscope-ai on PyPI
         run: |
-          if [ ! -f scripts/quickstart_check.py ]; then
-            echo "::notice::$TAG is older than scripts/quickstart_check.py"
-            exit 0
-          fi
           python -m venv "$RUNNER_TEMP/latest"
           "$RUNNER_TEMP/latest/bin/pip" install --no-cache-dir tokenscope-ai
           python scripts/quickstart_check.py "$RUNNER_TEMP/latest/bin/tokenscope" --released
