@@ -428,7 +428,7 @@ def _unused(m):
 
 def _tree(rows, meta, multipliers=None):
     """(session -> [(row key, weighted units or None when usage is unknown)] of that session plus every delegated
-    descendant, the sessions the ledger may cover only in part). The first is attrib._root logic, inverted: only sessions
+    descendant, the sessions the ledger may cover only in part). The first follows the parents as attrib.tree_ids does, inverted: only sessions
     with at least one ledger row below them appear, and rows under an id that several ledgers use have an unknown weight, as
     they may belong to someone else's work. The second: recorded sessions without a ledger row (unless
     they were never used), those that may be a parent of calls whose parent is in conflict, and every session above one. A

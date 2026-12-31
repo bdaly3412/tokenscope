@@ -221,7 +221,8 @@ def _named(result):
 
 def separate_sessions(rows, results=()):
     """(rows, results) in which a session id used by several profiles is made distinct ('id@profile'), so code that groups
-    by the bare id cannot mix them. Results carry 'session' and, when known, 'profile'. Unshared ids are untouched."""
+    by the bare id cannot mix them. Results carry 'session' and, when known, 'profile'. Unshared ids are untouched. What is
+    renamed keeps its id as 'recorded_id': the session metadata knows no other (model_of)."""
     rows, results = list(rows), list(results)  # read twice below; malformed results pass through for the caller to count
     owners = {}
     for r in rows:
@@ -233,9 +234,9 @@ def separate_sessions(rows, results=()):
     shared = {sid for sid, p in owners.items() if len(p) > 1}
     if not shared:
         return rows, results
-    return ([dict(r, session_id=f"{r['session_id']}@{r.get('profile')}") if r.get('session_id') in shared and r.get('profile') is not None
+    return ([dict(r, session_id=f"{r['session_id']}@{r.get('profile')}", recorded_id=r['session_id']) if r.get('session_id') in shared and r.get('profile') is not None
              else r for r in rows],
-            [dict(r, session=f"{r['session']}@{r['profile']}") if _named(r) and r['session'] in shared else r for r in results])
+            [dict(r, session=f"{r['session']}@{r['profile']}", recorded_id=r['session']) if _named(r) and r['session'] in shared else r for r in results])
 
 
 def shared_ids(keys):
@@ -257,7 +258,7 @@ def model_of(row, meta):
     """The row's model, else the one state.db recorded for its session (its own profile's entry when several exist)."""
     if row.get('model'):
         return row['model']
-    meta, sid = meta or {}, row.get('session_id')
+    meta, sid = meta or {}, row.get('recorded_id') or row.get('session_id')
     return (meta.get((row.get('profile'), sid)) or meta.get(sid) or {}).get('model')
 
 
