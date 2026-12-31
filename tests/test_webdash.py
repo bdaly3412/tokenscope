@@ -17,7 +17,7 @@ from tokenscope import sdk, webdash
 from tokenscope.cli import build_parser, main
 
 ROOT = Path(__file__).resolve().parents[1]
-ROUTES = ('overview', 'models', 'sessions', 'trend', 'anomalies', 'tools', 'waste', 'optimise', 'recommendations', 'context', 'windows')
+ROUTES = ('overview', 'models', 'sessions', 'trend', 'anomalies', 'tools', 'waste', 'optimise', 'recommendations', 'context', 'windows', 'trust', 'composition')
 
 
 @pytest.fixture(scope='module')

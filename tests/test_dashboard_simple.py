@@ -9,7 +9,7 @@ import pytest
 
 from test_anomalies import NOW as A_NOW, home_of
 from test_v2 import NOW, call, make_home
-from tokenscope import dashboard_data as dd
+from tokenscope import dashboard_data as dd, webdash
 
 WEB = Path(__file__).resolve().parents[1] / 'tokenscope' / 'web'
 
@@ -108,6 +108,23 @@ def test_plain_finding_keeps_numbers_and_evidence_level():
     assert not inferred['measured'] and 'not verified' in inferred['evidence']
 
 
+@pytest.mark.parametrize('metric, qualifier', [('estimated_context_exposure_tokens', 'upper_bound'), ('mean_result_est_tokens', 'estimate')])
+def test_an_estimated_size_never_carries_the_measured_mark(metric, qualifier):
+    p = dd.plain(_finding(rule='R01', scope={}, impact=dict(metric=metric, value=44e6, qualifier=qualifier)), 14)
+    assert not p['measured'] and p['evidence'] == 'Seen in your data, its size is estimated'
+    assert dd.plain(_finding(rule='R12', evidence_level='experimentally_verified', impact=dict(metric='x', value=None, qualifier='experimental')), 7)['measured']
+
+
+def test_page_routes_for_trust_and_composition(tmp_path):
+    home = make_home(tmp_path)
+    t = dd.data_trust(home, now=NOW)
+    assert t['days'] == 7 and {'state', 'reasons'} <= set(t['data_trust'])
+    c = dd.composition(home, now=NOW)
+    assert c['days'] == 7 and all(set(s) == {'source', 'profiles', 'sessions', 'components', 'unexplained', 'largest_request', 'support'}
+                                  for s in c['sources'])
+    assert webdash._label('agent:opencode') == 'OpenCode'
+
+
 def test_plain_finding_falls_back_and_never_claims_money():
     p = dd.plain(_finding(rule='R99', scope={}, title='Engine title', impact=dict(metric='odd_metric', value=3, qualifier='estimate')), 7)
     assert p['headline'] == 'Engine title' and p['observation'] == 'odd metric: about 3 in the last 7 days.'
@@ -139,10 +156,11 @@ def test_page_has_accessible_picker_and_disclosures():
     btn = found.group(0)
     assert 'aria-expanded="false"' in btn and 'aria-controls="agent-panel"' in btn
     assert '<label class="pl" for="agent-q">' in html and 'id="sources"' not in html
-    assert html.index('id="h-over"') < html.index('id="h-where"') < html.index('id="sec-attention"') < html.index('id="sec-sessions"') < html.index('id="h-adv"')
-    for text in ('All agents', 'Show all (', 'Why am I seeing this?', 'View all models', 'View session details', 'Show exact values',
-                 'Per-agent context and thresholds', 'How is this calculated?', 'not a bill'):
+    order = [html.index(f'id="sec-{name}"') for name in ('head', 'ctx', 'data', 'trend', 'look', 'context', 'sessions', 'change', 'tools')]
+    assert order == sorted(order)  # the lead, how far it can be trusted, the days, then what to do about them
+    for text in ('All agents', 'Show all (', 'Why it is listed', 'more model', 'Exact values by day', 'Compare with', 'How this is read'):
         assert text in js, text
+    assert 'not a price, a bill or a saving' in html
     assert "type: 'radio'" in js  # single choice, like the single `source` the server accepts
     assert "e.key === 'Escape'" in js and "e.key === 'ArrowDown'" in js
     assert "addEventListener('change'" not in js  # arrowing through the radios must not apply (and refresh) each one
@@ -152,3 +170,19 @@ def test_page_line_without_assessment_field_derives_it_like_the_server():
     old = dict(summary=dict(days_flagged=0, sessions_flagged=0, metrics_scored=0, sessions_considered=3, sessions_unscored=3))
     lead, assessed, _ = _node_eval('anomalyLine', ['anomalyLine'], f'anomalyLine({json.dumps(old)})')
     assert not assessed and '0' not in lead
+
+
+@pytest.mark.parametrize('name', ['dashboard/dist/index.js', 'desktop/plugin.js'])
+def test_the_hermes_tabs_do_not_call_an_estimated_size_measured(name):
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('node not installed')
+    js = (WEB.parents[1] / name).read_text(encoding='utf-8')
+    parts = [re.search(rf'^ *const {const} = .*$', js, re.M).group(0) for const in ('OPT_LEVEL', 'sizeMeasured', 'optLevel')]
+    given = [dict(evidence_level='observed', plain=dict(measured=False)), dict(evidence_level='observed', plain=dict(measured=True)),
+             dict(evidence_level='inferred', plain=dict(measured=False)), dict(evidence_level='observed')]
+    prog = '\n'.join(parts) + f'\nprocess.stdout.write(JSON.stringify({json.dumps(given)}.map((f) => [sizeMeasured(f), optLevel(f)])));'
+    run = subprocess.run([node, '-e', prog], capture_output=True, encoding='utf-8', check=True, timeout=30)
+    assert json.loads(run.stdout) == [[False, 'Observed, its size is estimated'], [True, 'Observed'],
+                                      [False, 'Inferred, cause not verified'], [True, 'Observed']]
+    assert 'sizeMeasured(f) ? "measured"' in js

@@ -72,7 +72,7 @@ SDK_OTHER = {'update_history', 'record', 'record_many', 'track', 'define_task', 
 SDK_HELPERS = {'setup_key', 'setup_hash', 'setup_word', 'validate', 'ledger_path', 'request_hash', 'ingest_files', 'record_files', 'file_state', 'file_meta', 'full_text'}
 # every route is a part of one of three pages, each of which shows /trust above all of them
 PAGE_ROUTES = {'overview', 'models', 'sessions', 'trend', 'anomalies', 'tools', 'waste', 'optimise', 'recommendations',
-               'context', 'windows'}
+               'context', 'windows', 'composition'}
 
 
 def commands(parser=None, path=()):

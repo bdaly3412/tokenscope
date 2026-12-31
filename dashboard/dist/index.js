@@ -161,6 +161,9 @@
   }
   const OPT_STATUS = { verified: "Verified", investigate: "Investigate", experiment: "Experiment first", observation: "Observation", collect_evidence: "Collect evidence" };
   const OPT_LEVEL = { experimentally_verified: "Experimentally verified", observed: "Observed", inferred: "Inferred, cause not verified", simulated: "Simulated, not measured", insufficient_evidence: "Insufficient evidence" };
+  // What was seen can be a fact while its size is an estimate: the server says which (dashboard_data.plain).
+  const sizeMeasured = (f) => (f.plain ? !!f.plain.measured : f.evidence_level === "observed" || f.evidence_level === "experimentally_verified");
+  const optLevel = (f) => (OPT_LEVEL[f.evidence_level] || f.evidence_level) + (f.evidence_level === "observed" && !sizeMeasured(f) ? ", its size is estimated" : "");
   // What to say where tool results were not all read: "" when they were. Without it an empty list reads as good news.
   function unread(d) {
     const cov = d.tool_output || {}, who = cov.not_checked || [];
@@ -177,8 +180,8 @@
           h("span", { className: "ts-rank ts-rank-s", "aria-hidden": "true" }, f.priority),
           h("div", null,
             h("div", { className: "ts-rest-top" }, h("h3", { className: "ts-rest-title" }, h("span", { className: "ts-sr" }, "Finding " + f.priority + ": "), (f.title)),
-              h("span", { className: "ts-conf", "data-kind": f.evidence_level === "observed" || f.evidence_level === "experimentally_verified" ? "measured" : "estimate" }, OPT_STATUS[f.status] || (f.status))),
-            h("dl", { className: "ts-ev" }, [["Evidence", OPT_LEVEL[f.evidence_level] || f.evidence_level], f.scope ? ["Scope", f.scope] : null, f.impact ? ["Size", f.impact] : null, ["Verify by", f.verify]]
+              h("span", { className: "ts-conf", "data-kind": sizeMeasured(f) ? "measured" : "estimate" }, OPT_STATUS[f.status] || (f.status))),
+            h("dl", { className: "ts-ev" }, [["Evidence", optLevel(f)], f.scope ? ["Scope", f.scope] : null, f.impact ? ["Size", f.impact] : null, ["Verify by", f.verify]]
               .filter(Boolean).map(([l, v], i) => h("div", { key: i }, h("dd", null, (v)), h("dt", null, l)))),
             h("p", { className: "ts-do ts-do-s" }, "Consider: ", (f.action)),
             f.risk ? h("p", { className: "ts-fine" }, "Risk: " + (f.risk)) : null,
