@@ -74,7 +74,7 @@ def test_missing_required():
 def test_missing_tokens_are_null_not_zero(tmp_path):
     sdk.record(ev(input_tokens=0), tmp_path)
     (row,) = rows(tmp_path)
-    assert row[16] == 0 and row[17:] == (None,) * 6  # four token fields and the two split columns
+    assert row[16] == 0 and row[17:] == (None,) * 7  # four token fields, the two split columns and the setup
 
 
 def test_layout_idempotent_and_timing(tmp_path):
@@ -200,7 +200,9 @@ def test_agent_in_export_and_summary_not_in_hermes_views(tmp_path, capsys):
     assert [r['profile'] for r in sources.latest_main_by_profile(home)] == ['default']
     assert sources.load_sessions(home) == {}
     code, out = run(['context', '--json', '--home', str(home)], capsys)
-    assert 'agent:bot' not in out.out
+    said = json.loads(out.out)  # an SDK agent is named as unread: its events do not say which context a call is in
+    assert [c['profile'] for c in said['chats']] == ['default']
+    assert [(u['profile'], u['reason']) for u in said['unread']] == [('agent:bot', sources.SDK_CONTEXT)]
 
 
 # --- CLI ---------------------------------------------------------------------------------------------------------------

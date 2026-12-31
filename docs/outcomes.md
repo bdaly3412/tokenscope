@@ -51,13 +51,13 @@ whether `check` would accept it (exit 3 when missing or invalid).
 | Rule | Observed value |
 | --- | --- |
 | `weighted_5h` / `weighted_day` / `weighted_week` | weighted units in the rolling 5 h / 24 h / 7 d window (all routes; `routes` entries use one provider) |
-| `context_pct` | context of the latest main call as a percent of the meter cap (`tokenscope alert --cap`); unknown when that call reported no prompt size or is older than `--context-max-age-hours` (default 24) |
+| `context_pct` | the fullest fresh main chat of those `tokenscope context` shows, for every agent, as a percent of its context size ([rules](context-alert.md#context-status)); the reason names its profile and session. Fresh means read within `--context-max-age-hours` (default 6). Subagent calls never count. Unknown when no chat is fresh. Also unknown, unless a fresh chat already breaches, while a recently active ledger has no reading (no prompt size, SDK or OTLP events, session record not found). `--profile` narrows the ledgers |
 | `cache_rebuilds_per_day` | calls in the last 24 h that wrote >= 30,000 cache tokens; unknown if any call that day has no `cache_write_tokens` (unless the known calls already breach) |
 | `waste_tokens_per_day` | `waste` finding tokens for the last 24 h, heuristic findings excluded; findings can overlap, so read it as an upper bound |
 
 Each rule is `ok` (observed <= limit), `breach` (observed > limit) or `unknown`, with `observed`, `limit` and a one-line
 `reason`. Unknown means no data: no ledger rows in the last 7 days (or none for that route), no context reading,
-`cache_write_tokens` not recorded, or waste without a readable `state.db`. Unknown is never treated as zero. A
+`cache_write_tokens` not recorded, or waste whose tool output was not all read. Unknown is never treated as zero. A
 quiet day with ledger rows older than 24 h is a real 0. Weighted rules count every attempt, failed calls included. Missing usage gives an interval ([measurement.md](measurement.md)): the rule is `ok` only if the most it could be is within the limit, `breach` if the least it could be is above it, and otherwise `unknown`, with `observed_max` and `headroom_per_unknown_call` (what each unreported call may have used without breaking the limit).
 
 `state` says why a rule has its status:
@@ -70,9 +70,7 @@ quiet day with ledger rows older than 24 h is a real 0. Weighted rules count eve
 | `measurement_unavailable` | `unknown` | something the rule needs was not recorded or could not be read |
 
 So on a new ledger `--strict` exits 4 for a weekly rule until every profile has a week of history; start with `--max-5h`
-or `--max-day`, or leave a new profile out with `--profile`. The waste rule reads tool results from `state.db` only: a
-profile with calls in the last 24 h and no readable `state.db`, which includes every `agent:` profile, leaves it unknown
-unless the waste that was seen already breaches.
+or `--max-day`, or leave a new profile out with `--profile`. The waste rule reads tool results as `waste` does ([mcp.md](mcp.md) lists where from). It is unknown unless the output of every session with calls in the last 24 h was read (Hermes `state.db`, Claude Code transcripts, Codex and OpenCode files), unless the waste that was seen already breaches. A profile with no reader (an SDK or OTLP agent) leaves it unknown. `budgets suggest` leaves out, and counts as unknown, every period whose output was not all read.
 
 | Exit | Meaning |
 | --- | --- |
@@ -113,6 +111,10 @@ the call is never added as 0. A task with some such calls is counted in `partial
 `unknown_usage`. Both stay in the group, `lower_bound` is true, and every cost is then "at least" (not when it holds calls
 tied by time only: see [measurement.md](measurement.md#tasks)). Failed attempts count as
 calls. A task on a session id that several profiles use (in their ledgers or their `state.db` files) is unjoined.
+
+**Calls that were never recorded.** Use of a task's session that its source counted and [stored no call for](measurement.md#calls-that-were-never-recorded)
+raises the upper bound of its cost. The task is counted in `tasks_with_capture_gap`, the cost is a lower bound and `capture` says which
+ledgers were compared with a total.
 
 **Coverage.** A task that began before its profile's first ledger row (also because retention removed its first calls), or
 that includes a recorded session without rows, is a lower bound (`partly_recorded_tasks`). Session starts come from

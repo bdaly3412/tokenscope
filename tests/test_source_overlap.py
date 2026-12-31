@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from tokenscope import claudecode, codex, core, opencode, otel, sdk, source_overlap
+from tokenscope import claudecode, codex, core, dashboard_data, opencode, otel, sdk, source_overlap
 from tokenscope.cli import main
 from test_claudecode import SID, T0, asst, write
 from test_codex import meta, ctx, use as codex_use, write as write_codex
@@ -502,3 +502,72 @@ def test_a_replayed_hermes_hook_adds_nothing(tmp_path):
     with pytest.raises(AssertionError):  # core.record returns False: the replay has the same event id
         by_hermes(tmp_path, home, row)
     assert len(rows_of(db)) == 1
+
+
+FOUR = ('cc-', 'cx-', 'oc-', 'otlp-')
+
+
+def health_of(home, capsys):
+    assert main(['health', '--home', str(home), '--json']) == 0
+    return json.loads(capsys.readouterr().out)['possible_duplicates']
+
+
+def copies(home, placed):
+    """One request recorded once for each (ledger, event id prefix)."""
+    row = call()
+    for i, (agent, prefix) in enumerate(placed):
+        assert record_other(home, agent, row, event_id=f'{prefix}{i}', request_id=None)
+
+
+@pytest.mark.parametrize('layout', ['one ledger', 'across'])
+@pytest.mark.parametrize('prefixes', [('cx-', 'otlp-'), ('cx-', 'oc-', 'otlp-'), FOUR], ids=['two', 'three', 'four'])
+def test_health_counts_each_possibly_duplicated_row_once(tmp_path, layout, prefixes, capsys):
+    """In one ledger native formats are only compared with OTLP, so their pairs are fewer than their rows (#198)."""
+    copies(tmp_path, [('bot' if layout == 'one ledger' else f'bot{i}', p) for i, p in enumerate(prefixes)])
+    assert health_of(tmp_path, capsys) == {'state': 'possible_overlap', 'rows': len(prefixes)}
+    assert main(['health', '--home', str(tmp_path)]) == 0
+    assert f'({len(prefixes)} rows each match at least one other row)' in capsys.readouterr().out
+
+
+def test_one_agent_selected_counts_only_its_matched_rows(tmp_path, capsys):
+    """The other row of a match may be in any ledger, but only the selected agent's rows are its number."""
+    copies(tmp_path, [('bot', 'cx-'), ('second', 'cc-')])
+    assert record_other(tmp_path, 'alone', call(input_tokens=500), event_id='cx-alone', request_id=None)
+    for name, expected in (('bot', {'state': 'possible_overlap', 'rows': 1}), ('alone', {'state': 'none_detected', 'rows': 0})):
+        assert main(['health', '--home', str(tmp_path), '--profile', 'agent:' + name, '--json']) == 0
+        assert json.loads(capsys.readouterr().out)['possible_duplicates'] == expected
+        shown = dict(dashboard_data.data_health(tmp_path, ['agent:' + name], 30)['sections'])['Possible double counting']
+        assert ('(1 row matches' in shown[0]) == (expected['rows'] == 1), shown
+    assert main(['health', '--home', str(tmp_path), '--profile', 'agent:bot']) == 0
+    assert '(1 row matches at least one other row)' in capsys.readouterr().out
+    assert health_of(tmp_path, capsys)['rows'] == 2
+
+
+def test_a_row_matched_in_its_ledger_and_across_counts_once(tmp_path, capsys, monkeypatch):
+    copies(tmp_path, [('bot', 'cx-'), ('bot', 'otlp-'), ('second', 'cc-')])
+    assert health_of(tmp_path, capsys)['rows'] == 3
+    report = doctor(sdk.ledger_path(tmp_path, 'bot'), capsys, monkeypatch)
+    assert report['possible_source_overlap']['matched_rows'] == 2
+    assert report['possible_cross_ledger_overlap']['matched_rows'] == 3
+
+
+@pytest.mark.parametrize(('prefixes', 'rows', 'pairs'), [
+    (('cx-', 'otlp-', 'otlp-', 'otlp-'), 4, {'codex/otlp': 1, 'otlp/otlp': 2}),
+    (('cx-', 'cx-', 'cx-', 'otlp-'), 4, {'codex/otlp': 3}),
+    (('otlp-', 'otlp-', 'otlp-'), 3, {'otlp/otlp': 2}),
+    (('cx-', 'sdk-', 'sdk-', 'sdk-'), 4, {'codex/other-id': 1}),
+    (('cx-', 'oc-'), 0, {}),  # two native formats in one ledger are not compared
+])
+def test_matched_rows_include_every_partner(tmp_path, prefixes, rows, pairs, capsys, monkeypatch):
+    copies(tmp_path, [('bot', p) for p in prefixes])
+    check = doctor(sdk.ledger_path(tmp_path, 'bot'), capsys, monkeypatch)['possible_source_overlap']
+    assert check['matched_rows'] == rows and found(check) == pairs
+
+
+def test_partners_looked_for_later_stay_inside_the_comparison_limit(tmp_path, capsys, monkeypatch):
+    copies(tmp_path, [('bot', p) for p in ('cx-', 'sdk-', 'sdk-', 'sdk-')])  # other-id rows are not paired with each other
+    monkeypatch.setattr('tokenscope.source_overlap.COMPARISON_LIMIT', 1)  # enough for the pair, not for every partner
+    check = doctor(sdk.ledger_path(tmp_path, 'bot'), capsys, monkeypatch)['possible_source_overlap']
+    assert found(check) == {'codex/other-id': 1}
+    assert check['matched_rows'] == 2 and check['state'] == 'possible_overlap'
+    assert check['limits_hit'] == [{'limit': 'comparisons', 'max': 1, 'skipped': 2, 'by_pair': {'codex/other-id': 2}}]

@@ -27,14 +27,34 @@ One JSON object per LLM call. Unknown keys are rejected. A missing field is stor
 | `reasoning_tokens` | no | Part of `output_tokens` |
 | `cache_write_5m_tokens`, `cache_write_1h_tokens` | no | The cache-write TTL split (a 1h write costs more than a 5m one). Omit when unknown: NULL is stored, never 0. When `cache_write_tokens` is also given, a given part must not exceed it and both parts must add up to it |
 | `finish_reason` | no | Identifier; `kind` main only, as is `first_chunk_at` |
+| `config_version` | no | Your own name for the configuration this call ran with, such as a commit id. [History](#history) uses it |
+| `agent_version`, `effort`, `permission_mode`, `sandbox`, `mode`, `cache_ttl`, `instructions` | no | Other parts of the setup, in your own words. Identifiers of at most 64 characters: send a hash of instructions, not the text |
+| `mcp_servers`, `context_window` | no | Integers: how many MCP servers were there, and the size of the context window |
+| `project` | no | Identifier of the project the session worked on. Without it history cannot tell whether the work was the same |
+
+The last four rows are new: versions before them reject an event that has them.
 
 Providers that report uncached input separately (for example Anthropic's `input_tokens`) must send `uncached + cache_read + cache_write` as `input_tokens`. Inconsistent values (cache tokens above the total, `ended_at` before `started_at`, ...) are rejected, never fixed up. Integers are 0 to 2147483647.
 
 ## Storage
 
-`<home>/tokenscope/agents/<agent>/tokenscope/ledger.sqlite3`, with `<home>` as for the other commands (`--home`, `TOKENSCOPE_HOME`, `HERMES_HOME` root, default Hermes home). An agent directory is shaped like a profile directory, and the `requests` table is the same one the observer writes (stream timing goes in `request_timing`). Reports show agents as `agent:<name>` (a colon cannot occur in a Hermes profile name) in summary, report, export, check, outcomes, latency and the other usage commands. Hermes-specific views (context meter, handoff, cachebust, experiments, state.db joins) leave them out. An empty `<agent dir>/tokenscope/exclude` file leaves an agent out of reports, as for profiles. `--profile agent:NAME` selects one.
+`<home>/tokenscope/agents/<agent>/tokenscope/ledger.sqlite3`, with `<home>` as for the other commands (`--home`, `TOKENSCOPE_HOME`, `HERMES_HOME` root, default Hermes home). An agent directory is shaped like a profile directory, and the `requests` table is the same one the observer writes (stream timing goes in `request_timing`). Reports show agents as `agent:<name>` (a colon cannot occur in a Hermes profile name) in summary, report, export, check, outcomes, latency and the other usage commands. Hermes-specific views (the context alert, handoff, cachebust, experiments, state.db joins) leave them out. The context status names an SDK agent without a size: events do not say which context a call belongs to. An empty `<agent dir>/tokenscope/exclude` file leaves an agent out of reports, as for profiles. `--profile agent:NAME` selects one.
 
-Retention matches Hermes ledgers (`TOKENSCOPE_RETENTION_SECONDS`, default 7 days): each write prunes one bounded batch of expired rows from that agent's ledger, so an agent that stops recording keeps its last rows until it writes again. The ledger size cap (`TOKENSCOPE_MAX_BYTES`, default 64 MiB) applies, and a write beyond it fails rather than dropping data. Writes commit agent by agent: when one agent's ledger fails, agents written before it keep their rows; rerunning the same input is safe (idempotent). Agent names are Hermes-style ids (`[a-z0-9][a-z0-9_-]{0,63}`) and Windows device names (`con`, `nul`, `com1`, ...) are refused; a directory under `tokenscope/agents/` with any other name is ignored by reports.
+Events you record are kept as in Hermes ledgers (`TOKENSCOPE_RETENTION_SECONDS`, default 7 days from receipt): each write prunes one bounded batch of expired rows from that agent's ledger, so an agent that stops recording keeps its last rows until it writes again. The ledger size cap (`TOKENSCOPE_MAX_BYTES`, default 64 MiB) applies, and a write beyond it fails rather than dropping data. Writes commit agent by agent: when one agent's ledger fails, agents written before it keep their rows; rerunning the same input is safe (idempotent). Agent names are Hermes-style ids (`[a-z0-9][a-z0-9_-]{0,63}`) and Windows device names (`con`, `nul`, `com1`, ...) are refused; a directory under `tokenscope/agents/` with any other name is ignored by reports.
+
+### Calls read from an agent's own files
+
+`ingest claude-code`, `ingest codex` and `ingest opencode` read files that can be read again. What they store follows from those files and the clock, not from how often they ran:
+
+- A call is kept for 90 days, the longest range the dashboard offers, counted **from the call**, not from the ingest. Whole UTC days are kept, so calls expire once a day. An older call is not stored at any run; `skipped.older_than_kept` counts it.
+- A stored call stays for its 90 days even if the agent deletes its file earlier.
+- `TOKENSCOPE_RETENTION_SECONDS`, when set, replaces the 90 days, exactly. A longer time brings back the calls the files still hold, a shorter one deletes at the next ingest. `TOKENSCOPE_STUDY=1` deletes nothing. Set them for every process that ingests, plugins included.
+- The first full ingest passes calls of up to 400 days through the ledger to the [daily history](history.md). Calls are always added to the history before they are deleted.
+- **At the byte limit the newest calls stay.** The oldest eighth is deleted, nothing older is stored from then on, and every ingest and every report whose window reaches further back says so. A lower limit does the same at the next ingest with new calls. A higher `TOKENSCOPE_MAX_BYTES` brings the calls back. In study mode the ingest fails instead.
+
+A call takes about 0.4 KB, and SQLite's write-ahead log is reserved for, so the default 64 MiB holds about 75,000 to 80,000 calls: 90 days at up to 800 calls a day, or about 38 days at 2,000 (measured on synthetic data). `TOKENSCOPE_MAX_BYTES=201326592` (192 MiB) is enough for 90 days at 2,000 a day.
+
+A call that the OTLP receiver recorded first stays as long as its transcript's call would. Other OTLP and SDK events keep the 7 days.
 
 ## Idempotency
 
@@ -44,7 +64,7 @@ If the same agent is also recorded by `ingest claude-code` or `ingest otlp`, sen
 
 ## Privacy
 
-Only identifiers, numbers and timestamps are stored. Strings that are not identifiers (spaces, URLs, over 256 characters) and unknown keys are rejected, and a rejection message never repeats the value. There are no fields for prompts, responses, account ids or money (weighted units are a proxy, not cost). Validation is by shape, not meaning: an identifier may contain `@`, `:` and `/`, so an email or a key-shaped string sent in `session_id` or `model` would be stored as given. Send opaque ids there, never an email, account id or secret.
+Only identifiers, numbers and timestamps are stored. Strings that are not identifiers (spaces, URLs, over 256 characters) and unknown keys are rejected, and a rejection message never repeats the value. The setup fields and `project` are stored as sent. There are no fields for prompts, responses, account ids or money (weighted units are a proxy, not cost). Validation is by shape, not meaning: an identifier may contain `@`, `:` and `/`, so an email or a key-shaped string sent in `session_id` or `model` would be stored as given, as would one in a setup field. Send opaque ids there, never an email, account id or secret.
 
 ## Python
 
@@ -74,7 +94,24 @@ sdk.record({..., 'task_id': 'ship.tests'})                     # also sdk.track(
 sdk.bind_task('ship.tests', 'agent:codex', session=thread_id, attempt=2, agent_version='0.178', config_version='sha-a1')
 ```
 
-`bind_task` takes `session` (optionally with `start` and `end`), `events=[event ids]`, or `start` and `end` alone, which ties by time only and is reported as inferred. `define_task` and `bind_task` write to `<home>/tokenscope/tasks.jsonl` and raise when they cannot; unlike `track`, do not call them where an exception would break the measured call. The agent and configuration versions belong to a binding, not to an event. An event that is not stored, because another source recorded the request first, does not pass on its `task_id`: bind the stored call instead.
+`bind_task` takes `session` (optionally with `start` and `end`), `events=[event ids]`, or `start` and `end` alone, which ties by time only and is reported as inferred. `define_task` and `bind_task` write to `<home>/tokenscope/tasks.jsonl` and raise when they cannot; unlike `track`, do not call them where an exception would break the measured call. The versions given here belong to the binding. An event that is not stored, because another source recorded the request first, does not pass on its `task_id`: bind the stored call instead.
+
+The versions of a binding describe an attempt at a task. [History](#history) does not read them: send `config_version` with the event.
+
+## History
+
+`tokenscope history` [compares two periods](history.md) for an SDK agent as for any other. The same result from Python:
+
+```python
+sdk.record({..., 'session_id': 's1', 'project': 'shop', 'agent_version': '2.1.0', 'config_version': 'sha-b2'})
+sdk.update_history()                             # {'agent:my-bot': 'updated'}: at least weekly, before calls expire
+d = sdk.history(profile='agent:my-bot', days=28) # what `tokenscope history --json` prints; only reads
+d['answer'], d['configuration'][0]['answer'], d['configuration'][0]['reasons']
+```
+
+`answer` says whether the agent got more efficient, `configuration` whether that can be tied to its [configuration](history.md#is-my-configuration-more-efficient). For a yes or no, send `session_id`, `project`, `agent_version` and `config_version` with every call, and [record outcomes](outcomes.md). Change `agent_version` when your code changes and `config_version` when only the configuration does; if both change at once, the two cannot be told apart. Leave a field out when you do not know it: that is counted as not recorded.
+
+`days` is a whole number from 7 to 180. `update_history` gives `updated`, or why a file was not, for each ledger, and raises for none of them. The setup of a call is kept as it was first sent; sending the event again adds one only if it had none.
 
 ## Health
 

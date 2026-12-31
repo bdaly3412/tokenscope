@@ -54,7 +54,37 @@ hermes tokenscope alert on --auto-file on        # also write the git-facts file
 hermes tokenscope alert --cap 200000 --soon 150000 --now 180000   # match your model's context window
 ```
 
-`--cap` is the size the meter treats as 100%; the dashboard, desktop tab and `context` command all read it.
+`--cap` is the size the meter treats as 100%; the dashboard, desktop tab and `context` command all read it. For other agents see [Context status](#context-status).
+
+## Context status
+
+`tokenscope context`, the standalone dashboard and MCP `context_waste` show the latest main chat of each ledger: Hermes
+profiles (the three that lead), Claude Code, Codex and OpenCode. The size is the prompt size of the chat's latest
+successful main call. It is only as fresh as the last ingest, so every reading carries its time. A reading over 6 hours
+old is `idle` and is never a warning.
+
+A subagent's call is never the chat's:
+
+| Source | How a subagent is told apart |
+|---|---|
+| Hermes | `state.db`: the session's `source` is `subagent` or its `model_config` names `_delegate_from`. A session without that record counts as a chat |
+| Claude Code | subagents share the session id, so only a call found in the session's own transcript counts |
+| Codex | the thread's rollout header has a `subagent` source |
+| OpenCode | the session table's `parent_id` |
+| SDK, OTLP | the events do not say, so no size is shown |
+
+The agent's files are read at report time from their default folders (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
+`OPENCODE_DATA_DIR` move them). When the session's record is not there, no size is shown and the reason is.
+
+**Context size.** A Hermes profile uses `cap`, `soon` and `now` above, as the alert does. For another agent the size
+is, in this order:
+
+1. `context_windows` in `<home>/tokenscope/limits.json` (`{"context_windows": {"exact-model-name": 200000}}`).
+2. Codex only: the `model_context_window` field of the `token_count` lines Codex itself wrote for that thread.
+3. Otherwise `cap` (160K unless set), reported as the default. TokenScope ships no table of model sizes.
+
+With a size from 1 or 2 the hand-off points keep the same share of it as `soon` and `now` have of `cap` (75% and about
+94% by default).
 
 ## Drafted session-handoff skill text (not installed)
 

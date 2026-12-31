@@ -6,7 +6,7 @@ verified: 2026-12-30 54e88ae
 title: history
 description: Daily aggregates that outlive the ledger, and this period against the one before.
 files: [tokenscope/history.py]
-tests: [tests/test_history.py]
+tests: [tests/test_history.py, tests/test_history_config.py]
 ---
 
 # history
@@ -15,15 +15,18 @@ tests: [tests/test_history.py]
 
 ## Why this shape
 
-The ledger keeps seven days. Sums are grouped by which counters were reported, so a group behaves as one row in `tokenscope/measure.py:bounds` and nothing missing becomes 0. The report turns groups back into rows and hands them to `experiment.py`, so there is no second set of rules.
+The ledger keeps seven days, 90 for ingested files. Sums are grouped by which counters were reported, so a group behaves as one row in `tokenscope/measure.py:bounds` and nothing missing becomes 0. The report turns groups back into rows and hands them to `experiment.py`, so there is no second set of rules.
 
 ## Shape
 
 - Store: `tokenscope/history.py:path_of`, schema steps in `tokenscope/history.py:STEPS` (never edit a released one). `tokenscope/history.py:_writer` is one transaction and refuses a newer, damaged or foreign file.
-- `tokenscope/history.py:roll` adds the ledger; `tokenscope/history.py:_roll_day` rewrites a day while all its rows exist and only adds once one is gone.
-- Loss: `tokenscope/history.py:_roll` compares the ledger's `pruned` and `dropped` counters with the rows it saw go. A gap is never removed: `tokenscope/history.py:GAPS`.
-- Limits: `tokenscope/history.py:_trim`.
-- Report: `tokenscope/history.py:Record` rolls the newest rows into a copy in memory; `tokenscope/history.py:_rows` and `tokenscope/history.py:_calls` make rows; `tokenscope/history.py:build` withholds.
+- `tokenscope/history.py:roll` adds the ledger; `tokenscope/history.py:_roll_day` rewrites a day while all its rows exist and only adds once one is gone. `seen` holds a digest per counted call for as long as the day is kept, so late calls are told from counted ones; without it (`NULL`) the day is closed and any row marks it `late`.
+- Loss: `tokenscope/history.py:_roll` compares the ledger's `pruned` and `dropped` counters with the rows it saw go. A gap is never removed: `tokenscope/history.py:GAPS`. How far a gap reaches is `tokenscope/history.py:_kept_since`, which for files reads what the ledger notes about deletions (`tokenscope/sdk.py:file_meta`, `tokenscope/sdk.py:LIVE_AT`).
+- Limits: `tokenscope/history.py:_trim` gives up digests older than `tokenscope/history.py:CLOSE_DAYS` before it deletes whole days.
+- Projects: `tokenscope/projects.py:Folders.stamp`; `tokenscope/history.py:roll` makes the key. A stored one without a colon is a hash of a name, from before.
+- Settings: a Hermes profile's are a change log (`tokenscope/history.py:_roll_config`); other agents' come with each call and are counted per day and value (`tokenscope/history.py:_put`, table `setup`). `tokenscope/history.py:_settings` gives both one shape.
+- `tokenscope/history.py:_configuration` judges one profile and never credits a change of version, model or project; `tokenscope/history.py:_moved` is three-valued, None when unknown calls decide.
+- Report: `tokenscope/history.py:Record` rolls the newest rows into a copy in memory; `tokenscope/history.py:_rows` and `tokenscope/history.py:_calls` make rows; `tokenscope/history.py:build` withholds, also for known gaps in what was recorded (`tokenscope/capture.py:load`).
 
 ## Connected to
 
@@ -42,4 +45,5 @@ The ledger keeps seven days. Sums are grouped by which counters were reported, s
 | Surface | Role |
 |---|---|
 | [cli](../surfaces/cli.md) | `history` reads, `history update` writes |
+| `tokenscope/sdk.py:history`, `tokenscope/sdk.py:update_history` | the same from Python |
 | Hermes plugin, `ingest`, `init`, `otlp-receiver` | write |

@@ -1,87 +1,108 @@
-# TokenScope profiler review
+# Dashboard redesign: directions, choice and build plan
 
-[Matched screenshots](profiler-evidence/index.html) · [Method and scripts](profiler-evidence/README.md) · [Design system](../DESIGN.md)
+[Design standard](../DESIGN.md) · [How the page works today](dashboard-standalone.md) · issue #203
 
-## Audit and decision
+Status, 2026-12-31: built. The page follows `DESIGN.md`, every step below is done, and what nobody has checked yet is [at the end](#checked-and-not-checked).
 
-Starting revision `9745b80` includes trial integrity work beyond main. All three clients shipped as continuous reports. Standalone placed up to three advice columns before consumption. More findings lost their action when collapsed into short summaries. A developer had to expand a table and mentally compare sessions. Both Hermes surfaces placed usage below two recommendation lists. The SDK, React section components, staged queries, scope checks, evidence qualifiers, native disclosures and read-only DOM rendering were worth preserving.
+## What was wrong
 
-The data path runs from successful SQLite requests through sources, breakdown and dashboard_data. Standalone serves local files and JSON through webdash. Hermes routes enforce host scope independently. Tool results come from a separate scan. The optimisation engine already distinguishes inference, alternative causes, risks and ways to verify a change. It cannot supply a reliable common savings amount. Preserve its evidence, actionability and breadth ordering, show affected scope, and link to related reports without attributing causality to the top session.
+Seen on the page as shipped, with 14 days of demo data at 1440 and 390px:
 
-### Three directions considered
+- **Nothing leads.** Seven bordered panels of the same weight under six headings of the same size. The largest number has no trend or comparison beside it.
+- **One chart carries the page, and it does not answer much.** Daily bars have one colour, so they show how much but not who. Agents are in a separate panel without time, the cache in a third at the bottom, on a 0 to 100% axis where 14 days look like one flat line.
+- **Prompt growth is hard to read.** The two session charts show black bars with thin orange tips, unevenly spaced because 47 of 65 calls are drawn. The sample can leave out the calls that matter: session `c74c6601` had three cache rebuilds and none of them was in it.
+- **Small monospace text does most of the work**, in notes, labels, legends and values alike.
+- **Space is spent on empty panels**, because panels in a row are stretched to equal height. On a wide window the context meter shrinks to nothing next to its own label.
 
-Heuristic assessment, not user ratings. Higher is better except build effort.
+## Four references
 
-| Direction | Usability | Visual hierarchy | Density | Originality | Depth | Accessibility | Effort | Speed | Upkeep |
-|---|---|---|---|---|---|---|---|---|---|
-| Recommendation inbox with evidence drawer | Strong for triage | Strong | Medium | Medium | Medium | Focus management | Medium | Fast | Medium |
-| Full-window trace viewer with linked panes | Expert oriented | Strong | High | High | High with trace IDs | Hard at zoom | High | More layout work | High effort |
-| Continuous report with linked evidence and matched traces | Strong for both | Strong | High | Medium | High within recorded data | Native flow | Medium | Bounded | Low effort |
+These notes come from published product documentation and design articles. No live product screens were opened for them, so nothing here is a claim about exact measurements or colours.
 
-Selected the continuous report. The inbox buried the scale of the workload. A full trace workspace required relationships that several importers never record. The selected design keeps the diagnosis and its denominator available together, and retains native scroll, search and keyboard controls.
+| Reference | What it does well | What we take | What we leave |
+|---|---|---|---|
+| **Vercel**, [Observability overview](https://vercel.com/changelog/overview-page-in-observability) | One page brings the key metrics of several products together, and each metric is the way into its own detail. | Few leading figures, then a path from each to its evidence. A quiet ink-on-white interface where the data has the colour. | A dashboard per product. We have one subject, so detail stays on the page. |
+| **Linear**, [Insights](https://linear.app/docs/insights), [dashboards](https://linear.app/now/dashboards-best-practices) and [design refresh](https://linear.app/now/behind-the-latest-design-refresh) | A scatter plot of single issues, where a point leads to the issue and to its row in the table. Navigation was dimmed and borders were reduced so the work area leads. Key numbers are paired with a simple trend. | Sessions as dots that open their detail. Fewer borders, a header that recedes, rows in place of cards. | Configurable measures and slices. |
+| **PostHog**, [web analytics](https://posthog.com/docs/web-analytics/dashboard) and [trends](https://posthog.com/docs/product-analytics/trends/charts) | Every headline figure stands beside the previous period. A click on a row filters the whole dashboard. A dotted line marks a period that is still being collected. | Comparison next to the total. The legend is the table of totals and the filter. Today is marked as still running. | A builder for charts. |
+| **Grafana**, [time series](https://grafana.com/docs/grafana/latest/visualizations/panels-visualizations/visualizations/time-series/) and [dashboard troubleshooting](https://grafana.com/docs/grafana/latest/visualizations/dashboards/troubleshoot-dashboards/) | Panels over one time range can share a crosshair. Joining points across a gap is a deliberate setting, and its documentation says that connected lines can deceive. | One time axis for several measures, one selection through all of them. Gaps stay gaps, limits are drawn as lines. | A wall of panels, and a second y axis. |
 
-### Reference decisions
+## Three directions
 
-Public documentation, indexed screenshot material and source review informed these decisions. No paid libraries or authenticated product sessions were used.
+All three were built as self-contained pages with the numbers of `tokenscope demo --days 30`, read through the dashboard's own data functions for 14 days, and looked at in light and dark at 1440 and 390px.
 
-| Reference | Decision for TokenScope |
+![Three mock-ups side by side: a written report, a shared timeline with a day panel, and a list of sessions](img/dashboard-directions.png)
+
+*Left to right: Briefing, Timeline, Sessions. Demo data.*
+
+| | Briefing | **Timeline (chosen)** | Sessions |
+|---|---|---|---|
+| Idea | A written report. Each section is a sentence and one chart that proves it. | One time axis for usage, cache and sessions, with the chosen day read out beside it. | A dense list of sessions by day, filters on the left, the open session on the right. |
+| Answers first | What happened, in words. | When it happened, who did it and what it did to the cache. | Which session it was. |
+| Best for | Someone who looks once a week, or shares a summary. | Someone who comes back to see what changed. | Someone who already knows they are looking for one session. |
+| Weak at | Exploring: there is nothing to select. The sentences need many rules to stay true when data is missing. | It asks for a little reading at first, and three lanes are tall on a phone. | The overall picture: usage becomes the header of a list. Findings and context end up in a side panel. |
+| On a phone | Best of the three. | Good, with the day selector fixed above the lanes. | A long list with the detail far below. |
+
+### Why Timeline
+
+- Most questions the page must answer are about time: usage per day by agent, reuse against rebuilds, which sessions grew, before against after. One axis answers them together. On the demo you can see in one look that 19 December had the most rebuilding although it was not the heaviest day. In separate charts you would have to remember dates.
+- It shows gaps honestly at the largest size. A day without a record is an open bracket in all three lanes.
+- It fits what is recorded. Every lane is a daily sum or a session start. It does not need relationships between calls that some agents do not record.
+- It has one clear lead. The rest of the page can then be quiet.
+
+It borrows from the other two. Headings are sentences made from the data, as in Briefing. The session list with growth curves and an open session is the core of Sessions.
+
+### What the others would have given
+
+- **Briefing** would be the easiest to read and the most distinctive, and the best thing to send to someone else. Choose it if the page is mostly read once a week. The cost is exploration, and about ten sentence templates that each need rules for unknown data.
+- **Sessions** would be the fastest tool for finding an expensive session and the closest to Linear. Choose it if most visits start from "what was that session". The cost is that a new user sees a table first, and the API must send every session.
+
+To change the choice, only `DESIGN.md` from "Page order" to "Contracts" and the page change. Colours, type, marks for uncertainty and states hold for all three.
+
+## How it was built
+
+### Data the API did not send
+
+All fields are additive and sent only to the standalone page, so the CLI and the Hermes tab keep their payloads.
+
+| Needed for | Added |
 |---|---|
-| [Linear filters](https://linear.app/docs/filters) and [Dub analytics](https://dub.co/help/article/filter-analytics-by-tags) | Keep one visible scope. Choosing a ranked agent updates all dependent reports. |
-| [Vercel Observability](https://vercel.com/docs/observability) and [Stripe search](https://docs.stripe.com/dashboard/search) | Put totals ahead of diagnostics. Support finding a named agent and opening the relevant report without re-entering scope. |
-| [Raycast actions](https://manual.raycast.com/action-panel) | Put actions alongside the finding. Use native controls to avoid collisions with host shortcuts. |
-| [Datadog trace view](https://docs.datadoghq.com/tracing/trace_explorer/trace_view/) and [Langfuse timeline](https://langfuse.com/changelog/2026-11-20-redesigned-trace-view) | Keep call detail next to the overall shape. Separate ordinal spacing from time. |
-| [Grafana time selection](https://grafana.com/whats-new/2026-01-15-time-range-pan-and-zoom/) | Label the local inspection window and preserve the global date selection. |
-| [Sentry priority](https://docs.sentry.io/product/issues/issue-priority/) | Lead with one reason to investigate, then let the reader inspect evidence and alternatives. |
-| [Speedscope source](https://raw.githubusercontent.com/jlfwong/speedscope/main/src/views/flamechart-view.tsx) | Coordinate chart selection with exact detail. Reject flame widths without reliable parentage and exclusive weights. |
-| [Helicone](https://docs.helicone.ai/getting-started/quick-start) | Separate model and token accounting. Omit price without trustworthy rate coverage. |
-| [Midday source](https://raw.githubusercontent.com/midday-ai/midday/main/apps/dashboard/src/components/sidebar.tsx) | Keep navigation available as report regions settle. Use a compact rail within the existing host. |
-| [Fey](https://fey.com/updates/watchlist) | Watchlist page now announces acquisition. No current interface verified. Use aligned numeric comparisons as a design judgment. |
+| Usage lane | per day and agent: calls, weighted units, calls with unknown usage (`trend`) |
+| Cache lane, before and after | per day: units read from cache, rebuilds, what they wrote, calls that did not report it (`trend`), with the 30K limit of `sessions` |
+| Session lane | the largest prompt and start of every session, up to 1,000, and how many were left out (`sessions.sizes`) |
+| Session detail | every rebuild call beside the evenly spaced sample |
+| Context section | a route of its own, `composition` |
+| Findings | an observed finding whose size is characters / 4 no longer carries the "measured" mark |
 
-[Mobbin](https://mobbin.com/explore/screens/1598facf-55ad-4ba2-9991-305fad5cdeb9), [Screenrove](https://screenrove.com/dashboards/make-product-dashboard), [Refero](https://refero.design/), [SaaSFrame](https://www.saasframe.io/) and [SaaSUI](https://www.saasui.design/analytics-dashboard-design-examples) supplied discovery and layout references only. Public previews varied. Chose a short header and one leading action over promotional banners and repeated cards.
+**The cost of `composition`** was measured before it was added, on synthetic homes and one Linux machine: 0.14 s on the demo at 14 days, 0.5 s on 10,000 sessions without transcripts, 0.9 s on the demo at 90 days, and 2.6 s on 59,600 calls with 184 MB of transcripts. So it is asked for only when the section comes into view, and is cached like the rest. The new daily fields add at most 20 ms to `trend`.
 
-### Engineering choices
+### Different from the plan
 
-No new app dependencies. Native SVG, select, details and table cover both pointer and keyboard exploration. React-specific Radix, shadcn, Visx and Tremor would require a standalone build or separate implementations. TanStack Table and Virtual add state and focus handling for only ten top sessions. ECharts and uPlot add bundle and adapter costs while the graphs fit 90 buckets or 48 calls. Speedscope and Pyroscope assume stack-like data. No third-party code vendored. No package size measurements or licence clearance for future adoption.
+- The comparison in the lead uses the period before the chosen range when it is recorded, and otherwise the last 7 days against the 7 before. The plan had only the second.
+- Findings with the same headline and advice are one row, so two tools with large results are not two findings.
+- Unusual activity is not a section. The day panel says it for the chosen day, and the list opens below the lanes.
+- The data check of #143 is the line under the lead. Its slow part is read when somebody opens it.
 
-Declined a Sankey because project, model and tool totals are parallel or overlapping. Re-read exposure is an estimate and cannot be conserved through a flow. Daily bars plus the baseline assessment retain exact values where a heatmap would need an arbitrary colour scale. The call chart shows measured prompt growth. Identical text, newly introduced context, cache savings, latency and task success cannot be inferred. No session comparison is an experiment verdict.
+### How to look at it
 
-## Validation
+```bash
+python -m tokenscope demo --out demo --days 30
+python scripts/preview_dashboard.py --home demo --days 14 --out page.html
+python scripts/design_tokens.py --check
+```
 
-Final local run of `python -m pytest -q` completed with 1,888 passed and 31 skipped in 224.12s. Ruff checks passed on changed Python files. Node syntax checks and Git whitespace checks passed. The matched gallery decoded all 12 captures at 1440px wide.
+`preview_dashboard.py` puts the shipped page and one home's payloads into a single file that opens without a server. `--drop trend` shows a failed section and `--run` runs a line of JavaScript first, for example to open the agent menu. Use the default 5-day demo with `--days 7` to see unrecorded days and calls without usage. It does not test the server, the security policy or real timing: do that in a browser against `tokenscope dashboard`.
 
-Design review found competing headings and a hidden first action. Reduced the headline hierarchy and kept the leading suggestion visible. Systems review found scope changes could retain stale content, incomplete reports could suggest false precision, and identical session IDs could merge across profiles. Clear prior content, withhold incomplete totals and group standalone session rows by profile plus ID. Performance review found duplicate 24-hour builds and an overflowing tools report. Reuse the same summary and isolate scrolling. These are three review perspectives from one implementer.
+### Checked and not checked
 
-Automated Chromium checks exercised UTC day selection and bar clicks, keyboard evidence expansion, session selection and call inspection, on-demand tool loading, 24-hour filtering, ranked agent selection and Escape. No document overflow at 320, 390, 768 or 1024px in that workflow. Host Tools navigation focused the heading in both themes at desktop size. Host document width stayed at 390px during a narrow check. Axe 4.14.1 returned zero violations on the populated standalone page and scoped host plugin regions in each theme. This does not establish full accessibility, screen-reader usability, native host integration or physical device performance.
+Looked at as pictures, light and dark, at 320, 390, 768, 1024 and 1440px (not every pair): demo data for 5 and 30 days, 8 agents with 40-character names, one SDK agent, only OpenCode, 10,000 sessions over 90 days, usage that nobody reported, a day of zero usage, one ledger and every ledger unreadable, an empty home, failed sections, a chat near its limit, open details and two sessions compared.
 
-Heuristic task paths at 1440px show consumption, leading source and first suggested investigation without navigation. One jump reaches findings, a disclosure reveals reasons, and one jump reaches a preselected comparison. Each session can be changed independently. This meets the two-interaction navigation design goal for visible rail links. The 5/10/10/30/30/60-second comprehension targets remain untested with people.
+`tests/test_dashboard_page.py` runs the whole script under Node on what the server really answers for most of those homes. It opens every disclosure, uses every menu and presses the buttons in the timeline, the sessions and the context tabs.
 
-## Performance
+**Nobody has checked** the page in a real browser under the real security policy: keyboard only, a screen reader, forced colours, 200% zoom, touch, printing, scrolling with the sticky bar, and the timings against the budgets in `DESIGN.md`. The pictures come from a previewer that has no server.
 
-Windows, Chromium, 7-day scope. Medians before → after, milliseconds except where marked. Exact ledger counts across synthetic profiles. Three fresh processes per side, three warm reloads per process. Seven pairs at 10k to examine variance. Process-cold includes browser navigation from an already listening server, without flushing filesystem caches. Head and chart indicate first populated DOM, complete indicates all initial sections settled. Neither is a formal time-to-interactive metric.
+### The Hermes tab and the desktop tab
 
-| Calls | Head | Daily chart | Complete | Warm | Filter 7d → 24h |
-|---|---|---|---|---|---|
-| 1k | 212 → 227 | 187 → 204 | 310 → 326 | 33 → 37 | 65 → 77 |
-| 10k | 333 → 335 | 226 → 225 | 552 → 606 | 33 → 38 | 131 → 132 |
-| 100k | 604 → 616 | 409 → 423 | 821 → 807 | 33 → 37 | 246 → 195 |
-| 1M | 2294 → 2114 | 1737 → 1612 | 2344 → 2170 | 32 → 38 | 1198 → 1110 |
+They keep their layout and the look of their host. One thing carried over: a finding that was observed but whose size is estimated no longer has the "Measured" mark there. Not carried over: usage by agent and day, the cache and session lanes, and one row for findings with the same advice. Those need the new daily fields in the Hermes payload and a design inside the host theme, which is a change of its own.
 
-| Calls | Server peak MB | Post-load MB | CPU seconds | Session jump + two frames | Largest scrolling gap |
-|---|---|---|---|---|---|
-| 1k | 58 → 58 | 55 → 55 | 0.66 → 0.70 | 29 → 26 | 17.5 → 18 |
-| 10k | 85 → 85 | 75 → 75 | 1.16 → 1.22 | 31 → 31 | 17.5 → 18 |
-| 100k | 88 → 87 | 77 → 76 | 1.89 → 1.77 | 32 → 32 | 17.8 → 17.6 |
-| 1M | 142 → 138 | 110 → 121 | 6.70 → 6.17 | 31 → 31 | 17.5 → 17.6 |
+## Before this redesign
 
-Warm time increased 4–6ms. The 10k complete median increased 54ms, about 10%. Investigate secondary report scheduling if that persists. At 1M post-load memory rose 11 MB despite a lower peak. CPU is cumulative server time including startup. Post-load is sampled after scrolling, before cache expiry. Browser RSS, long-idle memory, system CPU utilisation, isolated chart paint and table-only scrolling were not measured. Small samples and background load prevent attributing speed gains to the redesign.
-
-Desktop harness with real router and stub SDK, default profile only, three cold runs and six reopens. At 10k cold was 124 → 131ms, warm 17 → 18ms. At 1M cold was 205 → 195ms, warm 18 → 17ms. The selected profile covers a subset of each home. These numbers do not reproduce the [historical v0.9 benchmark](performance-report-v0.9.0.md) with 997,252 rows, indexed messages, 257ms backend, 1.1–1.3s desktop and 134 MB server peak. The [pilot](pilot-report.md) reconciled 2,214 successful main calls from eligible closed sessions against Hermes accounting. Neither historical result is a current acceptance test.
-
-## Change map
-
-- `tokenscope/web/` contains the standalone information architecture, visual tokens, charts, comparisons, links and lazy tools.
-- `tokenscope/{breakdown,dashboard_data,webdash}.py` provide bounded call samples and session totals for standalone plus the 24-hour summary reuse.
-- `dashboard/dist/` and `desktop/plugin.js` contain the embedded layouts and jump controls.
-- Tests cover heading and section order, session identity, sample limits and missing values. Documentation covers both dashboard entry points, standards, captures and reproduction.
-
-Rollback base is `9745b80`.
+An earlier review chose one continuous report over an inbox of recommendations and a trace viewer, and set the look this one replaces. Its [screenshots](profiler-evidence/index.html), [method and raw timings](profiler-evidence/README.md) are kept. Its medians on one Windows machine are the ones to compare with: at 10,000 calls the page was complete in 606 ms cold and 38 ms warm, at one million in 2,170 ms and 38 ms, with a server peak of 138 MB. The full text is in the Git history of this file.

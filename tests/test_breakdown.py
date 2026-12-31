@@ -266,3 +266,47 @@ def test_dashboard_comparison_separates_identical_session_ids_by_profile():
     assert report['total_sessions'] == 2
     assert {s['profile']: s['tokens']['input_tokens'] for s in report['sessions']} == {'first': 20, 'second': 50}
     assert all('points' not in s for s in breakdown.sessions_report(rows, {})['sessions'])
+
+
+def test_rebuild_calls_are_always_among_the_points_of_a_session():
+    rows = [bare(event_id=str(i), started_at=T0 + i, input_tokens=100_000, output_tokens=1, cached_input_tokens=0,
+                 cache_write_tokens=40_000 + i if i in (3, 101, 102) else 0) for i in range(200)]
+    s, = breakdown.sessions_report(rows, {}, profile_calls=True)['sessions']
+    assert s['cache_rebuilds'] == 3 and {4, 102, 103} <= {p['call'] for p in s['points']}  # none falls on the even sample
+    assert len(s['points']) <= breakdown.MAX_POINTS + 3 and [p['call'] for p in s['points']] == sorted(p['call'] for p in s['points'])
+    for r in rows:
+        r['cache_write_tokens'] = 40_000
+    many, = breakdown.sessions_report(rows, {}, profile_calls=True)['sessions']
+    assert len(many['points']) <= 2 * breakdown.MAX_POINTS  # bounded however many calls rebuild
+
+
+def test_session_sizes_cover_every_session_largest_first(monkeypatch):
+    rows = [bare(event_id=str(i), session_id=f's{i}', input_tokens=i * 10 or None) for i in range(5)]
+    d = breakdown.sessions_report(rows, {}, top=2, profile_calls=True)
+    assert len(d['sessions']) == 2 and [s['peak_prompt_tokens'] for s in d['sizes']['sessions']] == [40, 30, 20, 10]
+    assert (d['sizes']['left_out'], d['sizes']['size_unknown']) == (0, 1)
+    monkeypatch.setattr(breakdown, 'MAX_SIZES', 3)
+    d = breakdown.sessions_report(rows, {}, profile_calls=True)['sizes']
+    assert [s['peak_prompt_tokens'] for s in d['sessions']] == [40, 30, 20] and d['left_out'] == 1
+    assert 'sizes' not in breakdown.sessions_report(rows, {})
+
+
+def test_trend_detail_splits_a_day_by_agent_and_cache():
+    full = dict(output_tokens=0, started_at=T0)
+    rows = [bare(event_id='a', profile='one', input_tokens=100_000, cached_input_tokens=60_000, cache_write_tokens=40_000, **full),
+            bare(event_id='b', profile='two', input_tokens=1000, cached_input_tokens=1000, cache_write_tokens=0, **full),
+            bare(event_id='c', profile='two', input_tokens=None, cached_input_tokens=9000, cache_write_tokens=90_000, **full)]
+    plain = breakdown.trend_report(rows, {}, 2, T0, covered_from=0)
+    d = breakdown.trend_report(rows, {}, 2, T0, covered_from=0, detail=True)
+    quiet, busy = d['buckets']
+    assert busy['agents'] == {'one': dict(calls=1, weighted=56_000, weighted_unknown_rows=0),
+                              'two': dict(calls=2, weighted=100, weighted_unknown_rows=1)}
+    assert sum(a['weighted'] for a in busy['agents'].values()) == busy['weighted']
+    # the call without a prompt size is counted as unknown, not added as if it were complete
+    assert busy['cache'] == dict(read_units=6100, rebuilds=1, rebuilt_tokens=40_000, rebuilt_units=50_000, unknown_calls=1)
+    assert quiet['agents'] == {} and quiet['cache']['rebuilds'] == 0
+    doubled = breakdown.trend_report(rows, {}, 1, T0, {'m': 2.0}, covered_from=0, detail=True)['buckets'][0]
+    assert doubled['cache']['read_units'] == (6100 if rows[0].get('model') is None else 12_200)
+    assert [{k: v for k, v in b.items() if k not in ('agents', 'cache')} for b in d['buckets']] == plain['buckets']  # opt-in
+    before = breakdown.trend_report(rows, {}, 3, T0, covered_from=T0 - DAY, detail=True)['buckets'][0]
+    assert before['covered'] is False and 'agents' not in before  # unknown, not an empty day

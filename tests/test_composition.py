@@ -83,6 +83,10 @@ def claude(tmp_path):
     return Claude(tmp_path)
 
 
+def said(d, item):
+    return d['support'][item]['state'], d['support'][item]['reason']
+
+
 def parts(section):
     return {p['component']: p for p in section['parts']}
 
@@ -139,7 +143,7 @@ def test_calls_of_a_lost_subagent_file_are_left_out_of_sequences(claude):
     d = claude.report()
     assert d['requests_without_context'] == 1 and d['measured']['requests'] == 3
     assert d['cache_breaks']['breaks'] == 0 and d['growth']['growth_tokens'] == 1_000
-    assert d['support']['growth'] == dict(state='partial', reason='1 of 3 requests could not be placed in one context')
+    assert said(d, 'growth') == ('partial', '1 of 3 requests could not be placed in one context')
 
 
 def test_subagent_lines_inside_the_main_file_are_not_one_context(claude):
@@ -341,7 +345,7 @@ def test_hermes_digests_name_the_tool_set_as_in_cachebust(tmp_path):
         ('tool_set', 50_100, {'added': ['mcp__docs__search'], 'removed': []})]
     known = cachebust.report(home / 'tokenscope' / 'ledger.sqlite3')
     assert (known['busts'], known['top'][0]['cause'], known['top'][0]['lost_read_tokens']) == (1, 'tool_set', 50_100)
-    assert d['support']['cache_breaks'] == dict(state='available', reason=None)
+    assert said(d, 'cache_breaks') == ('available', None)
 
 
 def test_hermes_recorded_compaction_is_named_before_the_digests(tmp_path):
@@ -378,11 +382,12 @@ def events(agent, n=3, **kw):
                  input_tokens=10_000 * (i + 1), output_tokens=5, **kw) for i in range(n)]
 
 
-def test_codex_without_cache_writes_cannot_say_whether_a_cache_broke(tmp_path, monkeypatch):
+def test_codex_without_its_files_answers_from_the_counters_alone(tmp_path, monkeypatch):
     monkeypatch.setenv('CODEX_HOME', str(tmp_path / 'none'))
     assert sdk.record_many(events('codex', cached_input_tokens=5_000), tmp_path / 'home')[0] == 3
     (d,) = composition.build(*composition.load(tmp_path / 'home'))['sources']
-    assert (d['cache_breaks'], d['support']['cache_breaks']['state']) == (None, 'unavailable')
+    # no cache write was reported: the reads alone say that nothing cached was lost
+    assert (d['cache_breaks']['breaks'], d['cache_breaks']['pairs_from_reads_only'], d['support']['cache_breaks']['state']) == (0, 2, 'partial')
     assert d['measured']['cache_read_tokens'] == 15_000 and d['measured']['cache_write_tokens'] is None
     assert d['growth']['growth_tokens'] == 20_000 and d['support']['never_used']['state'] == 'unavailable'
     assert 'codex session files' in d['support']['components']['reason']
@@ -403,7 +408,7 @@ def test_an_sdk_session_is_measured_only(tmp_path):
     assert {s['state'] for s in d['support'].values()} == {'unavailable'} and all(s['reason'] for s in d['support'].values())
     assert 'which context' in d['support']['growth']['reason'] and 'token counts' in d['support']['components']['reason']
     text = composition.render(dict(window_days=7, session=None, sources=[d]))
-    assert text.count('unavailable. ') == 5
+    assert text.count('unavailable. ') == 6
 
 
 # ---- privacy, isolation, command line --------------------------------------------------------------------------

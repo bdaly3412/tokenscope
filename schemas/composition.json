@@ -7,7 +7,7 @@
   "additionalProperties": false,
   "required": ["schema", "window_days", "session", "sources", "unreadable_ledgers"],
   "properties": {
-    "data_trust": {"type": "object", "description": "Whether the data behind this report has known gaps (docs/measurement.md, \"Data health\").", "required": ["state", "calls", "unknown_usage_calls", "dropped_events", "unreadable_ledgers", "reasons"], "additionalProperties": false, "properties": {"state": {"enum": ["no_known_gaps", "partial", "unreadable", "no_data"]}, "calls": {"type": "integer", "minimum": 0}, "unknown_usage_calls": {"type": "integer", "minimum": 0}, "dropped_events": {"type": ["integer", "null"], "minimum": 0}, "unreadable_ledgers": {"type": "array", "items": {"type": "string"}}, "reasons": {"type": "array", "items": {"type": "string"}}}},
+    "data_trust": {"type": "object", "description": "Whether the data behind this report has known gaps (docs/measurement.md, \"Data health\").", "required": ["state", "calls", "undated_calls", "unknown_usage_calls", "dropped_events", "unreadable_ledgers", "stored_from", "capture", "reasons"], "additionalProperties": false, "properties": {"state": {"enum": ["no_known_gaps", "partial", "unreadable", "no_data"]}, "calls": {"type": "integer", "minimum": 0}, "undated_calls": {"type": "integer", "minimum": 0}, "unknown_usage_calls": {"type": "integer", "minimum": 0}, "dropped_events": {"type": ["integer", "null"], "minimum": 0}, "unreadable_ledgers": {"type": "array", "items": {"type": "string"}}, "stored_from": {"type": "object", "description": "Ledgers that hold only a part of the window: name, and the time (epoch seconds) from which their calls are stored.", "additionalProperties": {"type": "number"}}, "capture": {"type": "object", "description": "Per ledger, whether every call was recorded: reconciled or known_gap by the source's own totals, else not_checked. Not the same as counters being filled in.", "additionalProperties": {"enum": ["reconciled", "known_gap", "not_checked"]}}, "reasons": {"type": "array", "items": {"type": "string"}}}},
     "schema": { "const": "tokenscope.composition.v1" },
     "window_days": { "type": "number", "minimum": 0, "description": "Sessions with a request in this window are read, each from its first recorded request." },
     "session": { "type": ["string", "null"], "description": "Set with --session: the 8-character hash." },
@@ -21,7 +21,7 @@
     "source": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["source", "profiles", "sessions", "contexts", "requests_without_context", "support", "measured", "components", "unexplained", "largest_request", "cache_breaks", "growth", "never_used", "large_unreferenced"],
+      "required": ["source", "profiles", "sessions", "contexts", "requests_without_context", "support", "measured", "components", "unexplained", "largest_request", "prompt_start", "cache_breaks", "growth", "never_used", "large_unreferenced"],
       "properties": {
         "source": { "enum": ["hermes", "claude-code", "codex", "opencode", "sdk"] },
         "profiles": { "type": "array", "items": { "type": "string" } },
@@ -31,14 +31,15 @@
         "support": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["components", "repeated", "cache_breaks", "growth", "never_used", "large_unreferenced"],
+          "required": ["components", "prompt_start", "repeated", "cache_breaks", "growth", "never_used", "large_unreferenced"],
           "properties": {
             "components": { "$ref": "#/$defs/support" },
             "repeated": { "$ref": "#/$defs/support" },
             "cache_breaks": { "$ref": "#/$defs/support" },
             "growth": { "$ref": "#/$defs/support" },
             "never_used": { "$ref": "#/$defs/support" },
-            "large_unreferenced": { "$ref": "#/$defs/support" }
+            "large_unreferenced": { "$ref": "#/$defs/support" },
+            "prompt_start": { "$ref": "#/$defs/support" }
           }
         },
         "measured": { "$ref": "#/$defs/measured" },
@@ -80,6 +81,7 @@
             "unexplained_tokens": { "$ref": "#/$defs/maybe" }
           }
         },
+        "prompt_start": { "$ref": "#/$defs/prompt_start" },
         "cache_breaks": { "$ref": "#/$defs/cache_breaks" },
         "growth": { "$ref": "#/$defs/growth" },
         "never_used": { "$ref": "#/$defs/never_used" },
@@ -89,10 +91,13 @@
     "support": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["state", "reason"],
+      "required": ["state", "reason", "measured", "estimated", "not_recorded"],
       "properties": {
         "state": { "enum": ["available", "partial", "unavailable"] },
-        "reason": { "type": ["string", "null"], "description": "Set unless the state is available." }
+        "reason": { "type": ["string", "null"], "description": "Set unless the state is available: why, for this data." },
+        "measured": { "type": ["string", "null"], "description": "What in the answer is measured; null when nothing is." },
+        "estimated": { "type": ["string", "null"], "description": "What in the answer is estimated; null when nothing is." },
+        "not_recorded": { "type": "string", "description": "What this source does not record, whatever the data." }
       }
     },
     "sizes": {
@@ -102,6 +107,71 @@
         "additionalProperties": false,
         "required": ["component", "est_tokens"],
         "properties": { "component": { "type": "string" }, "est_tokens": { "$ref": "#/$defs/count" } }
+      }
+    },
+    "spread": {
+      "type": ["object", "null"],
+      "description": "Over the contexts of the group.",
+      "additionalProperties": false,
+      "required": ["median", "min", "max"],
+      "properties": {
+        "median": { "type": "number", "minimum": 0 },
+        "min": { "type": "number", "minimum": 0 },
+        "max": { "type": "number", "minimum": 0 }
+      }
+    },
+    "prompt_start": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["basis", "meaning", "characters_per_token", "groups", "contexts_not_judged", "why"],
+      "properties": {
+        "basis": { "const": "measured minus estimated" },
+        "meaning": { "type": "string" },
+        "characters_per_token": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["estimate", "range"],
+          "properties": {
+            "estimate": { "type": "number" },
+            "range": { "type": "array", "items": { "type": "number" }, "description": "What `est_not_recorded_range` assumes, densest text first." }
+          }
+        },
+        "groups": {
+          "type": "array",
+          "description": "Contexts apart by which parts of the prompt their source does not record.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["not_recorded", "contexts", "first_prompt_tokens", "est_recorded_tokens", "est_of_measured", "est_not_recorded_tokens", "est_not_recorded_range", "est_resent_tokens", "estimate_too_large"],
+            "properties": {
+              "not_recorded": { "type": "array", "items": { "type": "string" }, "description": "Empty: every part is recorded." },
+              "contexts": { "$ref": "#/$defs/count" },
+              "first_prompt_tokens": { "$ref": "#/$defs/spread", "description": "Measured. The parts not recorded cannot be larger." },
+              "est_recorded_tokens": { "$ref": "#/$defs/spread" },
+              "est_of_measured": { "$ref": "#/$defs/spread", "description": "Only where every part is recorded: characters / 4 as a multiple of the measured prompt, the error of the estimate on this data." },
+              "est_not_recorded_tokens": { "$ref": "#/$defs/spread", "description": "First prompt minus the estimate, over the contexts where it fits; null when nothing is missing or none fits." },
+              "est_not_recorded_range": {
+                "type": ["object", "null"],
+                "additionalProperties": false,
+                "required": ["low", "high"],
+                "properties": { "low": { "$ref": "#/$defs/count" }, "high": { "$ref": "#/$defs/count" } },
+                "description": "The median again at the ends of `characters_per_token.range`."
+              },
+              "est_resent_tokens": { "$ref": "#/$defs/maybe", "description": "The same size in every later request of the context, if it did not change." },
+              "estimate_too_large": { "$ref": "#/$defs/count", "description": "Contexts left out: the estimate exceeds the measured prompt." }
+            }
+          }
+        },
+        "contexts_not_judged": { "$ref": "#/$defs/count" },
+        "why": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["reason", "contexts"],
+            "properties": { "reason": { "type": "string" }, "contexts": { "$ref": "#/$defs/count" } }
+          }
+        }
       }
     },
     "measured": {
@@ -145,12 +215,13 @@
     "cache_breaks": {
       "type": ["object", "null"],
       "additionalProperties": false,
-      "required": ["basis", "pairs", "breaks", "pairs_unknown", "prompt_got_shorter", "min_lost_tokens", "ttl_s", "by_cause", "top"],
+      "required": ["basis", "pairs", "breaks", "pairs_unknown", "pairs_from_reads_only", "prompt_got_shorter", "min_lost_tokens", "ttl_s", "by_cause", "top"],
       "properties": {
         "basis": { "const": "measured" },
         "pairs": { "$ref": "#/$defs/count" },
         "breaks": { "$ref": "#/$defs/maybe" },
         "pairs_unknown": { "$ref": "#/$defs/count" },
+        "pairs_from_reads_only": { "$ref": "#/$defs/count", "description": "Pairs whose source reports no cache writes (Codex): a break there is a later request that read fewer cached tokens." },
         "prompt_got_shorter": { "$ref": "#/$defs/count", "description": "Not counted as breaks: content left the prompt and nothing recorded says why." },
         "min_lost_tokens": { "$ref": "#/$defs/count" },
         "ttl_s": { "type": "number" },
@@ -183,7 +254,7 @@
               "also_changed": { "type": "array", "items": { "type": "string" } },
               "gap_s": { "type": ["number", "null"] },
               "lost_tokens": { "$ref": "#/$defs/count" },
-              "cache_write_tokens": { "$ref": "#/$defs/count" },
+              "cache_write_tokens": { "$ref": "#/$defs/maybe" },
               "tool_diff": { "type": ["object", "null"], "description": "Tool names added and removed, as `cachebust` recorded them." }
             }
           }
@@ -244,13 +315,13 @@
         "sessions_read": { "$ref": "#/$defs/count" },
         "named": {
           "type": ["array", "null"],
-          "description": "Claude Code: names the transcripts list as loaded.",
+          "description": "Claude Code, Codex, OpenCode: names the session files list as loaded or define.",
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["kind", "component", "sessions", "sessions_incomplete", "use_recorded", "loaded", "used", "without_recorded_use", "not_judged", "names"],
+            "required": ["kind", "component", "sessions", "sessions_incomplete", "use_recorded", "loaded", "used", "without_recorded_use", "not_judged", "est_tokens_without_recorded_use", "names"],
             "properties": {
-              "kind": { "enum": ["tools", "agents", "mcp_servers", "skills", "memory_files"] },
+              "kind": { "enum": ["tools", "agents", "mcp_servers", "skills", "tool_definitions", "memory_files", "instructions"] },
               "component": { "type": "string" },
               "sessions": { "$ref": "#/$defs/count", "description": "Sessions that list this kind and were read in full." },
               "sessions_incomplete": { "$ref": "#/$defs/count" },
@@ -259,6 +330,7 @@
               "used": { "$ref": "#/$defs/maybe" },
               "without_recorded_use": { "$ref": "#/$defs/maybe" },
               "not_judged": { "$ref": "#/$defs/maybe" },
+              "est_tokens_without_recorded_use": { "$ref": "#/$defs/maybe", "description": "Estimated size of those names, each once; null when a size is not recorded." },
               "names": {
                 "type": "array",
                 "items": {

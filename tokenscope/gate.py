@@ -10,7 +10,7 @@ from . import attrib, sources, summary
 from .diagnose import DEFAULT_WEIGHTS, LABEL
 from .measure import UNBOUNDED, add, answered, compliance
 
-CONTEXT_MAX_AGE_H = 24
+CONTEXT_MAX_AGE_H = summary.STALE_S // 3600  # as old as `context` calls idle
 
 # why a rule has its status: the two unknown states never pass --strict
 COMPLIANT, BREACHED, UNCOVERED, UNMEASURED = 'compliant', 'breach', 'insufficient_coverage', 'measurement_unavailable'
@@ -119,6 +119,23 @@ def waste_tokens(day, results):
     return sum(f['tokens'] for f in rep['findings'] if not f.get('heuristic'))
 
 
+def context_rule(home, only, limit, now, max_age_h):
+    """Judges the fullest fresh main chat of those `context` reads, and names it. A breach stands on that one reading; `ok`
+    also needs every recently active ledger to have a reading, since one without could be fuller."""
+    unread = []
+    chats = summary.context_chats(home, only, now, limit=None, unread=unread)
+    young = lambda x: x['age_s'] <= max_age_h * 3600
+    worst = max((c for c in chats if young(c)), key=lambda c: c['context_tokens'] / c['cap'], default=None)
+    blind = min((u for u in unread if young(u)), key=lambda u: u['age_s'], default=None)
+    why = (f"{blind['profile']}: {blind['reason']}" if blind else
+           f'latest main call is older than {max_age_h:g}h' if chats or unread else 'no main call recorded')
+    rule = _rule('context_pct', limit, worst and worst['pct'], f'{why} (context unknown)',
+                 note=f" (profile {worst['profile']}, session {worst['session']})" if worst else '')
+    if blind and rule['status'] == 'ok':
+        rule.update(status='unknown', reason=f"{rule['reason']}, but {why} (context unknown)")
+    return rule
+
+
 def evaluate(home, only, budgets, now, multipliers=None, context_max_age_h=CONTEXT_MAX_AGE_H):
     """List of rule results for the configured budgets, over every request attempt. `breach` and `ok` are both proven:
     breach when even the lowest possible total is over the limit, ok when even the highest is within it. Anything else
@@ -161,13 +178,7 @@ def evaluate(home, only, budgets, now, multipliers=None, context_max_age_h=CONTE
     day = [r for r, _ in w if now - SPANS['day'] < r['started_at']]
     waste_day = [r for r in day if answered(r)]
     if 'max_context_pct' in budgets:
-        last = sources.latest_main(home, only)
-        age = None if last is None else now - last['started_at']
-        stale = age is not None and age > context_max_age_h * 3600
-        m = summary.context_meter(home, only)
-        why = ('latest main call reported no prompt size' if last is not None and last['input_tokens'] is None
-               else f'latest main call is older than {context_max_age_h:g}h' if stale else 'no main call recorded')
-        out.append(_rule('context_pct', budgets['max_context_pct'], None if stale else m['pct'], f'{why} (context unknown)'))
+        out.append(context_rule(home, only, budgets['max_context_pct'], now, context_max_age_h))
     if 'max_cache_rebuilds_per_day' in budgets:
         rebuilds, known = rebuild_count(day)
         # a quiet day is 0; any row without the field could be a rebuild, so it is unknown unless known rows already breach
@@ -177,19 +188,20 @@ def evaluate(home, only, budgets, now, multipliers=None, context_max_age_h=CONTE
         out.append(_rule('cache_rebuilds_per_day', budgets['max_cache_rebuilds_per_day'], rebuilds if measurable else None, why,
                          note='' if known == len(day) else f' ({len(day) - known} calls without cache_write_tokens not counted)'))
     if 'max_waste_tokens_per_day' in budgets:
-        read = set()
-        results = sources.load_tool_results(home, only, since=now - SPANS['day'], read=read)
+        results, read = sources.load_outputs(home, only, since=now - SPANS['day'])
         limit = budgets['max_waste_tokens_per_day']
         tokens, blind = waste_tokens(waste_day, results), sum(r['cache_write_tokens'] is None for r in waste_day)
-        # tool results come from state.db only: none to read (or a damaged one) is unknown waste, not 0
-        no_results = sorted(({r['profile'] for r in day} | {n for n, d in sources.profile_dirs(home, only, agents=False)
-                                                          if (d / 'state.db').exists()}) - read)
-        # what was seen can prove a breach; within the limit needs both sources, and a missing cache write could be a rebuild
-        seen = tokens > limit or (w and not blind and not no_results)
+        # output that was not read (or a damaged state.db, with or without calls) is unknown waste, not 0
+        unread = sorted(set(sources.output_coverage(day, read)['not_checked'])
+                        | {n for n, d in sources.profile_dirs(home, only, agents=False) if (d / 'state.db').exists()} - read['hermes'])
+        # what was seen can prove a breach; within the limit needs all of it, and a missing cache write could be a rebuild
+        seen = tokens > limit or (w and not blind and not unread)
+        hermes, agents = ([n.removeprefix('agent:') for n in unread if n.startswith('agent:') == agent] for agent in (False, True))
+        gaps = ([f"no readable state.db with the tool results of {', '.join(hermes)}"] if hermes else []) + (
+            [f"tool output of {', '.join(agents)} was not all read, so not checked"] if agents else [])
         out.append(_rule('waste_tokens_per_day', limit, tokens if seen else None,
                          f'cache_write_tokens not recorded for {blind} of {len(waste_day)} calls in the last day' if blind
-                         else 'no ledger rows in the last 7 days' if not w
-                         else f"no readable state.db with the tool results of {', '.join(no_results)}"))
+                         else 'no ledger rows in the last 7 days' if not w else '; '.join(gaps)))
     starts = sources.profile_starts(home, only)
     for r in out:  # a breach on recorded use stands; `ok` needs the whole window, since the rest is unknown and not 0
         span = next((s for k, s in SPANS.items() if r['rule'].endswith(f'_{k}')), None)

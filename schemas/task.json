@@ -77,6 +77,13 @@
             "null"
           ]
         },
+        "id": {
+          "description": "Of an inferred project, as `project_id` in sessions.json.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "source": {
           "enum": [
             "explicit",

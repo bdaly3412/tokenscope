@@ -1,8 +1,10 @@
 """`tokenscope statusline`: tolerant of any stdin, never non-zero, no money, cached ledger signal."""
 import json
+import sqlite3
 import subprocess
 import sys
 import time
+from contextlib import closing
 
 import pytest
 
@@ -131,3 +133,11 @@ def test_unreadable_ledger_marks_the_sum_stale(home):
     bad.mkdir(parents=True)
     (bad / 'ledger.sqlite3').write_bytes(b'not a database' * 100)
     assert statusline.tokens_24h(home, time.time()) == (1500, 1, True)
+
+
+@pytest.mark.parametrize('when', [float('inf'), 1e12, 'later'])
+def test_a_call_without_a_usable_start_time_is_not_in_the_last_day(home, when):
+    ledger = home / 'tokenscope' / 'agents' / 'codex' / 'tokenscope' / 'ledger.sqlite3'
+    with closing(sqlite3.connect(ledger)) as db, db:
+        db.execute("UPDATE requests SET started_at = ? WHERE event_id = 'a'", (when,))
+    assert statusline.tokens_24h(home) == (None, 1, False)

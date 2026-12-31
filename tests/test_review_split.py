@@ -11,6 +11,12 @@ from tokenscope import claudecode, sdk
 NOW = time.time()
 
 
+@pytest.fixture(autouse=True)
+def _fixtures_have_fixed_dates(monkeypatch):
+    """Their calls grow older than an ingest keeps."""
+    monkeypatch.setattr(sdk, 'FILE_DAYS', 3650)
+
+
 def event(**kw):
     return {'agent': 'tester', 'event_id': 'e1', 'outcome': 'success', 'started_at': NOW - 60, 'model': 'm',
             'input_tokens': 1000, 'output_tokens': 10, 'cached_input_tokens': 300, 'cache_write_tokens': 200, **kw}

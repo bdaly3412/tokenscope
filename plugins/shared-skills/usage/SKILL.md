@@ -14,7 +14,7 @@ Run `tokenscope --version`. If the command is not found, tell the user to instal
 
 ## Steps
 
-1. Refresh first if the user needs the very latest session (idempotent, read-only on the transcripts):
+1. Newer releases bring the ledgers up to date before each report. If `tokenscope today --help` does not list `--no-ingest`, refresh first when the user needs the very latest session (idempotent, read-only on the transcripts):
    `tokenscope ingest claude-code --since 2` and/or `tokenscope ingest codex --since 2`.
 2. Pick the window and run it with `--json`:
    - today (rolling 24 h): `tokenscope today --json`

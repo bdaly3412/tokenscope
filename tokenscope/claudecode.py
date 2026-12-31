@@ -1,6 +1,6 @@
 """Read-only Claude Code transcript source (docs/claude-code.md).
 
-Usage rows: one ``tokenscope.usage.v1`` event per API response, written through ``sdk.record_many`` as agent
+Usage rows: one ``tokenscope.usage.v1`` event per API response, written through ``sdk.record_files`` as agent
 ``claude-code`` (idempotent on ``event_id``). Tool results: ``load_tool_results`` has the shape of
 ``sources.load_tool_results`` and is computed at report time, never stored. Invariants: transcripts are only read;
 no prompt, reply, tool content, path, command line or file name is written anywhere (a Read path and Bash family
@@ -74,7 +74,7 @@ def transcripts(claude_dir, skipped=None, suffixes=('.jsonl',)):
                 continue
             path = Path(here, n)
             try:
-                if link(path) or not path.resolve().is_relative_to(real):
+                if link(path):  # one that is no link is inside, as its directory is
                     skipped['link'] += 1
                 elif path.is_file():
                     found.append(path)
@@ -186,6 +186,8 @@ def _merge(old, e):
         old['_p'], old['_w'] = e['_p'], e['_w']
     for k in ('model', 'session_id'):
         old[k] = old[k] if old[k] is not None else e[k]
+    if not any(old.get(k) is not None for k in core.SETUP_FIELDS):  # one line's setup, never a mix of two
+        old.update((k, e[k]) for k in core.SETUP_FIELDS if k in e)
 
 
 def _final(e):
@@ -197,14 +199,52 @@ def _final(e):
             'cache_write_tokens': parts[2], 'cache_write_5m_tokens': split[0], 'cache_write_1h_tokens': split[1]}
 
 
-def _file_events(path, skipped, found, claims):
+class _Setup:
+    """How Claude Code was set up at each point of one transcript (docs/claude-code.md, "Setup"). What no line said is unknown."""
+
+    def __init__(self, key):
+        self.key, self.mode, self.names, self.tools, self.memory, self.hash = key, None, None, None, None, None
+
+    def read(self, obj):
+        """Take in a line that is not a response. Names and texts stay in memory: only a count and a keyed hash are kept."""
+        self.mode = _s(obj.get('permissionMode')) or self.mode
+        att = obj.get('attachment')
+        kind = att.get('type') if type(att) is dict else None
+        if kind == 'deferred_tools_delta':
+            self.names = (self.names or set()).union(_strs(att.get('addedNames'))).difference(_strs(att.get('removedNames')))
+        elif kind == 'prompt_snapshot' and type(att.get('tools')) is list:
+            self.tools = {_s(t.get('name')) or '' for t in att['tools'] if type(t) is dict}
+        elif kind == 'instructions' and type(att.get('files')) is list:
+            if self.memory is None or att.get('changed') is not True:
+                self.memory = {}
+            for name in _strs(att.get('removed')):
+                self.memory.pop(name, None)
+            # the user's own CLAUDE.md files; a project's belong to the project, and automatic memory changes by itself
+            self.memory.update((_s(f.get('path')), _s(f.get('content')) or '') for f in att['files']
+                               if type(f) is dict and f.get('type') == 'User')
+            texts = '\n'.join(sorted(self.memory.values()))
+            self.hash = sdk.setup_hash('instructions', texts, self.key) if texts else 'none'
+
+    def at(self, obj):
+        """The setup fields of a response line."""
+        listed = None if self.names is None and self.tools is None else (self.names or set()) | (self.tools or set())
+        word = lambda name, value: sdk.setup_word(name, value, self.key)  # noqa: E731
+        ttl = _s(obj.get('promptCacheRequested'))
+        return {'agent_version': word('agent_version', obj.get('version')), 'effort': word('effort', obj.get('effort')),
+                'permission_mode': word('permission_mode', self.mode), 'cache_ttl': ttl if ttl in ('5m', '1h') else None,
+                'mcp_servers': None if listed is None else len({n.split('__')[1] for n in listed if n.startswith('mcp__') and n.count('__') > 1}),
+                'instructions': self.hash}
+
+
+def _file_events(path, skipped, found, claims, key):
     """Fold one file's assistant lines into ``found`` {event_id: event}, and who made them into ``claims`` {event_id: _claim}. Repeated lines of one response (same
     message.id + requestId; one per content block, output_tokens grows while streaming) merge into one event. Returns
     the event_id of the file's last response (the one that may still be streaming)."""
-    last = None
+    last, setup = None, _Setup(key)
     for obj in _lines(path, skipped):
         msg = obj.get('message')
         if obj.get('type') != 'assistant' or type(msg) is not dict:
+            setup.read(obj)
             continue
         usage = msg.get('usage')
         if type(usage) is not dict or not any(_int(usage.get(k)) is not None for k in (*PARTS, 'output_tokens')):
@@ -216,7 +256,7 @@ def _file_events(path, skipped, found, claims):
         elif (ts := _epoch(obj.get('timestamp'))) is None:
             skipped['bad_timestamp'] += 1
         else:
-            e = _event(obj, ts)
+            e = {**_event(obj, ts), **setup.at(obj)}
             last = e['event_id']
             _claim(claims.setdefault(last, {}), obj)
             if e['event_id'] in found:
@@ -227,20 +267,31 @@ def _file_events(path, skipped, found, claims):
     return last
 
 
-def ingest(claude_dir, home=None, since_days=None, dry_run=False, now=None):
+def ingest(claude_dir, home=None, since_days=None, dry_run=False, now=None, changed=False):
     """Scan, map and (unless dry_run) record. Returns counts only. Responses merge across files before dedupe; the
-    newest response of a file modified within IN_PROGRESS seconds may still be streaming and is left for a later run."""
+    newest response of a file modified within IN_PROGRESS seconds may still be streaming and is left for a later run.
+    ``changed``: skip the files that match the checkpoint of an earlier run. A file with a response left for later is never
+    in it, and one that grew is read again, so a response stored mid-stream is still completed."""
     now = now or time.time()
     since = now - since_days * 86400 if since_days else None
     skipped, found, claims, deferred = Counter(), {}, {}, set()
-    files = transcripts(claude_dir, skipped)
+    key = sdk.setup_key(home, AGENT, dry_run)
+    files, marks = transcripts(claude_dir, skipped), {}
+    done = sdk.load_checkpoint(home, AGENT, now) if changed else {}
     for path in files:
-        last = _file_events(path, skipped, found, claims)
-        try:
-            if last and now - path.stat().st_mtime < IN_PROGRESS:
-                deferred.add(last)
-        except OSError:
-            skipped['unreadable_file'] += 1
+        name, mark, bad = sdk.file_key(path, claude_dir), None, skipped['unreadable_file']
+        with suppress(OSError):  # reading it says what is wrong
+            mark = sdk.file_mark(path)  # before the read: what is written during it is read next time
+        if mark is None or done.get(name) != mark:
+            last = _file_events(path, skipped, found, claims, key)
+            try:
+                if last and now - path.stat().st_mtime < IN_PROGRESS:
+                    deferred.add(last)
+                    continue
+            except OSError:
+                skipped['unreadable_file'] += 1
+        if mark and skipped['unreadable_file'] == bad:
+            marks[name] = mark
     skipped['in_progress'] = len(deferred & found.keys())
     events = []
     for eid, e in found.items():
@@ -255,22 +306,19 @@ def ingest(claude_dir, home=None, since_days=None, dry_run=False, now=None):
             events.append(e)
         except ValueError:
             skipped['rejected_invalid'] += 1
-    calls, written, rejected, upgraded, issues = len(events), 0, 0, 0, []
-    if events and not dry_run:
-        written, bad = sdk.record_many(events, home)
-        rejected = len(bad)
-        skipped['rejected_invalid'] += rejected
-        if calls - written - rejected > 0:  # some were already stored: complete any that were stored mid-stream
-            rejected_at = {i for i, _ in bad}
-            try:
-                upgraded = _upgrade([e for i, e in enumerate(events) if i not in rejected_at], home)
-            except (OSError, sqlite3.Error) as exc:  # the new rows are committed; report, don't fail
-                upgraded = None
-                issues.append(f'upgrade skipped: {type(exc).__name__}')
+    out, upgraded, issues = {}, 0, []
+    stored = sdk.ingest_files(AGENT, events, home, out, skipped, folder=claude_dir, since=since, dry_run=dry_run, now=now)
+    if stored:  # some were already stored: complete any that were stored mid-stream
+        try:
+            upgraded = _upgrade(stored, home)
+        except (OSError, sqlite3.Error) as exc:  # the new rows are committed; report, don't fail
+            upgraded = None
+            issues.append(f'upgrade skipped: {type(exc).__name__}')
+    if not dry_run and since is None and not issues:
+        sdk.save_checkpoint(home, AGENT, marks)
     merged = skipped.pop('merged_repeat_lines', 0)  # repeated lines of one response: informational, not skipped calls
     skipped = {k: v for k, v in sorted(skipped.items()) if v}
-    return {'files': len(files), 'calls': calls, 'merged_lines': merged, 'written': written,
-            'duplicates': 0 if dry_run else calls - written - rejected, 'upgraded': upgraded, 'skipped': skipped,
+    return {'files': len(files), 'merged_lines': merged, **out, 'upgraded': upgraded, 'skipped': skipped,
             'dry_run': dry_run, **({'issues': issues} if issues else {})}
 
 
@@ -411,6 +459,49 @@ def _complete(path, events):
 
 # --- session metadata (report time, in memory only) -----------------------------------------------------------
 
+_MAIN = {}  # (directory, session id) -> (transcript path, (size, mtime), ids): a poll re-reads only a file that changed
+
+
+_GONE = {}  # (directory, session id) -> when its transcript was last not found
+GONE_S = 60  # a poll does not list the whole folder again for this long; a transcript that appears is seen after it
+
+
+def main_calls(claude_dir, sid):
+    """Event ids and request hashes of the responses in the session's own transcript, not in its subagents' files, or
+    None when that transcript is not there."""
+    key = (str(claude_dir), sid)
+    path, stamp, ids = _MAIN.get(key, (None, None, None))
+    if path is None:
+        if time.monotonic() - _GONE.get(key, -GONE_S) < GONE_S:
+            return None
+        path = next((p for p in transcripts(claude_dir) if p.stem == sid and p.parent.name != 'subagents'), None)
+        if path is None:
+            if len(_GONE) >= 1024:
+                _GONE.clear()
+            _GONE[key] = time.monotonic()
+            return None
+    try:
+        st = path.stat()
+    except OSError:
+        _MAIN.pop(key, None)
+        return None
+    if stamp != (st.st_size, st.st_mtime_ns):
+        stats, ids = Counter(), set()
+        for obj in _lines(path, stats, ('"assistant"',)):
+            msg = obj.get('message')
+            if obj.get('type') == 'assistant' and type(msg) is dict and obj.get('isSidechain') is not True:  # older builds
+                rid, mid = _s(obj.get('requestId')), _s(msg.get('id'))
+                ids.add(_event_id(rid, mid))
+                if rid:
+                    ids.add(sdk.request_hash(rid))
+        if stats['unreadable_file']:
+            return None
+        if len(_MAIN) >= 64:
+            _MAIN.clear()
+        _MAIN[key] = (path, (st.st_size, st.st_mtime_ns), ids)
+    return ids
+
+
 def session_meta(claude_dir, wanted):
     """{session id: dict(cwd, parent, parent_known)} from the main transcript of each wanted session. A subagent's calls
     carry its parent's session id, so there is no child session to name."""
@@ -441,7 +532,7 @@ def run(args):
     else:
         skips = ', '.join(f'{k} {v}' for k, v in out['skipped'].items()) or 'none'
         print(f"files {out['files']}, calls {out['calls']}, written {out['written']}, "
-              f"duplicates {out['duplicates']}, skipped: {skips}" + (' (dry run: nothing written)' if args.dry_run else ''))
+              f"duplicates {out['duplicates']}, skipped: {skips}" + (' (dry run: nothing written)' if args.dry_run else '') + sdk.full_text(out))
     return 0
 
 
@@ -463,15 +554,23 @@ def _dump(v):
         return ''
 
 
-def load_tool_results(claude_dir, since=None, big_tokens=20_000, stats=None):
+def load_tool_results(claude_dir, since=None, big_tokens=20_000, stats=None, read=None):
     """One dict per tool_result block, as ``sources.load_tool_results``: session, tool, chars, ts, later_calls
     (deduped assistant API calls after it in the same context, up to a compaction boundary), bounded (such a
     boundary exists), path (Read file_path, forward slashes), family (shell tools), unreferenced (results >=
     big_tokens: no later assistant text/tool input shares a distinctive identifier). A subagent is its own
-    context (session = '<sessionId>:<agentId>'). ``stats`` (a Counter) gets 'images', 'corrupt_line', 'oversize_line', 'link'."""
+    context (session = '<sessionId>:<agentId>'). ``stats`` (a Counter) gets 'images', 'corrupt_line', 'oversize_line', 'link'.
+    ``read``, a set, receives the session ids whose lines were read. A file last written over a day before ``since``
+    cannot hold a result of the window and is not opened."""
     stats = Counter() if stats is None else stats
     out = []
     for path in transcripts(claude_dir, stats):
+        if since is not None:
+            try:
+                if path.stat().st_mtime < since - 86400:
+                    continue
+            except OSError:
+                pass  # opening it says what is wrong
         ctx, uses, calls = {}, {}, set()  # ctx key -> [epoch, calls in epoch {epoch: n}]; tool_use id -> (name, path, family)
         agent = path.stem if path.parent.name == 'subagents' else ''
         pending, rows = {}, []  # ctx -> [(row, remaining ids, seen)]; (row, ctx, epoch, n_at_result)
@@ -479,6 +578,8 @@ def load_tool_results(claude_dir, since=None, big_tokens=20_000, stats=None):
             kind, msg = obj.get('type'), obj.get('message')
             key = (_s(obj.get('sessionId')) or 'unknown', agent)  # not obj['agentId']: some user lines of a subagent file lack it
             st = ctx.setdefault(key, [0, Counter()])
+            if read is not None:
+                read.add(key[0])
             if kind == 'system' and obj.get('subtype') == COMPACT or obj.get('isCompactSummary') is True:
                 st[0] += 1
             elif kind == 'assistant' and type(msg) is dict:
@@ -543,11 +644,25 @@ _LISTINGS = {'deferred_tools_delta': ('tools', 'addedNames', 'addedLines'),
              'mcp_instructions_delta': ('mcp_servers', 'addedNames', 'addedBlocks')}
 _SKILL_LINE = re.compile(r'- ([A-Za-z0-9_.:-]{1,200})(?:: |$)')
 _COMMAND = re.compile(r'<command-name>/?([A-Za-z0-9_.:-]{1,200})</command-name>')
-_CONTEXT_KEEP = ('"assistant"', '"attachment"', COMPACT, 'isCompactSummary', '<command-name>')
+_CONTEXT_KEEP = ('"assistant"', '"attachment"', COMPACT, 'isCompactSummary', '<command-name>', '"api-request"', '"api-request-shape"')
+# Attachments whose text goes to the model but is no listing. Type -> field.
+_NOTES = {'sandbox_instructions': 'content', 'auto_mode_rules': 'text', 'model': 'text', 'session_context': 'context',
+          'hook_additional_context': 'content'}
 
 
 def _strs(v):
     return [x for x in v if type(x) is str] if type(v) is list else []
+
+
+def listed_names(text):
+    """{name: characters} of a `- name: description` listing; lines without a name belong to the one above."""
+    sizes, name = {}, None
+    for line in text.split('\n'):
+        hit = _SKILL_LINE.match(line)
+        name = hit.group(1) if hit else name
+        if name is not None:
+            sizes[name] = sizes.get(name, 0) + len(line) + 1
+    return sizes
 
 
 def _listed(att):
@@ -560,13 +675,7 @@ def _listed(att):
         paired = len(names) == len(texts)
         return what, sum(map(len, texts or names)), {n: len(texts[i]) if paired else None for i, n in enumerate(names)}
     if kind == 'skill_listing' and _s(att.get('content')):
-        sizes, name = {}, None
-        for line in att['content'].split('\n'):
-            hit = _SKILL_LINE.match(line)
-            name = hit.group(1) if hit else name
-            if name is not None:
-                sizes[name] = sizes.get(name, 0) + len(line) + 1
-        return 'skills', len(att['content']), sizes
+        return 'skills', len(att['content']), listed_names(att['content'])
     if kind == 'instructions':  # the CLAUDE.md and memory files a session starts with
         files = att.get('files')
         size = sum(len(_s(f.get('content')) or '') for f in files if type(f) is dict) if type(files) is list else 0
@@ -575,7 +684,55 @@ def _listed(att):
         inner = att.get('content')
         text = _s(inner.get('content')) if type(inner) is dict else _s(inner)
         return ('memory_files', len(text), {}) if text else None
+    if kind in _NOTES:
+        note = att.get(_NOTES[kind])
+        size = sum(map(len, [note] if type(note) is str else _strs(note)))
+        return ('instructions', size, {}) if size else None
     return None
+
+
+def new_context(session):
+    """What a session file says about one context, for `composition`. Sizes are characters.
+
+    - ``loaded`` [(kind, ts, chars, {name: chars})]: listings and instructions that entered as text.
+    - ``defined`` [dict(component, name, chars, ts, until, lasting)]: system prompt blocks and tool definitions, sent from
+      ``ts`` and, when they were taken out again, up to ``until``. ``lasting``: a compaction does not remove it.
+    - ``changes`` [(ts, cause, tool diff or None)]: a recorded change of the system prompt or the tools between requests.
+    - ``start``: what the first request held. ``chars`` of everything recorded, ``sized`` False when a part has no recorded
+      size, ``by`` the time of its response (None until it is seen), ``missing`` the parts the source does not record."""
+    return dict(session=session, compactions=[], loaded=[], defined=[], changes=[], mixed=False, complete=True,
+                start=dict(chars=0, sized=True, by=None, missing=[]))
+
+
+def digest(text):
+    return hashlib.sha256(text.encode('utf-8', 'replace')).digest()
+
+
+def _shape(shape):
+    """{component: {(name, digest): characters}} of a recorded request's system prompt and tools. A deferred tool is not in
+    the prompt until it is looked up, and a cache marker is not content."""
+    system, tools = shape.get('system'), shape.get('tools')
+    texts = [system] if type(system) is str else [_s(b.get('text')) or '' for b in system if type(b) is dict] if type(system) is list else []
+    out = {'system prompt': {(None, digest(t)): len(t) for t in texts if t}, 'tool definitions': {}}
+    for t in tools if type(tools) is list else ():
+        if type(t) is dict and t.get('defer_loading') is not True:
+            text = json.dumps({k: v for k, v in t.items() if k != 'cache_control'}, separators=(',', ':'), ensure_ascii=False)
+            out['tool definitions'][_s(t.get('name')) or 'unknown', digest(text)] = len(text)
+    return out
+
+
+def _define(ctx, live, shape, ts):
+    """Bring ``ctx['defined']`` up to the shape of the request sent at ``ts``. ``live``: what the one before held."""
+    for component, cause in (('system prompt', 'system_prompt'), ('tool definitions', 'tool_set')):
+        had, has = live.get(component), shape[component]
+        if had is not None and had.keys() != has.keys():
+            old, new = ({n for n, _ in x} for x in (had, has))
+            ctx['changes'].append((ts, cause, dict(added=sorted(new - old), removed=sorted(old - new)) if cause == 'tool_set' else None))
+        for key in (had or {}).keys() - has.keys():
+            had[key]['until'] = ts
+        live[component] = {k: (had or {}).get(k) or dict(component=component, name=k[0], chars=n, ts=ts, until=None, lasting=True)
+                           for k, n in has.items()}
+        ctx['defined'] += [d for k, d in live[component].items() if k not in (had or {})]
 
 
 def _uses(obj, used):
@@ -606,41 +763,64 @@ def load_contexts(claude_dir, wanted):
 
     - ``events`` {event_id: contexts whose file holds that response}. The ledger gives a subagent's calls its parent's
       session id; this says which calls belong together. A branched session's file also holds its parent's.
-    - ``contexts`` {'<sessionId>' or '<sessionId>:<agent file>': dict(session, compactions=[ts], loaded=[(kind, ts, chars,
-      {name: chars})], mixed, complete)}. ``mixed``: an older transcript that keeps subagent lines in the main file.
-      ``complete`` is False when a line could not be read, so a use may have been missed.
+    - ``contexts`` {'<sessionId>' or '<sessionId>:<agent file>': ``new_context``}. ``mixed``: an older transcript that keeps
+      subagent lines in the main file. ``complete`` is False when a line could not be read, so a use may have been missed.
     - ``used`` {sessionId: {(kind, name)}}.
 
-    Attachment lines are internal to Claude Code. All kinds but `nested_memory` were checked against one session of
-    version 2.1.358; they are read defensively, and one in another shape is left out."""
+    Attachment and `api-request` lines are internal to Claude Code. They were checked against versions 2.1.355 and 2.1.358,
+    `nested_memory` was not; they are read defensively, and one in another shape is left out."""
     events, contexts, used = {}, {}, {}
     for path in transcripts(claude_dir):
         agent = path.stem if path.parent.name == 'subagents' else ''
-        stats, here = Counter(), set()
-        for obj in _lines(path, stats, _CONTEXT_KEEP):
+        stats, here, shapes, live, sent = Counter(), set(), {}, {}, None
+        keep = [*_CONTEXT_KEEP, '"user"']  # `_lines` looks at this list for every line: user text matters up to the first response
+        for obj in _lines(path, stats, keep):
             sid = _s(obj.get('sessionId'))
             if sid not in wanted:
                 continue
             key = f'{sid}:{agent}' if agent else sid
             here.add(key)
-            ctx = contexts.setdefault(key, dict(session=sid, compactions=[], loaded=[], mixed=False, complete=True))
+            ctx = contexts.setdefault(key, new_context(sid))
             kind, msg, ts = obj.get('type'), obj.get('message'), _epoch(obj.get('timestamp'))
+            start = ctx['start'] if '"user"' in keep else None
             if kind == 'system' and obj.get('subtype') == COMPACT or obj.get('isCompactSummary') is True:
                 if ts is not None:
                     ctx['compactions'].append(ts)
+            elif kind == 'api-request-shape' and type(obj.get('shape')) is dict:
+                shapes[_s(obj.get('shapeHash'))] = _shape(obj['shape'])
+            elif kind == 'api-request':
+                sent = (shapes.get(_s(obj.get('shapeHash'))), ts)
             elif kind == 'attachment' and type(obj.get('attachment')) is dict:
                 att, got = obj['attachment'], _listed(obj['attachment'])
                 if got and ts is not None:
                     ctx['loaded'].append((got[0], ts, *got[1:]))
+                    if start:
+                        start['chars'] += got[1]
                 elif att.get('type') == 'invoked_skills' and type(att.get('skills')) is list:
                     used.setdefault(sid, set()).update(
                         ('skills', s['name']) for s in att['skills'] if type(s) is dict and type(s.get('name')) is str)
             elif kind in ('assistant', 'user') and type(msg) is dict:
                 _uses(obj, used.setdefault(sid, set()))
+                if kind == 'user' and start:
+                    content = msg.get('content')
+                    start['chars'] += len(_text(content)[0])
+                    start['sized'] &= type(content) is str or type(content) is list and all(
+                        type(b) is dict and b.get('type') == 'text' for b in content)
                 rid, mid = _s(obj.get('requestId')), _s(msg.get('id'))
                 if kind == 'assistant' and (rid or mid):
                     events.setdefault(_event_id(rid, mid), set()).add(key)
                     ctx['mixed'] |= obj.get('isSidechain') is True and not agent
+                    if (_s(msg.get('model')) or '').startswith('<'):
+                        continue  # written by Claude Code itself: no request stands behind it
+                    shape, at = sent or (None, None)
+                    if shape and at is not None:
+                        _define(ctx, live.setdefault(key, {}), shape, at)
+                    sent = None  # further lines of this response, or one without a recorded request
+                    if start and ts is not None:
+                        start['by'] = ts
+                        start['chars'] += sum(d['chars'] for d in ctx['defined'])
+                        start['missing'] = [] if shape else ['system prompt', 'tool definitions']
+                        keep.remove('"user"')
         if any(stats[k] for k in ('corrupt_line', 'oversize_line', 'unreadable_file')):
             for key in here:
                 contexts[key]['complete'] = False

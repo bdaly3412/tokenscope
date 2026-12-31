@@ -16,7 +16,7 @@ import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from . import attrib, outcomes, sources
+from . import attrib, outcomes, projects, sources
 from .core import RESERVED_TASKS, _integer, identifier, reader, task_name
 from .diagnose import DEFAULT_WEIGHTS, LABEL
 from .measure import UNBOUNDED, add, from_transcript, model_of, public, session_meta, span_text, tally, usage_known
@@ -384,16 +384,20 @@ def _project(own, keys, part, meta):
     """The project the task was given, else the one state.db shows for all of its calls (inferred)."""
     sessions = {(r['profile'], r['session_id']) for r in (part.rows[k] for k in keys) if r['session_id']}
     shared = _shared({(r['profile'], r['session_id']) for r in part.rows.values() if r['session_id']})
-    seen, silent = set(), 0
+    folders, seen, silent = projects.of(meta), {}, 0
     for key in sessions:
         m = session_meta(meta, key, shared)
         if m is None:
             silent += 1
         else:
-            seen.add(attrib.project_key(m, Path.home()))
+            p = folders.project(m)
+            seen[p.id] = min(p, seen.get(p.id, p), key=lambda x: x.sort)
     loose = any(not part.rows[k]['session_id'] for k in keys)
-    alone = next(iter(seen)) if len(seen) == 1 and not silent and not loose else None
-    return dict(name=own or alone, source='explicit' if own else 'inferred' if alone else 'unknown', seen=sorted(seen),
+    shown = projects.labels(seen.values())
+    names = sorted(shown.get(p.id, p.name) for p in seen.values())
+    alone = names[0] if len(seen) == 1 and not silent and not loose else None
+    return dict(name=own or alone, id=folders.public(*seen.values()) if alone and not own else None,
+                source='explicit' if own else 'inferred' if alone else 'unknown', seen=names,
                 sessions_without_project=silent)
 
 
@@ -562,7 +566,10 @@ def run(args):
             print(f'withdrew {args.binding}')
         else:
             data = report(home, args.task_id, sources.load_config(home).get('multipliers') or {})
-            print(json.dumps(data, indent=2) if args.json else render(data))
+            from . import health
+
+            data, text = health.stamp(data, None if args.json else render(data), home)  # a task spans ledgers
+            print(json.dumps(data, indent=2) if args.json else text)
         return 0
     except FileExistsError:
         print(f'tokenscope task: {args.task_id} has another parent or project; use --replace to change it', file=sys.stderr)

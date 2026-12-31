@@ -23,8 +23,8 @@ result there; `link` does the same for a suite, or for an experiment that alread
 path and whether a verified improvement still holds are in `tokenscope optimise --explain ID`
 ([recommendations.md](recommendations.md#following-a-finding)). An id is looked up in the last 7 days over all profiles, then in the
 profiles you name; add `--days`, `--project` or `--claude-dir` if it was found with them. The verdict is the one `report` gives.
-Record your outcomes before you stop: the result is recorded once, and the ledger keeps its rows for 7 days unless you raise
-`TOKENSCOPE_RETENTION_SECONDS`, so a before window longer than that is only partly there.
+Record your outcomes before you stop: the result is recorded once, and the ledger keeps its rows for 7 days (90 for calls
+ingested from agent files) unless you raise `TOKENSCOPE_RETENTION_SECONDS`, so a before window longer than that is only partly there.
 `stop` also keeps the result of any experiment beside it in `experiments.json`; [`tokenscope history`](history.md) lists it.
 
 ## Method
@@ -76,8 +76,22 @@ Record your outcomes before you stop: the result is recorded once, and the ledge
   same-length and the 14-day comparison). The
   control clears a result only if it surely fell by less than the change did. If it moved the same way the result is
   `inconclusive (control moved similarly)`, or `may have moved` when usage or session ids are missing. A control that is too small, or has
-  unknown usage, calls missing from the ledger or unknown rebuilds, gives `improved (control not checked)`. A model-mix shift above 15 points gives
-  `inconclusive (model mix shifted)`.
+  unknown usage, calls missing from the ledger or unknown rebuilds, gives `improved (control not checked)`.
+- **Same models.** If a model's share of the main calls differs by more than 15 points between the periods, `improved`, `worse` and
+  `no detectable change` all become `inconclusive (model mix shifted)`, and a pass rate that fell is shown as
+  `(quality regressed on other models)` without rejecting the change. **When the model is the change under test**, the shift is that change:
+  `worse`, `no detectable change` and a rejection on quality stay. `improved` is still withheld, because the two models did different tasks:
+  compare them on the same ones with [`tokenscope eval`](eval.md). TokenScope knows this from the lever's name: `model.default`, or
+  `model`, `route`, `router` or `routing` as a word in the last part of it (`model-choice`).
+- **Same work.** This holds for every lever. Each side's main calls are split by [project](projects.md). If a project's share differs by more than 15 points, the
+  periods did different work: `improved`, `worse` and `no detectable change` all become `inconclusive (project mix shifted)`. A
+  pass rate that fell is then shown as `(quality regressed on other work)` and does not reject the change. If the projects of more than 15% of
+  the calls on a side are not recorded, a shift can be neither shown nor ruled out: `improved` becomes `improved (projects not known)`, and other
+  verdicts stay. That is always so for SDK and OTLP sources and for work in the home folder. The 14-day baseline and the control are
+  checked the same way, each with its own projects. In `--json`: `project_mix_shift_points` and `project_mix_flag`, `null` when not known.
+- **Calls that were never recorded.** The verdict is followed by the [capture state](measurement.md#calls-that-were-never-recorded) of each profile. Use that the
+  source counted and stored no call for is set against the claim (`capture_gap_sessions`, `capture_gap_at_most` per side). `not_checked`
+  is stated and withholds nothing.
 - **Quality guard.** Outcomes (the outcome store written by `tokenscope outcome record|run`, or `--results` files) are
   joined to the ledger as in `tokenscope outcomes`. An outcome counts only if it covers at least one call of an affected
   profile (known usage or not) and ALL its calls fall inside BEFORE or inside AFTER, so its cost never crosses the start;
@@ -106,7 +120,8 @@ Record your outcomes before you stop: the result is recorded once, and the ledge
 - **Config check.** The lever keys (`threshold_tokens`, `proactive_prune_tokens`, `idle_compact_after_seconds`,
   `target_ratio`, `protect_last_n`) are read at `start`. The report warns if the lever was not set at start, differs from
   the expected value, or has changed since.
-- **Confounders, always listed:** model mix (flagged above 15 points), project mix, workload size.
+- **Confounders, always listed:** model mix and project mix (each flagged above 15 points, or the reason why the projects are not known),
+  different tasks inside the same projects, workload size.
 
 ## What "meaningful" means (declared before looking)
 

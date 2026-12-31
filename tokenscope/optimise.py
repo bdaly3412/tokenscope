@@ -21,7 +21,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import anomalies, attrib, breakdown, hermesconfig, latency, measure, modelcaps, outcomes, profile, roundtrip, sources, summary
+from . import anomalies, attrib, breakdown, capture, hermesconfig, latency, measure, modelcaps, outcomes, profile, projects, roundtrip, sources, summary
 from .diagnose import DEFAULT_WEIGHTS, LABEL, tokens_known
 from .measure import answered, figure, separate_sessions
 
@@ -123,16 +123,6 @@ def _source_of(profile_name):
 
 # ---- snapshot ------------------------------------------------------------------------------------------------------
 
-def _recorded(home):
-    """The profiles and agents of this home that have a ledger and are not excluded from reports."""
-    return {name for name, d in sources.profile_dirs(home) if (d / 'tokenscope' / 'ledger.sqlite3').is_file()}
-
-
-def _records_claude(home):
-    """True when this home holds a Claude Code ledger that is not excluded from reports."""
-    return profile.CLAUDE_AGENT in _recorded(home)
-
-
 class Snapshot:
     """Everything the rules read, loaded once for one bounded window. Rows are the ledger's successful calls."""
 
@@ -170,24 +160,18 @@ class Snapshot:
         dirs = {k: v for k, v in (('claude-code', claude_dir), ('codex', codex_dir), ('opencode', opencode_dir)) if v}
         self.meta = sources.load_sessions(self.home, self.only if scope_sessions and source != 'claude-code' else None,
                                           **({'dirs': dirs} if dirs else {}))
-        self.results = list(sources.load_tool_results(self.home, self.only, self.since)) if source in ('hermes', 'all') else []
-        self.hermes_results = len(self.results)
-        # --home does not move Claude Code's transcripts, so 'all' reads them only for a home that records Claude Code (or
-        # for a folder that was named). A demo or other separate home would otherwise report this person's own work, and
-        # tool results without their calls have the wrong input to be a share of.
-        wanted = source == 'claude-code' or (source == 'all' and (claude_dir or _records_claude(self.home)))
-        if wanted and (not self.only or profile.CLAUDE_AGENT in self.only):
-            from . import claudecode
-            self.results += claudecode.load_tool_results(claudecode.default_dir(claude_dir), self.since)
-        self.agent_coverage = {}  # Codex and OpenCode: their own files, only for the sessions this home's ledgers hold
-        if source == 'all':
-            self.results += sources.load_agent_tool_results(self.home, self.only, self.since, dirs=dirs,
-                                                            covered=self.agent_coverage)
+        self.gaps = capture.load(self.home, self.attempts, self.mult) if self.tasks else {}
+        self.results, read = sources.load_outputs(self.home, self.only, self.since, source=source, claude_dir=claude_dir,
+                                                  dirs=dirs)
+        self.hermes_results, self.agent_coverage = read['hermes_results'], read['agents']  # Codex and OpenCode
+        self.tool_output = sources.output_coverage([r for r in self.attempts if r['started_at'] >= self.since
+                                                    and (not self.only or r['profile'] in self.only)], read)
+        wanted = sources.reads_claude(self.home, self.only, source, claude_dir)
         # whose tool results the rules saw (not how many there were): part of what R01, R02 and R15 are about (_subject).
         # By what this home records, not by which files are still there, so that an id outlives a cleaned-up history
-        self.tool_sources = tuple(sorted({*(('claude-code',) if wanted and (not self.only or profile.CLAUDE_AGENT in self.only) else ()),
+        self.tool_sources = tuple(sorted({*(('claude-code',) if wanted else ()),
                                           *(('hermes',) if source != 'claude-code' and self.only != [profile.CLAUDE_AGENT] else ()),
-                                          *(a for a in sources.RESULT_AGENTS if source == 'all' and f'agent:{a}' in _recorded(self.home)
+                                          *(a for a in sources.RESULT_AGENTS if source == 'all' and f'agent:{a}' in sources.recorded(self.home)
                                             and (not self.only or f'agent:{a}' in self.only))}))
         self.latency_rows = [_sane(r) for r in sources.load_latency_rows(self.home, self.only, self.since)]  # one read: failed calls and R13 timing
         self.failed = [r for r in self.latency_rows if r['outcome'] == 'failed']
@@ -219,6 +203,7 @@ class Snapshot:
         s.unanswered, s.starts = list(s.failed), None  # in-memory data: one start for every profile
         s.latency_rows = [_sane(r) if isinstance(r, dict) else r for r in latency_rows] if latency_rows is not None else [r for r in s.rows if r['kind'] == 'main'] + s.failed
         s.hermes_results, s.agent_coverage = len(s.results), {}
+        s.tool_output = dict(status='checked', not_checked=[])  # in memory: the results given are all there are
         s.tool_sources = dict(all=('claude-code', 'hermes')).get(source, (source,))
         s.start = start if start is not None else min((r['started_at'] for r in s.all_rows), default=None)
         s.limits = limits or dict(cap=summary.CAP, soon=summary.SOON, now=summary.NOW)
@@ -232,7 +217,7 @@ class Snapshot:
     def _derive(self):
         # A task also paid for its failed attempts and for calls before the window. Rules draw conclusions from joined_all:
         # `joined` has only the tasks with a known cost, and what the others cost could reverse any comparison.
-        self.joined_all = outcomes.join(self.tasks, self.attempts, self.meta, self.mult) if self.tasks else []
+        self.joined_all = outcomes.join(self.tasks, self.attempts, self.meta, self.mult, gaps=getattr(self, 'gaps', None)) if self.tasks else []
         if self.only:
             self.joined_all = [t for t in self.joined_all if outcomes._dominant(t, 1) in (*self.only, 'mixed', 'unknown', outcomes.UNDECIDED)]
         self.joined = [t for t in self.joined_all if t['cost'] is not None]
@@ -264,7 +249,7 @@ class Snapshot:
         self.bad_results = len(self.results) - len(self.rs)
         self._calls_ix = None
         self._row_ix = None
-        self._proj = {}
+        self._proj, self._names = {}, None
 
     def reads_tools(self, prof):
         """True when this run read the tool results behind a ledger row's profile."""
@@ -296,20 +281,37 @@ class Snapshot:
 
     def project_of(self, sid):
         """(label, attribution) of a session. explicit: state.db recorded a git repo root; inferred: only a working
-        directory (its base name); unavailable: no state.db session, or the home folder. Labels are base names, never paths."""
+        directory; unavailable: no state.db session, or the home folder. A label is the name of a folder, never a path, and
+        stands for one project of this snapshot (projects.labels)."""
         if sid not in self._proj:
             m = self.meta.get(sid) if sid else None
-            key = attrib.project_key(m, Path.home())
-            self._proj[sid] = (key, 'unavailable' if m is None or key == attrib.NO_PROJECT else 'explicit' if m['root'] else 'inferred')
+            p = projects.of(self.meta).project(m)
+            self._proj[sid] = (self.projects().get(p.id, (p.name,))[0], 'unavailable' if p.id is None else 'explicit' if m['root'] else 'inferred')
         return self._proj[sid]
 
-    def for_project(self, name):
-        """A view holding only the sessions attributed (explicit or inferred) to project `name`: no reload."""
-        want = name.lower()
+    def projects(self):
+        """{identifier: (label, Project)} of every session with calls or results here."""
+        if self._names is None:
+            folders = projects.of(self.meta)
+            ids = {r['session_id'] for r in self.attempts} | {r['session_id'] for r in self.all_rows} | {r['session'] for r in self.recorded[1] if _valid_result(r)}
+            found = {p.id: p for p in sorted((folders.project(self.meta[i]) for i in ids if i in self.meta), key=lambda p: p.sort, reverse=True)}
+            self._names = {i: (label, found[i]) for i, label in projects.labels(found.values()).items()}
+        return self._names
 
+    def project_labels(self, name):
+        """The labels of the projects that `name`, as given on the command line, stands for: [] or several is no one project."""
+        shown = self.projects()
+        return sorted(shown[p.id][0] for p in projects.match(name, [p for _, p in shown.values()]))
+
+    def project_subject(self, label):
+        """What tells the findings of this project from those of another: its identifier, or its name while the home has no key."""
+        return next((i for i, (x, _) in self.projects().items() if x == label and projects.of(self.meta).stable), label.lower())
+
+    def for_project(self, label):
+        """A view holding only the sessions attributed (explicit or inferred) to the project with this label: no reload."""
         def mine(sid):
-            label, attr = self.project_of(sid)
-            return attr != 'unavailable' and label.lower() == want
+            x, attr = self.project_of(sid)
+            return attr != 'unavailable' and x == label
         v = copy.copy(self)
         rows, results = self.recorded
         v.rows = [r for r in rows if mine(r['session_id'])]
@@ -385,13 +387,13 @@ def coverage(s):
     return dict(
         requested_days=s.days, window_start=_iso(s.since), window_end=_iso(s.now), ledger_start=_iso(start),
         covered_days=covered, retention_limited=bool(start is not None and start > s.since + 3600),
-        retention_note='the observer prunes rows older than its retention (default 7 days, TOKENSCOPE_RETENTION_SECONDS); '
+        retention_note='the observer prunes rows older than its retention (default 7 days, 90 for calls ingested from agent files; TOKENSCOPE_RETENTION_SECONDS); '
                        'days before the earliest row are not observed, never zero',
         calls=len(s.rows), main_calls=sum(r['kind'] == 'main' for r in s.rows), unknown_usage_calls=len(s.rows) - known,
         cache_unreported_calls=sum(tokens_known(r) and (r['cached_input_tokens'] is None or r['cache_write_tokens'] is None)
                                    for r in s.rows),
         failed_calls_recorded=len(s.failed), failed_calls_left_out=failed, other_attempts_left_out=other,
-        tool_results=len(s.results), tool_results_source=s.source,
+        tool_results=len(s.results), tool_results_source=s.source, tool_output=s.tool_output,
         # denominator of R01/R02/R15 shares: input of profiles with tool data
         tool_result_input_tokens=None if tool_rows and not tool_known else s.tool_input_total,
         gaps_over_12h=len(gaps), longest_gap_hours=round(max(gaps) / 3600, 1) if gaps else None,
@@ -408,6 +410,7 @@ def capabilities(s):
     was found here, not that the source can never provide it. ``reasons`` says why a level is not 'available'."""
     out = {}
     lat = latency_availability(s)
+    captured = capture.ledgers(s.home, [a for a in capture.OWN_TOTALS if not s.only or a in s.only], s.since) if getattr(s, 'home', None) else {}
     level = lambda n, d: 'unavailable' if not n else 'available' if n == d else 'partial'  # noqa: E731
     failed_by = {_source_of(str(r.get('profile') or '')) for r in s.failed}
     for kind in sorted({_source_of(r['profile']) for r in s.rows}):
@@ -436,8 +439,11 @@ def capabilities(s):
                 reasons['repeated_reads'] = 'Codex has no whole-file read tool, so R02 does not apply'
                 if any(r.get('profile') == 'agent:codex' and r['tool'] == 'exec' for r in s.results):
                     reasons['command_families'] = 'commands run inside the exec tool are not read'
-            elif kind == 'opencode':
-                reasons['token_usage'] = 'a lower bound: calls OpenCode does not store as messages are not counted'
+            c = captured.get(f'agent:{kind}')
+            if c and c['state'] == 'known_gap':
+                reasons['token_usage'] = 'a lower bound: ' + capture.reason(f'agent:{kind}', c)
+            elif not c or c['state'] == 'not_checked':
+                reasons['token_usage'] = ('a lower bound: ' if kind == 'opencode' else '') + f'not every session was compared with the totals {kind} keeps, so missing calls may not show'
             told = sum(bool(m.get('parent_known')) for m in metas)
             deleg = level(told, len(keys))
             if deleg != 'available':
@@ -458,7 +464,7 @@ def capabilities(s):
         projects = level(placed, len(keys))
         if kind in sources.RESULT_AGENTS and projects != 'available':
             reasons['project_attribution'] = f'{len(keys) - placed} of {len(keys)} sessions have no directory on record'
-        out[kind] = dict(calls=len(rs), token_usage=level(len(known), len(rs)), cache_accounting=level(len(cache), len(rs)),
+        out[kind] = dict(calls=len(rs), token_usage='partial' if (captured.get(f'agent:{kind}') or {}).get('state') == 'known_gap' and known else level(len(known), len(rs)), cache_accounting=level(len(cache), len(rs)),
                          tool_attribution=tools, delegation=deleg, project_attribution=projects,
                          failed_calls=failed,
                          verified_outcomes=('available' if s.tasks else 'not recorded' if getattr(s, 'shared_evidence', True)
@@ -1818,7 +1824,7 @@ def r16_workload(s):
             continue  # intervals overlap: no difference is claimed
         sessions = set().union(*(t['_sids'] for t in tasks))
         out.append(finding(
-            'R16', ('drift', key), category='workload',
+            'R16', ('drift', (s.project_subject(key[0]), *key[1:])), category='workload',
             title=f'Weighted units per verified success are {direction} in the later half of one workload stratum ({label})',
             status='experiment' if direction == 'higher' else 'observation', level='inferred', scope=_stratum_scope(s, key, tasks),
             observation=dict(base, stratum=label, comparison='same stratum, earlier half of tasks vs later half (by first ledger call); never across strata',
@@ -1905,15 +1911,14 @@ def project_table(s):
     return tab, un
 
 
-def r14_project(s, name):
-    """Findings for project `name` against comparable projects of the same window. Only with reliable attribution: >= 80% of
+def r14_project(s, label):
+    """Findings for the project with this label against comparable projects of the same window. Only with reliable attribution: >= 80% of
     calls attributed (explicit or inferred), >= 2 comparable projects with enough calls. Unallocated calls are never
     assigned to any project."""
     tab, un = project_table(s)
-    label = next((k for k in tab if k.lower() == name.lower()), None)
     attributed = sum(t['calls'] for t in tab.values())
     total = attributed + un['calls']
-    if label is None or not total or attributed / total < R14_MIN_ATTRIBUTED or tab[label]['calls'] < R14_MIN_CALLS:
+    if label not in tab or not total or attributed / total < R14_MIN_ATTRIBUTED or tab[label]['calls'] < R14_MIN_CALLS:
         return []
     me = tab[label]
     comps = {k: t for k, t in tab.items() if k != label and t['calls'] >= R14_MIN_CALLS}
@@ -1930,7 +1935,7 @@ def r14_project(s, name):
                 and rate >= R14_RATIO * max(med(crates), 1e-9):
             share = _share(me['cache_write'], s.input_whole)
             out.append(finding(
-                'R14', ('cache_writes', label), category='project', title=f'Project {clean(label)} writes the cache disproportionately often',
+                'R14', ('cache_writes', s.project_subject(label)), category='project', title=f'Project {clean(label)} writes the cache disproportionately often',
                 status=_tier_by_share(share), level=level, scope=dict(source=s.source, project=clean(label), project_attribution=me['attribution']),
                 observation=dict(base, cache_write_rate=round(rate, 4), comparable_median_cache_write_rate=round(med(crates), 4),
                                  cache_write_tokens=me['cache_write'], calls=me['calls']),
@@ -1949,7 +1954,7 @@ def r14_project(s, name):
         mean = me['result_tokens'] / me['results']
         if mean >= R14_MIN_MEAN_TOKENS and mean >= R14_RATIO * max(med(rm), 1e-9):
             out.append(finding(
-                'R14', ('tool_output', label), category='project', title=f'Project {clean(label)} tool outputs are larger than in comparable projects',
+                'R14', ('tool_output', s.project_subject(label)), category='project', title=f'Project {clean(label)} tool outputs are larger than in comparable projects',
                 status='observation', level=level, scope=dict(source=s.source, project=clean(label), project_attribution=me['attribution']),
                 observation=dict(base, mean_result_est_tokens=round(mean), comparable_median_mean_result_est_tokens=round(med(rm)),
                                  results=me['results']),
@@ -1967,22 +1972,24 @@ def r14_project(s, name):
 
 
 def project_block(s, name):
-    """The `project` section of the document: how the window's calls were attributed and what was left unallocated."""
+    """(the `project` section of the document, the label of the one project that `name` stands for, or None). The section says
+    how the window's calls were attributed and what was left unallocated."""
     tab, un = project_table(s)
     attributed = sum(t['calls'] for t in tab.values())
     total = attributed + un['calls']
     attr_sessions = dict(explicit=0, inferred=0, unavailable=len(un['sessions']))
     for t in tab.values():
         attr_sessions[t['attribution']] += len(t['sessions'])
-    label = next((k for k in tab if k.lower() == name.lower()), None)
-    status = 'ok' if label else 'attribution_unavailable' if not tab else 'not_found'
-    return dict(requested=clean(name), status=status, attribution_sessions=attr_sessions,
+    named = [k for k in s.project_labels(name) if k in tab]
+    status = 'ok' if len(named) == 1 else 'ambiguous' if named else 'attribution_unavailable' if not tab else 'not_found'
+    ids = {label: projects.of(s.meta).public(p) for label, p in s.projects().values()}
+    return dict(requested=clean(name), status=status, matches=[clean(k) for k in named], attribution_sessions=attr_sessions,
                 unallocated=dict(calls=un['calls'], share_of_calls=_share(un['calls'], total),
                                  note='calls whose session has no state.db project (Claude Code and SDK sources, home folder, sessions missing from state.db); '
                                       'never assigned to any project'),
-                attribution_note='explicit = git repository root recorded; inferred = working-directory base name only; unavailable = neither',
-                projects=[dict(project=clean(k), attribution=t['attribution'], sessions=len(t['sessions']), calls=t['calls'])
-                          for k, t in sorted(tab.items(), key=lambda kv: (-kv[1]['calls'], kv[0]))[:10]])
+                attribution_note='explicit = git repository root recorded; inferred = working directory only; unavailable = neither',
+                projects=[dict(project=clean(k), project_id=ids[k], attribution=t['attribution'], sessions=len(t['sessions']), calls=t['calls'])
+                          for k, t in sorted(tab.items(), key=lambda kv: (-kv[1]['calls'], kv[0]))[:10]]), named[0] if len(named) == 1 else None
 
 
 RULES = (r01_tool_output, r02_repeated_reads, r03_context_growth, r04_cache_rebuilds, r05_model_allocation,
@@ -2121,8 +2128,8 @@ def _finite(v, path='$'):
 
 
 def valid_project(name):
-    """A project is named by a plain label (a directory base name): never a path."""
-    return isinstance(name, str) and 0 < len(name) <= 64 and not re.search(r'[\\/]', name) and not _CTRL.search(name)
+    """A project is named by a plain label (a directory base name, with or without `~` and its identifier): never a path."""
+    return isinstance(name, str) and 0 < len(re.sub(r'~[0-9a-f]{8}$', '', name)) <= 64 and not re.search(r'[\\/]', name) and not _CTRL.search(name)
 
 
 def _observed(s):
@@ -2150,13 +2157,13 @@ def build(home, only=None, days=7, now=None, source='hermes', claude_dir=None, m
         raise ValueError('snap was loaded with shared evidence; include_shared_evidence=False needs a snapshot without it')
     s = snap or Snapshot(home, only, days, now, source, claude_dir, multipliers, scope_sessions,
                          include_shared_evidence=include_shared_evidence)
-    fs, errors, proj, full = [], [], None, s
+    fs, errors, proj, label, full = [], [], None, None, s
     if project is not None:
         if not valid_project(project):
             raise ValueError('project must be a plain name, not a path')
-        proj = project_block(full, project)
-        # not found / nothing attributable: the view is empty, no rule runs and nothing is assigned to the project
-        s = full.for_project(project)
+        proj, label = project_block(full, project)
+        # not one project / nothing attributable: the view is empty, no rule runs and nothing is assigned to the project
+        s = full.for_project(label)
     for rule in (rules or RULES) if proj is None or proj['status'] == 'ok' else ():
         try:
             fs += rule(s)
@@ -2164,14 +2171,14 @@ def build(home, only=None, days=7, now=None, source='hermes', claude_dir=None, m
             errors.append(dict(rule=rule.__name__.split('_')[0].upper(), error=type(e).__name__))
     if proj is not None and proj['status'] == 'ok':
         try:
-            fs += r14_project(full, project)
+            fs += r14_project(full, label)
         except Exception as e:  # noqa: BLE001
             errors.append(dict(rule='R14', error=type(e).__name__))
-        label, attr = next((full.project_of(sid) for sid in s.by_session), (clean(project), 'unavailable'))
+        attr = next((full.project_of(sid)[1] for sid in s.by_session), 'unavailable')
         for f in fs:  # a project-scoped finding is a different subject from the same rule over all work
             f['scope'].setdefault('project', clean(label))
             f['scope'].setdefault('project_attribution', attr)
-            f['id'] = _fid(f['rule'], f['id'], label.lower())
+            f['id'] = _fid(f['rule'], f['id'], full.project_subject(label))
     for f in fs:  # so is one about some profiles only, or about another agent's tool results
         subject = _subject(s, f['rule'])
         if subject:
@@ -2212,6 +2219,8 @@ def build(home, only=None, days=7, now=None, source='hermes', claude_dir=None, m
                notes=['impacts are not additive: findings can describe the same calls (see overlaps_with and groups)',
                       'weighted units are a proxy, not billing; subscription plan, quota and remaining capacity are not visible',
                       'nothing is changed or run automatically'])
+    if full.tool_output['not_checked']:
+        doc['notes'].insert(0, sources.not_checked_text(full.tool_output))
     if getattr(full, 'unreadable', None):
         doc['notes'].insert(0, f"INCOMPLETE: the ledger of {', '.join(full.unreadable)} could not be read; findings and totals leave it out")
     if proj is not None:
@@ -2367,7 +2376,7 @@ def render(doc, top=DEFAULT_TOP, show_all=False):
     c, o = doc['coverage'], doc['observed']
     srcs = ', '.join(doc['capabilities']) or 'no source'
     lines = ['TOKENSCOPE / OPTIMISE', f"Last {doc['window_days']:g} days · {srcs} · {len(doc['profiles'])} profile(s)",
-             *(n for n in doc['notes'] if n.startswith('INCOMPLETE'))]
+             *(n for n in doc['notes'] if n.startswith(('INCOMPLETE', 'Tool output')))]
     if 'lifecycle' in doc:
         from . import findings
         lines += findings.alerts(doc)
@@ -2381,6 +2390,8 @@ def render(doc, top=DEFAULT_TOP, show_all=False):
         if p['status'] != 'ok':
             return '\n'.join(lines + [('No session of this window could be attributed to any project (state.db session metadata is needed)'
                                        if p['status'] == 'attribution_unavailable' else
+                                       f"{clean(p['requested'])} is the name of {len(p['matches'])} projects. Name one: {', '.join(p['matches'])}"
+                                       if p['status'] == 'ambiguous' else
                                        'No such project in this window. Known: ' + (', '.join(x['project'] for x in p['projects']) or 'none')) + '.'])
     if doc['conclusion'] == 'no_data':
         return '\n'.join(lines + ['No calls recorded in this window. Make a few agent calls with the plugin enabled, or pass --days / --home.'])
@@ -2443,6 +2454,11 @@ def render(doc, top=DEFAULT_TOP, show_all=False):
     return '\n'.join(lines)
 
 
+def _read(args):
+    """The ledgers the report read."""
+    return [profile.CLAUDE_AGENT] if args.source == 'claude-code' else args.profile
+
+
 def run(args):
     # names from logs can hold characters a legacy console code page (e.g. cp1252) cannot encode: replace, never crash
     if hasattr(sys.stdout, 'reconfigure'):
@@ -2456,30 +2472,38 @@ def run(args):
         print('tokenscope optimise: --project takes a project name (a directory base name), not a path.')
         return 2
     doc = build(home, args.profile, args.days, source=args.source, claude_dir=args.claude_dir, multipliers=args.multipliers, project=project)
-    if project is not None and doc['project']['status'] == 'not_found' and not args.json:
+    if project is not None and doc['project']['status'] in ('not_found', 'ambiguous') and not args.json:
         print(render(doc))
         return 2
     if getattr(args, 'status', False) and not args.json:
         from . import findings
-        print(findings.render_status(doc))
+        from . import health
+        found = health.trust(home, _read(args), time.time() - args.days * 86400)
+        print('\n'.join(x for x in (health.line(found), findings.render_status(doc)) if x))
         return 0
     if args.explain:
         f = explain(doc, args.explain)
         old = next((x for x in doc['lifecycle']['not_in_report'] if x['id'] == args.explain), None)
         if f is None and old:  # recorded before, and not in this report
             from . import findings
-            print(json.dumps(old, indent=2, allow_nan=False) if args.json else findings.render_absent(old))
+            from . import health
+            old, text = health.stamp(old, None if args.json else findings.render_absent(old), home, _read(args),
+                                     time.time() - args.days * 86400)
+            print(json.dumps(old, indent=2, allow_nan=False) if args.json else text)
             return 0
         if f is None:
             ids = ', '.join(x['id'] for x in doc.get('groups', []) + doc['findings']) or 'none'
             print(f'tokenscope optimise: no single finding {clean(args.explain)!r} in this window (ids: {ids})')
             return 2
-        print(json.dumps(f, indent=2, allow_nan=False) if args.json else
-              '\n'.join(render_group(f, doc) if f['id'].startswith('G-') else render_finding(f, full=True)))
+        from . import health
+        f, text = health.stamp(f, None if args.json else
+                               '\n'.join(render_group(f, doc) if f['id'].startswith('G-') else render_finding(f, full=True)),
+                               home, _read(args), time.time() - args.days * 86400)
+        print(json.dumps(f, indent=2, allow_nan=False) if args.json else text)
         return 0
     from . import health
 
-    only = [profile.CLAUDE_AGENT] if args.source == 'claude-code' else args.profile
+    only = _read(args)
     told = any(n.startswith('INCOMPLETE') for n in doc['notes'])
     doc, text = health.stamp(doc, None if args.json else render(doc, args.top, args.all), home, only,
                              time.time() - args.days * 86400, told)

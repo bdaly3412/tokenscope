@@ -95,6 +95,7 @@ A tag runs these jobs; each needs the ones before it.
 3. `package`: installs the files that `build` made, not a rebuild.
 4. `attest`: checks the files against the checksum `build` reported, then signs.
 5. `publish` and `pypi`: check them again. They hold their own permission and environment, and run no repository code.
+6. `quickstart`: after the upload, runs the README's Quick start against the latest `tokenscope-ai` on PyPI, skipping commands marked †. It installs that package without a hash and holds no permission. `package` has already run every Quick start command against the built files.
 
 The test and package jobs run repository code and could replace an artifact, but not another job's output. That is why every job that builds, signs or publishes compares what it downloads with a checksum from the output of the job that made it.
 

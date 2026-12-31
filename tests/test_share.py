@@ -83,7 +83,7 @@ def test_planted_names_never_appear_and_findings_still_do(env, capsys):
 
 def test_only_allowlisted_keys(env, capsys):
     data = json.loads(run_share(env, capsys, make_claude(env / 'claude')))
-    assert set(data) == {'schema', 'note', 'tokenscope', 'python', 'os', 'generated_on', 'ledger_rows', 'optimise'}
+    assert set(data) == {'schema', 'note', 'tokenscope', 'python', 'os', 'generated_on', 'ledger_rows', 'data_trust', 'optimise'}
     assert set(data['optimise']) == {'error', 'seconds', 'window_days', 'coverage', 'outcomes', 'capabilities',
                                      'findings', 'rule_errors'}
     assert set(data['optimise']['coverage']) == set(share.COVERAGE)

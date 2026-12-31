@@ -11,6 +11,7 @@ State lives in `<home>/tokenscope/hooks/` (mode 0700 on POSIX):
 - `<agent>.lock.guard` is empty and never removed. An OS file lock on it is held only while the lock is checked,
   taken or handed over, and the OS drops it if the holder dies.
 - `<agent>.stamp`: mtime of the last start. Runs less than 60 s apart are skipped.
+- `<agent>.auto`: how the last automatic update went (refresh.py, which shares the lock).
 - `<agent>.ok`: mtime = start of the last successful ingest. No file means a full ingest, else `--since` covers
   the time since then.
 - `hook.log`: bounded, fixed text only.
@@ -220,33 +221,39 @@ def _log(directory, agent, event, error):
 # The child loads this very package by its location and runs its CLI. `-m tokenscope.cli` would need the package on
 # the child's sys.path, which -P and the state-directory cwd rule out for a source checkout; putting the checkout on
 # PYTHONPATH would place a whole directory ahead of the standard library. This adds nothing to sys.path at all.
-_BOOTSTRAP = (
+_LOAD = (
     "import os, sys, importlib.util as u; d = sys.argv.pop(1); "
     "s = u.spec_from_file_location('tokenscope', os.path.join(d, '__init__.py'), submodule_search_locations=[d]); "
     "m = u.module_from_spec(s); sys.modules['tokenscope'] = m; s.loader.exec_module(m); "
-    "from tokenscope.cli import main; sys.exit(main(sys.argv[1:]))"
 )
+_BOOTSTRAP = _LOAD + "from tokenscope.cli import main; sys.exit(main(sys.argv[1:]))"
 
 
-def _child_command(agent, since):
+def _python(code, module):
+    """The command line of a child that runs ``code``, which starts with _LOAD, or ``module`` where that cannot be done."""
     cmd = [sys.executable]
     if sys.version_info >= (3, 11):
         cmd.append('-P')  # no cwd on sys.path: the host's cwd is an untrusted repo (not -I: it hides user site)
     package = os.path.dirname(os.path.abspath(__file__))
     if os.path.isfile(os.path.join(package, '__init__.py')):
-        cmd += ['-c', _BOOTSTRAP, package]
-    else:  # not a plain directory (a zip import): the installed name is all there is
-        cmd += ['-m', 'tokenscope.cli']
-    cmd += ['hook', agent, '--_run-ingest']
+        return cmd + ['-c', code, package]
+    return cmd + ['-m', module]  # not a plain directory (a zip import): the installed name is all there is
+
+
+def _child_command(agent, since):
+    cmd = _python(_BOOTSTRAP, 'tokenscope.cli') + ['hook', agent, '--_run-ingest']
     if since:
         cmd += ['--since', str(since)]
     return cmd
 
 
 def _spawn(agent, since, cwd):
+    return _popen(_child_command(agent, since), cwd)
+
+
+def _popen(cmd, cwd):
     kwargs = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True,
                   cwd=cwd)
-    cmd = _child_command(agent, since)
     if os.name != 'nt':
         return subprocess.Popen(cmd, start_new_session=True, **kwargs)
     # Not DETACHED_PROCESS: a venv launcher's real python would then open a visible console.
@@ -265,8 +272,8 @@ def _since_days(ok, now):
         return None
 
 
-def _state_dir():
-    directory = sources.hermes_home() / 'tokenscope' / 'hooks'
+def _state_dir(home=None):
+    directory = sources.hermes_home(home) / 'tokenscope' / 'hooks'
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     if os.name != 'nt':
         os.chmod(directory, 0o700)  # an existing directory too
@@ -320,8 +327,10 @@ def run_ingest(args):
     directory = None
     try:
         directory = _state_dir()
-        from . import cli, core
-        rc = cli.main(['ingest', args.agent] + (['--since', str(args.since)] if args.since else []),
+        from . import cli, core, sdk
+        # recent days are enough only for a ledger that already took in every file under the settings of now
+        since = args.since if args.since and sdk.file_state(sources.hermes_home(), args.agent)[1] else None
+        rc = cli.main(['ingest', args.agent] + (['--since', str(since)] if since else []),
                       ingest_timeout=core.WRITER_TIMEOUT)  # background: never outwait a person's ingest
         if rc == 0:
             ok = directory / f'{args.agent}.ok'

@@ -9,6 +9,7 @@ failure in one agent, or in the finding step, is reported and never stops the re
 
 import json
 import sqlite3
+import time
 from collections import Counter
 from functools import partial
 from pathlib import Path
@@ -81,7 +82,7 @@ def collect(args):
     except Exception as exc:  # noqa: BLE001 - nowhere to read or write: report it on every line
         err = type(exc).__name__
         return {'schema': SCHEMA, 'home': None, 'dry_run': args.dry_run,
-                'agents': [_entry(a, error=err) for a in AGENTS], 'first_finding': None}
+                'agents': [_entry(a, error=err) for a in AGENTS], 'first_finding': None, 'data_trust': None}
     agents = (('claude-code', lambda: claudecode.default_dir(args.claude_dir), claudecode.transcripts,
                claudecode.ingest),
               ('codex', lambda: codex.default_dir(args.codex_dir), lambda r: codex.session_files(r, Counter()),
@@ -94,6 +95,12 @@ def collect(args):
     report = {'schema': SCHEMA, 'home': str(home), 'dry_run': args.dry_run, 'agents': entries, 'first_finding': None}
     if not args.dry_run and any(e['found'] for e in entries):
         report['first_finding'] = first_finding(home, args)
+    from . import health
+
+    try:
+        report['data_trust'] = health.trust(home, since=time.time() - 7 * 86400)  # the window of the finding
+    except Exception:  # noqa: BLE001 - an ingest that succeeded must not fail on the check of it
+        report['data_trust'] = None
     return report
 
 
@@ -146,7 +153,11 @@ def _quote(path):
 
 
 def render(report, args):
+    from . import health
+
     lines = [_line(e, report['dry_run']) for e in report['agents']]
+    if report.get('data_trust') and (warn := health.line(report['data_trust'])):
+        lines += ['', warn]
     if not any(e['found'] for e in report['agents']):
         failed = any(e['error'] for e in report['agents'])
         return '\n'.join([*lines, '', SOME_FAILED if failed else NONE_FOUND])

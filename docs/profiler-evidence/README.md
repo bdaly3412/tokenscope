@@ -2,7 +2,7 @@
 
 All captures use the same synthetic homes at 1440 × 960 CSS pixels, 1× scale, full document. The optional narrow capture is an expanded 390px session investigation. Browser shell and desktop use separate host tokens. No usage data, credentials or ledgers are included.
 
-[Compare screenshots](index.html) · [Review](../dashboard-redesign.md) · [Raw measurements](runs/)
+[Compare screenshots](index.html) · [Redesign notes and history](../dashboard-redesign.md) · [Raw measurements](runs/)
 
 Run from the redesigned repository root on Windows with PowerShell 7, Git, Node 24 and a Python environment containing TokenScope test dependencies, FastAPI, uvicorn and psutil. The command below uses a fresh scratch directory. Four generated homes and Chromium require additional disk space. Port 18126 must be free. The production application needs none of the benchmark packages.
 

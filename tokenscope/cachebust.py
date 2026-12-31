@@ -55,7 +55,7 @@ def key_id(key, scheme=None):
     return hmac.digest(key, b'key-id:' + (HASH_SCHEME if scheme is None else scheme), 'sha256')[:4].hex()
 
 
-def load_key(data_dir, create=True):
+def load_key(data_dir, create=True, name=KEY_FILE):
     """Per-ledger random key, in a file beside the ledger so an exported ledger alone cannot confirm a guess.
 
     The key is written to a temporary file and hard-linked into place, so the final name only ever holds a whole
@@ -66,8 +66,10 @@ def load_key(data_dir, create=True):
     moves aside the key the first just placed and links its own. The first then holds a key that is not on disk.
     Its ``Fingerprinter`` reads the file back at construction and on every check (``CHECK_INTERVAL_S``), sees a
     different key id and stops, so only the key on disk is ever used for stored rows.
+
+    ``name``: projects.py keeps its own key the same way, so that `cachebust off` does not take it.
     """
-    path = Path(data_dir) / KEY_FILE
+    path = Path(data_dir) / name
     for _ in range(3):
         key = _read(path)
         if key is None or len(key) == KEY_BYTES:
@@ -83,9 +85,9 @@ def load_key(data_dir, create=True):
         if again is not None and len(again) == KEY_BYTES:
             return again
         with suppress(OSError):
-            os.replace(path, path.with_name(KEY_FILE + '.invalid'))
+            os.replace(path, path.with_name(name + '.invalid'))
     new = os.urandom(KEY_BYTES)
-    tmp = path.with_name(f'{KEY_FILE}.{os.getpid()}.{os.urandom(4).hex()}.tmp')
+    tmp = path.with_name(f'{name}.{os.getpid()}.{os.urandom(4).hex()}.tmp')
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0), 0o600)
     try:
         with os.fdopen(fd, 'wb') as f:
@@ -95,10 +97,10 @@ def load_key(data_dir, create=True):
         try:
             os.link(tmp, path)  # atomic, and never replaces a key another start already placed
         except FileExistsError:
-            return load_key(data_dir, create=False)
+            return load_key(data_dir, create=False, name=name)
         except OSError:  # no hard links on this filesystem: replace, but only while there is still no key
             if path.exists():
-                return load_key(data_dir, create=False)
+                return load_key(data_dir, create=False, name=name)
             os.replace(tmp, path)
         return new
     finally:

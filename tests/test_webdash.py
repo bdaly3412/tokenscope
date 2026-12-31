@@ -1,5 +1,6 @@
 """tokenscope dashboard: the standalone, loopback-only web page (tokenscope/webdash.py, docs/dashboard-standalone.md)."""
 import http.client
+import sqlite3
 import json
 import re
 import socket
@@ -16,7 +17,7 @@ from tokenscope import sdk, webdash
 from tokenscope.cli import build_parser, main
 
 ROOT = Path(__file__).resolve().parents[1]
-ROUTES = ('overview', 'models', 'sessions', 'trend', 'anomalies', 'tools', 'waste', 'optimise', 'recommendations', 'context', 'windows')
+ROUTES = ('overview', 'models', 'sessions', 'trend', 'anomalies', 'tools', 'waste', 'optimise', 'recommendations', 'context', 'windows', 'trust', 'composition')
 
 
 @pytest.fixture(scope='module')
@@ -187,7 +188,7 @@ def test_builder_failure_is_status_error_with_class_name_only(home, monkeypatch)
 def test_missing_home_reports_missing_not_zero(tmp_path):
     live = Live(tmp_path)
     try:
-        assert live.api('sources')[1] == dict(status='ok', sources=[])
+        assert live.api('sources')[1] == dict(status='ok', sources=[], updates=[])
         status, d = live.api('models')
         assert status == 200 and d['status'] == 'missing' and 'calls' not in d
     finally:
@@ -430,3 +431,14 @@ def test_session_profile_bounds_and_isolation(live):
     assert len(calls) <= 48 and calls == sorted(calls) and {1, 34, 200} <= set(calls)
     assert profile['tokens']['cache_write_tokens'] is None and profile['tokens']['output_tokens'] == 0
     assert profile['cache_share'] is None
+
+
+@pytest.mark.parametrize('start', ['yesterday', float('inf'), -1.0, None])
+def test_an_unusable_start_time_does_not_break_the_source_list(tmp_path, start):
+    event = dict(agent='bot', event_id='a', outcome='success', started_at=1_700_000_000.0, ended_at=1_700_000_001.0)
+    sdk.record_many([event, dict(event, event_id='b')], tmp_path)
+    with sqlite3.connect(sdk.ledger_path(tmp_path, 'bot')) as db:
+        db.execute("UPDATE requests SET started_at = ? WHERE event_id = 'b'", (start,))
+    db.close()
+    [got] = webdash.source_list(tmp_path)
+    assert got['calls'] == 1 and got['first_call'] == got['last_call'] == '2023-11-14T22:13:20Z'

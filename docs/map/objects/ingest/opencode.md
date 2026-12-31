@@ -6,7 +6,7 @@ verified: 2026-12-26 514bcda
 title: opencode
 description: Ingest the OpenCode SQLite session database
 files: [tokenscope/opencode.py]
-tests: [tests/test_opencode.py, tests/test_model_id.py, tests/test_agent_profiling.py]
+tests: [tests/test_opencode.py, tests/test_model_id.py, tests/test_agent_profiling.py, tests/test_composition_sources.py, tests/test_history_config.py]
 ---
 
 # opencode
@@ -23,15 +23,17 @@ Message JSON holds prompts and tool output, so SQL extracts only the mapped fiel
 - `tokenscope/opencode.py:databases` takes `opencode.db` and `opencode-*.db`, or a `.db` path given directly. Opened `mode=ro` (`tokenscope/opencode.py:_ro`).
 - The allowlist of JSON paths is `tokenscope/opencode.py:_COLUMNS`; table `session_message`, else counted and skipped (`tokenscope/opencode.py:_rows`). v1 JSON files are not read.
 - `tokenscope/opencode.py:_event`: id `oc-` + hash of session and message; input = input + cache read + cache write; output = output + reasoning; any missing part leaves the total unknown.
+- `agent`, `variant` and the session's version are the setup of a call ([sdk-and-otel](sdk-and-otel.md)).
 - Successful rows without a completion time are skipped as `in_progress`; errored rows are recorded as failures.
-- No checkpoint: every run reads every row; stored rows are only completed (`tokenscope/claudecode.py:complete`).
-- Report time, nothing stored: `tokenscope/opencode.py:load_tool_results` and `tokenscope/opencode.py:session_meta` read tool and text parts, `directory` and `parent_id`. `tokenscope/opencode.py:_uncovered` counts sessions with usage and no assistant message.
+- `tokenscope ingest` reads every row; stored rows are only completed (`tokenscope/claudecode.py:complete`). The automatic update (`changed=True`) reads the sessions touched since a day before the last read (`tokenscope/opencode.py:_touched`), whole, because their totals are compared; and none when the database and its WAL match the checkpoint (`tokenscope/opencode.py:marks`).
+- The session totals are compared with the calls (`tokenscope/opencode.py:_totals`, `tokenscope/opencode.py:_captured`); the difference is kept by `tokenscope/capture.py:save`.
+- Report time, nothing stored: `tokenscope/opencode.py:load_tool_results` and `tokenscope/opencode.py:session_meta` read tool and text parts, `directory` and `parent_id`; `tokenscope/opencode.py:load_contexts` sizes the recorded instruction blocks for [composition](../reports/composition.md). `tokenscope/opencode.py:_uncovered` counts sessions with usage and no assistant message.
 
 ## Connected to
 
 - **owns:** `opencode` agent rows
 - **owned-by:** `tokenscope ingest opencode` (`tokenscope/opencode.py:run`)
-- **joins:** [sdk-and-otel](sdk-and-otel.md), [hooks-and-init](hooks-and-init.md)
+- **joins:** [health](../reports/health.md), [sdk-and-otel](sdk-and-otel.md), [hooks-and-init](hooks-and-init.md)
 - **looks-like-but-is-not:** Hermes `state.db`, also SQLite session data, is read by [loaders](../ledger/loaders.md).
 
 ## If you change this

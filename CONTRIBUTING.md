@@ -8,10 +8,26 @@ These keep TokenScope safe to install. Pull requests that break them will be ask
 
 1. **Standard library only** at runtime. Test-only dependencies (`pytest`, `fastapi`, `httpx`, `pytest-xdist`) are fine.
 2. **Observe only.** Never modify a Hermes request, response, route or config, and make no model or network calls.
-3. **Unknown is not zero.** A missing usage field stays `NULL` and is shown as unknown.
+3. **Unknown is not zero.** A missing usage field stays `NULL` and is shown as unknown. The [rules every report keeps](#rules-every-report-keeps) follow from it.
 4. **No money claims.** Numbers are a proxy, not billing; do not add dollar or savings figures.
 5. **Hooks must not block.** Anything on the request path returns immediately; slow work goes to a background thread.
 6. User-facing text addresses "you" or "the user", never a specific person.
+
+### Rules every report keeps
+
+`tests/test_invariants.py` checks these for every command, MCP tool and dashboard route. It finds them by itself, so a new one is tested from the start.
+
+1. **No call vanishes.** The recorded calls are the calls in the report plus the calls it says it left out, with the reason.
+2. **Reading again changes nothing.** The same files can be ingested any number of times, before and after rows expire, and the totals stay the same.
+3. **Every surface agrees.** The command line, dashboard, MCP server and HTML report give the same answer for the same agent and window.
+4. **Every agent is treated alike.** The same work gives the same result for Hermes, Claude Code, Codex and OpenCode, or the report says why not.
+5. **"Not checked" is never "none".** When a source is missing, cannot be read or was not asked for, no report looks as if there was nothing in it.
+6. **A count of rows is never more than the rows.**
+7. **Different things stay different.** Two folders with the same name, or two profiles with the same session id, are not added together.
+
+If a rule cannot hold for your report, add it to the table of that rule in the test, with the reason. A reason has to be one that you can also tell the user.
+
+The test writes one made-up workload as the data of all four agents (`tests/synthetic_homes.py`). A failure names the seed. `TOKENSCOPE_INVARIANT_SEEDS=5 python -m pytest -q -n auto tests/test_invariants.py` adds five larger random homes.
 
 ## Your first PR
 
@@ -111,11 +127,16 @@ If `share` exposes private data, [report it privately](SECURITY.md#reporting-a-v
 
 ## Releasing
 
+Before you start, check that the last release's ledger survives the upgrade: in a new virtual environment, `pip install tokenscope-ai`, then `python scripts/upgrade_check.py --old <path to its tokenscope>`. It takes under a minute, uses synthetic data only and must report 0 problems. A `note` line is a difference the changelog already accounts for; after a release, empty `EXPLAINED` in the script.
+
 1. On a branch, set the new version in `pyproject.toml`, `plugin.yaml`, `dashboard/manifest.json`, `plugins/claude-code/.claude-plugin/plugin.json`, `plugins/codex/plugin.json` and `.claude-plugin/marketplace.json`, and rename `## [Unreleased]` in `CHANGELOG.md` to `## [X.Y.Z] - YYYY-MM-DD` (add a fresh empty `## [Unreleased]` above it and update the links at the bottom). `python scripts/release_check.py vX.Y.Z` must print the version.
 2. Merge the pull request once `ci-ok` passes.
 3. Tag the merge commit on `main` and push the tag: `git tag -a vX.Y.Z -m "TokenScope X.Y.Z" <sha> && git push origin vX.Y.Z`.
 4. The `release` workflow checks that the tag is on `main` and matches the versions and changelog, runs the tests on every supported system and Python, builds the sdist, wheel and plugin zip with a SHA256SUMS file using a hash-pinned toolchain, installs those files on Linux and Windows, signs a build-provenance attestation in a separate job that runs no build code (signing and publishing use the `release` environment, which only admits runs from `main` or a `v*` tag), then publishes the GitHub release with the changelog section as its notes. Only repository admins can create `v*` tags, and tags cannot be moved or deleted.
 5. To publish or repair the release for an existing tag, run the workflow by hand from `main`: `gh workflow run release.yml -f tag=vX.Y.Z`. A re-run updates the notes, finishes a half-published draft, and adds missing assets; it never replaces a published asset, and it stops if `SHA256SUMS` is published but another asset is missing (delete that release, then re-run). Only the highest stable tag is marked Latest, so backfilling an older release is safe in any order.
+
+6. Once PyPI has the new version, open a pull request that brings the README in step with it: run `python scripts/readme_sync.py --record` (it reads the published package and needs the network), remove the other † marks that no longer apply, and check the result with `python -m pytest -q tests/test_readme.py`. Then run the Quick start against the published package: in a new virtual environment, `pip install tokenscope-ai`, then `python scripts/quickstart_check.py <path to its tokenscope> --released`.
+7. Retake the screenshots in `docs/img/` from synthetic data only: `python -m tokenscope demo --out ts-demo`, then `python -m tokenscope dashboard --home ts-demo`. Replace `dashboard-overview.png` and any other image whose layout changed, and check that no real name, path or usage is in the picture.
 
 Check a downloaded asset with `gh attestation verify <file> --repo bdaly3412/tokenscope`.
 

@@ -14,10 +14,11 @@
 - [composition.md](composition.md): `composition`, what a request's context is made of: parts that repeat, break the cache, grow, or were loaded without a recorded use.
 - [demo.md](demo.md): `demo`, a deterministic synthetic Hermes home for screenshots, docs and tests.
 - [history.md](history.md): `history`, daily aggregates that outlive the ledger: is my agent more efficient than last month?
+- [projects.md](projects.md): which project a session belongs to: names, identifiers, worktrees, removed folders and the key.
 - [outcomes.md](outcomes.md): `check` budget gate and `outcomes` cost per verified success.
 - [plugins.md](plugins.md): Claude Code and Codex plugins (hooks that refresh the ledger in the background, skills), install, privacy, directory status.
 - [claude-code.md](claude-code.md): `tokenscope ingest claude-code`: Claude Code usage as agent `claude-code`, plus tool/file-read waste from transcripts.
-- [mcp.md](mcp.md): `tokenscope mcp`: a read-only MCP server exposing usage, waste, cache and recommendation reports as tools (unreleased).
+- [mcp.md](mcp.md): `tokenscope mcp`: an MCP server exposing usage, waste, cache and recommendation reports as tools (unreleased).
 - [statusline.md](statusline.md): `tokenscope statusline`: a one-line Claude Code status bar (context, cache, model, tokens in 24 h; unreleased).
 - [sdk.md](sdk.md): `tokenscope.sdk` and `tokenscope record`: record usage from any agent (schema, token semantics, storage).
 - [eval.md](eval.md): regression eval harness: run task suites, compare runs, gate CI.

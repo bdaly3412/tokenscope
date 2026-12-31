@@ -3,7 +3,7 @@ replies, arguments or raw session IDs). Weighted units are proxy, not billing; n
 
 import time
 
-from . import attrib, breakdown, roundtrip, sources, summary
+from . import attrib, breakdown, health, roundtrip, sources, summary
 from .diagnose import DEFAULT_WEIGHTS, LABEL
 from .measure import UNBOUNDED, incomplete, least_share
 
@@ -49,7 +49,9 @@ def overview(home, only=None, days=7, now=None):
     today = pick(summary.build(home, _only(only), 1, now, light=True, scope_sessions=True))
     week = today if days == 1 else pick(summary.build(home, _only(only), days, now, light=True, scope_sessions=True))
     lost = sources.unreadable(home, _only(only))
-    return dict(label=LABEL, week_days=days, today=incomplete(today, lost), week=incomplete(week, lost))
+    short = health.trust(home, _only(only), now - days * 86400)['stored_from']  # ledgers that hold only a part of these days
+    return dict(label=LABEL, week_days=days, today=incomplete(today, lost), week=incomplete(week, lost),
+                stored_from={name: time.strftime('%Y-%m-%d', time.gmtime(t)) for name, t in short.items()})
 
 
 def _breakdown(home, only, days, now, pad=0):
@@ -73,9 +75,10 @@ def sessions(home, only=None, days=7, now=None, *, profile_calls=False):
     return incomplete(d, sources.unreadable(home, _only(only)))
 
 
-def trend(home, only=None, days=14, now=None):
+def trend(home, only=None, days=14, now=None, *, detail=False):
+    """`detail` adds usage by agent and cache reuse to each day (breakdown.trend_report)."""
     rows, meta, mult, now = _breakdown(home, only, days, now, pad=1)
-    d = breakdown.trend_report(rows, meta, days, now, mult, covered_from=sources.profile_starts(home, _only(only)))
+    d = breakdown.trend_report(rows, meta, days, now, mult, covered_from=sources.profile_starts(home, _only(only)), detail=detail)
     return incomplete(d, sources.unreadable(home, _only(only)))
 
 
@@ -100,13 +103,14 @@ def tools(home, only=None, days=7, now=None, trips=False):
     """`trips` adds the round-trip report: one more ledger read, so only the page that shows it asks for it."""
     now = now or time.time()
     since = now - days * 86400
-    results = sources.load_tool_results(home, _only(only), since)
+    results, read = sources.load_outputs(home, _only(only), since)
+    cov = sources.output_coverage(sources.load_attempts(home, _only(only), since), read)
     d = attrib.tools_report(results, top=15)
     for t in d['tools'] + d['terminal_families']:
         t['upper_bound'] = t['upper_bound_calls'] > 0
     keys = ('note', 'terminal_note', 'tool_results', 'bounded_results', 'cce_calls', 'cce_calls_terminal',
             'cce_calls_mcp', 'tools', 'terminal_families')
-    out = dict({k: d[k] for k in keys}, days=days)
+    out = dict({k: d[k] for k in keys}, days=days, tool_output=cov)
     if trips:
         out['round_trips'] = roundtrip.public(roundtrip.analyse(
             sources.load_requests(home, _only(only), since, columns=roundtrip.COLUMNS), results,
@@ -117,9 +121,10 @@ def tools(home, only=None, days=7, now=None, trips=False):
 def waste(home, only=None, days=7, now=None):
     now = now or time.time()
     since = now - days * 86400
-    d = attrib.waste_report(sources.load_attempts(home, _only(only), since, columns=attrib.WASTE_COLUMNS),
-                            sources.load_tool_results(home, _only(only), since))
-    out = dict(days=days, heuristic_note=d['heuristic_note'], estimate_note='tokens are chars/4 or ledger counts: estimates',
+    rows = sources.load_attempts(home, _only(only), since, columns=attrib.WASTE_COLUMNS)
+    results, read = sources.load_outputs(home, _only(only), since)
+    d = attrib.waste_report(rows, results)
+    out = dict(days=days, tool_output=sources.output_coverage(rows, read), heuristic_note=d['heuristic_note'], estimate_note='tokens are chars/4 or ledger counts: estimates',
                **{k: d[k] for k in ('unknown_cache_write_calls', 'idle_gap_rebuilds', 'idle_gap_rebuilds_unknown',
                                     'failed_calls_left_out', 'other_attempts_left_out')},
                 findings=[dict(what=f['kind'].replace('_', ' '), kind=f['kind'], count=f['count'], tokens=f['tokens'],
@@ -128,14 +133,18 @@ def waste(home, only=None, days=7, now=None):
 
 
 def context(home, only=None, now=None):
-    """Latest chat of each profile (fresh first, `default` = the hub chat pinned first; idle chats last; top 3).
-    Top-level fields mirror chats[0]; an idle chat reports status 'idle'. The cap, hand-off thresholds and idle limit
-    come from summary, so the page never hard-codes them. Not cached by the route: age moves with the clock."""
-    chats = [dict(c, measured_at=_iso(c['started_at'])) for c in summary.context_chats(home, _only(only), now)]
-    first = chats[0] if chats else dict(status='unknown', context_tokens=None, pct=None, session=None, profile=None)
+    """Latest main chat of each ledger (fresh first, `default` = the hub chat pinned first; idle chats last) and, in
+    `unread`, the ledgers that have calls but no reading. Top-level fields mirror chats[0]; an idle chat reports status
+    'idle'. Caps, hand-off thresholds and the idle limit come from summary, so the page never hard-codes them. Not cached
+    by the route: age moves with the clock."""
+    unread = []
+    chats = [dict(c, measured_at=_iso(c['started_at'])) for c in summary.context_chats(home, _only(only), now, unread=unread)]
     lim = summary.limits(home)
-    return dict(cap=lim['cap'], handoff_soon=lim['soon'], handoff_now=lim['now'], stale_s=summary.STALE_S, chats=chats,
-                attention=attention(chats), **{k: first[k] for k in ('status', 'context_tokens', 'pct', 'session', 'profile')})
+    first = chats[0] if chats else dict(status='unknown', context_tokens=None, pct=None, session=None, profile=None,
+                                        cap=lim['cap'], handoff_soon=lim['soon'], handoff_now=lim['now'])
+    return dict(stale_s=summary.STALE_S, chats=chats, unread=[dict(u, measured_at=_iso(u['started_at'])) for u in unread],
+                attention=attention(chats), **{k: first[k] for k in ('status', 'context_tokens', 'pct', 'session', 'profile',
+                                                                     'cap', 'handoff_soon', 'handoff_now')})
 
 
 ATTENTION = ('handoff now', 'handoff soon')
@@ -172,7 +181,7 @@ PRIORITY = ('context', 'home_folder', 'idle_rebuilds', 'tool_reread', 'repeated_
 def context_rec(home, only=None, now=None):
     """The context recommendation, always computed from the live chat (its age moves with the clock), or None."""
     chat = (summary.context_chats(home, _only(only), now) or [None])[0]  # the chat the meter leads with
-    if chat and chat['status'] != 'idle' and chat['context_tokens'] >= summary.limits(home)['soon']:  # an idle chat never drives it
+    if chat and chat['status'] in ATTENTION:  # an idle chat never drives it
         return dict(kind='context', title='Your main chat has a very large context' if chat['main'] else 'A chat has a very large context',
                     evidence={'context_tokens': chat['context_tokens'], 'cap': chat['cap'], 'pct': chat['pct'], 'status': chat['status'],
                               'profile': chat['profile']},
@@ -195,8 +204,9 @@ def _ends(part):
 def recommendations(home, only=None, days=7, now=None, context=True):
     now = now or time.time()
     only, since = _only(only), now - days * 86400
-    rows, failed, other = sources.split_answered(sources.load_attempts(home, only, since))
-    results = sources.load_tool_results(home, only, since)
+    every = sources.load_attempts(home, only, since)
+    rows, failed, other = sources.split_answered(every)
+    results, read = sources.load_outputs(home, only, since)
     cfg = sources.load_config(home)
     recs = {}
 
@@ -239,7 +249,7 @@ def recommendations(home, only=None, days=7, now=None, context=True):
             'Ask this tool for narrower results, or move its output out of the chat.', 'estimate')
     ordered = [recs[k] for k in PRIORITY if k in recs]
     out = dict(days=days, label=LABEL, note='rule-based from measured data; no savings are promised',
-               failed_calls_left_out=failed, other_attempts_left_out=other,
+               failed_calls_left_out=failed, other_attempts_left_out=other, tool_output=sources.output_coverage(every, read),
                recommendations=[dict(rank=i, **r) for i, r in enumerate(ordered[:MAX_RECS], 1)])
     return with_context(out, home, only, now) if context else out
 
@@ -279,7 +289,7 @@ METRIC_WORDS = {
     'cache_write_tokens': '{v} cache-write tokens', 'weighted_units': '{v} weighted units',
     'estimated_context_exposure_tokens': '{v} tokens of tool output re-sent as context', 'failed_calls': '{v} failed model calls',
     'mean_result_est_tokens': '{v} tokens per tool result on average', 'pct_of_configured_limit': '{v}% of a configured budget',
-    'joined_tasks': '{v} recorded outcomes', 'joined_outcomes_in_comparable_strata': '{v} comparable recorded outcomes',
+    'alerts': 'Days or sessions flagged: {v}', 'joined_tasks': '{v} recorded outcomes', 'joined_outcomes_in_comparable_strata': '{v} comparable recorded outcomes',
 }
 QUALIFIER = {'upper_bound': 'up to ', 'estimate': 'about ', 'simulated': 'a simulated '}
 EVIDENCE = {'observed': 'Observed in your data', 'experimentally_verified': 'Verified by an experiment',
@@ -315,8 +325,12 @@ def plain(f, days):
         obs = (f'{text} in the last {days} day{"s" if days != 1 else ""}'
                + (f' ({max(0.1, round(100 * share, 1)) if share else 0:g}% of {of})' if share is not None else '') + '.')
     level = f['evidence_level']
-    return dict(headline=head, observation=obs, evidence=EVIDENCE.get(level, level.replace('_', ' ')),
-                measured=level in ('observed', 'experimentally_verified'))
+    evidence = EVIDENCE.get(level, level.replace('_', ' '))
+    # what was seen may be certain and its size still an estimate (tool output is characters / 4)
+    sized = i.get('value') is None or i['qualifier'] == 'observed'
+    if level == 'observed' and not sized:
+        evidence = 'Seen in your data, its size is estimated'
+    return dict(headline=head, observation=obs, evidence=evidence, measured=sized and level in ('observed', 'experimentally_verified'))
 
 
 def optimise(home, only=None, days=7, now=None):
@@ -324,7 +338,7 @@ def optimise(home, only=None, days=7, now=None):
     page computes nothing. Scope values are names (tool, profile, model), never paths or session ids."""
     from . import optimise as op
     # Shared outcome and experiment stores have no trusted profile ownership, even for a combined scope.
-    doc = op.build(home, only, days, now, scope_sessions=True, include_shared_evidence=False)
+    doc = op.build(home, only, days, now, 'all', scope_sessions=True, include_shared_evidence=False)
     c = doc['coverage']
     keep = lambda f: dict(  # noqa: E731
         priority=f['priority'], id=f['id'], rule=f['rule'], status=f['status'], evidence_level=f['evidence_level'],
@@ -336,8 +350,36 @@ def optimise(home, only=None, days=7, now=None):
         plain=plain(f, days), reason=f['recommendation']['reason'], tradeoffs=f['recommendation']['tradeoffs'],
         cause=f['possible_cause'], alternatives=f['alternative_explanations'][:3])
     return dict(days=days, label=LABEL, schema=doc['schema'], conclusion=doc['conclusion'], order=ORDER_NOTE,
+                tool_output=c['tool_output'],
                 coverage=dict(covered_days=c['covered_days'], requested_days=c['requested_days'],
                               retention_limited=c['retention_limited'], outcomes_joined=c['outcomes']['joined'],
                               failed_calls_left_out=c['failed_calls_left_out']),
                 total=len(doc['findings']), findings=[keep(f) for f in doc['findings'][:MAX_RECS]],
                 note='impacts overlap and are not additive; nothing is changed automatically')
+
+
+def data_trust(home, only=None, days=7, now=None):
+    """Whether the figures of this scope and period can be trusted: the same check, over the same window, as a report's."""
+    from . import health
+
+    found = health.trust(home, _only(only), (now or time.time()) - days * 86400)
+    return dict(days=days, data_trust=found, headline=health.HEADLINES.get(found['state'], found['state']),
+                todo=health.todo(found))
+
+
+def data_health(home, only=None, days=7, now=None, shared=True):
+    """Everything `tokenscope health` shows, as [(heading, lines)]. Slower than ``data_trust``, so pages fetch it apart.
+    ``shared=False``: the Hermes tab, which may open the authorised profiles and nothing else."""
+    from . import health
+
+    return dict(days=days, sections=health.sections(health.view(home, _only(only), days=days, now=now, shared=shared)))
+
+
+def composition(home, only=None, days=7, now=None):
+    """What the largest prompt held and which parts were sent again, per source (docs/composition.md). Reads session files,
+    so a page asks for it apart. Only the two parts the page draws leave here: names of tools and estimated sizes."""
+    from . import composition as comp
+    d = comp.build(*comp.load(home, _only(only), days, now=now), days=days)
+    keep = ('source', 'profiles', 'sessions', 'components', 'unexplained', 'largest_request')
+    return incomplete(dict(days=days, sources=[dict({k: s[k] for k in keep}, support=s['support']['components']) for s in d['sources']]),
+                      sources.unreadable(home, _only(only)))

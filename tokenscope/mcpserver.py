@@ -1,6 +1,7 @@
-"""`tokenscope mcp`: a read-only MCP server (JSON-RPC 2.0 over stdio, newline-delimited, spec 2025-06-18) that exposes
-TokenScope's existing reports as tools. Stdlib only. It reads the local ledgers and nothing else: no network, no
-model calls, no writes. Results carry aggregates and identifiers already in the ledgers (model names, 8-hex session
+"""`tokenscope mcp`: an MCP server (JSON-RPC 2.0 over stdio, newline-delimited, spec 2025-06-18) that exposes
+TokenScope's existing reports as tools. Stdlib only: no network, no model calls. Before a tool
+answers, the ledgers of agents this home already records are brought up to date (refresh.py): that writes TokenScope's own
+files, never the agent's, and `--no-ingest` leaves it out. Results carry aggregates and identifiers already in the ledgers (model names, 8-hex session
 ids, tool names); never prompts, replies, file paths, command lines or money. stdout carries only JSON-RPC; logs go to
 stderr. Weighted units are a proxy, not billing.
 """
@@ -12,32 +13,33 @@ import sys
 import time
 from pathlib import Path
 
-from . import breakdown, dashboard_data as dd, sources
+from . import breakdown, dashboard_data as dd, health, refresh, sources
 from .measure import answered, figure, incomplete, public, span_text
 from .optimise import clean
 
 SUPPORTED = ('2025-06-18', '2024-11-05')  # 2025-03-26 allowed JSON-RPC batches, which this server does not answer
 MAX_LINE = 1 << 20  # one request line
 MAX_TEXT = 64 * 1024  # one tool result (text and structuredContent each)
-AGENTS = ('all', 'hermes', 'claude-code', 'codex')
-COMPARED = ('hermes', 'claude-code', 'codex')
+AGENTS = ('all', 'hermes', 'claude-code', 'codex', 'opencode')
+COMPARED = AGENTS[1:]
 ANNOTATIONS = {'readOnlyHint': True, 'destructiveHint': False, 'openWorldHint': False, 'idempotentHint': True}
 ERR_READ = 'TokenScope could not read the ledgers. Run `tokenscope doctor` for details.'
 ERR_BIG = 'The result was too large. Use a smaller days value, or pick one agent.'
 WORST_KINDS = re.compile(r'idle_gap_cache_rebuilds|results_over_\d+k_tokens|unreferenced_large_results_heuristic')
-PROSE = frozenset({'action', 'fix', 'verify', 'limitations', 'risk', 'note', 'heuristic_note', 'caveat', 'conclusion', 'text', 'title'})
+PROSE = frozenset({'reasons', 'action', 'fix', 'verify', 'limitations', 'risk', 'note', 'heuristic_note', 'caveat', 'conclusion', 'text', 'title'})
 NOTE = 'Weighted units are a proxy for token load, not billing. Unknown usage is counted, never treated as zero.'
 CAVEATS = {
     'hermes': 'Hermes ledgers record request timing, so latency is available where the route reports it.',
     'claude-code': 'Read from Claude Code transcripts: no request timing, so no latency; some token fields can be unknown.',
     'codex': 'Read from Codex session files: no request timing, so no latency; cache writes are unknown on some builds.',
+    'opencode': 'Read from the OpenCode database: token totals are a lower bound.',
 }
 
 _DAYS = {'type': 'integer', 'minimum': 1, 'maximum': 90, 'default': 7, 'description': 'How many days back to look (1-90).'}
 # Tools that also read transcripts / tool results (the slow scan) look back at most 30 days.
 _DAYS30 = dict(_DAYS, maximum=30, description='How many days back to look (1-30).')
 _AGENT = {'type': 'string', 'enum': list(AGENTS), 'default': 'all',
-          'description': "Which agent's ledgers: 'all', 'hermes', 'claude-code' or 'codex'."}
+          'description': "Which agent's ledgers: 'all', 'hermes', 'claude-code', 'codex' or 'opencode'."}
 _LIMIT = {'type': 'integer', 'minimum': 1, 'maximum': 50, 'default': 10, 'description': 'How many rows to return (1-50).'}
 
 
@@ -66,7 +68,7 @@ TOOLS = [
           'Use when the user asks about prompt caching: cache-read share of input, cache-write tokens, per day and per '
           'model, and idle-gap cache rebuilds.', {'days': _DAYS30, 'agent': _AGENT}),
     _tool('compare_agents', 'Compare agents',
-          'Use when the user asks how Hermes, Claude Code and Codex compare: calls, weighted tokens, cache share, '
+          'Use when the user asks how Hermes, Claude Code, Codex and OpenCode compare: calls, weighted tokens, cache share, '
           'unknown counts and what each source can and cannot measure (for example no latency from transcripts).',
           {'days': _DAYS}),
 ]
@@ -104,7 +106,7 @@ def _agg(home, only, days, now):
                 weighted_bounds=public(span), unknown_usage_calls=w_unknown, **sums,
                 unrecorded_profiles=_agents(sources.unrecorded(sources.profile_starts(home, only), {r['profile'] for r in rows}, since)),
                 unknown_rows=unknown, cache_read_share=breakdown._cache_share(rows), latency_p50_s=breakdown._pct(lat, 0.5))
-    return incomplete(out, sources.unreadable(home, only, since))
+    return incomplete(out, _agents(sources.unreadable(home, only, since)))
 
 
 def _by_agent(home, days, now, names=COMPARED):
@@ -130,6 +132,11 @@ def _new(d):
     """Said beside a total whose period began before a profile's record did."""
     names = d['unrecorded_profiles']
     return f" ({', '.join(names)} not recorded for all of this period)" if names else ''
+
+
+def _unread(cov):
+    """A coverage dict with agent names, never a Hermes profile name."""
+    return dict(cov, not_checked=_agents(cov['not_checked']))
 
 
 def usage_summary(home, a, now):
@@ -175,16 +182,25 @@ def _waste(home, only, days, now):
 def context_waste(home, a, now):
     only = _only(home, a['agent'])
     d, found = _waste(home, only, a['days'], now)
-    ctx = None
-    if a['agent'] in ('all', 'hermes'):
-        c = dd.context(home, only if a['agent'] == 'hermes' else None, now)
-        ctx = {k: c[k] for k in ('status', 'context_tokens', 'cap', 'pct', 'handoff_soon', 'handoff_now')}
+    c = dd.context(home, only, now)
+    ctx = {k: c[k] for k in ('status', 'context_tokens', 'cap', 'pct', 'handoff_soon', 'handoff_now')}
+    ctx['chats'] = [dict({k: x[k] for k in ('session', 'status', 'context_tokens', 'cap', 'pct', 'cap_source', 'measured_at')},
+                         agent=_label(x['profile'])) for x in c['chats']]
+    ctx['unread'] = [dict({k: x[k] for k in ('reason', 'measured_at')}, agent=_label(x['profile'])) for x in c['unread']]
     out = dict(days=a['days'], agent=a['agent'], note=d['estimate_note'], heuristic_note=d['heuristic_note'],
-               unknown_cache_write_calls=d['unknown_cache_write_calls'], findings=found, context=ctx)
+               unknown_cache_write_calls=d['unknown_cache_write_calls'], findings=found, context=ctx,
+               tool_output=_unread(d['tool_output']))
+    none = {'no_calls': 'no calls recorded, so nothing was checked', 'checked': 'no waste findings'}.get(
+        d['tool_output']['status'], 'no idle-gap rebuilds found; tool results were not all checked')
+    unread = sources.not_checked_text(out['tool_output'])
     text = (f"Last {a['days']} days ({a['agent']}): " + ('; '.join(f"{f['what']}: {f['count']} (~{_num(f['tokens'])} tokens)" for f in found)
-                                                           or 'no waste findings')
+                                                           or none)
+            + (f'. {unread.rstrip(".")}' if unread else '')
             + (f". {d['unknown_cache_write_calls']} calls did not report cache writes, so rebuilds may be missing" if d['unknown_cache_write_calls'] else '')
-            + '. Token figures are estimates.')
+            + '. Token figures are estimates.'
+            + ''.join(f" Context of the latest {x['agent']} chat: {x['context_tokens']:,} of {x['cap']:,} tokens ({x['status']}, "
+                      f"measured {x['measured_at']}{', default size' if x['cap_source'] == 'default' else ''})." for x in ctx['chats'])
+            + ''.join(f" No context reading for {x['agent']}: {x['reason']}." for x in ctx['unread']))
     return text, out
 
 
@@ -193,9 +209,10 @@ def recommendations(home, a, now):
     keep = ('priority', 'id', 'rule', 'status', 'evidence_level', 'title', 'scope', 'impact', 'action', 'risk', 'verify',
             'limitations', 'overlaps_with')
     out = dict(days=a['days'], agent=a['agent'], note=d['note'], conclusion=d['conclusion'], coverage=d['coverage'],
-               total=d['total'], findings=[{k: f[k] for k in keep} for f in d['findings']])
+               total=d['total'], findings=[{k: f[k] for k in keep} for f in d['findings']], tool_output=_unread(d['tool_output']))
     text = (f"{d['conclusion']}: {d['total']} finding(s), last {a['days']} days. " +
-            ' '.join(f"{f['priority']}. {_scrub(f['title'], 'title')} [{f['evidence_level']}]." for f in out['findings']) + f" {d['note']}.")
+            ' '.join(f"{f['priority']}. {_scrub(f['title'], 'title')} [{f['evidence_level']}]." for f in out['findings']) + f" {d['note']}."
+            + (f" {sources.not_checked_text(out['tool_output'])}" if out['tool_output']['not_checked'] else ''))
     return text, out
 
 
@@ -307,7 +324,25 @@ def _stamp(home):
     return tuple(out)
 
 
-def call_tool(home, name, arguments, now=None):
+def _trusted(home, args, now, text, data, told):
+    """(text, data) with the data line, the same for every tool. A Hermes profile name is not sent here either."""
+    found = health.trust(home, _only(home, args.get('agent', 'all')), now - args['days'] * 86400)
+    found['reasons'] = [re.sub(r'^(the ledger of )(.*)( could not be read| was written by a newer tokenscope)$',
+                               lambda m: m[1] + ', '.join(_agents(m[2].split(', '))) + m[3], r) for r in found['reasons']]
+    for name in found['stored_from']:
+        found['reasons'] = [r.replace(f' ({name}', f' ({_label(name)}') for r in found['reasons']]
+    found['stored_from'] = {_label(n): t for n, t in sorted(found['stored_from'].items(), key=lambda x: x[1])[::-1]}
+    states = {}
+    for name, state in found['capture'].items():
+        found['reasons'] = [_label(name) + r[len(name):] if r.startswith(f'{name}: its own') else r for r in found['reasons']]
+        states.setdefault(_label(name), set()).add(state)
+    found['capture'] = {k: next(s for s in ('known_gap', 'not_checked', 'reconciled') if s in v) for k, v in sorted(states.items())}
+    found['unreadable_ledgers'] = _agents(found['unreadable_ledgers'])
+    warn = health.line(found, told)
+    return f'{warn} {text}' if warn else text, dict(data, data_trust=found)
+
+
+def call_tool(home, name, arguments, now=None, ingest=None):
     """A tools/call result dict. Fixed error texts only; details go to stderr."""
     def fail(text):
         return {'content': [{'type': 'text', 'text': text}], 'isError': True}
@@ -316,12 +351,14 @@ def call_tool(home, name, arguments, now=None):
     if err:
         return fail(f'Invalid arguments: {err}.')
     now = now or time.time()
+    told = refresh.update(home, _only(home, args.get('agent', 'all')), on=ingest)
     key = (name, tuple(sorted(args.items())), _stamp(home), int(now // 60))
     if key not in _memo:
         saved, sources.SCAN_TTL = sources.SCAN_TTL, 30  # the loads inside one call share a ledger scan
         try:
             text, data = RUN[name](home, args, now)
             lost = sources.unreadable(home, _only(home, args.get('agent', 'all')))
+            text, data = _trusted(home, args, now, text, data, bool(lost))
             if lost:  # here, so that no tool can leave it out
                 text = f"INCOMPLETE: the ledger of {', '.join(map(_label, lost))} could not be read; totals are lower bounds. {text}"
                 data = incomplete(data, [_label(x) for x in lost])
@@ -339,6 +376,9 @@ def call_tool(home, name, arguments, now=None):
     text, data, blob = _memo[key]
     if len(blob) > MAX_TEXT:
         return fail(ERR_BIG)
+    if told:  # not part of the memo: it changes when the ledgers do not
+        data = dict(data, updates=[dict(agent=e['agent'], state=e['state'], updated_at=e['updated_at']) for e in told])
+        text = f'{text} {refresh.line(told)}.'
     return {'content': [{'type': 'text', 'text': clean(_text(text), 4000)}], 'structuredContent': data, 'isError': False}
 
 
@@ -346,7 +386,7 @@ def _err(rid, code, message):
     return {'jsonrpc': '2.0', 'id': rid, 'error': {'code': code, 'message': message}}
 
 
-def handle(msg, home, now=None):
+def handle(msg, home, now=None, ingest=None):
     """The JSON-RPC response for one decoded message, or None for a notification."""
     if not isinstance(msg, dict) or msg.get('jsonrpc') != '2.0' or not isinstance(msg.get('method'), str):
         return _err(msg.get('id') if isinstance(msg, dict) and type(msg.get('id')) in (int, str) else None, -32600, 'Invalid Request')
@@ -364,12 +404,13 @@ def handle(msg, home, now=None):
     elif method == 'ping':
         result = {}
     elif method == 'tools/list':
-        result = {'tools': TOOLS}
+        reads = not (refresh.enabled() if ingest is None else ingest)  # bringing the ledgers up to date is a write
+        result = {'tools': [dict(t, annotations={**t['annotations'], 'readOnlyHint': reads}) for t in TOOLS]}
     elif method == 'tools/call':
         name = params.get('name')
         if not isinstance(name, str) or name not in BY_NAME:
             return _err(rid, -32602, 'Unknown tool')
-        result = call_tool(home, name, params.get('arguments'), now)
+        result = call_tool(home, name, params.get('arguments'), now, ingest)
     else:
         return _err(rid, -32601, 'Method not found')
     return {'jsonrpc': '2.0', 'id': rid, 'result': result}
@@ -380,7 +421,7 @@ def _send(out, obj):
     out.flush()
 
 
-def serve(stdin, stdout, home, now=None):
+def serve(stdin, stdout, home, now=None, ingest=None):
     """Read newline-delimited JSON-RPC from binary `stdin` until EOF; write responses to binary `stdout`."""
     while True:
         line = stdin.readline(MAX_LINE + 1)
@@ -399,7 +440,7 @@ def serve(stdin, stdout, home, now=None):
             _send(stdout, _err(None, -32700, 'Parse error'))
             continue
         try:
-            reply = handle(msg, home, now)
+            reply = handle(msg, home, now, ingest)
         except Exception as e:  # noqa: BLE001 - never let one request end the session
             print(f'tokenscope mcp: internal error: {type(e).__name__}', file=sys.stderr)
             reply = _err(msg.get('id') if isinstance(msg, dict) and type(msg.get('id')) in (int, str) else None, -32603, 'Internal error')
@@ -412,7 +453,7 @@ def run(args):
     out = sys.stdout.buffer
     sys.stdout = sys.stderr  # a stray print() in any imported module goes to stderr, never into the protocol stream
     try:
-        return serve(sys.stdin.buffer, out, home)
+        return serve(sys.stdin.buffer, out, home, **({'ingest': False} if getattr(args, 'no_ingest', False) else {}))
     except KeyboardInterrupt:
         return 0
     except OSError as e:  # a closed pipe is BrokenPipeError, or EINVAL on Windows: a clean exit, but say what it was

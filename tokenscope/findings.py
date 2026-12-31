@@ -15,7 +15,7 @@ import math
 import time
 from pathlib import Path
 
-from . import compressexp, evalharness as ev, experiment as ex, outcomes, sources
+from . import compressexp, evalharness as ev, experiment as ex, outcomes, projects, sources
 
 LOG = ('tokenscope', 'findings.jsonl')
 VERSION = 1
@@ -111,7 +111,7 @@ def discover(home, want, days=7, project=None, profiles=None, claude_dir=None):
     from . import optimise as op
     links = _usable(home)
     views = [('all', None), ('all', profiles or None), ('hermes', None), ('hermes', profiles or None)]
-    if op._records_claude(Path(home)):
+    if op.profile.CLAUDE_AGENT in op.sources.recorded(home):
         views.append(('all', [op.profile.CLAUDE_AGENT]))
     for i, (source, only) in enumerate(views):
         if (source, only) in views[:i]:
@@ -169,6 +169,7 @@ def conclude(home, exp):
         return x and x['result']
     if json.loads(json.dumps(period(exp))) != x['exp']:
         raise LogError(f"{exp['name']} is not as it was recorded against {x['finding']} (start, lever or profiles differ); no result was recorded")
+    projects.make_key(home)  # a result kept under a key that is not stored could be compared with nothing
     data = Data(home, exp['stopped_at'])
     if data.blind:
         raise LogError(f'{data.blind}; no result was recorded. Run the same command again once it can be read')
@@ -373,7 +374,7 @@ def _entry(x, e, damaged):
 def _safe(name, else_):
     """A recorded name inside a printed command, or a placeholder when it could not be pasted into every shell."""
     from .optimise import SAFE_NAME
-    return name if SAFE_NAME.fullmatch(name.replace(':', '')) and name[0] != '-' else else_
+    return name if SAFE_NAME.fullmatch(name.replace(':', '').replace('~', '')) and name[0] not in '-~' else else_
 
 
 def _start(fid, rule, n, profiles, lever, view):

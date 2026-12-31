@@ -306,6 +306,24 @@ function Section({ id, title, aside, children, className }) {
     children);
 }
 
+// ---- Can the figures be trusted? ------------------------------------------------------------------------
+// The server's words and its check (tokenscope/health.py); this only lays them out, above every figure.
+function DataState({ res, detail }) {
+  return h(Async, { res, label: "the data check" }, (d) => {
+    const found = d.data_trust;
+    if (!found) return null;
+    const warn = found.state === "partial" || found.state === "unreadable";
+    const all = (detail.data && detail.data.sections) || [];
+    return h("div", { className: "ts-sec" },
+      h(Note, { kind: warn ? "unavailable" : "ok" }, h("strong", null, d.headline + " (last " + d.days + " days)."),
+        found.reasons.length ? " " + found.reasons.join("; ") + "." : " This is about what was recorded, not proof that nothing is missing."),
+      h("details", { className: "ts-how" }, h("summary", null, "What to do and what was checked"),
+        (d.todo || []).map((t, i) => h("p", { key: "todo" + i }, t)),
+        all.length ? all.map(([title, lines], i) => h("div", { key: i }, h("h3", { className: "ts-h3" }, title), lines.map((line, j) => h("p", { key: j }, line))))
+          : h("p", null, detail.phase === "loading" ? "Loading the details\u2026" : "The details could not be loaded; run tokenscope health.")));
+  });
+}
+
 // ---- What to do first ------------------------------------------------------------------------------------
 const DAYS = 7;
 // Evidence is a loose dict: known keys get plain-English labels, unknown scalars are humanised, never dropped silently.
@@ -353,6 +371,7 @@ function Recommendations({ res, hideContext }) {
   return h(Async, { res, label: "recommendations" }, (d) => {
     const all = d.recommendations || [];
     const rs = all.filter((r) => !(hideContext && r.kind === "context"));  // the context card above already says it
+    if (!rs.length && unread(d)) return h(Note, { kind: "empty" }, unread(d));
     if (!rs.length) return h(Note, { kind: "ok" }, all.length ? "Nothing else stands out in the last " + d.days + " days." : "Nothing stands out in the last " + d.days + " days. No change is suggested.");
     const [first, ...rest] = rs;
     return h(Fragment, null,
@@ -376,18 +395,27 @@ function Recommendations({ res, hideContext }) {
 
 const OPT_STATUS = { verified: "Verified", investigate: "Investigate", experiment: "Experiment first", observation: "Observation", collect_evidence: "Collect evidence" };
 const OPT_LEVEL = { experimentally_verified: "Experimentally verified", observed: "Observed", inferred: "Inferred, cause not verified", simulated: "Simulated, not measured", insufficient_evidence: "Insufficient evidence" };
+// What was seen can be a fact while its size is an estimate: the server says which (dashboard_data.plain).
+const sizeMeasured = (f) => (f.plain ? !!f.plain.measured : f.evidence_level === "observed" || f.evidence_level === "experimentally_verified");
+const optLevel = (f) => (OPT_LEVEL[f.evidence_level] || f.evidence_level) + (f.evidence_level === "observed" && !sizeMeasured(f) ? ", its size is estimated" : "");
+// What to say where tool results were not all read: "" when they were. Without it an empty list reads as good news.
+function unread(d) {
+  const cov = d.tool_output || {}, who = cov.not_checked || [];
+  return who.length ? "Tool output " + (cov.status === "partial" ? "partly checked" : "not checked") + " (" + who.map(safe).join(", ") + "): repeated reads and large results may be missing." : "";
+}
 function Optimise({ res }) {
   return h(Async, { res, label: "evidence-based recommendations" }, (d) => {
     const fs = d.findings || [], cov = d.coverage || {};
     const head = h("p", { className: "ts-fine" }, cov.covered_days + " of " + cov.requested_days + " days observed" + (cov.retention_limited ? " (retention-limited)" : "") + ". Use the local CLI for shared outcomes and experiments.");
-    if (!fs.length) return h(Fragment, null, h(Note, { kind: "ok" }, d.conclusion === "no_data" ? "No calls recorded in the last " + d.days + " days." : "No sufficiently supported optimisation recommendation is available."), head);
-    return h(Fragment, null, head,
+    const gap = unread(d);
+    if (!fs.length) return h(Fragment, null, h(Note, { kind: gap ? "empty" : "ok" }, d.conclusion === "no_data" ? "No calls recorded in the last " + d.days + " days." : gap || "No sufficiently supported optimisation recommendation is available."), head);
+    return h(Fragment, null, head, gap ? h("p", { className: "ts-fine" }, gap) : null,
       h("ol", { className: "ts-rest ts-opt" }, fs.map((f) => h("li", { key: f.id },
         h("span", { className: "ts-rank ts-rank-s", "aria-hidden": "true" }, f.priority),
         h("div", null,
           h("div", { className: "ts-rest-top" }, h("h3", { className: "ts-rest-title" }, h("span", { className: "ts-sr" }, "Finding " + f.priority + ": "), safe(f.title)),
-            h("span", { className: "ts-conf", "data-kind": f.evidence_level === "observed" || f.evidence_level === "experimentally_verified" ? "measured" : "estimate" }, OPT_STATUS[f.status] || safe(f.status))),
-          h("dl", { className: "ts-ev" }, [["Evidence", OPT_LEVEL[f.evidence_level] || f.evidence_level], f.scope ? ["Scope", f.scope] : null, f.impact ? ["Size", f.impact] : null, ["Verify by", f.verify]]
+            h("span", { className: "ts-conf", "data-kind": sizeMeasured(f) ? "measured" : "estimate" }, OPT_STATUS[f.status] || safe(f.status))),
+          h("dl", { className: "ts-ev" }, [["Evidence", optLevel(f)], f.scope ? ["Scope", f.scope] : null, f.impact ? ["Size", f.impact] : null, ["Verify by", f.verify]]
             .filter(Boolean).map(([l, v], i) => h("div", { key: i }, h("dd", null, safe(v)), h("dt", null, l)))),
           h("p", { className: "ts-do ts-do-s" }, "Consider: ", safe(f.action)),
           f.risk ? h("p", { className: "ts-fine" }, "Risk: " + safe(f.risk)) : null,
@@ -524,7 +552,7 @@ function ToolTable({ rows, nameKey, label }) {
 }
 function Tools({ res }) {
   return h(Async, { res, label: "tools" }, (d) => {
-    if (!d.tool_results) return h(Note, { kind: "empty" }, "No tool results recorded in the last " + d.days + " days.");
+    if (!d.tool_results) return h(Note, { kind: "empty" }, unread(d) || "No tool results recorded in the last " + d.days + " days.");
     return h(Fragment, null,
       h("div", { className: "ts-toolhead" },
         h("p", { className: "ts-cce" }, "CCE (code search) calls: ", h("strong", null, full(d.cce_calls)), h("span", { className: "ts-fine" }, " terminal " + full(d.cce_calls_terminal) + " \u00b7 MCP " + full(d.cce_calls_mcp))),
@@ -542,10 +570,12 @@ function Waste({ res, skip }) {
   return h(Async, { res, label: "waste findings" }, (d) => {
     const all = d.findings || [];
     const fs = all.filter((f) => !skip.has(f.kind));
+    if (!all.length && unread(d)) return h(Note, { kind: "empty" }, unread(d) + " No other waste pattern was found.");
     if (!all.length) return d.idle_gap_rebuilds === null && d.unknown_cache_write_calls
       ? h(Note, { kind: "empty" }, "Idle cache rebuilds are unknown: " + d.unknown_cache_write_calls + " calls did not report cache writes. No other waste pattern was found.")
       : h(Note, { kind: "ok" }, "No waste patterns found in the last " + d.days + " days.");
     return h(Fragment, null,
+      unread(d) ? h("p", { className: "ts-fine" }, unread(d)) : null,
       fs.length ? h("ul", { className: "ts-waste" }, fs.map((f, i) => h("li", { key: i },
         h("div", { className: "ts-waste-top" }, h("h3", { className: "ts-waste-what" }, cap1(safe(f.what))),
           h("span", { className: "ts-waste-tok" }, "\u2248\u2009" + compact(f.tokens) + " tokens"), f.heuristic ? h("span", { className: "ts-tag" }, "heuristic") : null),
@@ -556,7 +586,7 @@ function Waste({ res, skip }) {
   });
 }
 // true when the waste card has nothing of its own to show: it collapses to one line instead of a half-empty column
-const wasteListed = (res, skip) => !!(res.data && res.data.status !== "error" && res.data.status !== "unavailable" && (res.data.findings || []).length &&
+const wasteListed = (res, skip) => !!(res.data && res.data.status !== "error" && res.data.status !== "unavailable" && (res.data.findings || []).length && !unread(res.data) &&
   (res.data.findings || []).every((f) => skip.has(f.kind)));
 
 // ---- Subscription windows --------------------------------------------------------------------------------
@@ -620,13 +650,15 @@ function TokenScopePage() {
   // threads share one interpreter lock: seven concurrent requests made the cheapest one as slow as the slowest).
   const ctx = useApi("context", nonce, scope);
   const verified = ctx.n === nonce && ctx.phase === "done" ? whoOf(ctx.data) : null;
+  const trust = useApi("trust?days=" + DAYS, nonce, scope, false, verified);
   const ov = useApi("overview?days=" + DAYS, nonce, scope, false, verified), win = useApi("windows", nonce, scope, false, verified);
   // Answered for this nonce (data or failure), not merely "not loading": a phase that flips back to loading on Refresh
   // would let the analytics fire, cancel and fire again.
   const held = ![ctx, ov, win].every((r) => r.n === nonce && r.phase !== "loading");
   const rec = useApi("recommendations?days=" + DAYS, nonce, scope, held, verified), tools = useApi("tools?days=" + DAYS, nonce, scope, held, verified);
   const waste = useApi("waste?days=" + DAYS, nonce, scope, held, verified), opt = useApi("optimise?days=" + DAYS, nonce, scope, held, verified);
-  const busy = [rec, ctx, ov, tools, waste, win, opt].some((r) => r.phase === "loading");
+  const checked = useApi("health?days=" + DAYS, nonce, scope, held, verified);
+  const busy = [rec, ctx, ov, tools, waste, win, opt, trust, checked].some((r) => r.phase === "loading");
   const combinedOk = scope === "combined" || [rec, ov].some((r) => r.data && r.data.scope && r.data.scope.combined_available);
   const refresh = useCallback(() => setNonce((n) => n + 1), []);
   const unavailable = [rec, ov].every((r) => r.data && r.data.status === "unavailable");
@@ -644,6 +676,7 @@ function TokenScopePage() {
         h("p", { className: "ts-sub" }, scopeText(rec, ov) + "Figures are weighted units or estimates, never a bill.")),
       h("div", { className: "ts-actions" }, combinedOk ? h(ScopeToggle, { value: scope, onChange: setScope }) : null, h(Button, { onClick: refresh, disabled: busy, "aria-label": "Refresh all sections" }, busy ? "Refreshing\u2026" : "Refresh"))),
     unavailable ? h(Note, { kind: "unavailable" }, "TokenScope could not be loaded by the Hermes backend, so nothing below can be read. See docs/dashboard.md (install).") : null,
+    h(DataState, { res: trust, detail: checked }),
     h("nav", { className: "ts-nav", "aria-label": "Profiler" },
       [["usage", "Usage"], ["first", "Findings"], ["ctx", "Context"], ["opt", "Optimise"], ["tools", "Tools"], ["win", "Windows"]].map(([id, title]) =>
         h("button", { type: "button", key: id, onClick: (event) => {

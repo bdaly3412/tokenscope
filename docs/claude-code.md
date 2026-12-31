@@ -3,7 +3,7 @@
 `tokenscope ingest claude-code` reads Claude Code's local transcripts (read-only) and records one usage row per API
 response as agent `claude-code`. Every usage report (`today`, `week`, `models`, `sessions`, `trend`, `anomalies`,
 `outcomes`, `report`, `check`, `export`) then shows it as `agent:claude-code`. `tokenscope tools` and `tokenscope waste`
-read the same transcripts at report time (`--source claude-code`) for repeated file reads and expensive tool/MCP
+read the same transcripts at report time for repeated file reads and expensive tool/MCP
 results. No network, no model call, nothing leaves the machine.
 
 ```
@@ -11,10 +11,12 @@ tokenscope ingest claude-code [--claude-dir DIR] [--since DAYS] [--dry-run] [--j
 tokenscope tools|waste --source hermes|claude-code|all [--claude-dir DIR]
 ```
 
+`--source all`, the default, reads transcripts only when the home has ingested Claude Code, or with `--claude-dir`. `--source claude-code` always reads them and reports Claude Code alone.
+
 Transcripts: `--claude-dir`, else `$CLAUDE_CONFIG_DIR/projects`, else `~/.claude/projects` (a Claude config dir that
 contains `projects/` is accepted too). Every `*.jsonl` below it is read: `<project>/<session>.jsonl` and subagent files
 `<project>/<session>/subagents/agent-*.jsonl`. Default `--since`: everything still on disk (Claude Code prunes old
-transcripts itself). Output: files scanned, calls (unique API responses), written, duplicates (already recorded),
+transcripts itself). Calls are kept for [90 days, counted from the call](sdk.md#calls-read-from-an-agents-own-files), so running it again changes no total. Output: files scanned, calls (unique API responses), written, duplicates (already recorded),
 skipped by reason (counts only), and `merged_lines` (repeated lines of one response, see below).
 
 ## Mapping (`tokenscope.usage.v1`)
@@ -77,9 +79,10 @@ this can over-report), `Bash`/`PowerShell` get command families from a fixed all
 ## Contexts and listings (`composition`)
 
 [`composition`](composition.md) also reads, at report time and only for recorded sessions, which file holds each response, compaction
-lines, and the `attachment` lines that list deferred tools, skills, agent types, MCP instructions and memory files. Names and sizes are
-kept in memory for one report; the text is not. These lines were checked against one session of
-Claude Code 2.1.358, except memory files loaded later from a subfolder.
+lines, the `attachment` lines that hold deferred tools, skills, agent types, MCP instructions, memory files and other instructions, and
+the `api-request` and `api-request-shape` lines that hold the system prompt and tool definitions of each request. Names and sizes are
+kept in memory for one report; the text is not. These lines were checked against Claude Code 2.1.355 and 2.1.358, except memory files
+loaded later from a subfolder.
 
 ## What it cannot see
 
@@ -94,13 +97,19 @@ Claude Code 2.1.358, except memory files loaded later from a subfolder.
 
 ## Projects and child sessions
 
-Reports take a session's project from the `cwd` of its main transcript (base name only, `inferred`), read at report time for the sessions the ledger holds. Subagent calls carry their parent's session id in the ledger, so Claude Code has no child sessions there and R06 (delegation) does not apply.
+Reports take a session's project from the `cwd` of its main transcript ([how](projects.md); `inferred`), read at report time for the sessions the ledger holds. Subagent calls carry their parent's session id in the ledger, so Claude Code has no child sessions there and R06 (delegation) does not apply.
+
+## Setup
+
+For [history](history.md#is-my-configuration-more-efficient), each call also gets how Claude Code was set up, as far as its transcript says: `version`, `effort` and the requested cache lifetime from the response line, the permission mode from the last line that named one, the number of MCP servers whose tools were offered, and a keyed hash of your own `CLAUDE.md` files. Subagent files do not hold the permission mode, and many do not hold the instructions: unknown there. The `CLAUDE.md` of a project and automatic memory are left out, because they change with the project or by themselves. Compaction settings are not in a transcript.
 
 ## Privacy
 
-Only token counts, model, session id and timestamps are written, to `<home>/tokenscope/agents/claude-code/`. Prompts,
-replies, tool inputs/outputs, file paths, command lines, file names and project directory names are never written;
+Only token counts, model, session id, timestamps and the [setup](#setup) are written, to `<home>/tokenscope/agents/claude-code/`. Prompts,
+replies, tool inputs/outputs, instructions, names of MCP servers, file paths, command lines, file names and project directory names are never written;
 `tools`/`waste` hold a Read path and Bash command in memory for one report and print basenames (waste) or families only.
+A checkpoint beside the ledger (`claude-code-checkpoint.json`) holds hashes of the file paths inside the folder, sizes and times, so that
+an [automatic update](commands.md#automatic-update) reads only what changed. `tokenscope ingest claude-code` always reads every file.
 Unreadable or corrupt lines are skipped and counted; error messages carry no transcript content.
 
 ## Auto-ingest at session end
