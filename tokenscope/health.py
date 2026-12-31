@@ -143,15 +143,15 @@ def headline(found):
     return 'Data is stored for only part of this period' if short_only(found) else HEADLINES.get(found['state'], found['state'])
 
 
-def line(found, told=False):
+def line(found, told=False, earlier='nothing earlier is counted'):
     """The one line a text report prints above itself, None when there is nothing to say. ``told``: the report already
-    names the unreadable ledgers, so the line does not repeat them."""
+    names the unreadable ledgers, so the line does not repeat them. ``earlier``: what the report does with the days before."""
     reasons = found['reasons'][1 if told and found['unreadable_ledgers'] else 0:]  # unreadable is the first reason
     if not reasons:
         return None
     if short_only(found):
         window, stored = reasons[0].split(', but calls are stored only from ')
-        return f'Data is stored from {stored}: {window}, and nothing earlier is counted. See `tokenscope health`.'
+        return f'Data is stored from {stored}: {window}, and {earlier}. See `tokenscope health`.'
     state = 'PARTIAL' if told else found['state'].upper()
     return f"DATA {state}: {'; '.join(reasons)}. See `tokenscope health`."
 

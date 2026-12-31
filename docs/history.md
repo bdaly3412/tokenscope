@@ -84,6 +84,8 @@ A day is written again from its rows while they all exist, so late calls and com
 - `ingest` and `init` do it first, before they delete any, if the last update is over an hour old. So do the Claude Code and Codex plugins, which run an ingest, and `otlp-receiver` does it hourly.
 - Agents that only use the [SDK or `tokenscope record`](sdk.md) are **not** covered: run `tokenscope history update`, or call `sdk.update_history()`, at least weekly, for example from cron. Calls that expired before an update are marked as missing.
 
+[`anomalies`](anomalies.md#days-whose-calls-have-expired) and [`budgets suggest`](outcomes.md#days-whose-calls-have-expired) read the same days.
+
 `history` itself only reads; it adds the newest calls in memory. `history update` exits 2 if a file could not be updated. A file that is damaged, or was written by a newer version, is reported and left as it is: move it away to start again.
 
 A plugin that was switched off records nothing and leaves no mark. If Hermes counted the calls of those sessions, they count as missing.

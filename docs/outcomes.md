@@ -34,10 +34,12 @@ tokenscope budgets show [--profile P ...] [--home DIR] [--json]
 For each rule with a per-period value (`weighted_5h`, `weighted_day`, `weighted_week`, `cache_rebuilds_per_day`,
 `waste_tokens_per_day`) it observes that value over rolling periods ending now across the last `--days` (default 28),
 using the same computation `check` uses, takes the `--percentile` (default 95, nearest rank), multiplies by
-`--headroom` (default 1.2) and rounds up to 2 significant figures. Periods before the ledger's first row are not covered
+`--headroom` (default 1.2) and rounds up to 2 significant figures. For the daily and weekly weighted rules the periods can be
+[whole UTC days](#days-whose-calls-have-expired) instead. Periods before an agent's record begins are not covered
 and are excluded; periods whose usage is unknown are excluded and counted, never treated as 0. If counting them
 at the least they surely used gives a higher percentile, that one is taken. A rule with fewer than 7
-covered periods (2 for the weekly rule), or whose percentile is 0, gets no suggestion and the reason is printed; a
+covered periods (2 for the weekly rule), or whose percentile is 0, gets no suggestion and the reason is printed, with what you
+can do when it is too little history: which agent holds the rule back, from which day on there can be enough, or what to change. A
 budget of 0 is never suggested. `max_context_pct` (a current reading, not a per-period value) and per-route limits are
 not suggested: add them by hand. Weighted units are a proxy, not billing. There is one `budgets.json` for the whole Hermes home:
 a suggestion made with `--profile` is sized for those profiles, so run `check` with the same `--profile` (a plain
@@ -47,6 +49,45 @@ Without `--write` it only prints the per-rule explanation and the JSON. `--write
 `<hermes home>/tokenscope/budgets.json` (the only file it ever writes; exactly the schema above, no extra keys). It
 exits 2 if the file exists unless `--force`, and 3 if no rule could be suggested or the newest usage of an agent [could not be read](commands.md#automatic-update). `budgets show` prints the file and
 whether `check` would accept it (exit 3 when missing or invalid).
+
+#### Days whose calls have expired
+
+Hermes and the SDK keep calls for 7 days, so their ledger never holds 7 whole days or 2 whole weeks before now. The [daily history](history.md) keeps
+the sums of each UTC day for longer. `weighted_day` and `weighted_week` use it when that gives them more measured periods than the
+ledger alone:
+
+- **The periods are then whole UTC days**, or 7 of them in a row, and the last one is yesterday. A day whose calls are all still in the ledger is
+  read from there, any other from the history. The history cannot be cut at another hour, and a rolling 24 hours beside a UTC day could hold the same
+  call. So one rule never has both kinds: each call is in one period, or, if it was made today, in none yet.
+- **Unknown stays unknown.** A day that the history marks as not wholly recorded, for any agent, and a day with a call of unknown size are left out and
+  counted as unknown. What they surely used can raise the percentile, as above. A day before the record of an agent with calls begins is not covered.
+  A recorded day without calls is a 0.
+- **Prices are today's.** The history holds tokens and models, so your multipliers of now apply. A day is unknown if calls were stored without a model and
+  a multiplier could apply to them.
+- **`weighted_5h`, `cache_rebuilds_per_day` and `waste_tokens_per_day` use the ledger only.** A day's sums do not say what 5 hours used, how many
+  calls wrote 30,000 cache tokens, or what was waste. To get 7 whole days for the last two, keep calls for 8 days or more
+  (`TOKENSCOPE_RETENTION_SECONDS=691200`), or set the limit yourself.
+
+**`check` can see more in 24 hours than any whole day held.** It judges the 24 hours before the moment you run it, and counts failed calls too. Work across midnight
+UTC is split over two days, so the busiest 24 hours can use up to twice as much as the busiest day, and the same goes for weeks. Rolling periods
+have this limit too: they are cut at the hour you ask. A percentile of either is about a usual busy period, not the largest one. So for
+limits from UTC days, `suggest` also looks for the busiest 24 hours (or 7 days) among the calls still in the ledger. If they
+used more than the limit, it says when, and that `check` would have reported a breach. Raise `--headroom` if that was normal work. For days whose calls
+have expired this cannot be told.
+
+`--json` gives, beside `budgets`, one entry in `rules` for each rule:
+
+| Field | Meaning |
+| --- | --- |
+| `periods` | `rolling`, or `utc_days` for whole UTC days; `null` for `max_context_pct` |
+| `periods_used`, `excluded_not_covered`, `excluded_unknown` | periods with a value, outside the record, and with unknown usage |
+| `percentile_value`, `limit` | the percentile of the periods and the suggested limit, or `null` |
+| `reason`, `advice` | why there is no limit; what holds the rule back and what to do, when it is too little history |
+| `busiest_rolling` | for `utc_days` with calls in the ledger: `weighted`, the least that its busiest 24 hours or 7 days used, and `until`, when they ended |
+| `not_recorded_profiles` | agents whose record does not reach back over every period |
+
+At the top level, `daily_history` has the first and last day taken from the history for each agent, and `daily_history_ends` says why it
+could not be read further back.
 
 | Rule | Observed value |
 | --- | --- |
