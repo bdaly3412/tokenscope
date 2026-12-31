@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from tokenscope import claudecode, codex, core, opencode, otel, sdk, source_overlap
+from tokenscope import claudecode, codex, core, dashboard_data, opencode, otel, sdk, source_overlap
 from tokenscope.cli import main
 from test_claudecode import SID, T0, asst, write
 from test_codex import meta, ctx, use as codex_use, write as write_codex
@@ -527,6 +527,20 @@ def test_health_counts_each_possibly_duplicated_row_once(tmp_path, layout, prefi
     assert health_of(tmp_path, capsys) == {'state': 'possible_overlap', 'rows': len(prefixes)}
     assert main(['health', '--home', str(tmp_path)]) == 0
     assert f'({len(prefixes)} rows each match at least one other row)' in capsys.readouterr().out
+
+
+def test_one_agent_selected_counts_only_its_matched_rows(tmp_path, capsys):
+    """The other row of a match may be in any ledger, but only the selected agent's rows are its number."""
+    copies(tmp_path, [('bot', 'cx-'), ('second', 'cc-')])
+    assert record_other(tmp_path, 'alone', call(input_tokens=500), event_id='cx-alone', request_id=None)
+    for name, expected in (('bot', {'state': 'possible_overlap', 'rows': 1}), ('alone', {'state': 'none_detected', 'rows': 0})):
+        assert main(['health', '--home', str(tmp_path), '--profile', 'agent:' + name, '--json']) == 0
+        assert json.loads(capsys.readouterr().out)['possible_duplicates'] == expected
+        shown = dict(dashboard_data.data_health(tmp_path, ['agent:' + name], 30)['sections'])['Possible double counting']
+        assert ('(1 row matches' in shown[0]) == (expected['rows'] == 1), shown
+    assert main(['health', '--home', str(tmp_path), '--profile', 'agent:bot']) == 0
+    assert '(1 row matches at least one other row)' in capsys.readouterr().out
+    assert health_of(tmp_path, capsys)['rows'] == 2
 
 
 def test_a_row_matched_in_its_ledger_and_across_counts_once(tmp_path, capsys, monkeypatch):
