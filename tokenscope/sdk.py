@@ -10,6 +10,7 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import os
 import random
 import re
@@ -22,9 +23,10 @@ from pathlib import Path
 
 from . import sources
 from .core import measurement_health as measurement_health
+from .measure import from_transcript
 from .core import (DATED, HEALTH_RESERVE, RETENTION, SETUP_COUNTS, SETUP_FIELDS, SETUP_WORDS, SPLIT_COLUMNS, STUDY, TOKEN_FIELDS, LedgerFull, LedgerTooNew,
-                   Request, _busy_error, _has_table, _integer, _ledger_version, _stored_settings, _timestamp, admit, connect_writer, disk_full, end_study, identifier, insert,
-                   insert_setup, ledger_setting, maintain, max_ledger_bytes, model_id, prune, reader, retention_window, set_meta, study_mode,
+                   Request, _busy_error, _has_table, _integer, _ledger_version, _stored_settings, _timestamp, admit, connect_writer, digest, disk_full, end_study, identifier, insert,
+                   insert_setup, ledger_setting, maintain, max_ledger_bytes, model_id, note_deleted, prune, reader, retention_window, set_meta, study_mode,
                    task_name, writer_transaction)
 
 SCHEMA = 'tokenscope.usage.v1'
@@ -563,6 +565,26 @@ class _Files:
             self.checkpoint()
         return new
 
+    def note(self, events):
+        """Remember which sessions have calls in the files that are not stored, as `prune` does for those it deletes. Only sessions
+        that have others in the ledger: of the rest nothing looks whole. One whose deleted calls are all back is no longer named."""
+        how = 2 if from_transcript(self.range[0]) else 1
+        with writer_transaction(self.db):
+            there = {r[0] for r in self.db.execute('SELECT event_id FROM requests WHERE started_at < ?', (self.low,))}
+            gone = [(e.get('session_id'), e['started_at']) for e in events if e['started_at'] < self.low and e.get('event_id') not in there]
+            back = self.db.execute('SELECT session, first_at FROM deleted_sessions WHERE how = ? AND first_at >= ?',  # none of another source
+                                   (how, self.low)).fetchall() if _has_table(self.db, 'deleted_sessions') else []
+            if gone or back:
+                first = {digest(r[0]): r[1] for r in self.db.execute(
+                    'SELECT session_id, min(started_at) FROM requests WHERE session_id IS NOT NULL GROUP BY session_id')}
+                # a file is read whole, so with the first of its calls the later ones are back too
+                for session, at in back:
+                    if first.get(session, math.inf) <= at:
+                        self.db.execute('DELETE FROM deleted_sessions WHERE session = ?', (session,))
+                named = {s: not s or digest(s) in first for s in {g[0] for g in gone}}
+                gone = [(*g, how == 2) for g in gone if named[g[0]]]
+            note_deleted(self.db, gone)
+
     def save(self, **more):
         with writer_transaction(self.db):
             set_meta(self.db, {FILE_META: json.dumps(self.meta), **more})
@@ -661,6 +683,7 @@ def record_files(agent, events, home=None, *, old=(), full=False, now=None, fold
                 continue
             i, tries = i + size, 0
         run.forget(run.low)
+        run.note([*old, *events])
         if old or run.deleted or run.meta.get('from'):
             run.meta['from'] = run.low
         if full:

@@ -464,11 +464,17 @@ def _load_outcomes(home, args):
     return (None, f'outcomes unavailable: {why}') if why else (tasks, None)
 
 
-def _outcome_report(tasks, rows, meta, mult, only):
+def _deleted(home):
+    from . import outcomes
+
+    return outcomes.Deleted.load(home)
+
+
+def _outcome_report(tasks, rows, meta, mult, only, deleted=None):
     """A task costs all its calls, from before the window and other profiles too; `only` chooses which tasks are reported."""
     from . import outcomes
 
-    joined = outcomes.join(tasks, rows, meta, mult)
+    joined = outcomes.join(tasks, rows, meta, mult, deleted=deleted)
     return outcomes.report([t for t in joined if not only or outcomes._dominant(t, 1) in (*only, 'mixed', 'unknown', outcomes.UNDECIDED)])
 
 
@@ -510,7 +516,7 @@ def run(args):
         d = build(rows, meta, results, days=args.days, session=session, multipliers=mult, top=args.top)
         rows = [r for r in rows if r['session_id'] == session]
     else:
-        report = _outcome_report(tasks, every, meta, mult, only) if tasks else None
+        report = _outcome_report(tasks, every, meta, mult, only, _deleted(home)) if tasks else None
         d = build(rows, meta, results, report, days=args.days, multipliers=mult, top=args.top, outcome_note=note, lost=lost)
     cov = d['waste']['tool_output'] = sources.output_coverage(rows, read)
     if cov['not_checked'] and d['first_fix'].startswith('no waste finding'):
