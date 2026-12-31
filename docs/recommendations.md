@@ -363,7 +363,7 @@ Not in the allowlist, on purpose: `toolsets` (documented, but no rule can yet ju
 
 | Message | Meaning |
 | --- | --- |
-| `No calls recorded in this window` | Empty or missing ledger for these profiles; check `tokenscope status` or pass `--home`. |
+| `No calls recorded in this window` | Empty or missing ledger for these profiles; check `tokenscope health` or pass `--home`. |
 | `No sufficiently supported optimisation recommendation is available` | Data exists, but nothing passed a rule's evidence gate. This is a valid result. |
 | `No change is recommended yet` | Only observations or evidence-collection items. |
 | `Rules that failed: R08 (…)` | One rule hit unexpected data; the others ran. Please report it with `--json` output. |

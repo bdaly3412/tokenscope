@@ -73,6 +73,15 @@ def profile_dirs(home, only=None, agents=True):
     return [(n, d) for n, d in out if not (d / 'tokenscope' / EXCLUDE_MARKER).exists()]
 
 
+def no_ledger(home, only=None):
+    """What to say when a report finds no ledger to read. A mistyped --profile is named as that, not as an empty home."""
+    have = [n for n, d in profile_dirs(home) if (d / 'tokenscope' / 'ledger.sqlite3').is_file()] if only else []
+    if have:
+        return f'no ledger for profile {", ".join(only)} under {home}. Profiles with one: {", ".join(have)}.'
+    return (f'no ledger under {home} yet. Run `tokenscope init` (in Hermes: enable the plugin and make one call), '
+            'or pass --home <hermes home>.')
+
+
 OK_ROWS = "outcome = 'success' AND "
 # DATED for a full load: the unary + keeps SQLite from walking the index to read nearly every row
 _DATED = DATED.replace('started_at', '+started_at')

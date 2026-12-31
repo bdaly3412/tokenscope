@@ -899,7 +899,7 @@ def render(d, top=5):
 def run(args):
     home = sources.hermes_home(args.home)
     if not any((d / 'tokenscope' / 'ledger.sqlite3').is_file() for _, d in sources.profile_dirs(home, args.profile)):
-        print(f'tokenscope composition: no ledger under {home} yet. Run `tokenscope init`, or pass --home <hermes home>.', file=sys.stderr)
+        print(f'tokenscope composition: {sources.no_ledger(home, args.profile)}', file=sys.stderr)
         return 3
     try:
         rows, contexts, facts = load(home, args.profile, args.days, args.session, args.claude_dir)
