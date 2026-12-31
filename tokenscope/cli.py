@@ -1136,6 +1136,9 @@ def build_parser():
     x.add_argument('--control', help='unaffected profile for the neutral-control check (default: busiest other profile)')
     x.add_argument('--results', type=Path, action='append',
                    help='outcome result file for the quality guard (repeatable); default: the outcome store')
+    for x in xa.choices.values():  # after the action too, where every other command takes them; what stood before it is kept
+        x.add_argument('--store', type=Path, default=argparse.SUPPRESS, help='experiments.json, as before the action')
+        x.add_argument('--home', type=Path, default=argparse.SUPPRESS, help=HOME_HELP)
     task = commands.add_parser('task', help='inspect or export requests for a task')
     task_commands = task.add_subparsers(dest='action', required=True)
     for action in ('inspect', 'export'):

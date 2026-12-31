@@ -584,3 +584,23 @@ def test_config_snapshot_ignores_comment_lines_with_colon(tmp_path):
     from tokenscope import experiment
     (tmp_path / 'config.yaml').write_text('compression:\n# note: x\n  threshold_tokens: 5\n', encoding='utf-8')
     assert experiment.config_snapshot(tmp_path)['threshold_tokens'] == 5
+
+
+@pytest.mark.parametrize('value', ['demo-small', 'nan', 'inf'])
+def test_an_expected_value_that_is_no_number_is_refused_with_what_to_write(tmp_path, capsys, value):
+    store = tmp_path / 'e.json'
+    with pytest.raises(SystemExit) as stop:
+        main(['experiment', '--store', str(store), '--home', str(tmp_path), 'start', 'x', '--lever', f'model={value}', '--from', 'now'])
+    err = capsys.readouterr().err
+    assert stop.value.code == 2 and repr(value) in err and '--lever model' in err and '--note' in err and not store.exists()
+
+
+def test_home_and_store_may_stand_before_or_after_the_action(tmp_path, capsys):
+    where = ['--store', str(tmp_path / 'e.json'), '--home', str(tmp_path)]
+    assert main(['experiment', 'start', 'x', '--lever', 'model', '--from', 'now', *where]) == 0
+    capsys.readouterr()
+    said = []
+    for argv in (['experiment', *where, 'list', '--json'], ['experiment', 'list', '--json', *where], ['experiment', *where[:2], 'list', '--json', *where[2:]]):
+        assert main(argv) == 0
+        said.append(json.loads(capsys.readouterr().out))
+    assert said[0] == said[1] == said[2] and 'x' in json.dumps(said[0])
