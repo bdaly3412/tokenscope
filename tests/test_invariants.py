@@ -393,6 +393,7 @@ def plain(doc):
 ALLOWED = [
     (('claude-code', 'codex'), r'duration|latency|ended_at|last_completion_at|idle|by_cause|gap_s|flagged_sessions|rank$', r'idle_gap|1 idle rebuild|\bR04\b',
      'no request end is recorded, so the length of a gap is unknown, and with it what ranks before the rest (`idle_gap_rebuilds_unknown`, capability `total_duration`)'),
+    (('claude-code',), r'^one_m_below_160k', None, 'transcripts do not name the 1M-context variant: `unknown` in `whatif`'),
     (('claude-code',), r'reasoning', None, 'transcripts do not report reasoning tokens apart: counted as not reported'),
     (('codex',), r'^tasks|turn_id', None, 'Codex names the turn of a call, the others only its session'),
     (('codex',), None, r'repeated_file_reads|\bR02\b', 'Codex has no whole-file read tool (`capabilities`)'),

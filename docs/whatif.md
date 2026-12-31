@@ -18,7 +18,7 @@ Tool results come from where `waste` reads them. `tool_output` in the JSON says 
 | mask results older than 5/10/20 turns | a result older than M main calls is replaced by a 50-token stub in later calls. |
 | hand off after >1h idle rebuild | a call that rewrites >=30K tokens of cache after a gap >1h is replaced by a fresh session: base + summary written, summary output charged. `unknown` for a profile with such a gap before a call of a provider that never reports cache writes. |
 | clip terminal only to K | the clip policy restricted to `terminal` results. |
-| 1M variant below 160K | not a counterfactual: weighted units of sessions whose state.db model has `[1m]` and whose context never reached 160K. |
+| 1M variant below 160K | not a counterfactual: weighted units of the calls on a model named `[1m]`, by the ledger or by state.db, in sessions with no prompt of 160K or more in the period. In a session of several models only the calls on that variant count. `unknown` (`null`) for a profile with Claude Code transcripts that do not name the variant. |
 | (g) smaller base prompt | not a replay: per profile, the median base prompt (smallest cache_read+cache_write of a session's first 5 calls; `unknown` where one of those calls shows nothing cached) and the weighted-unit change if every main call carried X in 5/10/15K fewer tokens (no more than the smallest prompt of the session). They leave the start of the prompt, so each call saves what it paid there: cache read first, then cache write, then uncached input. |
 | (h) model downshift candidates | per-profile table of the 1M-variant row above. |
 

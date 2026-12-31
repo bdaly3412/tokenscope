@@ -84,6 +84,23 @@ def test_one_m_sessions_under_160k():
     assert d['one_m_below_160k']['total'] == 15075  # the 200K session is excluded
 
 
+def test_one_m_counts_only_the_calls_that_ran_on_the_variant():
+    # a session that changed model: state.db names one for all of it, the ledger names each call
+    rows = [dict(mk(0, 0, 30_000, 0, 30_000), model='a[1m]'), dict(mk(1, 10, 30_500, 30_000, 500), model='b')]
+    for said in ('b', 'a[1m]'):
+        assert run(rows, meta={'s': dict(model=said)})['one_m_below_160k']['total'] == 37_500, said
+    plain = [dict(rows[0], model='claude-x-5-6'), rows[1]]  # an API answers without the suffix
+    assert run(plain, meta={'s': dict(model='anthropic/claude-x-5.6[1m]')})['one_m_below_160k']['total'] == 37_500
+
+
+def test_one_m_is_unknown_where_transcripts_do_not_name_the_variant():
+    d = run([dict(r, event_id=f'cc-{i}') for i, r in enumerate(BASE)])
+    assert d['one_m_below_160k'] == {'by_profile': {'p': None}, 'total': None}
+    assert 'unknown where Claude Code transcripts do not name the variant' in wi.render(d)
+    # what passed 160K is no candidate, whatever it ran on
+    assert run([dict(mk(0, 0, 200_000, 0, 200_000), event_id='cc-1')])['one_m_below_160k']['total'] == 0
+
+
 def test_cli_json_and_text(tmp_path, capsys):
     home = make_home(tmp_path)
     assert main(['whatif', '--home', str(home), '--json']) == 0
