@@ -24,15 +24,22 @@ from .core import identifier, base_model
 from .export import write_atomic
 from .measure import add, public, span_text
 
-OK, CONFIG = 0, 3
+OK, CONFIG, NO_RESULT = 0, 3, 4
 SCHEMA = 'tokenscope.compress.v1'
 MAX_BYTES = 1 << 20
 MIN_TASKS = 10  # paired tasks per (arm, type) before any verdict ...
 MIN_PAIRS = 30  # ... and paired attempts
 RESAMPLES = (100, 100000)
-TOP = {'experiment', 'suite', 'arms', 'baseline', 'blocks', 'task_types', 'margin', 'cooldown_s', 'sigma_prior', 'target_saving'}
+TOP = {'experiment', 'suite', 'arms', 'baseline', 'blocks', 'task_types', 'margin', 'cooldown_s', 'sigma_prior', 'target_saving', 'conditions'}
 ARM = {'label', 'env', 'kind', 'exposure', 'profiles'}
 EXPOSURE = {'tools', 'families', 'expect'}
+CONDITION = {'arm', 'measure', 'per', 'below_baseline_by'}
+MEASURES = {'first_prompt_tokens': 'first prompt'}  # what a condition can be about: recorded per attempt in the eval manifests
+UNITS = {'first_prompt_tokens': ' token'}
+PER = ('pair', 'average')
+MET, FAILED, UNKNOWN = 'met', 'failed', 'unknown'
+# an attempt of unknown cost still has all its calls when only their usage or weight is missing; for any other reason some may be lost
+COUNTED = ('usage not reported', 'weight unknown')
 SIGMA_PRIOR = 0.32  # σ of the per-task ln(cost ratio) at one block, from the 2026-12 CCE pilot (4 tasks: very uncertain)
 TARGET_SAVING = 0.2
 MIN_EXPOSED = 0.8  # share of an arm's attempts that must show the treatment before its cost result counts
@@ -50,6 +57,10 @@ CAVEATS = [
 
 class ExpError(ValueError):
     pass
+
+
+class Stopped(ExpError):
+    """The conditions leave no arm that can still be recommended, so the remaining runs were not started."""
 
 
 def _dups(pairs):
@@ -120,6 +131,11 @@ def validate(e):
     t = e.get('target_saving', TARGET_SAVING)
     if not _num(t) or not 0 < t < 1:
         raise ExpError('target_saving: expected a number between 0 and 1')
+    if 'conditions' in e:
+        if not isinstance(e['conditions'], list) or not e['conditions']:
+            raise ExpError('conditions: expected a non-empty list')
+        for n, x in enumerate(e['conditions'], 1):
+            _check_condition(f'condition {n}', x, seen, e['baseline'])
     return e
 
 
@@ -137,6 +153,20 @@ def _check_exposure(label, x):
     unknown = sorted(set(lists[1]) - set(sources.FAMILIES))
     if unknown:  # a misspelt family never matches, which would pass an "absent" check vacuously
         raise ExpError(f"arm {label!r}: unknown command families {unknown}; known: {', '.join(sorted(sources.FAMILIES))}")
+
+
+def _check_condition(where, x, arms, baseline):
+    """One thing the eval manifests have to show before this experiment says anything about an arm. ExpError unless well formed."""
+    if not isinstance(x, dict) or set(x) != CONDITION:
+        raise ExpError(f'{where}: expected the keys {", ".join(sorted(CONDITION))}')
+    if not isinstance(x['arm'], str) or x['arm'] not in arms or x['arm'] == baseline:
+        raise ExpError(f'{where}: arm must be the label of an arm other than the baseline')
+    if not isinstance(x['measure'], str) or x['measure'] not in MEASURES:
+        raise ExpError(f"{where}: measure must be one of {', '.join(MEASURES)}")
+    if x['per'] not in PER:
+        raise ExpError(f"{where}: per must be one of {', '.join(PER)}")
+    if not _num(x['below_baseline_by']) or x['below_baseline_by'] <= 0:
+        raise ExpError(f'{where}: below_baseline_by expected a number above 0')
 
 
 def load(path):
@@ -324,7 +354,12 @@ def plan_text(e, suite, warns):
                          f"bring that to {_pct(p['detectable_saving_if_run_noise'])}; task-by-arm variation does not shrink)")
         lines.append(f"warning: underpowered for a {_pct(p['target_saving'])} saving: a 'no detectable difference' result "
                      'will not mean there is no saving. Add tasks (blocks repeat the same tasks and do not add independent pairs)')
-    if not any('exposure' in a for a in e['arms'] if a['label'] != e['baseline']):
+    wanted = conditions_text(e)
+    if wanted:
+        lines.append('conditions (one that fails or cannot be judged means no result about the treatment and no recommendation; '
+                     'they are judged after every block, and the runs stop when no arm can meet them):')
+        lines += [f'  - {x}' for x in wanted]
+    if not wanted and not any('exposure' in a for a in e['arms'] if a['label'] != e['baseline']):
         lines.append('warning: no arm declares "exposure", so the report cannot check that a treatment arm used the treatment '
                      '(the 2026-12 CCE pilot ran an ON arm that never called CCE)')
     lines.append(f'{total} attempts in total, {llm} of them LLM attempts (tasks not declaring "llm": false)')
@@ -369,6 +404,7 @@ def run_experiment(home, path, confirm, restart, force, show, sleep=time.sleep, 
                         **({'exposure': a['exposure']} if 'exposure' in a else {}),
                         **({'profiles': a['profiles']} if 'profiles' in a else {}))
                    for a in e['arms']],
+             **{k: e[k] for k in ('conditions',) if k in e},
              schedule=sched, runs={s['run_id']: 'pending' for s in sched},
              started=datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z'))
     cfg = suite['config'].get('env', {})
@@ -382,8 +418,10 @@ def run_experiment(home, path, confirm, restart, force, show, sleep=time.sleep, 
     completed = {s['run_id']: _eval_done(home, s['run_id'], ssha, s['arm'], env_of[s['arm']],
                                        arm_profiles.get(s['arm']), arm_exposure.get(s['arm'])) for s in sched}
     ran = False
-    for s in sched:
+    for i, s in enumerate(sched):
         rid = s['run_id']
+        if i and s['block'] != sched[i - 1]['block']:
+            _stop_if_void(home, m, s['block'])
         if completed[rid]:
             m['runs'][rid] = 'complete'
             log(f'skip {rid}: already complete')
@@ -399,6 +437,102 @@ def run_experiment(home, path, confirm, restart, force, show, sleep=time.sleep, 
     m['status'] = 'complete'
     _save(home, m)
     return m
+
+
+def _stop_if_void(home, m, block):
+    """Before `block`: Stopped when the finished blocks already fail the conditions for every arm. This look reads what the
+    conditions name and never whether an attempt passed or what it cost, so it cannot favour an arm."""
+    if not m.get('conditions'):
+        return
+    done = dict(m, schedule=[s for s in m['schedule'] if s['block'] < block])
+    blocked = _not_met(m, _conditions(done, _collect(home, done)[0]))
+    if all(blocked.values()):
+        m['status'], m['stopped'] = 'stopped', _why(blocked)
+        _save(home, m)
+        raise Stopped(f"stopped before block {block}, the remaining runs were not started: {m['stopped']}")
+
+
+# ---- conditions ------------------------------------------------------------------------------------------------------
+
+def _amount(x, measure):
+    unit = UNITS.get(measure, '')
+    return f'{x:,.10g}{unit}' + ('s' if unit and x != 1 else '')
+
+
+def _condition_text(x, baseline):
+    where = 'in every pair' if x['per'] == 'pair' else 'on average over the pairs'
+    return f"{MEASURES[x['measure']]} of {x['arm']} at least {_amount(x['below_baseline_by'], x['measure'])} below {baseline}, {where}"
+
+
+def conditions_text(e):
+    return [_condition_text(x, e['baseline']) for x in e.get('conditions', ())]
+
+
+def _no_llm(a):
+    return (a.get('cost') or {}).get('reason') == 'declared no llm'
+
+
+def _measured(a, measure):
+    """What the manifest recorded for one attempt; None when it did not, or when calls of the attempt may be missing."""
+    c = (a or {}).get('cost') or {}
+    v = c.get(measure)
+    whole = 'capture_gap' not in c and (c.get('status') == 'known' or c.get('reason') in COUNTED)
+    return v if whole and _num(v) else None
+
+
+def _judge(x, baseline, by, keys):
+    """One condition over the scheduled attempts `keys`. A value that is missing leaves it unknown, unless the known ones already
+    fail it: what was not recorded might have been the pair against it."""
+    name, least, n = MEASURES[x['measure']], x['below_baseline_by'], len(keys)
+    pairs = [(_measured(by.get(baseline, {}).get(k), x['measure']), _measured(by.get(x['arm'], {}).get(k), x['measure'])) for k in keys]
+    known = [(b, a) for b, a in pairs if a is not None and b is not None]
+    gaps = [b - a for b, a in known]
+    mean = sum(gaps) / len(gaps) if gaps else None
+    bad, wrong = sum(g < least for g in gaps), sum(g < 0 for g in gaps)
+    unknown = n - len(known)
+    why = []
+    if x['per'] == 'pair' and bad:
+        state = FAILED
+        why.append(f'{bad} of {n} pairs do not meet it' + (f', {wrong} the wrong way round ({name} larger than under {baseline})' if wrong else ''))
+    else:
+        state = UNKNOWN if unknown or not n else MET
+        if x['per'] == 'average' and gaps and mean < least:
+            state = state if unknown else FAILED
+            why.append(f"the gap is too small: {_amount(round(mean, 1), x['measure'])} on average" + (' over the known pairs' if unknown else ''))
+    if unknown:
+        why.append(f'{name} unknown for {unknown} of {n} pairs')
+    if not n:
+        why.append('no scheduled attempt calls a model')
+    return dict(state=state, pairs=n, unknown=unknown, meeting=len(gaps) - bad, mean=None if mean is None else round(mean, 1), why='; '.join(why) or None)
+
+
+def _conditions(m, by):
+    """Every declared condition judged over all attempts and per task type: another type cannot supply the evidence for one."""
+    types = m['task_types']
+    free = {k[1] for v in by.values() for k, a in v.items() if _no_llm(a)}  # tasks that call no model have nothing to show
+    keys = sorted(k for k in _scheduled(m, by) if k[1] not in free)
+    return [dict(condition=x, text=_condition_text(x, m['baseline']), **_judge(x, m['baseline'], by, keys),
+                 by_task_type={t: _judge(x, m['baseline'], by, [k for k in keys if types.get(k[1]) == t]) for t in sorted(set(types.values()))})
+            for x in m.get('conditions', ())]
+
+
+def _not_met(m, judged):
+    """{(arm, task type): why its conditions are not met, one text each}; an empty list when all of them are."""
+    out = {}
+    for lab in (a['label'] for a in m['arms'] if a['label'] != m['baseline']):
+        for t in sorted(set(m['task_types'].values())):
+            out[lab, t] = []
+            for c in judged:
+                if c['condition']['arm'] == lab:
+                    bad = next((x for x in (c, c['by_task_type'][t]) if x['state'] != MET), None)
+                    if bad:
+                        part = '' if bad is c else f' for {t}'
+                        out[lab, t].append(f"{'cannot be judged' if bad['state'] == UNKNOWN else 'failed'}{part}: {c['text']} ({bad['why']})")
+    return out
+
+
+def _why(blocked):
+    return '; '.join(dict.fromkeys(x for v in blocked.values() for x in v))
 
 
 # ---- report ----------------------------------------------------------------------------------------------------------
@@ -654,9 +788,9 @@ def _scoping_warnings(m, by):
     return out
 
 
-def report(home, name, resamples=2000, seed=0, tool_rows=None, meta=None):
-    """tool_rows / meta: explicit exposure fixtures for tests; normal reports use saved evidence."""
-    m = load_manifest(home, name)
+def _collect(home, m):
+    """(attempts per arm, missing run ids, invalid runs, capture state per run, how they were priced) of the scheduled runs. The last
+    is the status and the words of pricing.align."""
     by, used = {}, []  # by: arm -> {(block, task, attempt): attempt}
     missing, invalid, captured = [], [], {}
     for s in m['schedule']:
@@ -684,10 +818,19 @@ def report(home, name, resamples=2000, seed=0, tool_rows=None, meta=None):
         used.append((s, r))
     # the runs of a resumed experiment may have been priced with other multipliers: one set for all of them, or no verdict on cost
     priced, priced_note, costed = ev.priced_alike(*(r for _, r in used))
-    unlike = priced_note if priced in ev.pricing.UNLIKE else None
     for (s, _), attempts in zip(used, costed):
         for a in attempts:
             by.setdefault(s['arm'], {})[(s['block'], a['task'], a['attempt'])] = a
+    return by, missing, invalid, captured, (priced, priced_note)
+
+
+def report(home, name, resamples=2000, seed=0, tool_rows=None, meta=None):
+    """tool_rows / meta: explicit exposure fixtures for tests; normal reports use saved evidence."""
+    m = load_manifest(home, name)
+    by, missing, invalid, captured, (priced, priced_note) = _collect(home, m)
+    unlike = priced_note if priced in ev.pricing.UNLIKE else None
+    judged = _conditions(m, by)
+    blocked = _not_met(m, judged)
     types = m['task_types']
     expo, expo_by_type = _exposure(m, by, home, tool_rows, meta)
     labels = [a['label'] for a in m['arms']]
@@ -713,6 +856,8 @@ def report(home, name, resamples=2000, seed=0, tool_rows=None, meta=None):
             # A passing aggregate cannot supply treatment evidence for a type where the marker was absent.
             bad = [x for x in (m['baseline'], lab) if x in expo and (not expo[x]['ok'] or not expo_by_type[x][t]['ok'])]
             c['exposure_failed'] = bad
+            if judged:
+                c['conditions_not_met'] = blocked[lab, t]
             # a batch arm has to make fewer calls than its baseline, or the batching never happened and a cost
             # difference is something else. None: not a batch arm, or calls unknown.
             c['batched'] = None
@@ -737,7 +882,7 @@ def report(home, name, resamples=2000, seed=0, tool_rows=None, meta=None):
             # must say 'saves' at every price corner too (paired.CORNERS); without a split the corners cannot be run.
             pc = None if cr is None else cr['price_corners']
             c['recommended'] = (c['verdict'] == 'non-inferior within margin' and cc is not None and cc['eligible']
-                                and cc['interval95'][1] < 0 and cr is not None and cr['verdict'] == 'saves' and not bad
+                                and cc['interval95'][1] < 0 and cr is not None and cr['verdict'] == 'saves' and not bad and not blocked[lab, t]
                                 and not unlike and not c['recorded_differently'] and not c['other_models']
                                 and (arms[lab]['kind'] != 'batch' or c['batched'] is True)
                                 and (pc is None or pc['robust'] == 'saves'))
@@ -747,6 +892,7 @@ def report(home, name, resamples=2000, seed=0, tool_rows=None, meta=None):
         recs[t] = dict(arm=min(eligible)[1], eligible=sorted(x[1] for x in eligible)) if eligible else None
     return dict(schema=SCHEMA, label=LABEL, experiment=m['experiment'], baseline=m['baseline'], margin=m['margin'],
                 resamples=resamples, seed=seed, status=m.get('status', 'incomplete'), missing_runs=missing, invalid_runs=invalid, arms=arms,
+                **(dict(conditions=judged, no_result={f'{lab} / {t}': v for (lab, t), v in blocked.items() if v}) if judged else {}),
                 exposure=expo, exposure_by_task_type=expo_by_type,
                 comparisons=comps, capture=[dict(run_id=k, arm=arm, **(c or dict(profiles=None, notes=[ev.NOT_COMPARED]))) for k, (arm, c) in captured.items()],
                 pricing=dict(status=priced, note=priced_note), recommendations=recs, caveats=CAVEATS + _scoping_warnings(m, by))
@@ -761,7 +907,13 @@ def _f(x, spec='.2f'):
 
 
 def render(r):
-    lines = [f"tokenscope compress-experiment report: {r['experiment']} (baseline {r['baseline']}, status {r['status']})", r['label']]
+    lines = []
+    if r.get('no_result'):
+        whole = len(r['no_result']) == len(r['comparisons'])
+        same = dict.fromkeys(x for v in r['no_result'].values() for x in v)
+        lines = [f"no result about the treatment{'' if whole else ' for ' + ', '.join(r['no_result'])}, whatever the figures below say:",
+                 *(f'  - {x}' for x in same)]
+    lines += [f"tokenscope compress-experiment report: {r['experiment']} (baseline {r['baseline']}, status {r['status']})", r['label']]
     if r['missing_runs']:
         lines.append(f"missing eval runs (left out): {', '.join(r['missing_runs'])}")
     if r['invalid_runs']:
@@ -824,6 +976,8 @@ def render(r):
                          'the model\'s; not recommended')
         if c.get('batched') is False:
             lines.append('    batching check: this arm did not make fewer calls than the baseline; not recommended')
+        if c.get('conditions_not_met'):
+            lines.append('    conditions not met: no result about the treatment (above); not recommended')
         if c.get('exposure_failed'):
             lines.append(f"    exposure check failed for {', '.join(c['exposure_failed'])}: the arm or task type did not run as declared; not recommended")
 
@@ -838,6 +992,7 @@ def render(r):
         lines.append(exposure_line(lab, x))
         for t, check in r.get('exposure_by_task_type', {}).get(lab, {}).items():
             lines.append('  ' + exposure_line(f'{lab} / {t}', check))
+    lines += [f"condition {c['state'].upper()}: {c['text']}" + (f" ({c['why']})" if c['why'] else '') for c in r.get('conditions', ())]
     for t, rec in r['recommendations'].items():
         lines.append(f"recommendation for {t}: " + (f"{rec['arm']} (non-inferior, cost down; eligible {rec['eligible']})" if rec
                                                     else f'no recommendation for {t}'))
@@ -888,7 +1043,7 @@ def run(args):
             total, llm = counts(e, suite)
             if args.json:
                 print(json.dumps(dict(schema=SCHEMA, experiment=e['experiment'], schedule=schedule(e), attempts=total,
-                                      llm_attempts=llm, warnings=warns, spends_quota=bool(llm), cost_power=power(e, suite),
+                                      llm_attempts=llm, warnings=warns, conditions=conditions_text(e), spends_quota=bool(llm), cost_power=power(e, suite),
                                       min_paired_attempts=min_pairs(e.get('margin', 0.05)), min_tasks=min_tasks(e.get('margin', 0.05))), indent=2))
             else:
                 print(plan_text(e, suite, warns))
@@ -902,7 +1057,10 @@ def run(args):
             return _err(f'--resamples: expected {RESAMPLES[0]} to {RESAMPLES[1]}')
         r = _guard(report, home, args.experiment, args.resamples, args.seed)
         print(json.dumps(r, indent=2) if args.json else _guard(render, r))
-        return OK
+        return NO_RESULT if r.get('no_result') else OK
+    except Stopped as ex:
+        _err(str(ex))
+        return NO_RESULT
     except (ExpError, ev.SuiteError, ValueError, FileExistsError) as ex:
         return _err(str(ex) if not isinstance(ex, FileExistsError) else f'{ex} already exists (outcomes or manifest)')
     except OSError as ex:

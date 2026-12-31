@@ -308,17 +308,20 @@ def _paired(x, home):
     out.update(started_at=min(began, default=None), linked_after_start=bool(began) and min(began) < x['at'])
     if m.get('generation'):
         out['warnings'] = [f"restarted: this is set {m['generation'] + 1} of its runs, the earlier ones are still under eval"]
-    if m.get('status') != 'complete':
+    if m.get('status') not in ('complete', 'stopped'):  # stopped: its declared conditions failed, so no more runs are due
         return dict(out, state='running', verdict=None, reason='not every scheduled run is there'), m
     r = compressexp.report(home, x['name'])
     name = lambda cs: ', '.join(f"{c['arm']} on {c['task_type']}" for c in cs)
     good = [c for c in r['comparisons'] if c['recommended']]
-    against = [c for c in r['comparisons'] if c['verdict'] == 'quality cost detected' or (c['cost_ratio'] or {}).get('verdict') == 'costs more']
+    against = [c for c in r['comparisons'] if not c.get('conditions_not_met')  # without its conditions nothing speaks against an arm either
+               and (c['verdict'] == 'quality cost detected' or (c['cost_ratio'] or {}).get('verdict') == 'costs more')]
     lost = f'; quality or cost spoke against {name(against)}' if against else ''
     if good:
         return dict(out, state='verified', verdict='recommended', reason=f'within its margin and cheaper: {name(good)}{lost}'), m
     if against and len(against) == len(r['comparisons']):
         return dict(out, state='rejected', verdict='not recommended', reason=lost[2:]), m
+    if all(c.get('conditions_not_met') for c in r['comparisons']):
+        return dict(out, state='inconclusive', verdict='not recommended', reason='no result about the treatment: a declared condition is not met'), m
     return dict(out, state='inconclusive', verdict='not recommended', reason=f'no arm was both within its margin and cheaper{lost}'), m
 
 

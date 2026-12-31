@@ -48,6 +48,29 @@ Optional, for cost power and treatment checks (see [experiment design](experimen
 - Arm `exposure`: `{"tools": [...], "families": [...], "expect": "present" | "absent"}`. Tool names and terminal command
   families (`cce`, `git`, ...) whose presence in an attempt's time window shows that the arm's treatment actually happened
   (`present`), or that a control stayed clean (`absent`).
+- `conditions`: what the runs have to show before the experiment says anything about an arm ([below](#conditions)).
+
+## Conditions
+
+```json
+"conditions": [
+  {"arm": "focused", "measure": "first_prompt_tokens", "per": "pair", "below_baseline_by": 1},
+  {"arm": "focused", "measure": "first_prompt_tokens", "per": "average", "below_baseline_by": 7500}
+]
+```
+
+This says: in every pair the first prompt of `focused` is smaller than the baseline's, by 7,500 tokens on average. The values come from
+the eval manifests, for every scheduled attempt that calls a model. Each condition is judged over all of them and per task type:
+
+- **met**, **failed**, or **unknown** when a value is missing: a prompt size that was not recorded, calls that were lost, a run that is not
+  there. A condition that the known values already fail in some pair is failed.
+- Only `met` can lead to a recommendation. Otherwise the report begins with `no result about the treatment` and why, recommends
+  nothing for that arm and task type, and exits 4 (`no_result`, `conditions` and `conditions_not_met` in JSON).
+- `run` judges them after every finished block too. When no arm can be recommended any more, it does not start the remaining runs and
+  exits 4. The look reads what the conditions name, never whether an attempt passed or what it cost.
+- `plan` prints them. They are part of the file, so they cannot change after the first run without `--restart`.
+
+A file without `conditions` works as before.
 
 ## Plan
 
@@ -156,18 +179,18 @@ data`. **Recommendation, per task type only:** an arm is recommended for a type 
 bound of its cost change is below 0, its cost ratio verdict is `saves` (the typical task is cheaper too, not only the
 total), the ratio also says `saves` at every price corner when the token split is known (`depends on price` and `unreliable` do
 not qualify), *and* every scheduled pair is there and the cost of every paired attempt is known, over at least 10 tasks, **and** both arms were recorded by the
-same kind of source, **and** no declared exposure check failed overall or for this task type. A pair of unknown cost may have been the dear one, so one of
+same kind of source, **and** no declared exposure check failed overall or for this task type, **and** every declared condition on it is met. A pair of unknown cost may have been the dear one, so one of
 them makes the cost ratio verdict `inconclusive` (`unknown_pairs`). An attempt with use that its source counted and
 [stored no call for](measurement.md#calls-that-were-never-recorded) has an unknown cost too, however small the gap (`capture_gap_attempts`). Otherwise `no recommendation for <type>`. There is never a global recommendation
 across types. With several eligible arms the one with the lowest cost ratio is named and all are listed.
 
-`--resamples` must be 100-100000 (exit 3 otherwise). A malformed manifest exits 3. `--json` has `schema: tokenscope.compress.v1`. Report always exits 0 for a readable experiment, 3 for bad input.
+`--resamples` must be 100-100000 (exit 3 otherwise). A malformed manifest exits 3. `--json` has `schema: tokenscope.compress.v1`. Report exits 0 for a readable experiment, 4 when a declared condition is not met, 3 for bad input.
 `list` shows experiments with status and completed arm-blocks.
 
 ## What it cannot tell you
 
-- **The setting took effect**, unless you declare `exposure`. Even then it checks a marker (a tool or command
-  family), not the internal setting; make the wrapper log it too. The 2026-12 CCE pilot shows why this matters: its "on"
+- **The setting took effect**, unless you declare `exposure` or `conditions`. Even then they check a marker (a tool or command
+  family, or a measured value), not the internal setting; make the wrapper log it too. The 2026-12 CCE pilot shows why this matters: its "on"
   arm never called CCE in any of its 4 runs, so it was an A/A comparison by accident.
 - **Cache effects.** Cache state differs across arms (cold vs warm); order balancing and `cooldown_s` reduce but do not
   remove it, and cost differences may partly be cache differences.

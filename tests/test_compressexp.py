@@ -1028,3 +1028,131 @@ def test_a_saving_on_another_model_is_not_the_arms(tmp_path, kind, models, block
     c = only(r)
     assert (c['other_models'], c['recommended']) == ((36, False) if blocked else (0, True))
     assert ('ran on different models' in cx.render(r)) is blocked and bool(_r12(home)) is not blocked
+
+
+# ---- declared conditions ---------------------------------------------------------------------------------------------
+
+def smaller(per='average', by=100, **kw):
+    return {'arm': 'b', 'measure': 'first_prompt_tokens', 'per': per, 'below_baseline_by': by, **kw}
+
+
+def declared(home, change=lambda e, a: None, name='x1', status='complete', **declare):
+    """The runs of `synth` under an experiment file with these declarations. `change(eval manifest, attempt)` edits what was recorded;
+    before it, arm a starts with 1,000 tokens in 10 calls and arm b with 800 in 6."""
+    synth(home, {'a': (SAME, 10.0), 'b': (SAME, 5.0)}, TASKS, TYPES, name=name)
+    path = home / 'tokenscope' / 'compress' / f'{name}.json'
+    path.write_text(json.dumps({**json.loads(path.read_text(encoding='utf-8')), **declare, 'status': status}), encoding='utf-8')
+    for f in (home / 'tokenscope' / 'eval').glob(f'{name}.*.json'):
+        e = json.loads(f.read_text(encoding='utf-8'))
+        for a in e['attempts']:
+            a['cost'].update(first_prompt_tokens=1000 if e['label'] == 'a' else 800, calls=10 if e['label'] == 'a' else 6)
+            change(e, a)
+        f.write_text(json.dumps(e), encoding='utf-8')
+    return cx.report(home, name, resamples=300)
+
+
+def one(run_id, **cost):
+    """A change of the cost block of task t3 in one run."""
+    return lambda e, a: a['cost'].update(cost) if (e['run_id'], a['task']) == (run_id, 't3') else None
+
+
+@pytest.mark.parametrize('condition, change, state, why', [
+    (smaller('pair', 1), one('x1.b.b0'), 'met', None),
+    (smaller('pair', 1), one('x1.b.b0', first_prompt_tokens=1200), 'failed', '1 of 36 pairs do not meet it, 1 the wrong way round'),
+    (smaller('pair', 1), one('x1.b.b0', first_prompt_tokens=1000), 'failed', '1 of 36 pairs do not meet it'),
+    (smaller('pair', 1), one('x1.a.b0', first_prompt_tokens=None), 'unknown', 'first prompt unknown for 1 of 36 pairs'),
+    (smaller('average', 200), one('x1.b.b0'), 'met', None),
+    (smaller('average', 200), one('x1.b.b0', first_prompt_tokens=801), 'failed', 'the gap is too small: 200 tokens on average'),
+    (smaller('average', 100), one('x1.b.b0', first_prompt_tokens=None), 'unknown', 'first prompt unknown for 1 of 36 pairs'),
+    # calls of the attempt may be missing, so the first one that is there may not have been the first
+    (smaller('average', 100), one('x1.b.b0', capture_gap=5.0), 'unknown', 'first prompt unknown for 1 of 36 pairs')])
+def test_only_a_condition_that_is_met_leads_to_a_recommendation(tmp_path, condition, change, state, why):
+    r = declared(tmp_path / 'h', change, conditions=[condition])
+    [c] = r['conditions']
+    assert c['state'] == state and (c['why'] or '').startswith(why or '')
+    text = cx.render(r)
+    assert (r['recommendations']['code'] is not None) is (state == 'met') is only(r)['recommended'] is not text.startswith('no result about the treatment')
+    if state != 'met':
+        assert why in text[:text.index('tokenscope compress-experiment report')] and 'no recommendation for code' in text
+
+
+def test_a_missing_run_leaves_a_condition_unknown(tmp_path):
+    declared(tmp_path, conditions=[smaller()])
+    (tmp_path / 'tokenscope' / 'eval' / 'x1.b.b1.json').unlink()
+    [c] = cx.report(tmp_path, 'x1', resamples=300)['conditions']
+    assert (c['state'], c['unknown'], c['pairs']) == ('unknown', 12, 36)
+
+
+def test_another_task_type_cannot_meet_the_condition_for_one(tmp_path):
+    types = {t: 'chat' if t in ('t10', 't11') else 'code' for t in TASKS}
+    r = declared(tmp_path, lambda e, a: a['cost'].update(first_prompt_tokens=990) if e['label'] == 'b' and types[a['task']] == 'chat' else None,
+                 conditions=[smaller()], task_types=types)
+    assert r['conditions'][0]['state'] == 'met' and r['conditions'][0]['by_task_type']['chat']['state'] == 'failed'
+    assert list(r['no_result']) == ['b / chat'] and r['recommendations'] == {'code': {'arm': 'b', 'eligible': ['b']}, 'chat': None}
+    assert cx.render(r).startswith('no result about the treatment for b / chat')
+
+
+def test_an_experiment_without_conditions_reports_as_before(tmp_path):
+    r = declared(tmp_path)
+    assert not {'conditions', 'no_result'} & set(r) and 'conditions_not_met' not in only(r) and only(r)['recommended']
+    assert 'condition' not in cx.render(r)
+
+
+@pytest.mark.parametrize('conditions', [
+    [], {}, ['x'], [smaller(arm='full')], [smaller(arm='nope')], [smaller(measure='weighted')], [smaller(per='task')], [smaller(by=0)],
+    [smaller(by=True)], [smaller(by='1')], [smaller(more=1)], [{'arm': 'b'}], [smaller(per=[])], [smaller(arm=[])]])
+def test_bad_conditions_are_refused(tmp_path, capsys, conditions):
+    p = setup(tmp_path, arms=[{'label': 'full'}, {'label': 'b'}], conditions=conditions)
+    code, _, err = cli(capsys, 'plan', p)
+    assert code == 3 and 'condition' in err
+
+
+def test_plan_prints_the_conditions_and_they_cannot_change_after_the_first_run(tmp_path, capsys):
+    arms = [{'label': 'full'}, {'label': 'b'}]
+    p = setup(tmp_path, arms=arms, conditions=[smaller(by=7500)])
+    code, out, _ = cli(capsys, 'plan', p)
+    assert code == 0 and 'first prompt of b at least 7,500 tokens below full, on average over the pairs' in out and 'no arm declares' not in out
+    assert len(json.loads(cli(capsys, 'plan', p, '--json')[1])['conditions']) == 1
+    setup(tmp_path, arms=arms, blocks=1, conditions=[smaller(by=7500)])
+    assert cli(capsys, 'run', p, '--home', tmp_path / 'h')[0] == 0
+    setup(tmp_path, arms=arms, blocks=1, conditions=[smaller(by=10)])
+    code, _, err = cli(capsys, 'run', p, '--home', tmp_path / 'h')
+    assert code == 3 and 'changed since the first run' in err
+
+
+def test_the_look_after_a_block_stops_only_when_no_arm_can_still_be_recommended(tmp_path, monkeypatch, capsys):
+    """The look reads prompt sizes: passes and costs that speak for or against the arm change nothing."""
+    sizes, passed = {}, []
+
+    def fake(home, sp, label, run_id, **kw):
+        synth(home, {label: (lambda i, b: label in passed, 10.0)}, ['a'], {'a': 'x'}, blocks=1, name='scratch')
+        e = json.loads((home / 'tokenscope' / 'eval' / f'scratch.{label}.b0.json').read_text(encoding='utf-8'))
+        e.update(run_id=run_id, suite_sha256=cx.ev.suite_hash(cx.ev.load_suite(sp)))
+        e['attempts'][0]['cost'].update(first_prompt_tokens=sizes[label], calls=1)
+        write(home / 'tokenscope' / 'eval' / f'{run_id}.json', e)
+        (home / 'tokenscope' / 'compress' / 'scratch.json').unlink()
+    monkeypatch.setattr(cx.ev, 'run_suite', fake)
+    arms = [{'label': 'full'}, {'label': 'b'}, {'label': 'c'}]
+    p = setup(tmp_path, tasks=[{'id': 'a', 'cmd': ['x']}], arms=arms, conditions=[smaller(), smaller(arm='c')], blocks=3)
+    for n, (b, c, ok, stops) in enumerate([(900, 900, (), False), (900, 950, ('full',), False), (950, None, ('b', 'c'), True), (950, 950, ('full', 'b', 'c'), True)]):
+        sizes.update(full=1000, b=b, c=c)
+        passed[:] = ok
+        home = tmp_path / f'h{n}'
+        code, _, err = cli(capsys, 'run', p, '--confirm-spend', '--home', home)
+        runs = len(list((home / 'tokenscope' / 'eval').glob('e1.*.json')))
+        assert (code, runs) == ((4, 3) if stops else (0, 9)), err
+        assert not stops or 'the remaining runs were not started' in err
+        assert cx.load_manifest(home, 'e1')['status'] == ('stopped' if stops else 'complete')
+    assert cli(capsys, 'run', p, '--confirm-spend', '--home', home)[0] == 4  # the same command does not go on
+    assert len(list((home / 'tokenscope' / 'eval').glob('e1.*.json'))) == 3
+
+
+def test_an_experiment_whose_conditions_are_not_met_is_no_evidence_against_batching(tmp_path):
+    from test_optimise import snap
+
+    from tokenscope import optimise as op
+    for by, want in ((100, True), (300, False)):
+        home = tmp_path / str(by)
+        declared(home, lambda e, a: a.update(passed=e['label'] == 'a'), conditions=[smaller(by=by)],
+                 arms=[dict(label='a', kind='other', env={}), dict(label='b', kind='batch', env={})])
+        assert (op._batch_verdicts(snap(experiments=op._experiments(home))) is not None) is want

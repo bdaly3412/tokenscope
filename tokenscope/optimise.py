@@ -1697,7 +1697,8 @@ def _batch_verdicts(s):
         if not rep or rep.get('status') != 'complete':
             continue
         arms = {a for a, v in (rep.get('arms') or {}).items() if v.get('kind') == 'batch'}
-        cs = [c for c in rep.get('comparisons') or [] if c.get('arm') in arms]
+        # one whose declared conditions are not met says nothing about batching, for or against
+        cs = [c for c in rep.get('comparisons') or [] if c.get('arm') in arms and not c.get('conditions_not_met')]
         if cs:  # experiments are listed newest first
             cost = {(c.get('cost_ratio') or {}).get('verdict') for c in cs}
             return ('recommended' if any(c.get('recommended') for c in cs)
