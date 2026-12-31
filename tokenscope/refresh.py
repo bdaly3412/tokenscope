@@ -121,7 +121,8 @@ class _Agent:
             times = [read[self.folder], self.noted().get('ok')]
         else:
             self.state, times = 'other_folder', read.values()
-        self.updated_at = max((t for t in times if type(t) in (int, float)), default=None)
+        now = time.time()
+        self.updated_at = max((t for t in times if sdk.read_then(t, now) is not None), default=None)
         if self.state is None and not self.root.exists():
             self.state = 'missing'
         return True
@@ -241,6 +242,8 @@ def update(home, only=None, *, on=None, force=False, limit=None):
         time.sleep(0.01)
     for a in waiting:
         a.state = 'running' if a.proc else 'busy'
+        if a.proc:  # the dashboard and the MCP server live on: a killed child nobody waits for looks alive, and so does its lock
+            threading.Thread(target=a.proc.wait, daemon=True).start()
     return [entry(a) for a in agents]
 
 
