@@ -48,9 +48,11 @@ def cell(system, python, shard='1of1'):
     return {'name': f'{system}-{python}-{shard}', 'os': system, 'python': python, 'shard': shard}
 
 
-FULL = {'tests': [cell(LINUX, v) for v in ('3.11', '3.12', '3.13', '3.14')] + [cell(WINDOWS, v) for v in ('3.11', '3.13', '3.14')],
+# Windows is split everywhere: its runners take 7 to 20 minutes for the same tests, and the job may take 20.
+FULL = {'tests': [cell(LINUX, v) for v in ('3.11', '3.12', '3.13', '3.14')]
+                 + [cell(WINDOWS, v, shard) for v in ('3.11', '3.13', '3.14') for shard in ('1of2', '2of2')],
         'package': [cell(s, v) for s in (LINUX, WINDOWS) for v in ('3.11', '3.14')]}
-# Every test on both systems, on the oldest and the newest Python (one test needs 3.14). Windows is the slow one, so it is split.
+# Every test on both systems, on the oldest and the newest Python (one test needs 3.14).
 CODE = {'tests': [cell(LINUX, '3.11'), cell(WINDOWS, '3.14', '1of2'), cell(WINDOWS, '3.14', '2of2')],
         'package': [cell(LINUX, '3.14')]}
 DOCS = {'tests': [], 'package': []}
