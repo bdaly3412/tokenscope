@@ -370,3 +370,36 @@ def test_reprice_row_needs_a_known_split():
     assert prices.reprice_row(haiku) == pytest.approx(0.1 + 0.04 + 2.5)
     assert prices.quote_row(haiku) == (pytest.approx(2.64), '2026-12-18')
     assert prices.quote_row({**haiku, 'model': None}) is None
+
+
+def test_doctor_checks_every_ledger_of_the_home(tmp_path, capsys, monkeypatch):
+    """Only agent ledgers used to read as `not_initialized` with exit 1 (#230)."""
+    monkeypatch.setattr(cli, '_shim_problem', lambda: None)
+    monkeypatch.setitem(sys.modules, 'hermes_constants', None)
+    monkeypatch.delenv('HERMES_HOME', raising=False)
+
+    def doctor(*args):
+        code = main(['doctor', *args])
+        return code, json.loads(capsys.readouterr().out)
+
+    code, out = doctor('--home', str(tmp_path))
+    assert (code, out['ledger'], out['ledgers']) == (1, 'not_initialized', [])
+    agent = tmp_path / 'tokenscope' / 'agents' / 'claude-code' / 'tokenscope' / 'ledger.sqlite3'
+    other = tmp_path / 'profiles' / 'alpha' / 'tokenscope' / 'ledger.sqlite3'
+    for path in (agent, other):
+        record(path, 'post_api_request', {'api_request_id': path.parts[-3], 'started_at': NOW})
+    before = agent.read_bytes(), other.read_bytes()
+    code, out = doctor('--home', str(tmp_path))
+    assert code == 0 and (out['ledger'], out['integrity'], out['journal_mode']) == ('initialized', 'ok', 'wal')
+    assert [(e['name'], e['integrity'], e['damaged']) for e in out['ledgers']] == [
+        ('alpha', 'ok', False), ('agent:claude-code', 'ok', False)]
+    assert (agent.read_bytes(), other.read_bytes()) == before
+    # inside a profile the top level stays that profile's ledger, and the others are still checked
+    monkeypatch.setenv('HERMES_HOME', str(other.parents[1]))
+    code, out = doctor()
+    assert code == 0 and out['db_path'] == str(other) and len(out['ledgers']) == 2
+    agent.write_bytes(b'not a database' * 100)
+    code, out = doctor()
+    assert code == 1 and out['db_path'] == str(agent) and out['integrity'] == 'not_checked'
+    assert [e['damaged'] for e in out['ledgers']] == [False, True]
+    assert any('agent:claude-code' in warning for warning in out['warnings'])

@@ -1,13 +1,13 @@
 # Troubleshooting
 
-Start with the two health commands. They are read-only.
+Start with the health commands. They are read-only.
 
 ```bash
-tokenscope status     # which ledgers exist, rows written, rows dropped, last write
-tokenscope doctor     # the same plus integrity and configuration checks
+tokenscope doctor                       # every ledger of the home: integrity, rows, configuration
+tokenscope --db <ledger file> status    # one ledger: rows written and dropped, last write
 ```
 
-With Hermes, prefix each command with `hermes` (`hermes tokenscope status`). Without Hermes, run `tokenscope` directly. Every command accepts `--home <path>` if your data lives somewhere other than the default.
+With Hermes, prefix each command with `hermes` (`hermes tokenscope status`), which needs no `--db`. Without Hermes, run `tokenscope` directly. `doctor` and the reports accept `--home <path>` if your data lives somewhere other than the default.
 
 ## No data
 
