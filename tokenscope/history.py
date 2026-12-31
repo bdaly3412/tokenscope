@@ -908,7 +908,7 @@ def build(home, only=None, days=28, now=None, store=None, _read=None):
     starts = {r.name: r.start for r in chosen if r.start is not None}
     uncovered, silent = sources.change_coverage(starts, earlier, later, first * DAY)
     short = capture.load(home, mult=mult, hashed=True)  # {(profile, session hash): (most units its source counted beyond its calls, from, to)}
-    beside = capture.beside(home, wanted, first * DAY)
+    beside = capture.beside(home, wanted, first * DAY, summed=True)
     reasons, notes = [r.lost for r in records if r.lost], []  # any profile's: a session may have delegated to it
     if not earlier or not later:
         reasons.append('no calls are recorded in ' + ('either period' if not wanted else 'the earlier period' if later else 'the later period'))

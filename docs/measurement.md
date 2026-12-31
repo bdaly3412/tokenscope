@@ -48,10 +48,13 @@ That every recorded call reports its counters says nothing about calls that were
 | State | Means |
 |---|---|
 | `reconciled` | the source keeps a total of its own, every session was compared with it, and the recorded calls account for all of it |
+| `partly_stored` | every session was compared and nothing was missing from the calls that were read, but the ledger does not hold all of them |
 | `known_gap` | the source's own total of at least one session holds more than its recorded calls |
 | `not_checked` | anything else: the source keeps no such total, or not every session could be compared. Never read it as complete |
 
 **Which sources.** OpenCode's session totals and Codex's running total are compared at `ingest`. The ledger keeps, per session, only what is missing: four token counts, two times and a hash of the session id. A total that holds less than the recorded calls can vouch for nothing, so its session reads as not compared. A session that made calls and left no number at all has a gap of unknown size. Claude Code, OTLP and SDK ledgers have no total, so they are always `not_checked`. So are Hermes ledgers: Hermes counts calls and not tokens, and that count has a rule of its own ([Tasks](#tasks), [Claims](#claims)).
+
+**`partly_stored` is not a gap in what was recorded.** An older ledger reads this way without anything being wrong: calls read from an agent's files are kept for 90 days. `tokenscope health` then says "yes, when they were read", and from when the calls are stored. `capture` there has that time (`stored_from`), the number of sessions it concerns (`sessions_partly_stored`) and the reason (`not_stored_because`): `expired`, `ledger_full`, or `not_read` when an ingest was told to begin later (`--since`) and the files were never all read. It is no reason in the data line, which names a window that starts before the stored calls ([Data health](#data-health)). A report asks only about its own window, so one whose window lies inside the stored time reads `reconciled`. `known_gap` and `not_checked` come first when they apply too. `history` keeps the sums of calls that expired, so it leaves this out.
 
 **A known gap is set against the claim,** in `history`, `experiment`, `outcomes`, `optimise` (tasks), `eval` and `compress-experiment`:
 
@@ -63,7 +66,7 @@ That every recorded call reports its counters says nothing about calls that were
 
 **`not_checked` withholds nothing.** It is stated beside the verdict instead. No evidence that a call is missing is not evidence that one is, nothing says how much it could be, and a rule that withheld on it would end every comparison for the sources that keep no total. The claim is then about the recorded calls. A *known* gap differs: there the source itself says that something is missing.
 
-**Not covered.** Gaps do not reach `check`, `counterfactual`, `route recommend`, `route simulate`, the prices per model and the plain totals of `today`, `week` and the like: these are about recorded calls, and the reports with a data line name the gap there. A request that the source leaves out of its own total as well cannot be seen. Codex does that with the request that compacts a session: it is recorded but not in the total, so one that was lost leaves no trace. Neither can calls of a session whose files were deleted before they were read. Comparisons are kept for 400 days, like the history. A ledger filled by an earlier version is `not_checked` until the next `ingest`.
+**Not covered.** Gaps do not reach `check`, `counterfactual`, `route recommend`, `route simulate`, the prices per model and the plain totals of `today`, `week` and the like: these are about recorded calls, and the reports with a data line name the gap there. A request that the source leaves out of its own total as well cannot be seen. Codex does that with the request that compacts a session: it is recorded but not in the total, so one that was lost leaves no trace. Neither can calls of a session whose files were deleted before they were read. Comparisons are kept for 400 days, like the history. A ledger filled by an earlier version is `not_checked` until the next `ingest`. When several shorter ingests came before the first full one, only the start of the first is known, not a gap between them.
 
 ## Shares
 

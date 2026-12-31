@@ -1407,7 +1407,8 @@ def run(args):
     from . import health
 
     used = {k[0] for t in [*cur, *base] for k in t['rowbounds']}
-    data['capture'] = capture.beside(home, used)
+    tied = {k for t in [*cur, *base] for k in t['rowbounds']}
+    data['capture'] = capture.beside(home, used, min((r['started_at'] for r in rows if _key(r) in tied), default=None))
     data, text = health.stamp(data, render(data, data.get('baseline'), args.since), home, args.profile, since)
     print(json.dumps(data, indent=2) if args.json else text)
     return 0
