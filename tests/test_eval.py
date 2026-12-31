@@ -487,3 +487,31 @@ def test_window_cost_records_models_prompt_sizes_and_compressions():
     assert get([]) == ([], None, None, None)
     assert get([row(1, 400, event_id=TRANSCRIPTS[0] + 'x')]) == (['m1'], 400, 400, None)  # transcripts never show a compression
     assert get([row(1, 400, profile='agent:opencode')]) == (['m1'], 400, 400, None)  # nor does any agent but Hermes
+
+
+@pytest.mark.parametrize('reason, code, cost, want', [
+    ('cannot_run', None, dict(calls=0, status='unknown', reason='no ledger rows in the window'), True),
+    ('cmd_failed', 1, dict(calls=0, status='unknown', reason='no ledger rows in the window'), True),
+    ('cmd_failed', 1, dict(calls=0, status='unknown', reason='only failed calls, which reported no usage'), True),
+    ('cmd_failed', 1, dict(calls=1, status='known', reason='ledger rows'), False),
+    ('cmd_failed', 1, dict(calls=1, status='unknown', reason='usage not reported'), False),
+    ('check_failed', 0, dict(calls=2, status='known', reason='ledger rows'), False),
+    ('timeout', None, dict(calls=3, status='known', reason='ledger rows'), False),
+    ('passed', 0, dict(calls=0, status='unknown', reason='no ledger rows in the window'), False),
+    # calls that are not there may have been answers
+    ('cmd_failed', 1, dict(calls=0, status='unknown', reason='the ledger of default could not be read'), None),
+    ('cmd_failed', 1, dict(calls=0, status='unknown', reason='no ledger rows in the window', capture_gap=None), None),
+    ('timeout', None, dict(calls=0, status='unknown', reason='no ledger rows in the window'), None),
+    ('check_failed', 0, dict(calls=0, status='unknown', reason='no ledger rows in the window'), None)])
+def test_a_machine_or_provider_fault_is_told_from_failed_work(reason, code, cost, want):
+    assert ev.fault(dict(reason=reason, passed=reason == 'passed', exit_code=code, cost=cost)) is want
+
+
+def test_a_run_records_faults_of_attempts_that_call_a_model(tmp_path):
+    suite = {'suite': 's', 'config': {'label': 'c'}, 'tasks': [
+        {'id': 'fails', 'cmd': [sys.executable, '-c', 'raise SystemExit(1)']}, {'id': 'gone', 'cmd': ['no-such-program-here']},
+        {'id': 'free', 'cmd': [sys.executable, '-c', 'raise SystemExit(1)'], 'llm': False}]}
+    (tmp_path / 'suite.json').write_text(json.dumps(suite), encoding='utf-8')
+    m = ev.run_suite(tmp_path / 'h', tmp_path / 'suite.json', run_id='r')
+    assert [a.get('fault', 'not judged') for a in m['attempts']] == [True, True, 'not judged']
+    assert not any('agent_version' in a for a in m['attempts'])
