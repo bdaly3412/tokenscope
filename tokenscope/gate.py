@@ -131,7 +131,7 @@ def _set_gaps(rule, gaps, most, amount):
     if rule['status'] == 'ok' and most > rule['limit']:
         rule.update(status='unknown', reason=f"{rule['reason']}, but {said}")
     else:
-        rule['reason'] += f'; {said}' + (', which still fits' if rule['status'] == 'ok' else '')
+        rule['reason'] += f'; {said}' + (', which still fits' if rule['status'] == 'ok' and most > rule['observed'] else '')
 
 
 def context_rule(home, only, limit, now, max_age_h):

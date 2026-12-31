@@ -101,6 +101,7 @@ def test_a_missing_call_may_be_a_rebuild_if_it_is_large_enough(tmp_path, monkeyp
     got = {r['rule']: r for r in gate.evaluate(home, None, budgets, time.time())}
     assert got['cache_rebuilds_per_day']['status'] == rebuilds and got['waste_tokens_per_day']['status'] == waste, got
     assert all('counted more use' in r['reason'] and r['capture_gap_sessions'] == 1 for r in got.values())
+    assert gap[0] != 29_999 or all(r['reason'].endswith('too little for a rebuild') for r in got.values())
 
 
 def test_waste_is_not_known_for_a_session_without_any_stored_call(tmp_path, monkeypatch):
