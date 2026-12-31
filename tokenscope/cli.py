@@ -167,6 +167,7 @@ def _doctor_extras(db_path):
                         + '; at the ceiling new rows are REFUSED (counted as dropped). Export or archive before then.')
         if ceiling and used / ceiling >= 0.9:
             warnings.append('study mode: the ledger is above 90% of its size ceiling; raise TOKENSCOPE_MAX_BYTES or export now')
+    warnings += [f'{error}. With the value it has here nothing is recorded' for error in core.setting_errors()]
     shim = _shim_problem()
     if shim:
         out['shim'] = {'path': shim[0], 'problem': shim[1], 'fix': FIX_SHIM}
@@ -1432,6 +1433,9 @@ def _main(argv, ingest_timeout):
 
         return compressexp.run(args)
     if args.command == 'ingest':
+        if errors := core.setting_errors():
+            print(f"tokenscope ingest: {'; '.join(errors)}", file=sys.stderr)
+            return 3
         _roll_history(args)
         previous, core.WRITER_TIMEOUT = core.WRITER_TIMEOUT, ingest_timeout  # a person is waiting: outwait a background ingest
         try:

@@ -58,7 +58,7 @@ def test_disk_admission_counts_sidecar_and_preserves_replays(tmp_path, monkeypat
 
 def test_simultaneous_writers_respect_budget_while_reader_pins_wal(tmp_path, monkeypatch):
     path = tmp_path / 'ledger.sqlite3'
-    limit = 408 * 1024
+    limit = core.MIN_LEDGER_BYTES
     monkeypatch.setenv('TOKENSCOPE_MAX_BYTES', str(limit))
     assert core.record(path, HOOK, {'api_request_id': 'seed'})
 

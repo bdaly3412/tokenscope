@@ -10,6 +10,7 @@ import pytest
 from test_json_schemas import SCHEMAS, check
 from tokenscope import claudecode, codex, core, dashboard_data, health, history, hookrun, opencode, sdk
 from tokenscope.cli import main
+from tokenscope.observer import Observer
 
 DAY = 86400
 AGENTS = ('claude-code', 'codex', 'opencode')
@@ -149,7 +150,7 @@ def test_calls_the_history_never_saw_are_a_gap_as_far_as_calls_were_deleted(tmp_
         live()
     if case == 'cut when full':
         files('codex', root, {'big': [START + 29 * DAY + i for i in range(2000)]})
-        monkeypatch.setenv('TOKENSCOPE_MAX_BYTES', str(440 * 1024))
+        monkeypatch.setenv('TOKENSCOPE_MAX_BYTES', str(core.MIN_LEDGER_BYTES))
     ingest(capsys, 'codex', root, home)
     monkeypatch.delenv('TOKENSCOPE_HISTORY')
     assert history.update(home) == [('agent:codex', 'updated')]
@@ -347,11 +348,11 @@ def test_a_lower_limit_shrinks_the_ledger_to_its_newest_calls(tmp_path, capsys, 
     root, home = files('codex', tmp_path / 'files', {'old': spread(20, 2000)}), tmp_path / 'home'
     ingest(capsys, 'codex', root, home)
     files('codex', root, {'new': spread(0)})
-    monkeypatch.setenv('TOKENSCOPE_MAX_BYTES', str(440 * 1024))
+    monkeypatch.setenv('TOKENSCOPE_MAX_BYTES', str(core.MIN_LEDGER_BYTES))
     assert ingest(capsys, 'codex', root, home)['written'] == 30
     kept = [t for _, t in stored(home, 'codex')]
     assert 50 < len(kept) < 2000 and kept == pytest.approx((spread(20, 2000) + spread(0))[-len(kept):], abs=0.002)
-    assert core.ledger_bytes(sdk.ledger_path(home, 'codex')) <= 440 * 1024
+    assert core.ledger_bytes(sdk.ledger_path(home, 'codex')) <= core.MIN_LEDGER_BYTES
 
 
 def test_a_full_ledger_loses_nothing_when_that_would_not_be_right(tmp_path, capsys, clock, monkeypatch):
@@ -388,6 +389,44 @@ def test_live_events_keep_their_seven_days_and_a_twin_stays_with_its_call(tmp_pa
         ingest(capsys, 'claude-code', root, home)
         ingest(capsys, 'claude-code', root, home)
         assert len(stored(home, 'claude-code')) == count, passed
+
+
+@pytest.mark.parametrize('way', ['hook', 'observer', 'sdk', *AGENTS])
+def test_the_smallest_ledger_limit_has_room_for_the_first_calls(tmp_path, capsys, monkeypatch, way):
+    """256 KiB was accepted, and a new ledger refused its first call below 400."""
+    monkeypatch.setenv('TOKENSCOPE_MAX_BYTES', str(core.MIN_LEDGER_BYTES))
+    home, path = tmp_path / 'home', tmp_path / 'home' / 'tokenscope' / 'ledger.sqlite3'
+    if way == 'hook':
+        assert all(core.record(path, 'post_api_request', {'api_request_id': f'r{i}'}) for i in range(100))
+    elif way == 'observer':
+        observer = Observer(path)
+        for i in range(3):  # at once: it empties the write-ahead log, which counts too, about once a second
+            observer.callback('post_api_request')(api_request_id=f'r{i}')
+        assert observer.close(timeout=15)
+    elif way == 'sdk':
+        assert all(sdk.record(dict(agent='bot', event_id=f'e{i}', outcome='success', started_at=START), home) for i in range(100))
+    else:
+        assert ingest(capsys, way, files(way, tmp_path / 'files', {'s': spread(1, 100)}), home)['written'] == 100
+    if way == 'observer':
+        assert core.summary(path)['requests'] == 3
+
+
+def test_a_limit_too_small_for_a_ledger_is_named_and_nothing_is_lost_quietly(tmp_path, capsys, monkeypatch, caplog):
+    root, home, value = files('codex', tmp_path / 'files', {'s': spread(0, 3)}), tmp_path / 'home', str(core.MIN_LEDGER_BYTES - 1)
+    monkeypatch.setenv('TOKENSCOPE_MAX_BYTES', value)
+    text = f'TOKENSCOPE_MAX_BYTES must be an integer between {core.MIN_LEDGER_BYTES} and '
+    event = tmp_path / 'event.json'
+    event.write_text(json.dumps(dict(agent='bot', event_id='e', outcome='success', started_at=START)), encoding='utf-8')
+    nowhere = [x for a in ('claude-code', 'opencode') for x in (FLAG[a], str(tmp_path / 'none'))]
+    for code, args in ((3, ['ingest', 'codex', '--codex-dir', str(root)]), (3, ['record', str(event)]),
+                       (0, ['init', '--codex-dir', str(root), *nowhere])):
+        assert main([*args, '--home', str(home)]) == code
+        err = capsys.readouterr().err
+        assert text in err and value not in err
+    observer = Observer(tmp_path / 'ledger.sqlite3')
+    assert observer.close() and text in caplog.text
+    main(['--db', str(tmp_path / 'ledger.sqlite3'), 'doctor'])
+    assert text in json.loads(capsys.readouterr().out)['warnings'][0]
 
 
 WINDOWED = [('models',), ('sessions',), ('trend',), ('projects',), ('waste',), ('tools',), ('whatif',), ('compress-audit',), ('latency',),
