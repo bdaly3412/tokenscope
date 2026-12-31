@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from tokenscope import attrib, claudecode, core, health, statusline, summary
+from tokenscope import attrib, claudecode, core, health, outcomes, statusline, summary
 
 NOW = time.time()
 OLD = 4000  # calls from before every window here
@@ -82,6 +82,16 @@ def test_only_the_named_transcripts_are_looked_at(tmp_path, monkeypatch):
     assert claudecode.transcripts(tmp_path, sessions={'one', 'three'}) == wanted == sorted(looked)
     assert len(wanted) == 3
     assert set(claudecode.session_meta(tmp_path, {'one', 'three', 'gone'})) == {'one', 'three'}
+
+
+def test_a_tree_of_some_sessions_is_that_of_all(home):
+    rows = [dict(profile='default', event_id=f'{s}{i}', session_id=s, model='m', started_at=i, input_tokens=10, output_tokens=1,
+                 cached_input_tokens=5, cache_write_tokens=2) for i, s in enumerate(('hub', 'child', 'child', 'other', 'loop'))]
+    meta = {s: dict(profile='default', parent=p, calls=1, messages=1) for s, p in (('hub', None), ('child', 'hub'), ('other', None), ('loop', 'loop'))}
+    every, missing = outcomes._tree(rows, meta)
+    some, same = outcomes._tree(rows, meta, wanted={'hub', 'loop', 'unknown'})
+    assert len(every['hub']) == 3 and same == missing
+    assert some == {'hub': every['hub'], 'loop': every['loop']}
 
 
 @pytest.mark.skipif(os.name == 'nt', reason='Path.as_uri writes the address there')
