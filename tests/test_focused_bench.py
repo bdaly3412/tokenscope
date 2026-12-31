@@ -3,6 +3,7 @@ writes a transcript and calls no model."""
 import json
 import os
 import sys
+import zoneinfo
 from pathlib import Path
 
 import pytest
@@ -76,6 +77,8 @@ def test_grader_rejects_and_accepts_what_it_must(name):
 
 @pytest.mark.parametrize('name', tasks.ids('screen') + tasks.ids('extra'))
 def test_screening_task_grader_rejects_and_accepts_what_it_must(name):
+    if 'zoneinfo' in str(tasks.load(name)['start']) and not zoneinfo.available_timezones():
+        pytest.skip('no time zone database (Windows without tzdata); the tasks run on Linux and macOS')
     assert tasks.validate(name) == []
 
 
