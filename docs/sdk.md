@@ -25,7 +25,7 @@ One JSON object per LLM call. Unknown keys are rejected. A missing field is stor
 | `cached_input_tokens` | no | Part of `input_tokens` read from cache |
 | `cache_write_tokens` | no | Part of `input_tokens` written to cache |
 | `reasoning_tokens` | no | Part of `output_tokens` |
-| `cache_write_5m_tokens`, `cache_write_1h_tokens` | no | The cache-write TTL split (a 1h write costs more than a 5m one). Omit when unknown: NULL is stored, never 0. When `cache_write_tokens` is also given, a given part must not exceed it and both parts must add up to it |
+| `cache_write_5m_tokens`, `cache_write_1h_tokens` | no | The cache-write TTL split (a 1h write costs more than a 5m one). Omit both when unknown: NULL is stored, never 0. They are given together, with `cache_write_tokens`, and add up to it |
 | `finish_reason` | no | Identifier; `kind` main only, as is `first_chunk_at` |
 | `config_version` | no | Your own name for the configuration this call ran with, such as a commit id. [History](#history) uses it |
 | `agent_version`, `effort`, `permission_mode`, `sandbox`, `mode`, `cache_ttl`, `instructions` | no | Other parts of the setup, in your own words. Identifiers of at most 64 characters: send a hash of instructions, not the text |
