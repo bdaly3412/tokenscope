@@ -388,3 +388,29 @@ def test_health_report_on_demo_data_matches_its_schema(tmp_path):
     assert report["ledgers"] and report["capabilities"]
     problems = check(SCHEMAS / "health.json", report)
     assert not problems, "\n".join(problems)
+
+
+def test_session_report_on_demo_data_matches_its_schema(tmp_path):
+    home = tmp_path / "home"
+    write_demo(home)
+    listed = run_json(home, "sessions")["sessions"]
+    for session in listed[:3]:
+        report = run_json(home, "session", session["session"])
+        assert report["session"]["calls"] == session["calls"] > 0 and report["compared_with"] is None
+        assert report["session"]["growth"]["jumps"]
+        problems = check(SCHEMAS / "session.json", report)
+        assert not problems, "\n".join(problems)
+    report = run_json(home, "session", "latest", "--compare", listed[0]["session"])
+    assert report["compared_with"]["session"] == listed[0]["session"]
+    problems = check(SCHEMAS / "session.json", report)
+    assert not problems, "\n".join(problems)
+
+
+def test_session_allows_unknown_usage(tmp_path):
+    write_unknown_usage_call(tmp_path, time.time())
+    report = run_json(tmp_path, "session", "latest")
+    problems = check(SCHEMAS / "session.json", report)
+    assert not problems, "\n".join(problems)
+    session = report["session"]
+    assert session["weighted"] is None and session["weighted_unknown_rows"] == session["calls"] == 1
+    assert {c["tokens"] for c in session["counters"].values()} == {None}

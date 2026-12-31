@@ -115,6 +115,7 @@ RAW = {
     ('roundtrip.py', '_expose'): 'known rows only; `exposure_split_unknown` and `calls_without_input` hold the rest',
     ('roundtrip.py', 'analyse'): 'known rows only; `follow_up_known` counts them',
     ('routing.py', 'simulate'): 'known rows only, a labelled simulation; the others are counted as left out',
+    ('session.py', '_counters'): 'each sum is beside the number of calls that did not report it; null when none did, or when the group never reports writes',
     ('sources.py', 'unreadable'): 'SQL that only proves the ledger can be read; the sum is thrown away',
     ('statusline.py', 'SUM_24H'): 'SQL: sums with the number of calls that reported beside them, joined by measure.total',
     ('webdash.py', 'headline'): 'an older payload without `cache_read_share`: only models whose every call reported both',

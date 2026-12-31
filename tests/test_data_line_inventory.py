@@ -21,6 +21,7 @@ REPORTS = {
         'today', 'week', 'context', 'tools', 'projects', 'waste', 'windows', 'compress-audit', 'whatif', 'models',
         'sessions', 'trend', 'anomalies', 'latency', 'profile', 'composition', 'optimise', 'health', 'history',
         'cache-sim', 'share')},
+    'session': 's --home {home}',
     'outcomes': '--home {home} --results {results}',
     'check': '--home {home} --max-day 100000000',
     'budgets': 'suggest --home {home}',

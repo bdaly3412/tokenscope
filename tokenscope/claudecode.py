@@ -577,17 +577,25 @@ def _dump(v):
         return ''
 
 
-def load_tool_results(claude_dir, since=None, big_tokens=20_000, stats=None, read=None):
+def named_for(path, sessions):
+    """Whether a transcript, or a subagent's, has the name of one of these sessions. A branched session's file repeats lines of its
+    parent, which the parent's own file has too."""
+    return (path.parent.parent.name if path.parent.name == 'subagents' else path.stem) in sessions
+
+
+def load_tool_results(claude_dir, since=None, big_tokens=20_000, stats=None, read=None, sessions=None):
     """One dict per tool_result block, as ``sources.load_tool_results``: session, tool, chars, ts, later_calls
     (deduped assistant API calls after it in the same context, up to a compaction boundary), bounded (such a
     boundary exists), path (Read file_path, forward slashes), family (shell tools), unreferenced (results >=
     big_tokens: no later assistant text/tool input shares a distinctive identifier). A subagent is its own
     context (session = '<sessionId>:<agentId>'). ``stats`` (a Counter) gets 'images', 'corrupt_line', 'oversize_line', 'link'.
     ``read``, a set, receives the session ids whose lines were read. A file last written over a day before ``since``
-    cannot hold a result of the window and is not opened."""
+    cannot hold a result of the window and is not opened. ``sessions``: only the transcripts ``named_for`` them."""
     stats = Counter() if stats is None else stats
     paths = []
     for path in transcripts(claude_dir, stats):
+        if sessions is not None and not named_for(path, sessions):
+            continue
         if since is not None:
             try:
                 if path.stat().st_mtime < since - 86400:
@@ -815,7 +823,7 @@ def _uses(obj, used):
             used.add(('agents', _s(arg.get('subagent_type')) or 'general-purpose'))
 
 
-def load_contexts(claude_dir, wanted):
+def load_contexts(claude_dir, wanted, named=False):
     """How the transcripts of the ``wanted`` sessions divide into contexts, and what was loaded into each. Returns
     ``(events, contexts, used)``:
 
@@ -826,12 +834,15 @@ def load_contexts(claude_dir, wanted):
     - ``used`` {sessionId: {(kind, name)}}.
 
     Attachment and `api-request` lines are internal to Claude Code. They were checked against versions 2.1.355 and 2.1.358,
-    `nested_memory` was not; they are read defensively, and one in another shape is left out."""
+    `nested_memory` was not; they are read defensively, and one in another shape is left out.
+
+    ``named``: read only the transcripts ``named_for`` a wanted session."""
     events, contexts, used = {}, {}, {}
-    for seen, found, named in fanout.each(_file_contexts, transcripts(claude_dir), wanted):
+    paths = [p for p in transcripts(claude_dir) if not named or named_for(p, wanted)]
+    for seen, found, names_of in fanout.each(_file_contexts, paths, wanted):
         for event, keys in seen.items():
             events.setdefault(event, set()).update(keys)
-        for sid, names in named.items():
+        for sid, names in names_of.items():
             used.setdefault(sid, set()).update(names)
         for key, ctx in found.items():
             _join(contexts, key, ctx)

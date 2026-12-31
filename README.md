@@ -162,6 +162,7 @@ A † marks what is [new on main](#new-on-main) and not in the release.
 | `today`, `week`, `trend`, `anomalies` | What changed, and what is unusual? |
 | `history`† | Is my agent more efficient than last month? |
 | `sessions`, `models`, `projects` | Which work used the most? |
+| `session`† | Why was this one session heavy? |
 | `tools`, `waste` | Which results are large, re-sent or read repeatedly? |
 | `context` | How full is the latest chat? |
 | `outcomes`, `experiment`, `eval` | Did it get cheaper per success? |
@@ -178,7 +179,7 @@ These are on the main branch and not in release 0.10.0. To use them, replace `--
 
 | Area | What main adds |
 |---|---|
-| Commands | [`composition`](docs/composition.md), [`history`](docs/history.md), [`health`](docs/measurement.md#data-health) and `share`, a summary for bug reports without paths, names or free text |
+| Commands | [`session`](docs/session.md), [`composition`](docs/composition.md), [`history`](docs/history.md), [`health`](docs/measurement.md#data-health) and `share`, a summary for bug reports without paths, names or free text |
 | Sources | [OpenCode](docs/opencode.md), and tool-output findings for [Codex](docs/codex.md). Both readers were checked on real sessions from one Linux machine, by structure and counts |
 | Up to date | Reports, the dashboard and MCP tools [first read what is new](docs/commands.md#automatic-update) in the files of agents you have ingested, and use `--source all` by default. `init` ends with the finding to look at first |
 | Retention | Calls read from agent files are kept for 90 days, not seven ([settings](docs/everyday-use.md#retention-and-limits)) |

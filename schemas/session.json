@@ -1,0 +1,981 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/bdaly3412/tokenscope/schemas/session.json",
+  "title": "tokenscope session --json",
+  "description": "One session, printed by `tokenscope session ID --json`. See docs/session.md.",
+  "type": "object",
+  "required": [
+    "schema",
+    "label",
+    "session",
+    "compared_with",
+    "unreadable_ledgers",
+    "data_trust"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "tokenscope.session.v1"
+    },
+    "label": {
+      "type": "string"
+    },
+    "session": {
+      "$ref": "#/$defs/session"
+    },
+    "compared_with": {
+      "description": "The session given with --compare, in the same shape. Null without it.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/session"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "unreadable_ledgers": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "data_trust": {
+      "type": "object",
+      "description": "Whether the data behind this report has known gaps (docs/measurement.md, \"Data health\").",
+      "required": [
+        "state",
+        "calls",
+        "undated_calls",
+        "unknown_usage_calls",
+        "dropped_events",
+        "unreadable_ledgers",
+        "stored_from",
+        "capture",
+        "reasons"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "state": {
+          "enum": [
+            "no_known_gaps",
+            "partial",
+            "unreadable",
+            "no_data"
+          ]
+        },
+        "calls": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "undated_calls": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unknown_usage_calls": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "dropped_events": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "unreadable_ledgers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "stored_from": {
+          "type": "object",
+          "description": "Ledgers that hold only a part of the window: name, and the time (epoch seconds) from which their calls are stored.",
+          "additionalProperties": {
+            "type": "number"
+          }
+        },
+        "capture": {
+          "type": "object",
+          "description": "Per ledger, whether every call was recorded: reconciled or known_gap by the source's own totals, partly_stored when nothing was missing but the ledger does not hold all the calls, else not_checked. Not the same as counters being filled in.",
+          "additionalProperties": {
+            "enum": [
+              "reconciled",
+              "partly_stored",
+              "known_gap",
+              "not_checked"
+            ]
+          }
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "counter": {
+      "type": "object",
+      "required": [
+        "tokens",
+        "unknown_calls"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "The sum over the calls that reported it; null when none did."
+        },
+        "unknown_calls": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Calls that did not report it, so `tokens` is without them."
+        }
+      }
+    },
+    "jump": {
+      "type": "object",
+      "required": [
+        "call",
+        "after_call",
+        "from_tokens",
+        "to_tokens",
+        "growth_tokens",
+        "subagent",
+        "model_changed",
+        "entered",
+        "est_entered_tokens",
+        "not_named_tokens"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "call": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Number of the call in the session, every attempt counted."
+        },
+        "after_call": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "from_tokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "to_tokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "growth_tokens": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "subagent": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Whether it is in a subagent inside this session. Null when no record says."
+        },
+        "model_changed": {
+          "type": "boolean"
+        },
+        "entered": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "kind",
+              "est_tokens",
+              "items",
+              "image_results"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "tool result",
+                  "loaded"
+                ]
+              },
+              "est_tokens": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "items": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "image_results": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          },
+          "description": "What entered the prompt just before, from the agent's own files. Null when they could not be read."
+        },
+        "est_entered_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "not_named_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Null when `entered` is, or when the estimate is larger than the step."
+        }
+      }
+    },
+    "rebuild": {
+      "type": "object",
+      "required": [
+        "call",
+        "cache_write_tokens",
+        "first_of_context",
+        "after_call",
+        "gap_s",
+        "start_gap_s"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "call": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "cache_write_tokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "first_of_context": {
+          "type": "boolean"
+        },
+        "after_call": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "gap_s": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "From the end of the call before. Null when its end is not recorded or no call is before it."
+        },
+        "start_gap_s": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "From the start of the call before: the most the gap can be."
+        }
+      }
+    },
+    "child": {
+      "type": "object",
+      "required": [
+        "session",
+        "profile",
+        "level",
+        "from_call",
+        "marked_subagent",
+        "calls",
+        "failed_calls",
+        "weighted",
+        "weighted_unknown_rows",
+        "weighted_bounds",
+        "peak_prompt_tokens"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Null for a Claude Code subagent, which shares the id of its session."
+        },
+        "profile": {
+          "type": "string"
+        },
+        "level": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "1 for a child, 2 for a child of a child."
+        },
+        "from_call": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "description": "Its first call, for a subagent inside this session."
+        },
+        "marked_subagent": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Null when the agent does not mark it: it may be the same chat, continued."
+        },
+        "calls": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "failed_calls": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "weighted": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "weighted_unknown_rows": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "weighted_bounds": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "description": "[low, high]. A null high end means there is no upper limit, because some usage was not reported."
+        },
+        "peak_prompt_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        }
+      }
+    },
+    "finding": {
+      "type": "object",
+      "required": [
+        "kind",
+        "count",
+        "tokens",
+        "worst",
+        "fix"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "tokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "image_results": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Repeated reads that held an image. Its size is not recorded, so `tokens` is the least it can be. Absent when there are none."
+        },
+        "worst": {
+          "type": "string"
+        },
+        "fix": {
+          "type": "string"
+        },
+        "heuristic": {
+          "type": "boolean"
+        }
+      }
+    },
+    "session": {
+      "type": "object",
+      "required": [
+        "session",
+        "profile",
+        "source",
+        "model",
+        "other_models",
+        "project",
+        "project_id",
+        "started_by",
+        "calls",
+        "failed_calls",
+        "undated_calls",
+        "calls_without_session",
+        "weighted",
+        "weighted_unknown_rows",
+        "weighted_bounds",
+        "counters",
+        "cache_read_share",
+        "cache_read_unknown_calls",
+        "peak_prompt_tokens",
+        "first_call",
+        "last_call",
+        "duration_s",
+        "cache_rebuilds",
+        "cache_write_unknown_calls",
+        "delegated",
+        "tool_output",
+        "growth",
+        "rebuilds",
+        "read_again",
+        "children",
+        "findings",
+        "first_look"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "type": "string",
+          "description": "The short id: the first 8 hex digits of a hash of the full id. The full id is never printed."
+        },
+        "profile": {
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "hermes",
+            "claude-code",
+            "codex",
+            "opencode",
+            "sdk"
+          ]
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The model that used the most weighted units in this session."
+        },
+        "other_models": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "project_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A hash with a key kept in this home, never a path."
+        },
+        "started_by": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Short id of the session its agent records as the parent. Null when none is recorded, which does not prove there was none."
+        },
+        "calls": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Every attempt, failed ones included."
+        },
+        "failed_calls": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "undated_calls": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "More calls of this session without a usable start time. They are in no figure here."
+        },
+        "calls_without_session": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Calls of the same agent that name no session, so whether they belong here is unknown."
+        },
+        "weighted": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "weighted_unknown_rows": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Calls that did not report all they used, so `weighted` is without them."
+        },
+        "weighted_bounds": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "description": "[low, high]. A null high end means there is no upper limit, because some usage was not reported."
+        },
+        "counters": {
+          "type": "object",
+          "description": "`input_tokens` is the whole prompt; the two cache counters are parts of it. `reasoning_tokens` is a part of the output.",
+          "required": [
+            "input_tokens",
+            "output_tokens",
+            "cached_input_tokens",
+            "cache_write_tokens",
+            "reasoning_tokens"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "input_tokens": {
+              "$ref": "#/$defs/counter"
+            },
+            "output_tokens": {
+              "$ref": "#/$defs/counter"
+            },
+            "cached_input_tokens": {
+              "$ref": "#/$defs/counter"
+            },
+            "cache_write_tokens": {
+              "$ref": "#/$defs/counter"
+            },
+            "reasoning_tokens": {
+              "$ref": "#/$defs/counter"
+            }
+          }
+        },
+        "cache_read_share": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Cached input over input, of the calls that reported both."
+        },
+        "cache_read_unknown_calls": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "peak_prompt_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "first_call": {
+          "type": "string"
+        },
+        "last_call": {
+          "type": "string"
+        },
+        "duration_s": {
+          "type": "number",
+          "minimum": 0
+        },
+        "cache_rebuilds": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "As in `sessions --json`. Null when no call reported cache writes."
+        },
+        "cache_write_unknown_calls": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "delegated": {
+          "type": "boolean"
+        },
+        "tool_output": {
+          "type": "object",
+          "description": "Whether the agent's own files with tool output were read.",
+          "required": [
+            "status",
+            "not_checked",
+            "reason"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "status": {
+              "enum": [
+                "checked",
+                "partial",
+                "not_checked"
+              ]
+            },
+            "not_checked": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Why the answer is partial or unavailable."
+            }
+          }
+        },
+        "growth": {
+          "type": "object",
+          "description": "Where the prompt grew.",
+          "required": [
+            "basis",
+            "state",
+            "reason",
+            "first_prompt_tokens",
+            "steps",
+            "steps_unknown",
+            "growing",
+            "jumps",
+            "entered_basis",
+            "not_named"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "basis": {
+              "const": "measured"
+            },
+            "state": {
+              "enum": [
+                "available",
+                "partial",
+                "unavailable"
+              ]
+            },
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Why the answer is partial or unavailable."
+            },
+            "first_prompt_tokens": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0
+            },
+            "steps": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Pairs of neighbouring answered main calls of one context."
+            },
+            "steps_unknown": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Steps where a call did not report its prompt size."
+            },
+            "growing": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0,
+              "description": "Steps with a larger prompt than the call before."
+            },
+            "jumps": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "$ref": "#/$defs/jump"
+              },
+              "description": "The largest steps, `--top` of them. Null when no step could be measured."
+            },
+            "entered_basis": {
+              "type": "string"
+            },
+            "not_named": {
+              "type": "string",
+              "description": "What `not_named_tokens` of a jump holds."
+            }
+          }
+        },
+        "rebuilds": {
+          "type": "object",
+          "description": "Calls that wrote at least `min_cache_write_tokens` to the cache.",
+          "required": [
+            "basis",
+            "min_cache_write_tokens",
+            "count",
+            "unknown_calls",
+            "largest"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "basis": {
+              "const": "measured"
+            },
+            "min_cache_write_tokens": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "count": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0
+            },
+            "unknown_calls": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "largest": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "$ref": "#/$defs/rebuild"
+              }
+            }
+          }
+        },
+        "read_again": {
+          "type": "object",
+          "description": "Files that were read more than once. Null figures mean that was not checked.",
+          "required": [
+            "basis",
+            "state",
+            "reason",
+            "count",
+            "est_repeat_tokens",
+            "image_results",
+            "files"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "basis": {
+              "const": "estimated"
+            },
+            "state": {
+              "enum": [
+                "available",
+                "partial",
+                "unavailable"
+              ]
+            },
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Why the answer is partial or unavailable."
+            },
+            "count": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0
+            },
+            "est_repeat_tokens": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0
+            },
+            "image_results": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0
+            },
+            "files": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": "object",
+                "required": [
+                  "file",
+                  "reads",
+                  "est_repeat_tokens",
+                  "image_results"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "description": "The name of the file, without its folder."
+                  },
+                  "reads": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "est_repeat_tokens": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "image_results": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Images among the results: their size is not known."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "children": {
+          "type": "object",
+          "description": "What the session delegated. Null figures mean unknown.",
+          "required": [
+            "state",
+            "reason",
+            "counted",
+            "count",
+            "calls",
+            "weighted",
+            "weighted_unknown_rows",
+            "weighted_bounds",
+            "without_calls",
+            "largest"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "state": {
+              "enum": [
+                "available",
+                "partial",
+                "unavailable"
+              ]
+            },
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Why the answer is partial or unavailable."
+            },
+            "counted": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Whether the usage of the children is part of the total of this session."
+            },
+            "count": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0
+            },
+            "calls": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0
+            },
+            "weighted": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "minimum": 0
+            },
+            "weighted_unknown_rows": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0
+            },
+            "weighted_bounds": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "minItems": 2,
+              "maxItems": 2,
+              "description": "[low, high]. A null high end means there is no upper limit, because some usage was not reported."
+            },
+            "without_calls": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0,
+              "description": "Sessions that name this one as their parent and have no recorded call."
+            },
+            "largest": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "$ref": "#/$defs/child"
+              }
+            }
+          }
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/finding"
+          },
+          "description": "What the rules of `waste` find in this session."
+        },
+        "first_look": {
+          "type": "string",
+          "description": "The largest of `findings` as advice, or why none is given."
+        }
+      }
+    }
+  }
+}

@@ -29,6 +29,7 @@ New here? Read the [quick start](quickstart.md), then [everyday use](everyday-us
 - [recommendations.md](recommendations.md): `optimise`: what to change, why, and how to check it.
 - [profile.md](profile.md): `profile`: where the context went, repeated reads, costly sessions.
 - [composition.md](composition.md): `composition`: what a request's context is made of.
+- [session.md](session.md): `session ID`, why one session was heavy, and two sessions side by side.
 - [v2-attribution.md](v2-attribution.md): `tools`, `waste`, `projects`, `windows`, `today`, `week` and tasks across agents.
 - [round-trips.md](round-trips.md): `tools --round-trips`: what a tool result costs after it returned.
 - [projects.md](projects.md): which project a session belongs to.
