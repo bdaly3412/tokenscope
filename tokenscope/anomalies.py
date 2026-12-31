@@ -552,10 +552,11 @@ def past_of(home, only, rows, starts, now, days, *, meta=None, multipliers=None,
 
 def report(rows, meta, now, days=BASELINE_DAYS, multipliers=None, local=False, *, covered_from, threshold=3.5,
            min_baseline=None, recent_days=7, seasonal=False, by_project=False, project_cfg=None, tasks=None,
-           include_projects=False, home_dir=None, task_rows=None, lost=(), past=None):
+           include_projects=False, home_dir=None, task_rows=None, lost=(), past=None, deleted=None):
     """`rows` must reach back days + 29 days (days + 58 with seasonal). Today is partial and is neither scored nor baseline.
     min_baseline None: 7 (rolling) or 4 (seasonal). tasks: outcomes.load_tasks result, for the quality view.
-    task_rows: every attempt of every profile, to place the tasks by (default: `rows`).
+    task_rows: every attempt of every profile, to place the tasks by (default: `rows`). deleted: outcomes.Deleted.load; a task that
+    lost calls may have begun on an earlier day than those that are left say.
     lost: profiles whose ledger should be in `rows` but could not be read. Their calls belong in every baseline, so nothing
     is flagged and how many are unusual is unknown.
     past: history.past_days of `rows`, for UTC days. It holds sums of a day, so only days are judged by it.
@@ -587,7 +588,7 @@ def report(rows, meta, now, days=BASELINE_DAYS, multipliers=None, local=False, *
     quality = None
     if tasks is not None:
         task_rows, mine = every if task_rows is None else task_rows, {r['profile'] for r in every}
-        joined = outcomes.join(tasks, task_rows, meta, multipliers)  # a task whose calls all failed is still a task of that day
+        joined = outcomes.join(tasks, task_rows, meta, multipliers, deleted=deleted)  # a task whose calls all failed is still a task of that day
         at = {outcomes._key(r): r['started_at'] for r in task_rows}
         whose = {outcomes._key(r): r['profile'] for r in task_rows}
         loose_at = sorted(r['started_at'] for r in task_rows if outcomes.sessionless(r))
@@ -602,6 +603,7 @@ def report(rows, meta, now, days=BASELINE_DAYS, multipliers=None, local=False, *
             placed.append((j, _task_days(j, at, loose_at, local)))
         quality = dict(tasks=len(joined), joined=sum(bool(j['rowbounds']) for j in joined))
         quality['unjoined'] = quality['tasks'] - quality['joined']
+        quality['tasks_with_deleted_calls'] = sum(bool(j['deleted']) for j in joined)
         for x in out_days:
             if any(m['flagged'] and m['direction'] == 'high' for m in x['metrics'].values()):
                 x['quality'] = _quality(x['day'], [d for d in priors[x['day']] if d not in stored], placed, len(loose_at))  # tasks are placed by their calls
@@ -806,7 +808,8 @@ def render(d):
                      'with no project (session not in state.db)')
     if 'outcomes' in d:
         o = d['outcomes']
-        lines.append(f"outcome tasks: {o['tasks']} loaded, {o['joined']} joined to ledger calls, {o['unjoined']} unjoined")
+        lines.append(f"outcome tasks: {o['tasks']} loaded, {o['joined']} joined to ledger calls, {o['unjoined']} unjoined"
+                     + (f"; {o['tasks_with_deleted_calls']} with calls that were, or may have been, deleted: when they began is not known" if o['tasks_with_deleted_calls'] else ''))
     for p, (a, b) in w.get('daily_history', {}).items():
         lines.append(f'{p}: days {a}..{b} come from the daily history, because their calls have expired')
     if SHORT in kinds['days']['not_judged']:

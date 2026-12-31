@@ -7,10 +7,11 @@ import random
 from contextlib import closing
 
 import pytest
+from test_json_schemas import SCHEMAS, check
 from test_outcomes_deleted import keep
 from test_reingest import DAY, START, clock  # noqa: F401 - clock is a fixture
 
-from tokenscope import core, counterfactual, outcomes, routing, sdk, sources
+from tokenscope import anomalies, core, counterfactual, outcomes, routing, sdk, sources, tasks
 from tokenscope import route_recommend as rr
 from tokenscope.cli import main
 
@@ -190,6 +191,75 @@ def test_optimise_gives_the_deleted_calls_to_the_counterfactual(homes, capsys, m
     assert {k: d['tasks_with_deleted_calls'] for k, d in seen.items()} == dict(all=0, cut=N, late=0)
 
 
+# ---- task show, anomalies ----------------------------------------------------------------------------------------------
+
+def show(home, task='T'):
+    r = tasks.report(home, task)
+    assert check(SCHEMAS / 'task.json', json.loads(json.dumps(r))) == []
+    return r['total']['weighted'], r['total']['weighted_bounds'], r['total']['lower_bound'], ' '.join(r['incomplete']), tasks.render(r)
+
+
+def test_task_show_says_at_least_when_calls_of_its_session_were_deleted(homes):
+    for home in homes.values():
+        tasks.bind('T', NAME, 'h0', home=home)
+        tasks.bind('B', NAME, 'b30', home=home)
+        assert show(home, 'B')[1:4] == ([2000, 2000], False, '')
+    assert show(homes['all'])[:4] == (4000, [4000, 4000], False, '')
+    cost, bounds, lower, why, text = show(homes['cut'])
+    assert (cost, bounds, lower) == (1000, [1000, None], True) and 'were, or may have been, deleted' in why
+    assert 'at least 1,000' in text and 'may be incomplete' in text
+
+
+def test_a_part_of_a_session_is_whole_when_only_calls_outside_it_were_deleted(homes):
+    home = homes['cut']
+    tasks.bind('after', NAME, 'h1', START - 5 * DAY, START, home=home)
+    tasks.bind('across', NAME, 'h2', START - 12.5 * DAY, START, home=home)
+    assert show(home, 'after')[1:4] == ([1000, 1000], False, '') and show(home, 'across')[1:3] == ([1000, None], True)
+
+
+@pytest.mark.parametrize('sid', ['s1', None])
+def test_a_task_that_events_name_knows_that_its_calls_were_deleted(tmp_path, clock, monkeypatch, sid):  # noqa: F811
+    """A task_id on the event is the only tie; the calls that went had another session, or none."""
+    for days in (60, 7):
+        keep(monkeypatch, days)
+        home = tmp_path / str(days)
+        record(clock, home, [(START - 13 * DAY, 'first', 'big', 1)])
+        record(clock, home, [(START - 12 * DAY, sid, 'big', 3000)], task_id='T')
+        record(clock, home, [(START - 11 * DAY, 'gone', 'big', 3000)], task_id='other')
+        record(clock, home, [(START - 9 * DAY + i, 'more', 'big', 1) for i in range(3)])
+        record(clock, home, [(START - 5 * DAY, 'fill', 'big', 1)])
+        for task in ('T', 'U'):
+            record(clock, home, [(START - DAY, f's-{task}', 'big', 1000)], task_id=task)
+        assert show(home, 'U')[1:4] == ([1000, 1000], False, '')
+        got = show(home)
+        assert got[:3] == ((4000, [4000, 4000], False) if days == 60 else (1000, [1000, None], True)), got
+        assert ('deleted' in got[3]) is (days == 7)
+
+
+def test_anomalies_does_not_place_a_task_on_the_day_of_the_calls_that_are_left(tmp_path, clock, monkeypatch, capsys):  # noqa: F811
+    """20 tasks began on a quiet day. Only their last calls are left, on the day that is flagged."""
+    steady = [(START - d * DAY + i, f'd{d}-{i}', 'big', 1000 + 10 * (d % 5)) for d in range(1, 24) for i in range(10)]
+    late = [(START - DAY + 100 + i, f'q{i}', 'big', 20_000) for i in range(20)]
+    early = [(START - 20 * DAY + i, f'q{i}', 'big', 500) for i in range(20)]
+    path = tmp_path / 'r.jsonl'
+    path.write_text(''.join(json.dumps(dict(id=s, passed=s[0] == 'd', session_id=s)) + '\n' for s in
+                            [f'q{i}' for i in range(20)] + [f'd{d}-{i}' for d in range(2, 12) for i in range(10)]), encoding='utf-8')
+    got = {}
+    for name, days, calls in (('late', 60, steady + late), ('all', 60, steady + late + early), ('cut', 15, steady + late + early)):
+        keep(monkeypatch, days)
+        record(clock, tmp_path / name, calls)
+        args = ['anomalies', '--home', str(tmp_path / name), '--days', '3', '--outcomes', str(path)]
+        assert main([*args, '--json']) in (0, 1)
+        d = json.loads(capsys.readouterr().out)
+        (q,) = [x['quality'] for x in d['days'] if 'quality' in x]
+        got[name] = q['verdict']
+        main(args)
+        text = capsys.readouterr().out
+        assert d['outcomes']['tasks_with_deleted_calls'] == (20 if name == 'cut' else 0)
+        assert ('20 with calls that were, or may have been, deleted' in text) is (name == 'cut')
+    assert got['late'] == 'pass rate lower than baseline' and got['all'] != got['late'] and got['cut'] == 'record incomplete', got
+
+
 # ---- any loss ----------------------------------------------------------------------------------------------------------
 
 def _claims(home, done, holdout):
@@ -257,3 +327,5 @@ def test_nothing_changes_for_a_ledger_that_deleted_nothing(homes):
         assert deleted.ledgers == {}
         assert counterfactual.compare(done, rows, meta, MULT, deleted=deleted) == counterfactual.compare(done, rows, meta, MULT)
         assert rr.recommend(rows, meta, MULT, done, Args(None), START, deleted=deleted) == rr.recommend(rows, meta, MULT, done, Args(None), START)
+        got = [anomalies.report(rows, meta, START, 3, MULT, covered_from=START - 20 * DAY, tasks=done, deleted=d) for d in (deleted, None)]
+        assert got[0] == got[1]

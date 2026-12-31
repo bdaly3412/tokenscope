@@ -17,7 +17,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from . import attrib, outcomes, projects, sources
-from .core import RESERVED_TASKS, _integer, identifier, reader, task_name
+from .core import RESERVED_TASKS, TASK, _integer, identifier, reader, task_name
 from .diagnose import DEFAULT_WEIGHTS, LABEL
 from .measure import UNBOUNDED, add, from_transcript, model_of, public, session_meta, span_text, tally, usage_known
 from .measure import shared_ids as _shared
@@ -308,7 +308,15 @@ class _Part:
                     weighted_bounds=public(self.bounds(keys) if bounds is None else bounds))
 
 
-def _missing(home, store, mine, ties, claimed, rows, meta):
+def _calls_gone(deleted, profile, hid, seen, meta, at_once):
+    """May calls of this task id be among the deleted ones? `seen`: {(profile, session id): first call left}. `at_once`: the binding was
+    stored with the calls (an SDK event), so a deleted one was noted with it. One made later says nothing of the calls gone by then."""
+    named = {k: at for k, at in seen.items() if k[1]}
+    return bool(deleted.of(profile, TASK + hid) or any(deleted.maybe(profile, outcomes._started(meta, k), at) for k, at in seen.items())
+                or not at_once and outcomes._deleted_from(named, meta, deleted))
+
+
+def _missing(home, store, mine, ties, claimed, rows, meta, deleted):
     """Why the calls tied to the task may not be all of it, one sentence each. Any of them takes away the upper end."""
     why = [f'the ledger of {p} could not be read' for p in sources.unreadable(home)]
     if store.torn:
@@ -322,7 +330,7 @@ def _missing(home, store, mine, ties, claimed, rows, meta):
         if (r['profile'], r['hermes_task_id']) in ties:
             of_tie[r['profile'], r['hermes_task_id']].setdefault((r['profile'], r['session_id']), r['started_at'])
     sids = sorted({b['session'] for b in mine.values() if b['session']})
-    joined = {t['id']: t for t in outcomes.join([outcomes._task(s, False, s) for s in sids], rows, meta)} if sids else {}
+    joined = {t['id']: t for t in outcomes.join([outcomes._task(s, False, s) for s in sids], rows, meta, deleted=deleted)} if sids else {}
     loose = [r['started_at'] for k, r in by_key.items() if outcomes.sessionless(r) and not claimed.get(k, (False,))[0]]
     for id_, b in mine.items():
         if b['events']:
@@ -337,8 +345,11 @@ def _missing(home, store, mine, ties, claimed, rows, meta):
         begun_before = b['start'] is None or b['start'] < first[b['profile']]
         if b['session']:
             t = joined[b['session']]
+            first_gone, _, last_gone = t['deleted'] or (UNBOUNDED, 0, -UNBOUNDED)
             if t['unjoined'] == 'session id used by more than one profile':
                 why.append(f'{id_}: several profiles use this session id, so work it delegated cannot be placed')
+            elif ((b['start'] is None or b['start'] <= last_gone) and (b['end'] is None or (first_gone or 0) < b['end'])) and t['deleted']:
+                why.append(f'{id_}: calls of this session, or of one it delegated, {outcomes.GONE}')
             elif t['lost_session']:
                 why.append(f'{id_}: calls of this session, or of one it delegated, are not in the ledger')
             elif begun_before and t['covered'] in (False, outcomes.MAYBE):
@@ -352,6 +363,8 @@ def _missing(home, store, mine, ties, claimed, rows, meta):
         seen = of_tie.get((profile, hid))
         if not seen:
             why.append(f'{task}: a binding in the ledger of {profile} has no calls left')
+        elif _calls_gone(deleted, profile, hid, seen, meta, hid == task):
+            why.append(f'{task}: calls bound to it in the ledger of {profile} {outcomes.GONE}')
         elif outcomes._covered(seen, meta, first) in (False, outcomes.MAYBE):
             why.append(f'{task}: it may have begun before the record of {profile}')
     return why
@@ -446,7 +459,7 @@ def report(home, task, multipliers=None):
         used[key[0], model_of(part.rows[key], meta), agent, config].append(key)
 
     mine = {id_: b for id_, b in store.bindings.items() if b['task'] in tree}
-    why = _missing(home, store, mine, {k: t for k, t in in_ledger.items() if t in tree}, claimed, rows, meta)
+    why = _missing(home, store, mine, {k: t for k, t in in_ledger.items() if t in tree}, claimed, rows, meta, outcomes.Deleted.load(home))
     every = sure + maybe
     if not every and not disputed and not why:
         why.append('no recorded call is bound to the task')

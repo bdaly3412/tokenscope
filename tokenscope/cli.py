@@ -440,7 +440,7 @@ def _v2(args):
                                 threshold=args.threshold or cfg.get('threshold', 3.5),
                                 min_baseline=args.min_baseline or cfg.get('min_baseline'), recent_days=args.recent_days,
                                 seasonal=args.seasonal, by_project=args.by_project, project_cfg=cfg, tasks=tasks, task_rows=every,
-                                include_projects=args.include_projects, lost=lost)
+                                include_projects=args.include_projects, lost=lost, deleted=outcomes.Deleted.load(home) if tasks else None)
         late = refresh.behind(args)
         for q in (x['quality'] for x in data['days'] if (lost or late or tasks and sources.unreadable(home)) and 'quality' in x):
             q.pop('difference', None), q.pop('difference_ci95', None)  # lost calls move or remove tasks: no comparison
