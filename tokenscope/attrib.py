@@ -209,17 +209,23 @@ def after_idle(rows, silent):
                 yield gap, cache_write(b, silent)
 
 
+def repeated_reads(results):
+    """[(file name, reads, tokens of the reads after the first, how many of those held an image)] of each file that was read more
+    than once in one session."""
+    reads = defaultdict(list)
+    for r in results:
+        if r['tool'] in READ_TOOLS and r['path']:
+            reads[(r.get('profile'), r['session'], r['path'])].append((r['chars'] // 4, bool(r.get('images'))))
+    return [(Path(p).name, len(v), sum(t for t, _ in v[1:]), sum(i for _, i in v[1:])) for (*_, p), v in reads.items() if len(v) > 1]
+
+
 def waste_report(rows, results, threshold_tokens=20_000, rebuild_min=30_000, silent=None):
     """A report about answered calls: pass every attempt and the others are counted as left out. `silent`: measure.silent_writers
     of a longer record, if the caller has one."""
     rows, failed, other = split_answered(rows)
     silent = silent_writers(rows) if silent is None else silent
     findings = []
-    reads = defaultdict(list)
-    for r in results:
-        if r['tool'] in READ_TOOLS and r['path']:
-            reads[(r.get('profile'), r['session'], r['path'])].append((r['chars'] // 4, bool(r.get('images'))))
-    rep = [(Path(p).name, len(v), sum(t for t, _ in v[1:]), sum(i for _, i in v[1:])) for (*_, p), v in reads.items() if len(v) > 1]
+    rep = repeated_reads(results)
     if rep:
         worst = max(rep, key=lambda x: x[2])
         findings.append(dict(kind='repeated_file_reads', count=len(rep), tokens=sum(x[2] for x in rep),

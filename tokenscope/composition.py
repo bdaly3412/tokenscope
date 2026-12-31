@@ -105,6 +105,13 @@ def load(home, only=None, days=7, session=None, claude_dir=None, now=None):
     active = {measure.session_key(r) for r in recent if r['session_id']}
     rows = sorted((r for r in every if r['session_id'] and measure.session_key(r) in active),
                   key=lambda r: (r['started_at'] or 0, r['ended_at'] or 0))
+    contexts, facts = read_contexts(home, rows, claude_dir)
+    return rows + [r for r in recent if not r['session_id']], contexts, facts
+
+
+def read_contexts(home, rows, claude_dir=None, few=False):
+    """(contexts with their calls, facts) of these answered main calls, which are in time order. ``few``: they are of one or two
+    sessions, so only the records of those are read, and each context keeps its tool results in ``results``."""
     wanted, begin = defaultdict(set), {}
     for r in rows:
         source = source_of(r['profile'])
@@ -112,17 +119,17 @@ def load(home, only=None, days=7, session=None, claude_dir=None, now=None):
         begin.setdefault(source, r['started_at'] or 0)  # rows are in time order
     contexts, facts, events = {}, {}, {}
     if wanted['hermes']:
-        facts['hermes'] = _load_hermes(home, wanted['hermes'], begin['hermes'], contexts, rows)
+        facts['hermes'] = _load_hermes(home, wanted['hermes'], begin['hermes'], contexts, rows, few)
     if wanted['claude-code']:
-        facts['claude-code'], events = _load_claude(claude_dir, wanted['claude-code'], begin['claude-code'], contexts)
+        facts['claude-code'], events = _load_claude(claude_dir, wanted['claude-code'], begin['claude-code'], contexts, few)
     for agent in sources.RESULT_AGENTS:
         if wanted[agent]:
-            facts[agent] = _load_agent(home, agent, wanted[agent], begin[agent], contexts)
+            facts[agent] = _load_agent(home, agent, wanted[agent], begin[agent], contexts, few)
     for r in rows:
         ctx = _owner(r, contexts, events)
         if ctx is not None:
             ctx['calls'].append(r)
-    return rows + [r for r in recent if not r['session_id']], [c for c in contexts.values() if c['calls']], facts
+    return [c for c in contexts.values() if c['calls']], facts
 
 
 def _owner(r, contexts, events):
@@ -163,18 +170,25 @@ def _tool_item(r):
     return _item(name, r['chars'], r['ts'], r['later_calls'], r['bounded'], None if unref is None else not unref, image=bool(r.get('images')))
 
 
-def _add_items(results, contexts, profile_name=None):
+def _only(wanted, few):
+    """The ``sessions`` a loader is told to read: None for every one."""
+    return {s for _, s in wanted} if few else None
+
+
+def _add_items(results, contexts, profile_name=None, few=False):
     for r in results:
         ctx = contexts.get((profile_name or r['profile'], r['session']))
         if ctx is not None:
             ctx['items'].append(_tool_item(r))
+            if few:
+                ctx.setdefault('results', []).append(r)
 
 
-def _load_hermes(home, wanted, begin, contexts, rows):
+def _load_hermes(home, wanted, begin, contexts, rows, few=False):
     names, read = sorted({p for p, _ in wanted}), set()
     state = _hermes_state(home, names, wanted)
     begin = min([begin] + [s['started'] for s in state.values() if s['started'] is not None])
-    results = sources.load_tool_results(home, names, begin, BIG, read=read)
+    results = sources.load_tool_results(home, names, begin, BIG, read=read, sessions=_only(wanted, few))
     for key in sorted(wanted):  # a set: its order would decide between equally large contexts
         s = state.get(key)
         contexts[key] = _context('hermes', *key, covered=s is not None and key[0] in read, compactions=s['compactions'] if s else ())
@@ -182,8 +196,8 @@ def _load_hermes(home, wanted, begin, contexts, rows):
             contexts[key]['start'] = s['start']
             if s['system']:
                 contexts[key]['items'].append(_item('system prompt', s['system'], 0, lasting=True))
-    _add_items(results, contexts)
-    prints, counted, digests = _fingerprints(home, names), {}, 0
+    _add_items(results, contexts, few=few)
+    prints, counted, digests = {} if few else _fingerprints(home, names), {}, 0
     for r in rows:
         key = measure.session_key(r)
         fp = prints.get((*key, r['request_id'])) if key in wanted else None
@@ -263,21 +277,21 @@ def _fingerprints(home, profiles):
     return out
 
 
-def _load_claude(claude_dir, wanted, begin, contexts):
+def _load_claude(claude_dir, wanted, begin, contexts, few=False):
     root = claudecode.default_dir(claude_dir)
-    events, found, used = claudecode.load_contexts(root, {s for _, s in wanted})
+    events, found, used = claudecode.load_contexts(root, {s for _, s in wanted}, few)
     for name, c in found.items():
         if c['mixed']:  # an old transcript with subagent lines in the main file cannot be read as one context
             continue
         contexts[profile.CLAUDE_AGENT, name] = ctx = _context('claude-code', profile.CLAUDE_AGENT, c['session'], name=name, covered=True)
         _describe(ctx, c)
-    _add_items(claudecode.load_tool_results(root, begin, BIG), contexts, profile.CLAUDE_AGENT)
+    _add_items(claudecode.load_tool_results(root, begin, BIG, sessions=_only(wanted, few)), contexts, profile.CLAUDE_AGENT, few)
     return dict(found=found, used=used), events
 
 
-def _load_agent(home, agent, wanted, begin, contexts):
+def _load_agent(home, agent, wanted, begin, contexts, few=False):
     name, covered = f'agent:{agent}', {}
-    results = sources.load_agent_tool_results(home, [name], begin, BIG, covered=covered)
+    results = sources.load_agent_tool_results(home, [name], begin, BIG, covered=covered, sessions=_only(wanted, few))
     read = covered.get(agent, {}).get('read', set())
     try:
         mod = sources._adapter(agent)
@@ -288,8 +302,8 @@ def _load_agent(home, agent, wanted, begin, contexts):
         contexts[key] = _context(agent, *key, covered=key[1] in read)
         if key[1] in found:
             _describe(contexts[key], found[key[1]])
-    _add_items(results, contexts)
-    return dict(found=found, used=used)
+    _add_items(results, contexts, few=few)
+    return dict(found=found, used=used, unsized=covered.get(agent, {}).get('unreadable', 0))
 
 
 # ---- one context -------------------------------------------------------------------------------------------------

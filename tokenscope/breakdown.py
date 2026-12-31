@@ -130,6 +130,21 @@ def _session(key, rs, meta, mult, project, shared, silent):
                 delegated=bool(m and m['parent']))
 
 
+def session_entry(key, rows, meta, multipliers=None, *, shared, silent):
+    """The entry `sessions_report` has for one session, made of its calls alone. `shared` and `silent` are those of the whole
+    ledger. The project is named by itself: see `project_labels`."""
+    p = projects.of(meta).project(session_meta(meta, key, shared), Path.home())
+    return _session(key, rows, meta, multipliers, (p.name, projects.of(meta).public(p)), shared, silent)
+
+
+def project_labels(found, meta):
+    """{session key: (project name, identifier)} from {session key: its metadata}, two projects of one name told apart."""
+    folders = projects.of(meta)
+    of = {k: folders.project(m, Path.home()) if m else None for k, m in found.items()}
+    shown = projects.labels(p for p in of.values() if p)
+    return {k: (shown.get(p.id, p.name), folders.public(p)) if p else ('unmatched', None) for k, p in of.items()}
+
+
 def _rebuilt(row, silent):
     """Did this call rebuild the cache? None if what it wrote was not reported."""
     wrote = cache_write(row, silent)

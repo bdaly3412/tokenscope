@@ -121,6 +121,52 @@ def _load_requests(home, only=None, since=None, columns=None, attempts=False):
     return rows
 
 
+def session_index(home, only=None):
+    """``(sessions, loose)``. sessions: {(profile, session id): dict(calls, undated, first, last)} of every attempt, whatever its
+    outcome; first and last are None where no call has a usable start time. loose: {profile: dated calls that name no session}."""
+    out, loose, ok = {}, {}, dated()
+    for name, d in profile_dirs(home, only):
+        with contextlib.suppress(OSError, sqlite3.Error), reader(d / 'tokenscope' / 'ledger.sqlite3') as db:
+            if db is None:
+                continue
+            found = db.execute(f'''SELECT session_id, total({ok}), count(*), min(CASE WHEN {ok} THEN started_at END),
+                                   max(CASE WHEN {ok} THEN started_at END) FROM requests GROUP BY session_id''').fetchall()
+            for sid, calls, every, first, last in found:
+                if sid:
+                    out[name, sid] = dict(calls=int(calls), undated=every - int(calls), first=first, last=last)
+                else:
+                    loose[name] = loose.get(name, 0) + int(calls)
+    return out, loose
+
+
+def load_session_attempts(home, keys):
+    """Every dated attempt of these (profile, session id) keys, in the shape and order of ``load_attempts``."""
+    wanted, rows = {}, []
+    for profile, sid in keys:
+        wanted.setdefault(profile, []).append(sid)
+    for name, d in profile_dirs(home, list(wanted) or ['']):
+        with contextlib.suppress(OSError, sqlite3.Error), reader(d / 'tokenscope' / 'ledger.sqlite3') as db:
+            for i in range(0, len(wanted.get(name, ())) if db is not None else 0, 500):
+                part = wanted[name][i:i + 500]
+                rows += [dict(r, profile=name) for r in db.execute(
+                    f"SELECT * FROM requests WHERE {dated('+started_at')} AND session_id IN ({', '.join('?' * len(part))})", part)]
+    rows.sort(key=lambda r: r['started_at'] or 0)
+    return rows
+
+
+def load_cache_use(home, only=None):
+    """One row for each (profile, provider, model) with the most it ever wrote to and read from cache in one call: what
+    ``measure.silent_writers`` needs of a whole ledger."""
+    rows = []
+    for name, d in profile_dirs(home, only):
+        with contextlib.suppress(OSError, sqlite3.Error), reader(d / 'tokenscope' / 'ledger.sqlite3') as db:
+            if db is not None:
+                rows += [dict(r, profile=name) for r in db.execute(
+                    f'''SELECT provider, model, max(cache_write_tokens) AS cache_write_tokens, max(cached_input_tokens) AS cached_input_tokens
+                        FROM requests WHERE {dated('+started_at')} GROUP BY provider, model''')]
+    return rows
+
+
 def load_undated(home, only=None):
     """Every attempt without a usable start time, tagged with 'profile'. In no period of a report; a claim that a window stayed
     within a limit has to allow for them, since each may belong to it."""
@@ -355,7 +401,7 @@ def _each_state(home, only=None, *, strict=False):
             continue
 
 
-def load_sessions(home, only=None, dirs=None, *, strict=False, rows=None, folders=True):
+def load_sessions(home, only=None, dirs=None, *, strict=False, rows=None, folders=True, among=None):
     """session_id -> dict(profile, model, cwd, root, parent, started) merged over state.db files. Default: all profiles,
     unfiltered (delegation trees cross profiles). With `only` (profile names), just those profiles' state.db files are
     opened: the dashboard uses it so one profile's page never shows another's model or project metadata. `started` is
@@ -366,7 +412,8 @@ def load_sessions(home, only=None, dirs=None, *, strict=False, rows=None, folder
     A session whose SDK events named a project, and whose folder is not known, has that name in ``project``.
     ``projects.of(result)`` tells the project of each.
     A report that uses the metadata of its own calls only passes them as ``rows``, and one that needs no folder or parent,
-    only the model, passes ``folders=False``: then an agent's files are not opened for sessions that could not matter.
+    only the model, passes ``folders=False``: then an agent's files are not opened for sessions that could not matter. ``among``:
+    look for no other sessions than these in an agent's files.
     Strict exposure capture reads Hermes state.db metadata only (the source of its tool rows), propagating read failures."""
     from .projects import Sessions  # it reads a key through cachebust, which imports this module
 
@@ -408,6 +455,8 @@ def load_sessions(home, only=None, dirs=None, *, strict=False, rows=None, folder
             wanted, named = {s for s in wanted if s in meta}, {s: p for s, p in named.items() if s in meta}
         elif seen is not None and agent == 'claude-code':  # one file a session, and none names a parent to follow
             wanted = wanted & seen
+        if among is not None:
+            wanted = wanted & among
         if wanted:
             with contextlib.suppress(OSError, sqlite3.Error, ValueError):
                 mod = _adapter(agent)
@@ -487,12 +536,13 @@ def agent_sessions(home, only=None, agents=AGENT_READERS):
     return out
 
 
-def load_agent_tool_results(home, only=None, since=None, big_tokens=20_000, dirs=None, covered=None):
+def load_agent_tool_results(home, only=None, since=None, big_tokens=20_000, dirs=None, covered=None, sessions=None):
     """Codex and OpenCode tool results in the ``load_tool_results`` shape, for the sessions their ledgers hold.
     ``covered``, a dict, receives per agent ``dict(read=session ids whose records were read, unreadable=results whose
-    size could not be told)``."""
+    size could not be told)``. ``sessions``: only these of them."""
     out = []
     for agent, wanted in agent_sessions(home, only, RESULT_AGENTS).items():
+        wanted = wanted if sessions is None else wanted & sessions
         stats, read = Counter(), set()
         try:
             mod = _adapter(agent)
@@ -843,13 +893,14 @@ def _sessions_since(db, since):
     return ([None] if null else []) + [r[0] for r in db.execute(_SESSIONS_SINCE, (since,))]
 
 
-def _load_tool_results(home, only=None, since=None, big_tokens=20_000, read=None, *, strict=False):
+def _load_tool_results(home, only=None, since=None, big_tokens=20_000, read=None, *, strict=False, sessions=None):
     """One dict per tool result: session, tool, chars, ts, later_calls (assistant turns after it, stopping at a
     detected compression summary), bounded (such a boundary exists), path (read_file basename), unreferenced
     (heuristic, results >= big_tokens only: no later assistant text/tool args shares a distinctive identifier).
     Content is measured/compared in-process, never returned. `read`, a set, receives the profiles whose state.db was read
-    in full: a missing or damaged one is skipped, and its results are then unknown, not none."""
-    out = []
+    in full: a missing or damaged one is skipped, and its results are then unknown, not none. `sessions`: only these."""
+    out, among = [], [] if sessions is None else sorted(sessions)
+    mine = '' if sessions is None else f" AND session_id IN ({', '.join('?' * len(among))})"
     for profile, db in _each_state(home, only, strict=strict):
         try:
             cols = {r[1] for r in db.execute('PRAGMA table_info(messages)')}
@@ -869,14 +920,14 @@ def _load_tool_results(home, only=None, since=None, big_tokens=20_000, read=None
             seq = {}
             if scoped:
                 one = f'SELECT {pick} AND session_id IS ? AND timestamp >= ? ORDER BY timestamp, id'
-                for sid in _sessions_since(db, since):
+                for sid in _sessions_since(db, since) if sessions is None else among:
                     items = [('boundary' if summ else role, name, cid, n or 0, ts, mid)
                              for role, name, cid, n, ts, mid, summ in db.execute(one, (sid, since))]
                     if items:
                         seq[sid] = items
             else:
                 for sid, role, name, cid, n, ts, mid, summ in db.execute(
-                        f'SELECT session_id, {pick} ORDER BY session_id, timestamp, id'):
+                        f'SELECT session_id, {pick}{mine} ORDER BY session_id, timestamp, id', among):
                     seq.setdefault(sid, []).append(('boundary' if summ else role, name, cid, n or 0, ts, mid))
             big = {sid for sid, items in seq.items() if any(r == 'tool' and n // 4 >= big_tokens for r, _, _, n, *_ in items)}
             # Only sessions with a result inside the window produce rows, so only their assistant rows are fetched
@@ -962,7 +1013,7 @@ def _load_tool_results(home, only=None, since=None, big_tokens=20_000, read=None
                 fetch_all = 'SELECT content, tool_calls FROM messages WHERE id=?'
                 fetch_calls = 'SELECT NULL, tool_calls FROM messages WHERE id=?'
                 for sid, group in itertools.groupby(
-                        db.execute(f"SELECT session_id, id, {act} FROM messages WHERE role='assistant' ORDER BY session_id, id"),
+                        db.execute(f"SELECT session_id, id, {act} FROM messages WHERE role='assistant'{mine} ORDER BY session_id, id", among),
                         key=lambda r: r[0]):
                     if sid in live:
                         yield sid, ((mid, active, True, *db.execute(fetch_all if sid in big else fetch_calls, (mid,)).fetchone())
@@ -1097,11 +1148,11 @@ def load_attempts(home, only=None, since=None, columns=None):
     return load_requests(home, only, since, columns, attempts=True)
 
 
-def load_tool_results(home, only=None, since=None, big_tokens=20_000, read=None, *, strict=False):
-    """See ``_load_tool_results``; shared across concurrent callers when SCAN_TTL > 0, unless `read` is asked for.
+def load_tool_results(home, only=None, since=None, big_tokens=20_000, read=None, *, strict=False, sessions=None):
+    """See ``_load_tool_results``; shared across concurrent callers when SCAN_TTL > 0, unless `read` or some `sessions` are asked for.
     Strict evidence capture bypasses cached fail-soft scans and propagates read failures."""
-    if read is not None or strict:
-        return _load_tool_results(home, only, since, big_tokens, read, strict=strict)
+    if read is not None or strict or sessions is not None:
+        return _load_tool_results(home, only, since, big_tokens, read, strict=strict, sessions=sessions)
     return _memo('results', home, only, since, big_tokens, lambda h, o, f: _load_tool_results(h, o, f, big_tokens), 'ts')
 
 
