@@ -545,7 +545,10 @@ def update(home, only=None, *, max_age=0, now=None, timeout=1.0):
         try:
             out.append((name, 'updated' if roll(ledger, max_age=max_age, now=now, timeout=timeout) else 'fresh'))
         except (HistoryError, OSError, sqlite3.Error) as error:
-            out.append((name, f'not updated: {_why(error)}'))
+            why = _why(error)
+            if 'tokenscope history update' in why:  # that is what just failed
+                why = 'it cannot be opened or written: check the permissions of its folder'
+            out.append((name, f'not updated: {why}'))
     return out
 
 

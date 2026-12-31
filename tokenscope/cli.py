@@ -4,6 +4,7 @@ import argparse
 import collections
 import contextlib
 import difflib
+import errno
 import json
 import math
 import os
@@ -483,7 +484,7 @@ def _v2(args):
                           if data['total_projects'] > len(data['projects']) else []) +
                          ([f"unmatched sessions: {data['unmatched_sessions']} (ledger rows whose session is not in any "
                            'state.db, so no project)'] if data['unmatched_sessions'] else []) +
-                         projects.notes(data) + ['delegation trees (hub + children):'] +
+                         projects.notes(data) + (['delegation trees (hub + children):'] if data['delegation_trees'] else []) +
                          [f"  tree {t['tree']}  sessions {t['sessions']}  weighted {weighted_text(t['weighted'], t['unknown_usage_rows'], t['weighted_bounds'])}"
                           + _partly_known(t['unknown_usage_rows']) for t in data['delegation_trees']])
     elif args.command == 'waste':
@@ -496,6 +497,8 @@ def _v2(args):
                           for w in data['findings']]
                          + ([f"{data['unknown_cache_write_calls']:,} calls did not report cache writes, so rebuilds may be missing here"]
                             if data['unknown_cache_write_calls'] else [])
+                         + ([f"{n:,} more calls may be rebuilds after an idle gap: how long the session sat idle, or what was written, is not "
+                             'recorded'] if (n := data['idle_gap_rebuilds_unknown']) else [])
                          + [x for x in [sources.not_checked_text(cov)] if x]
                          + [sources.left_out_text(data['failed_calls_left_out'], data['other_attempts_left_out']),
                             data['heuristic_note']])
@@ -559,8 +562,11 @@ def _export(args):
             sys.stdout.write(text)
         else:  # UTF-8 bytes whatever the console codepage (a redirected Windows stdout is cp1252)
             sys.stdout.flush()
-            out.write(text.encode('utf-8'))
-            out.flush()
+            try:
+                out.write(text.encode('utf-8'))
+                out.flush()
+            except OSError as e:
+                sys.stdout.drop(e)
         return 0
     try:
         export.write_atomic(args.out, text, args.force)
@@ -1543,14 +1549,36 @@ class Parser(argparse.ArgumentParser):
 
 class _Plain:
     """A text stream for a terminal: recorded names (models, tasks, profiles) can hold characters a terminal would act on, so
-    whatever is not printable is written as \\uXXXX, which JSON reads as the same character. Everything else is the stream's."""
+    whatever is not printable is written as \\uXXXX, which JSON reads as the same character, and so is a character the stream
+    cannot encode. A reader that has left, as `| head` does, is not an error: the command goes on to its exit code.
+    Everything else is the stream's."""
 
     def __init__(self, stream):
         self._stream = stream
 
     def write(self, text):
-        self._stream.write(core.plain(text))
+        shown = core.plain(text)
+        try:
+            try:
+                self._stream.write(shown)
+            except UnicodeEncodeError as e:  # a path or name the console has no letters for
+                self._stream.write(''.join(c if _encodes(c, e.encoding) else json.dumps(c)[1:-1] for c in shown))
+        except OSError as e:
+            self.drop(e)
         return len(text)
+
+    def flush(self):
+        try:
+            self._stream.flush()
+        except OSError as e:
+            self.drop(e)
+
+    def drop(self, error):
+        """Send what is left nowhere when `error` says that the reader has left (Windows says EINVAL); else raise it."""
+        if not (isinstance(error, BrokenPipeError) or os.name == 'nt' and error.errno == errno.EINVAL):
+            raise error
+        with open(os.devnull, 'wb') as null:
+            os.dup2(null.fileno(), self._stream.fileno())
 
     def writelines(self, lines):
         for line in lines:
@@ -1560,12 +1588,23 @@ class _Plain:
         return getattr(self._stream, name)
 
 
+def _encodes(char, encoding):
+    try:
+        char.encode(encoding)
+        return True
+    except (UnicodeEncodeError, LookupError):
+        return False
+
+
 def main(argv=None, *, ingest_timeout=10.0, person=True):
     """``ingest_timeout``: seconds an ingest waits for a busy ledger. The hook's child passes the short default, and that no
     ``person`` asked for it: such an ingest never ends a study."""
     wrap = lambda s: s and _Plain(s)  # None under pythonw
     with contextlib.redirect_stdout(wrap(sys.stdout)), contextlib.redirect_stderr(wrap(sys.stderr)):
-        return _main(argv, ingest_timeout, person)
+        code = _main(argv, ingest_timeout, person)
+        if sys.stdout:
+            sys.stdout.flush()  # now, where a reader that has left is not reported as an error
+        return code
 
 
 def _main(argv, ingest_timeout, person):
