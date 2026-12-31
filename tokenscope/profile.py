@@ -480,7 +480,9 @@ def run(args):
         return 2
     only = [CLAUDE_AGENT] if source == 'claude-code' else args.profile  # usage and tool results describe one source
     if not any((d / 'tokenscope' / 'ledger.sqlite3').is_file() for _, d in sources.profile_dirs(home, only)):
-        print(f'tokenscope profile: {sources.no_ledger(home, only)}', file=sys.stderr)
+        why = (f'no Claude Code ledger under {home} yet. Run `tokenscope ingest claude-code` first, or pass --home <hermes home>.'
+               if source == 'claude-code' else sources.no_ledger(home, only))
+        print(f'tokenscope profile: {why}', file=sys.stderr)
         return 3
     since = time.time() - args.days * 86400
     cfg = sources.load_config(home)
