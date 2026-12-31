@@ -400,3 +400,11 @@ def test_an_id_that_is_no_valid_text_costs_no_other_response(tmp_path, field):
     write(tmp_path / 'c', [meta(), ctx(), bad, use(2, 'r2')])
     codex.ingest(tmp_path / 'c', tmp_path / 'h')
     assert len(rows(tmp_path / 'h')) == (1 if field == 'thread_id' else 2)
+
+
+def test_a_total_too_large_to_store_is_not_compared_and_the_calls_stay(tmp_path):
+    write(tmp_path / 'c', [meta(), ctx(), use(1, 'r1'), count(2, 10**30)])
+    path = next((tmp_path / 'c').rglob('*.jsonl'))
+    path.write_text(path.read_text(encoding='utf-8').replace('"total_tokens": 1' + '0' * 30, '"input_tokens": 1' + '0' * 30), encoding='utf-8')
+    out = codex.ingest(tmp_path / 'c', tmp_path / 'h')
+    assert out['calls'] == len(rows(tmp_path / 'h')) == 1 and out['capture']['sessions_compared'] == 0
