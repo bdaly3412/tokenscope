@@ -662,7 +662,10 @@ def _experiment(args, parser):
 def _read_events(path):
     """[(line number, event or error reason)] from NDJSON or one (possibly multi-line) JSON object. OSError and
     UnicodeDecodeError propagate: the caller treats them as unreadable input."""
-    text = sys.stdin.read() if path in (None, '-') else Path(path).read_text(encoding='utf-8')
+    if path in (None, '-'):  # UTF-8 as from a file, whatever the console codepage
+        text = sys.stdin.buffer.read().decode('utf-8') if hasattr(sys.stdin, 'buffer') else sys.stdin.read()
+    else:
+        text = Path(path).read_text(encoding='utf-8')
     text = text.removeprefix('\ufeff')  # a BOM (common from Windows tools) is not part of line 1
     try:
         whole = json.loads(text)
@@ -671,7 +674,7 @@ def _read_events(path):
     if type(whole) is dict:
         return [(1, whole)]
     out = []
-    for n, line in enumerate(text.splitlines(), 1):
+    for n, line in enumerate(text.split('\n'), 1):  # not splitlines(): U+2028 etc. may sit raw inside strings
         if line.strip():
             try:
                 out.append((n, json.loads(line)))

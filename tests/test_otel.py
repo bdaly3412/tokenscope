@@ -126,6 +126,17 @@ def test_unknown_stays_null(tmp_path):
     assert timing(home, 'claude-code', row['event_id']) is not None  # ttft known, so first_chunk_at stored
 
 
+def test_numbers_sent_as_text_are_numbers(tmp_path):
+    home = tmp_path / 'home'
+    text = {k: str(v) for k, v in dict(input_tokens=100, output_tokens=50, cache_read_tokens=800, cache_creation_tokens=0, duration_ms=2000.5, ttft_ms=500).items()}
+    odd = dict(input_tokens='1e3', output_tokens='-5', cache_read_tokens='', cache_creation_tokens='\u0663', duration_ms='nan', request_id='r2')
+    assert otel.ingest([log_doc(request_event(**text), request_event(**odd))], home=home)['written'] == 2
+    bad, row = sorted(ledger(home, 'claude-code'), key=lambda r: r['request_id'])
+    assert [row[k] for k in ('input_tokens', 'output_tokens', 'cached_input_tokens', 'cache_write_tokens')] == [900, 50, 800, 0]
+    assert row['ended_at'] - row['started_at'] == pytest.approx(2.0005) and timing(home, 'claude-code', row['event_id'])
+    assert [bad[k] for k in ('input_tokens', 'output_tokens', 'cached_input_tokens', 'cache_write_tokens', 'ended_at')] == [None] * 5
+
+
 def test_ttft_beyond_duration_is_unknown(tmp_path):
     home = tmp_path / 'home'
     otel.ingest([log_doc(request_event(ttft_ms=5000))], home=home)
@@ -297,6 +308,25 @@ def test_span_without_usage_and_other_operations(tmp_path):
     (row,) = ledger(home, 'hermes-agent')
     assert row['outcome'] == 'failed' and row['input_tokens'] == 12 and row['output_tokens'] is None
     assert row['ended_at'] is None
+
+
+def test_spans_with_the_names_of_earlier_conventions(tmp_path):
+    base = {'startTimeUnixNano': str(round(WHEN * 1e9)), 'traceId': 'c' * 32}
+    old = kv(gen_ai__operation__name='chat', gen_ai__system='anthropic', gen_ai__usage__prompt_tokens=100, gen_ai__usage__completion_tokens=7,
+             gen_ai__usage__cache_creation__input_tokens=30)
+    both = old + kv(gen_ai__provider__name='openai', gen_ai__usage__input_tokens=200, gen_ai__usage__output_tokens=0,
+                    gen_ai__usage__cache_write__input_tokens=0)
+    assert otel.ingest([span_doc({**base, 'spanId': 'a' * 16, 'attributes': old}, {**base, 'spanId': 'b' * 16, 'attributes': both})],
+                       home=tmp_path)['written'] == 2
+    keep = ('provider', 'input_tokens', 'output_tokens', 'cache_write_tokens')
+    assert {tuple(r[k] for k in keep) for r in ledger(tmp_path, 'hermes-agent')} == {('anthropic', 100, 7, 30), ('openai', 200, 0, 0)}
+
+
+def test_an_id_that_is_not_text_does_not_stop_the_batch(tmp_path, capsys):
+    odd = {'traceId': '\ud800', 'spanId': 'x', 'startTimeUnixNano': str(round(WHEN * 1e9)), 'attributes': kv(gen_ai__operation__name='chat')}
+    path = write(tmp_path, span_doc(odd, {**odd, 'traceId': 'a' * 32}), log_doc(request_event(request_id='\ud800'), request_event()))
+    code, out, _ = cli(['ingest', 'otlp', path, '--home', str(tmp_path / 'h')], capsys)
+    assert code == 1 and 'written 3' in out and 'rejected 1' in out  # only the request id is stored, so only that is refused
 
 
 # --- receiver ---------------------------------------------------------------------------------------------------

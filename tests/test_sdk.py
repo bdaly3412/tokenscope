@@ -1,6 +1,7 @@
 import io
 import json
 import sqlite3
+import threading
 import time
 
 import pytest
@@ -120,6 +121,27 @@ def test_track_never_raises_or_masks_the_callers_exception(tmp_path, monkeypatch
         raise KeyError('x')  # the caller's error survives
 
 
+@pytest.mark.parametrize('spoil', [lambda call: call.pop('started_at'), lambda call: call.clear()])
+def test_track_survives_an_event_the_caller_spoiled(tmp_path, spoil):
+    with sdk.track('bot', home=tmp_path) as call:
+        spoil(call)
+    with pytest.raises(ZeroDivisionError), sdk.track('bot', home=tmp_path) as call:
+        spoil(call)
+        raise ZeroDivisionError
+
+
+def test_track_reraises_and_records_exceptions_of_any_class(tmp_path):
+    class Odd(Exception):
+        @property
+        def status_code(self):
+            raise RuntimeError('no response yet')
+    for kind in (Odd, type('Zeit\u00fcberschreitung', (Exception,), {})):  # an identifier is ASCII: the name is unknown, the call is not
+        with pytest.raises(kind), sdk.track('bot', home=tmp_path):
+            raise kind('x')
+    assert sorted((r[3], r[14]) for r in rows(tmp_path) if r[14]) == [('failed', 'Odd')]
+    assert [r[3] for r in rows(tmp_path)] == ['failed', 'failed']
+
+
 def test_track_interval_cannot_invert_on_a_clock_step(tmp_path, monkeypatch):
     real = time.time
     with sdk.track('bot', home=tmp_path):
@@ -205,6 +227,24 @@ def test_agent_in_export_and_summary_not_in_hermes_views(tmp_path, capsys):
     assert [(u['profile'], u['reason']) for u in said['unread']] == [('agent:bot', sources.SDK_CONTEXT)]
 
 
+def test_an_event_waits_for_another_writer_and_is_not_lost(tmp_path, monkeypatch):
+    sdk.record(ev(), tmp_path)
+    other = sqlite3.connect(sdk.ledger_path(tmp_path, 'bot'), isolation_level=None, check_same_thread=False)
+    other.execute('BEGIN IMMEDIATE')  # another process in the middle of a write, for longer than core.WRITER_TIMEOUT
+    monkeypatch.setattr(sdk, 'BUSY_WAIT', 30.0)
+    release = threading.Timer(core.WRITER_TIMEOUT * 6, other.execute, ['ROLLBACK'])
+    release.start()
+    with sdk.track('bot', home=tmp_path, event_id='e2'):
+        pass
+    release.join()
+    assert [r[0] for r in rows(tmp_path)] == ['e1', 'e2']
+    other.execute('BEGIN IMMEDIATE')
+    monkeypatch.setattr(sdk, 'BUSY_WAIT', 0.1)
+    with pytest.raises(sqlite3.OperationalError, match='locked'):  # said, not waited for without end
+        sdk.record(ev(event_id='e3'), tmp_path)
+    other.close()
+
+
 # --- CLI ---------------------------------------------------------------------------------------------------------------
 
 def test_cli_exit_codes_and_dry_run(tmp_path, capsys, monkeypatch):
@@ -239,6 +279,16 @@ def test_cli_exit_codes_and_dry_run(tmp_path, capsys, monkeypatch):
         assert main(['record', str(src), '--home', home]) == 2
     monkeypatch.setenv('TOKENSCOPE_MAX_BYTES', 'lots')
     assert main(['record', str(src), '--home', home]) == 3
+
+def test_record_reads_stdin_as_utf8_and_splits_lines_at_newlines_only(tmp_path, capsys, monkeypatch):
+    data = '\ufeff' + json.dumps(ev(event_id='a')) + '\r\n' + json.dumps(ev(event_id='b', model='x\u2028y'), ensure_ascii=False) + '\n{}\n'
+    monkeypatch.setattr('sys.stdin', io.TextIOWrapper(io.BytesIO(data.encode()), encoding='cp1252'))  # a Windows console
+    assert main(['record', '--home', str(tmp_path)]) == 1
+    out = capsys.readouterr().out
+    assert 'written 1, duplicates 0, rejected 2' in out and 'line 2: model' in out and 'line 3: missing' in out
+    monkeypatch.setattr('sys.stdin', io.TextIOWrapper(io.BytesIO(b'\xff\xfe{'), encoding='utf-8'))
+    assert main(['record', '--home', str(tmp_path)]) == 3
+
 
 def test_measurement_health_observed_evidence(tmp_path, capsys, monkeypatch):
     """Coverage is per observed row, not lifetime/agent liveness or an efficiency verdict."""

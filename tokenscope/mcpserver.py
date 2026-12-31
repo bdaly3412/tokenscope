@@ -259,7 +259,11 @@ RUN = dict(usage_summary=usage_summary, expensive_sessions=expensive_sessions, c
            recommendations=recommendations, cache_efficiency=cache_efficiency, compare_agents=compare_agents)
 
 
-_PATHISH = re.compile(r'[A-Za-z]:[\\/]\S*|(?:[\\/][\w.~-]+){2,}[\\/]?')
+# A model id as routers write it (openrouter/anthropic/claude-x, accounts/fireworks/models/x) has the slashes of a path. Those of
+# known routers are kept; any other name of three parts or more is taken for a path.
+_ROUTED = (r'(?<![\w.~@/\\-])(?:(?:(?:openrouter|litellm_proxy|vercel_ai_gateway|fireworks_ai|together_ai|deepinfra|nvidia_nim|huggingface|bedrock|vertex_ai'
+           r'|azure_ai|groq|novita|replicate)/){1,2}|accounts/[\w.-]+/(?:models|routers|deployments)/)[\w.@-]+(?:/[\w.@-]+)?(?![\w/\\])')
+_PATHISH = re.compile(rf'(?P<model>{_ROUTED})|[A-Za-z]:[\\/]\S*|(?:[\\/][\w.~-]+){{2,}}[\\/]?')
 # Claude Code's path-encoded project dirs (C--Users-me-source-repos-app, -home-me-app). The ledger carries no cwd, so the
 # real directory cannot be recovered. This machine's home dir is stripped from the front (Claude Code encodes every
 # non-alphanumeric as '-'), which keeps hyphenated names intact: 'source-repos-my-app'. A dir that does not start with
@@ -278,7 +282,7 @@ def _project(m):
 
 
 def _text(s):
-    return _PATHISH.sub('<path>', _ENCODED.sub(_project, s))
+    return _PATHISH.sub(lambda m: m['model'] or '<path>', _ENCODED.sub(_project, s))
 
 
 def _scrub(v, key=''):
@@ -306,6 +310,8 @@ def _args(tool, given):
     for name, spec in props.items():
         v = given.get(name, spec['default'])
         if spec['type'] == 'integer':
+            if type(v) is float and v.is_integer():  # JSON Schema: 7.0 is an integer
+                v = int(v)
             if type(v) is not int or not spec['minimum'] <= v <= spec['maximum']:
                 return None, f"{name} must be an integer from {spec['minimum']} to {spec['maximum']}"
         elif v not in spec['enum'] or type(v) is not str:

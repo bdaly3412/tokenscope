@@ -254,9 +254,15 @@ def _projects(sessions, include_names):
     return out
 
 
-def _recommendations(home, only, days, now, multipliers):
+def _title(f, include_projects):
+    """A finding's title; one about a workload begins it with the project's name."""
+    name = f['scope'].get('project')
+    return f['title'] if include_projects or not name else f['title'].replace(f'({name} / ', '(project hidden / ')
+
+
+def _recommendations(home, only, days, now, multipliers, include_projects=False):
     """The top `tokenscope optimise` findings: titles, evidence level, size and action only (no paths, file names or
-    session ids). A failure leaves a note; the rest of the report still renders."""
+    session ids; a project's name only when asked for). A failure leaves a note; the rest of the report still renders."""
     from . import optimise as op
     try:
         doc = op.build(home, only, days, now, 'all', multipliers=multipliers)  # as `optimise` and the dashboard: every agent's tool output
@@ -268,7 +274,7 @@ def _recommendations(home, only, days, now, multipliers):
     if not fs:
         return ('<h2>Recommendations</h2><p>' + ('No calls in this window.' if doc['conclusion'] == 'no_data' else
                 'No sufficiently supported optimisation recommendation is available.') + '</p>' + unread)
-    rows = [[f['priority'], op.clean(f['title'], 120), op._TIER_TEXT[f['status']].capitalize(),
+    rows = [[f['priority'], op.clean(_title(f, include_projects), 120), op._TIER_TEXT[f['status']].capitalize(),
              op._LEVEL_TEXT[f['evidence_level']], op._impact_line(f) or 'unknown', f['recommendation']['action'],
              f"tokenscope optimise --explain {f['id']}"] for f in fs]
     return ('<h2>Recommendations</h2><p class="note">From <code>tokenscope optimise</code>. Sizes overlap and are not additive; '
@@ -339,7 +345,7 @@ def build(home, only=None, days=14, now=None, multipliers=None, include_session_
               s['first_call'], s['last_call']] for s in top]
     prows = [[lab, f'{c:,}', _n(w), u] for lab, c, w, u in _projects(sess['sessions'], include_projects)]
     sections = [
-        _recommendations(home, only, days, now, multipliers),
+        _recommendations(home, only, days, now, multipliers, include_projects),
         f'<h2>Weighted units per day</h2>{chart(b, start, now)}{legend(b, start, now)}'
         + ('<p class="note">A covered day whose calls all lack usage is shown as "?".</p>' if has_unknown_day(b) else ''),
         '<h2>Daily trend (UTC)</h2>' + _table('Per UTC day, the same data as the chart', ['Day', 'Calls', 'Weighted units', 'Unknown-usage calls', 'Input tokens', 'Ledger'], trows, {1, 2, 3, 4}),

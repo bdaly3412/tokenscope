@@ -79,6 +79,15 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 - Dashboard profiler: section navigation, a session explorer that compares two sessions call by call, and on-demand tool exposure in the standalone dashboard; matching section navigation in the Hermes tab and desktop page. See [docs/dashboard-redesign.md](docs/dashboard-redesign.md).
 
 ### Fixed
+- SDK events are no longer lost when several processes or threads record at once. A write waited 50 ms for a busy ledger and then gave up: `track` logged it, `record` raised. It now waits about a second. With 8 busy processes about 1 event in 10 was lost on a disk; in the same test none is now.
+- `sdk.track` never replaces your exception with its own: an exception class with a failing `status_code` property, or an event without `started_at`, did. A failed call whose exception class has a name outside ASCII is recorded, with an unknown `error_type`.
+- `ingest otlp` and the receiver read token counts, status codes and durations sent as text (`"stringValue": "1234"`). They were stored as unknown.
+- `ingest otlp` and the receiver read the attribute names of earlier GenAI conventions (`gen_ai.system`, `gen_ai.usage.prompt_tokens`, `gen_ai.usage.completion_tokens`, `gen_ai.usage.cache_creation.input_tokens`) when the current ones are absent.
+- One OTLP record whose id is not valid text no longer stops the whole batch.
+- `record` reads events on stdin as UTF-8, also on a Windows console with another codepage, and splits them at newlines only.
+- `report` no longer shows a project's name in a finding about a workload unless you pass `--include-projects`.
+- The MCP server shows model ids such as `openrouter/anthropic/claude-x` whole. They read `openrouter<path>`, so different models had one name. Its tools also accept a whole number written as `7.0`.
+- The dashboard and the OTLP receiver no longer print a traceback when a client leaves early. A malformed URL is a 400; a POST with one got no answer. The dashboard works on port 80, and `days=--5` is a 400.
 - The dashboard no longer shows figures from before an update after it. An answer that was still being computed when new usage was read in was kept for 30 seconds and shown, even when you had pressed Refresh.
 - The dashboard's usage sections no longer wait for the transcripts of another range. An answer that was being computed when you chose a longer range held the others up until all files of that range were read, although its own were read already.
 - The dashboard keeps the folder of each session from its first request on. It looked it up in the transcripts again for every section until a section that reads tool output had run.

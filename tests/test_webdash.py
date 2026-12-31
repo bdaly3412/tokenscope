@@ -4,16 +4,18 @@ import sqlite3
 import json
 import re
 import socket
+import struct
 import sys
 import threading
 import time
 import tomllib
+import types
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 import pytest
 
-from tokenscope import sdk, webdash
+from tokenscope import otel, sdk, webdash
 from tokenscope.cli import build_parser, main
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -166,6 +168,7 @@ def test_unknown_source_rejected(live, source):
 def test_days_validation_and_clamp(live):
     assert live.api('models?days=abc')[0] == 400
     assert live.api('models?days=1e9')[0] == 400
+    assert live.api('models?days=--5')[0] == 400
     assert live.api('models?days=0')[1]['days'] == 1
     assert live.api('models?days=999')[1]['days'] == 90
 
@@ -303,6 +306,55 @@ def test_rejections_null_origin_missing_duplicate_and_trailing_dot_host(live):
     h = f'Host: 127.0.0.1:{live.port}\r\n'.encode()
     assert raw(b'GET /api/sources HTTP/1.1\r\n' + h + tok + b'\r\n') == 200  # control: the same request with one Host
     assert raw(b'GET /api/sources HTTP/1.1\r\n' + h + h + tok + b'\r\n') == 403  # duplicate Host
+
+
+def raw(address, request, reset=False):
+    """The first line of the answer to these bytes, or b'' with ``reset``, when the client leaves at once."""
+    with socket.create_connection(address, timeout=10) as s:
+        s.sendall(request)
+        if reset:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('hh' if sys.platform == 'win32' else 'ii', 1, 0))  # close() sends a reset
+            return b''
+        data = b''
+        while chunk := s.recv(4096):
+            data += chunk
+        return data.split(b'\r\n')[0]
+
+
+@pytest.mark.parametrize('method', ['GET', 'HEAD', 'POST'])
+def test_a_malformed_url_is_a_bad_request(live, method, capfd):
+    line = f'{method} http://[ HTTP/1.1\r\nHost: 127.0.0.1:{live.port}\r\n\r\n'.encode()
+    assert b' 400 ' in raw(('127.0.0.1', live.port), line)
+    assert capfd.readouterr().err == ''
+
+
+def test_a_client_that_leaves_prints_nothing(tmp_path, capfd):
+    servers = [webdash.Server(tmp_path, ingest=False), otel.Server('127.0.0.1', 0, None, tmp_path, 4000, lambda line: None)]
+    done = threading.Event()
+    for server in servers:
+        original = server.shutdown_request
+        server.shutdown_request = lambda request, original=original: (original(request), done.set())
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        for request in (b'', b'GET ', b'GET /api/overview HTTP/1.1\r\n\r\n', b'POST /api/update HTTP/1.1\r\n\r\n'):
+            for _ in range(5):
+                done.clear()
+                raw(server.server_address[:2], request, reset=True)
+                assert done.wait(10)
+        server.shutdown()
+        server.server_close()
+    assert capfd.readouterr().err == ''
+
+
+def test_port_80_is_not_in_the_host_a_browser_sends():
+    def allowed(port, host, origin=None):
+        headers = http.client.HTTPMessage()
+        headers['Host'] = host
+        if origin:
+            headers['Origin'] = origin
+        me = types.SimpleNamespace(server=types.SimpleNamespace(server_address=('127.0.0.1', port)), headers=headers)
+        return webdash._Handler._allowed_host(me)
+    assert allowed(80, '127.0.0.1') and allowed(80, 'localhost', 'http://localhost') and allowed(80, '127.0.0.1:80')
+    assert not allowed(8080, '127.0.0.1') and not allowed(80, 'evil.example') and not allowed(80, '127.0.0.1', 'http://evil.example')
 
 
 def test_slow_header_client_is_cut_off_by_a_total_deadline(live, monkeypatch):

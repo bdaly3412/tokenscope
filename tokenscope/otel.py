@@ -36,7 +36,11 @@ SPAN_TOKENS = {'gen_ai.usage.input_tokens': 'input_tokens', 'gen_ai.usage.output
                'tokenscope.reasoning_tokens': 'reasoning_tokens',
                'tokenscope.cache_write_5m_tokens': 'cache_write_5m_tokens',
                'tokenscope.cache_write_1h_tokens': 'cache_write_1h_tokens'}
-SPAN_KEYS = frozenset({'gen_ai.operation.name', 'gen_ai.provider.name', 'gen_ai.request.model',
+# The same facts under the names of earlier GenAI conventions, which many instrumentations still send
+SPAN_OLD = {'gen_ai.provider.name': 'gen_ai.system', 'gen_ai.usage.input_tokens': 'gen_ai.usage.prompt_tokens',
+            'gen_ai.usage.output_tokens': 'gen_ai.usage.completion_tokens',
+            'gen_ai.usage.cache_write.input_tokens': 'gen_ai.usage.cache_creation.input_tokens'}
+SPAN_KEYS = frozenset({*SPAN_OLD.values(), 'gen_ai.operation.name', 'gen_ai.provider.name', 'gen_ai.request.model',
                        'gen_ai.conversation.id', 'error.type', 'http.response.status_code', 'tokenscope.kind',
                        'tokenscope.api_mode', 'tokenscope.retry_count', *SPAN_TOKENS})
 LOG_KEYS = frozenset({'event.name', 'event.timestamp', 'event.sequence', 'session.id', 'prompt.id', 'model',
@@ -97,7 +101,9 @@ def _iso(v):
 
 
 def _count(v):
-    """A token count: a non-negative integer (a whole double is fine), else None = unknown."""
+    """A token count: a non-negative integer (a whole double or a decimal string is fine), else None = unknown."""
+    if type(v) is str and re.fullmatch(r'[0-9]{1,10}', v):
+        v = int(v)
     if type(v) is float and v.is_integer():
         v = int(v)
     return v if type(v) is int and 0 <= v <= 2**31 - 1 else None
@@ -105,12 +111,14 @@ def _count(v):
 
 def _millis(v):
     """Milliseconds -> seconds; None when absent, negative or not finite."""
+    if type(v) is str and re.fullmatch(r'[0-9]{1,15}(\.[0-9]{1,9})?', v):
+        v = float(v)
     ok = type(v) is float or (type(v) is int and abs(v) < 2**53)
     return v / 1000 if ok and math.isfinite(v) and v >= 0 else None
 
 
 def _event_id(agent, *parts):
-    return 'otlp-' + hashlib.sha256('\0'.join((agent, *map(str, parts))).encode()).hexdigest()[:32]
+    return 'otlp-' + hashlib.sha256('\0'.join((agent, *map(str, parts))).encode('utf-8', 'surrogatepass')).hexdigest()[:32]
 
 
 # --- mappings -------------------------------------------------------------------------------------------------
@@ -118,6 +126,7 @@ def _event_id(agent, *parts):
 def map_span(span, service):
     """(event, None) or (None, reason) for a GenAI span as tokenscope/export.py writes it."""
     a = _attrs(span.get('attributes'), SPAN_KEYS)
+    a.update({new: a[old] for new, old in SPAN_OLD.items() if a.get(new) is None and old in a})
     if a.get('gen_ai.operation.name') not in OPERATIONS:
         return None, 'unsupported span'
     started, ended = _nanos(span.get('startTimeUnixNano')), _nanos(span.get('endTimeUnixNano'))
@@ -505,6 +514,11 @@ class Server(http.server.ThreadingHTTPServer):
         if sys.platform == 'win32' and hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         super().server_bind()
+
+    def handle_error(self, request, client_address):
+        """A client that left is no news. Anything else is named by its class: the default prints a traceback for both."""
+        if not isinstance(error := sys.exception(), OSError):
+            print(f'tokenscope otlp-receiver: a request failed ({type(error).__name__})', file=sys.stderr)
 
     def __init__(self, host, port, agent, home, max_bytes, log):
         if host.lower() not in LOOPBACK:

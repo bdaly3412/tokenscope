@@ -220,6 +220,32 @@ def test_scrub_strips_control_chars_paths_and_caps():
         assert v.isprintable() and 'alice' not in v and '\n' not in v and '\u202e' not in v
 
 
+ROUTED = ('openrouter/anthropic/claude-sonnet-5', 'openrouter/openai/gpt-5.6', 'accounts/fireworks/models/llama-v4',
+          'litellm_proxy/openrouter/qwen/qwen3', 'anthropic/claude-opus-5-6')
+
+
+def test_model_ids_of_routers_are_not_taken_for_paths(tmp_path):
+    now = time.time()
+    for i, model in enumerate(ROUTED):
+        sdk.record(dict(agent='codex', event_id=f'r{i}', outcome='success', started_at=now - 60, model=model, input_tokens=9 - i, output_tokens=0), tmp_path)
+    res = call(tmp_path, 'usage_summary', days=3)
+    assert {m['model'] for m in res['structuredContent']['by_model']} == set(ROUTED)
+    assert ROUTED[0] in res['content'][0]['text'] and '<path>' not in res['content'][0]['text']
+
+
+@pytest.mark.parametrize('path', ['/home/alice/openrouter/anthropic/x', 'openrouter/home/alice/secret/x.py', 'src/groq/secret/x.py', '../openrouter/a/b',
+                                  'C:/openrouter/anthropic/x', 'accounts/alice/notes/x', '/openrouter/anthropic/x'])
+def test_a_path_through_a_folder_named_like_a_router_is_still_a_path(path):
+    out = mcpserver._scrub({'model': path, 'text': f'see {path}, then'})
+    assert '<path>' in out['model'] and '<path>' in out['text'] and not any(w in str(out) for w in ('alice', 'secret', 'x.py'))
+
+
+def test_a_whole_number_written_as_a_float_is_an_integer(home):
+    assert mcpserver._args(mcpserver.BY_NAME['usage_summary'], {'days': 7.0}) == ({'days': 7, 'agent': 'all'}, None)
+    for bad in (7.5, 1e400, float('nan'), 91.0):
+        assert call(home, 'usage_summary', days=bad)['isError'] is True
+
+
 def test_hostile_names_from_logs_are_bounded_and_path_free(tmp_path):
     now = time.time()
     for i, bad in enumerate(HOSTILE):  # Claude Code-style ledger: model, session and project names come from the transcripts
