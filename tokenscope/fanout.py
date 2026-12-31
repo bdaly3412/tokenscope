@@ -1,12 +1,9 @@
 """Read many files at once in separate processes (#231). Parsing them is most of a report's time, and each file stands
 alone. Only the command line turns this on: a host that imports TokenScope never gets child processes from it."""
 
-import multiprocessing
 import os
 import sys
 import threading
-from concurrent.futures import ProcessPoolExecutor
-from concurrent.futures.process import BrokenProcessPool
 from contextlib import contextmanager
 
 WORKERS = 1
@@ -75,6 +72,7 @@ def _size(path):
 def _end_with_parent():
     """In a worker: end when the process that started it does. One that is killed cannot stop its workers, and they would
     wait for work for good."""
+    import multiprocessing
     parent = multiprocessing.parent_process()
 
     def wait():
@@ -96,6 +94,9 @@ def _each(fn, paths, args):
     if WORKERS > 1 and len(paths) > 1:
         sizes = [_size(p) for p in paths]
         if sum(sizes) >= MIN_BYTES:
+            import multiprocessing  # here: a third of the start of every hook, ingest and statusline went into importing these
+            from concurrent.futures import ProcessPoolExecutor
+            from concurrent.futures.process import BrokenProcessPool
             try:
                 # spawn everywhere: a fork could copy a lock the dashboard's threads hold, forkserver needs a socket
                 pool = ProcessPoolExecutor(min(WORKERS, len(paths)), multiprocessing.get_context('spawn'),

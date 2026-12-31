@@ -9,7 +9,6 @@ key, so recording an event twice counts it once. ``input_tokens`` is the TOTAL p
 import hashlib
 import hmac
 import json
-import logging
 import math
 import os
 import random
@@ -842,4 +841,5 @@ def track(agent, *, home=None, **fields):
         except LedgerTooNew:
             pass  # connect_writer already warned once for the process; a warning per call would flood the log
         except Exception as error:  # noqa: BLE001 - never mask the caller's exception or break its call
+            import logging
             logging.getLogger('tokenscope').warning('usage not recorded: %s', type(error).__name__)

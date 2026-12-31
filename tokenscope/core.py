@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-import logging
 import math
 import os
 import re
@@ -13,7 +12,6 @@ from pathlib import Path
 
 from .measure import from_transcript
 
-logger = logging.getLogger(__name__)
 HOOKS = ('post_api_request', 'api_request_error', 'post_auxiliary_call')
 # Ledger schema version, stored as PRAGMA user_version. Every schema change adds a numbered step to UPGRADE_STEPS below
 # and bumps this constant (docs/core.md, "Versioning policy"). The numbers follow the shipped history:
@@ -357,8 +355,10 @@ def _refuse_newer(path, version):
     global _newer_warned
     if not _newer_warned:
         _newer_warned = True
-        logger.warning('TokenScope ledger %s was written by a newer tokenscope (schema %d, this version supports up to '
-                       '%d) and will not write to it. Upgrade tokenscope.', path, version, LEDGER_SCHEMA_VERSION)
+        import logging  # slow to import, and every hook imports this module
+        logging.getLogger(__name__).warning(
+            'TokenScope ledger %s was written by a newer tokenscope (schema %d, this version supports up to '
+            '%d) and will not write to it. Upgrade tokenscope.', path, version, LEDGER_SCHEMA_VERSION)
     raise LedgerTooNew(f'ledger schema {version} is newer than supported {LEDGER_SCHEMA_VERSION}')
 
 
