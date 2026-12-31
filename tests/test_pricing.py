@@ -247,6 +247,23 @@ def test_a_damaged_record_is_an_unreadable_manifest(tmp_path, bad):
         ev.load_manifest(tmp_path, 'base')
 
 
+@pytest.mark.parametrize('huge', ['Infinity', '1e999', '1' + '0' * 400])
+def test_a_multiplier_without_a_size_never_makes_a_finished_run_unreadable(tmp_path, capsys, huge):
+    """JSON files may say Infinity. No report weighs with it, so it is not in the record either: a record of it could not be read
+    again, and an experiment would lose every run made since."""
+    suite = tmp_path / 'suite.json'
+    suite.write_text(json.dumps(dict(suite='s', config=dict(label='l'), tasks=[dict(id='t', cmd=[sys.executable, '-c', 'pass'])])), encoding='utf-8')
+    exp = tmp_path / 'exp.json'
+    exp.write_text(json.dumps(dict(experiment='x', suite='suite.json', baseline='a', arms=[dict(label='a'), dict(label='b')], blocks=1)), encoding='utf-8')
+    limits(tmp_path, opus=2.0)
+    path = tmp_path / 'tokenscope' / 'limits.json'
+    path.write_text(path.read_text(encoding='utf-8').replace('}}', f', "sonnet": {huge}}}}}'), encoding='utf-8')
+    for _ in range(2):  # the second one skips what is there
+        assert cx.run_experiment(tmp_path, exp, True, False, False, False, log=lambda x: None)['status'] == 'complete'
+    assert ev.load_manifest(tmp_path, 'x.a.b0')['pricing']['multipliers'] == {'opus': 2.0}
+    assert not cx.report(tmp_path, 'x')['missing_runs']
+
+
 def test_eval_run_stores_the_record_and_nothing_private(tmp_path):
     limits(tmp_path, opus=5.0)
     suite = tmp_path / 'private-folder.json'
@@ -304,6 +321,40 @@ def test_an_experiment_whose_runs_followed_other_rules_shows_no_direction(tmp_pa
     assert not c['recommended'] and c['cost_ratio']['verdict'] == 'inconclusive' and not c['cost_change']['eligible'] and c['cost_ratio']['ratio']
     assert 'rules version 1 and 2' in c['priced_differently'] and 'not priced alike' in cx.render(r) and r['recommendations']['code'] is None
     assert c['verdict'] == 'non-inferior within margin', 'quality has no price'
+
+
+@pytest.mark.parametrize('part, change, says', [
+    ('rules', 2, 'measurement rules version 1 and 2'), ('thresholds', {'experiment.THRESHOLD': 0.2}, 'threshold experiment.THRESHOLD: 0.1 and 0.2'),
+    ('weights', {'output': 4.0}, 'token weight output: 5.0 and 4.0'), ('readers', {'hermes': 2}, 'version of the reader hermes: 1 and 2')])
+def test_no_quota_is_spent_on_runs_that_cannot_be_compared_with_the_finished_ones(tmp_path, monkeypatch, part, change, says):
+    """TokenScope was updated between two arm-blocks: the cost of the runs still to come would never get a verdict."""
+    (tmp_path / 's.json').write_text(json.dumps(dict(suite='s', config=dict(label='l'), tasks=[
+        dict(id='t', cmd=[sys.executable, '-c', 'pass'])])), encoding='utf-8')
+    exp = tmp_path / 'exp.json'
+    exp.write_text(json.dumps(dict(experiment='x', suite='s.json', baseline='a', arms=[dict(label='a'), dict(label='b')], blocks=1, cooldown_s=1)), encoding='utf-8')
+    run_it = lambda **kw: cx.run_experiment(tmp_path, exp, True, False, False, False, log=lambda x: None, **kw)  # noqa: E731
+
+    def stop(seconds):
+        raise KeyboardInterrupt
+    with pytest.raises(KeyboardInterrupt):
+        run_it(sleep=stop)
+    path = tmp_path / 'tokenscope' / 'eval' / 'x.a.b0.json'
+    m = json.loads(path.read_text(encoding='utf-8'))
+    m['pricing']['readers'] = {'hermes': 1}
+    path.write_text(json.dumps(m), encoding='utf-8')
+    with monkeypatch.context() as updated:
+        if part == 'rules':
+            updated.setattr(pricing, 'RULES', change)
+        else:
+            target = pricing.READERS if part == 'readers' else pricing.DEFAULT_WEIGHTS if part == 'weights' else None
+            for k, v in change.items():
+                updated.setattr(ex, 'THRESHOLD', v) if target is None else updated.setitem(target, k, v)
+        with pytest.raises(cx.ExpError, match='No attempt was started') as refused:
+            run_it(sleep=lambda s: None)
+    assert says in str(refused.value) and 'x.a.b0' in str(refused.value) and not (path.parent / 'x.b.b0.json').exists()
+    run_it(sleep=lambda s: None)  # the version it began with goes on
+    monkeypatch.setattr(pricing, 'RULES', 2)
+    run_it()  # nothing is left to run, so nothing is refused
 
 
 # --- does an improvement still hold? ------------------------------------------------------------------------------------

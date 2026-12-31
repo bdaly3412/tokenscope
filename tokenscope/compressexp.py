@@ -441,9 +441,14 @@ def run_experiment(home, path, confirm, restart, force, show, sleep=time.sleep, 
     # when an unusable old manifest occurs late in the schedule.
     completed = {s['run_id']: _eval_done(home, s['run_id'], ssha, s['arm'], env_of[s['arm']],
                                        arm_profiles.get(s['arm']), arm_exposure.get(s['arm'])) for s in sched}
+    if not all(completed.values()):
+        _check_pricing(home, [r for r, ok in completed.items() if ok])
     version_cmd = e['agent_version']['cmd'] if 'agent_version' in e else None
     if version_cmd and llm and not all(completed.values()):
         _check_version(home, e, sp.parent, {**ev.child_env(), **env_of[e['baseline']]}, [r for r, ok in completed.items() if ok])
+    used = set() if all(completed.values()) else _used_run_ids(home)
+    if cut := next((r for r, ok in completed.items() if not ok and r in used), None):  # run_suite would refuse it too, after the wait
+        raise FileExistsError(cut)
     ran = False
     for i, s in enumerate(sched):
         rid = s['run_id']
@@ -454,8 +459,10 @@ def run_experiment(home, path, confirm, restart, force, show, sleep=time.sleep, 
             log(f'skip {rid}: already complete')
             continue
         _save(home, m)
-        if ran and e.get('cooldown_s', 0):
-            sleep(e['cooldown_s'])
+        wait = _wait(home, e, completed, ran)
+        if wait > 0:
+            log(f'wait {wait:.0f} s (cooldown_s)')
+            sleep(wait)
         log(f"run  {rid} (block {s['block']}, arm {s['arm']})")
         ev.run_suite(home, sp, label=s['arm'], run_id=rid, show=show, extra_env={**arm_env[s['arm']], 'TOKENSCOPE_ARM': s['arm']},
                      profiles=arm_profiles.get(s['arm']), **({'exposure': arm_exposure[s['arm']]} if s['arm'] in arm_exposure else {}),
@@ -465,6 +472,27 @@ def run_experiment(home, path, confirm, restart, force, show, sleep=time.sleep, 
     m['status'] = 'complete'
     _save(home, m)
     return m
+
+
+def _check_pricing(home, done):
+    """Before any quota is spent: the runs to come will follow the rules of the finished ones, else their cost cannot be compared
+    (pricing.align). Other multipliers are no obstacle. A run that does not say how it was priced says nothing here either."""
+    for r in done:
+        rec = ev.load_manifest(home, r).get('pricing')
+        if rec and (apart := ev.pricing.outdated(rec)):
+            raise ExpError(f"{r} was priced under other rules than this version of TokenScope has ({'; '.join(apart)}), so the cost of the "
+                           f"remaining runs could not be compared with it. No attempt was started. Go on with the copy of TokenScope that "
+                           f"made it (version {rec['tokenscope']}), or use --restart --force")
+
+
+def _wait(home, e, completed, ran):
+    """Seconds until the next arm-block may start. A resumed experiment waits for what is left since its last finished attempt, or
+    the block would start on a warm cache that the others did not have."""
+    cooldown = e.get('cooldown_s', 0)
+    if ran or not cooldown:
+        return cooldown
+    ended = [a['ended_at'] for r, ok in completed.items() if ok for a in ev.load_manifest(home, r)['attempts']]
+    return min(cooldown, max(ended) + cooldown - time.time()) if ended else 0  # at most all of it: the clock may have been set back
 
 
 def _check_version(home, e, base, env, done):

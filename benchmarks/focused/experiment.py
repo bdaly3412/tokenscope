@@ -14,7 +14,6 @@ more. Without a result about the treatment it recommends nothing and exits 1.
 import argparse
 import json
 import shutil
-import subprocess
 import sys
 import time
 
@@ -23,6 +22,7 @@ import tasks
 
 sys.path.insert(0, str(tasks.ROOT.parent.parent))
 from tokenscope import compressexp  # noqa: E402
+from tokenscope import evalharness as ev  # noqa: E402
 
 FILE = tasks.ROOT / 'experiment.json'
 SHARED_IDEA = {'refunds'}  # the same idea as `allocate`; the protocol counts such tasks as one
@@ -54,6 +54,12 @@ def prompts(report):
                 ok=pair['state'] == average['state'] == 'met')
 
 
+def versions(home, name):
+    """The Claude Code version that the finished runs recorded, not the one installed now."""
+    runs = [ev.load_manifest(home, s['run_id']) for s in compressexp.load_manifest(home, name)['schedule'] if ev._manifest_path(home, s['run_id']).exists()]
+    return ', '.join(sorted({a.get('agent_version') or 'unknown' for r in runs for a in r['attempts']}))
+
+
 def main(argv=None, sleep=time.sleep):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--confirm-spend', action='store_true', help='run the 144 runs on your quota')
@@ -73,22 +79,19 @@ def main(argv=None, sleep=time.sleep):
         return 1
     state = tasks.state_dir()
     state.mkdir(parents=True, exist_ok=True, mode=0o700)
-    version = subprocess.run(['claude', '--version'], capture_output=True, text=True, check=True).stdout.strip()
-    pinned = state / 'experiment-version'
-    if pinned.exists() and not a.restart and pinned.read_text(encoding='utf-8') != version:
-        print(f'Claude Code is {version}; this experiment started with {pinned.read_text(encoding="utf-8")}. Stopped.')
-        return 1
-    pinned.write_text(version, encoding='utf-8')
     home = state / 'home'
     try:
         compressexp.run_experiment(home, FILE, True, a.restart, a.restart, False, sleep=sleep)
     except compressexp.Stopped as ex:
         print(ex)  # the report below says the same and replaces the summary of an earlier run
-    except (compressexp.ExpError, FileExistsError) as ex:
-        print(f'stopped: {ex}. An arm-block that was cut off cannot be resumed; --restart begins again.')
+    except FileExistsError as ex:
+        print(f'stopped: {ex} was cut off and cannot be resumed; --restart begins the whole experiment again.')
+        return 1
+    except compressexp.ExpError as ex:  # among them: another Claude Code version than the finished runs had
+        print(f'stopped: {ex}')
         return 1
     report = compressexp.report(home, e['experiment'])
-    out = dict(report=report, first_prompt=prompts(report), agent_version=version)
+    out = dict(report=report, first_prompt=prompts(report), agent_version=versions(home, e['experiment']))
     path = state / 'experiment-summary.json'
     path.write_text(json.dumps(out, indent=2) + '\n', encoding='utf-8')
     print(compressexp.render(report))

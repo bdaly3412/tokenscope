@@ -3,6 +3,7 @@ import json
 import math
 import re
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -1313,6 +1314,60 @@ def test_the_agent_version_is_recorded_per_attempt_and_checked_before_quota_is_s
     assert code == 3 and 'version agent 1.1; this experiment started with agent 1.0' in err
     code, _, err = cli(capsys, 'run', versioned(tmp_path, 'agent 2'), '--confirm-spend', '--home', tmp_path / 'other')
     assert code == 3 and 'this experiment declares agent 2' in err and not (tmp_path / 'other' / 'tokenscope' / 'eval').exists()
+
+
+@pytest.mark.parametrize('ago, waits', [(100, [500]), (601, []), (-3600, [600])], ids=['during the wait', 'after it', 'clock set back'])
+def test_a_resumed_run_still_waits_until_the_cache_is_cold(tmp_path, ago, waits):
+    """The wait between arm-blocks was skipped when the experiment was stopped during it and started again at once."""
+    tasks = [{'id': 'a', 'cmd': [PY, '-c', 'pass'], 'llm': False}]
+    p, home, slept = setup(tmp_path, tasks=tasks, blocks=1, cooldown_s=600), tmp_path / 'h', []
+
+    def stop(seconds):
+        raise KeyboardInterrupt
+    with pytest.raises(KeyboardInterrupt):
+        cx.run_experiment(home, p, False, False, False, False, sleep=stop, log=lambda x: None)
+    path = home / 'tokenscope' / 'eval' / 'e1.full.b0.json'
+    m = json.loads(path.read_text(encoding='utf-8'))
+    m['attempts'][0].update(started_at=time.time() - ago - 1, ended_at=time.time() - ago)
+    write(path, m)
+    cx.run_experiment(home, p, False, False, False, False, sleep=slept.append, log=lambda x: None)
+    assert slept == [pytest.approx(x, abs=30) for x in waits]
+    cx.run_experiment(home, p, False, False, False, False, sleep=stop, log=lambda x: None)  # nothing left to run, nothing to wait for
+
+
+def test_an_arm_block_that_was_cut_off_is_refused_before_the_wait(tmp_path):
+    p, home = setup(tmp_path, tasks=[{'id': 'a', 'cmd': [PY, '-c', 'pass'], 'llm': False}], blocks=1, cooldown_s=600), tmp_path / 'h'
+    cx.run_experiment(home, p, False, False, False, False, sleep=lambda s: None, log=lambda x: None)
+    (home / 'tokenscope' / 'eval' / 'e1.prune.b0.json').unlink()  # its outcomes are there
+    waits = []
+    with pytest.raises(FileExistsError, match='e1.prune.b0'):
+        cx.run_experiment(home, p, False, False, False, False, sleep=waits.append, log=lambda x: None)
+    assert not waits
+
+
+def flaky(tmp_path, *fails):
+    """An experiment whose version command fails on the calls numbered in `fails`."""
+    code = ('import pathlib, sys; p = pathlib.Path(sys.argv[1]); n = int(p.read_text()) + 1 if p.exists() else 1; p.write_text(str(n)); '
+            f'sys.exit(1) if n in {fails} else print("agent 1.0")')
+    return setup(tmp_path, tasks=[{'id': 'a', 'cmd': [PY, '-c', 'pass']}], blocks=1,
+                 agent_version={'cmd': [PY, '-c', code, str(tmp_path / 'calls')], 'expect': 'same'})
+
+
+def test_one_failed_look_at_the_version_does_not_end_an_experiment(tmp_path, capsys, monkeypatch):
+    """The attempts are paid for, and one attempt without a version leaves the whole experiment without a result."""
+    monkeypatch.setattr(cx.ev, 'VERSION_PAUSE', 0)
+    home = tmp_path / 'h'
+    code, _, err = cli(capsys, 'run', flaky(tmp_path, 1, 3, 4), '--confirm-spend', '--home', home)
+    assert code == 0, err
+    assert (tmp_path / 'calls').read_text() == '6'  # 2 before the first run, 3 for the first attempt, 1 for the second
+    assert cx.report(home, 'e1', resamples=100)['conditions'][0]['state'] == 'met'
+
+
+def test_a_version_that_cannot_be_read_stays_unknown(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(cx.ev, 'VERSION_PAUSE', 0)
+    home = tmp_path / 'h'
+    code, _, err = cli(capsys, 'run', flaky(tmp_path, 2, 3, 4), '--confirm-spend', '--home', home)
+    assert code == 4 and 'agent version unknown for 1 of 1 attempts' in err
 
 
 @pytest.mark.docs

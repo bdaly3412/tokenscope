@@ -37,7 +37,8 @@ Strict: unknown keys, duplicate keys, `NaN`, files over 1 MiB and bad values are
 naming it in any case is refused). Every suite task needs an entry in `task_types`; a task
 without one is grouped as `untyped` with a warning. `blocks` (default twice the number of arms) is how many times the whole suite runs per arm; `plan` and `run` warn when it is
 not a multiple of the number of arms (the arm order is then not fully balanced);
-`margin` (default 0.05) is the non-inferiority margin on pass rate; `cooldown_s` sleeps between arm-blocks.
+`margin` (default 0.05) is the non-inferiority margin on pass rate; `cooldown_s` sleeps between arm-blocks, also when a stopped experiment goes on: then what is
+left of it since the last finished attempt.
 
 Optional, for cost power and treatment checks (see [experiment design](experiment-design.md)):
 
@@ -75,7 +76,8 @@ All of them are optional. The values come from the eval manifests, for every sch
 
 - `model`: the model id of every recorded call, or `"same"` for one model whichever it is. `[1m]` at the end makes no difference.
 - `agent_version`: `cmd` is run before every attempt that calls a model, in the suite's folder, and the first line it prints is recorded. `expect` is
-  that line, or `"same"`. `run` starts nothing when the version cannot be read or is not the one declared or started with.
+  that line, or `"same"`. A command that fails is tried three times. `run` starts nothing when the version cannot be read or is not the one
+  declared or started with.
 - `max_fault_share`: the most attempts that a machine or provider fault may have stopped before the agent's first answer: the command could not start,
   or failed without one answered call ([`fault`](eval.md#cost-per-attempt)). A fault after the first answer counts as failed work.
 
@@ -125,7 +127,9 @@ Never stored: prompts, responses, child output, env values.
 
 **Resumable:** re-running skips an arm-block only when its eval manifest exists **and** matches: same suite hash, label
 equal to the arm, and the same env keys and value hashes (suite `config.env` + arm `env` + `TOKENSCOPE_ARM`). A mismatch
-(for example an arm `env` edited after a run) exits 3 and is never reported as complete. If the experiment manifest is
+(for example an arm `env` edited after a run) exits 3 and is never reported as complete. `run` also starts nothing when the finished
+runs were priced under other [rules](measurement.md#stored-results) than this version of TokenScope has: finish an experiment with the version
+it began with. If the experiment manifest is
 missing but eval manifests for its run ids exist, `run` refuses unless `--force`. Skips are announced. An arm-block that crashed after
 recording outcomes but before its manifest is refused loudly (`already exists`), never double counted. Changing the
 experiment file blocks a plain resume. `--restart` refuses when manifests exist unless `--force`; with `--force` it starts a
