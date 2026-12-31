@@ -220,6 +220,62 @@ def test_a_ledger_of_0_10_0_gets_its_calls_back_once(tmp_path, capsys, clock, ag
     assert ingest(capsys, agent, root, home)['written'] == 0 and calls(capsys, home, 90) == 60
 
 
+def back_to_schema_4(home, agent):
+    """The ledger as a version before schema 5 leaves it: that schema, and notes that do not name one."""
+    with closing(sqlite3.connect(sdk.ledger_path(home, agent))) as db, db:
+        notes = json.loads(db.execute("SELECT value FROM ledger_meta WHERE name = 'files'").fetchone()[0])
+        notes.pop('schema', None)
+        db.execute("UPDATE ledger_meta SET value = ? WHERE name = 'files'", (json.dumps(notes),))
+        db.execute('PRAGMA user_version = 4')
+
+
+@pytest.mark.parametrize('live', [False, True], ids=['', 'a live call first'])
+@pytest.mark.parametrize('pruned', [False, True], ids=['kept', 'pruned'])
+@pytest.mark.parametrize('agent', AGENTS)
+def test_calls_that_0_10_0_added_after_a_newer_version_get_their_90_days(tmp_path, capsys, clock, agent, pruned, live):
+    """#229: only the first ingest over a ledger of 0.10.0 corrected its 7 days. A checkpoint names the files as read."""
+    root, home = files(agent, tmp_path / 'files', {'old': spread(20)}), tmp_path / 'home'
+    ingest(capsys, agent, root, home)
+    before = {e for e, _ in stored(home, agent)}
+    files(agent, root, {'between': spread(0)})
+    ingest(capsys, agent, root, home)
+    with closing(sqlite3.connect(sdk.ledger_path(home, agent))) as db, db:
+        between = [(e,) for e, _ in stored(home, agent) if e not in before]
+        db.executemany('UPDATE request_receipts SET retain_until = ? WHERE event_id = ?', [(START + 7 * DAY, e) for e, in between])
+        if pruned:
+            core.prune(db, between)
+    back_to_schema_4(home, agent)
+    if live:  # it brings the ledger to the schema of now, and knows nothing of the files
+        sdk.record(dict(agent=agent, event_id='otel-1', outcome='success', started_at=clock[0]), home)
+    assert not sdk.file_state(home, agent)[1]  # so a plugin that asks for recent days gets a full read
+    clock[0] = START + DAY
+    assert ingest(capsys, agent, root, home)['written'] == 30 * pruned
+    assert sdk.file_state(home, agent)[1]
+    for passed in (2, 9, 60):
+        clock[0] = START + passed * DAY
+        assert ingest(capsys, agent, root, home)['written'] == 0
+        assert len([e for e, _ in stored(home, agent) if e != 'otel-1']) == 60
+    assert core.LEDGER_SCHEMA_VERSION >= sdk.FILE_SCHEMA > 4  # 0.10.0 refuses the ledger from here on: test_upgrade.py
+
+
+@pytest.mark.parametrize('ingested', [False, True])
+def test_what_an_earlier_version_deleted_since_is_a_gap_in_the_history(tmp_path, capsys, clock, monkeypatch, ingested):
+    monkeypatch.setenv('TOKENSCOPE_HISTORY', '0')
+    root, home = files('codex', tmp_path / 'files', {'old': spread(20)}), tmp_path / 'home'
+    ingest(capsys, 'codex', root, home)
+    path = sdk.ledger_path(home, 'codex')
+    with closing(sqlite3.connect(path)) as db, db:
+        core.prune(db, db.execute('SELECT event_id FROM requests LIMIT 9').fetchall())
+    back_to_schema_4(home, 'codex')
+    if ingested:
+        (root / 'sessions' / 'rollout-old.jsonl').unlink()
+        ingest(capsys, 'codex', root, home)
+    monkeypatch.delenv('TOKENSCOPE_HISTORY')
+    assert history.update(home) == [('agent:codex', 'updated')]
+    with closing(sqlite3.connect(history.path_of(path))) as db:
+        assert db.execute("SELECT last FROM gap WHERE why = 'pruned'").fetchall() == [(history.day_of(START - 7 * DAY),)]
+
+
 @pytest.mark.parametrize('agent', AGENTS)
 def test_a_deleted_ledger_is_filled_again(tmp_path, capsys, clock, agent):
     root, home = files(agent, tmp_path / 'files', {'old': spread(20)}), tmp_path / 'home'

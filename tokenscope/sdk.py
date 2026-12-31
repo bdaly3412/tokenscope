@@ -20,8 +20,8 @@ from contextlib import closing, contextmanager, suppress
 from . import sources
 from .core import measurement_health as measurement_health
 from .core import (HEALTH_RESERVE, SETUP_COUNTS, SETUP_FIELDS, SETUP_WORDS, SPLIT_COLUMNS, TOKEN_FIELDS, LedgerFull, LedgerTooNew,
-                   Request, _has_table, _integer, _timestamp, admit, connect_writer, identifier, insert, insert_setup, maintain,
-                   max_ledger_bytes, model_id, prune, reader, retention_window, set_meta, study_mode, task_name, writer_transaction)
+                   Request, _has_table, _integer, _ledger_version, _timestamp, admit, connect_writer, identifier, insert, insert_setup,
+                   maintain, max_ledger_bytes, model_id, prune, reader, retention_window, set_meta, study_mode, task_name, writer_transaction)
 
 SCHEMA = 'tokenscope.usage.v1'
 IDENTIFIERS = ('event_id', 'request_id', 'provider', 'model', 'api_mode', 'session_id', 'turn_id', 'error_type',
@@ -270,11 +270,14 @@ FILE_DAYS = 90       # the longest range the dashboard offers
 FILE_IDS = {'claude-code': 'cc-', 'codex': 'cx-', 'opencode': 'oc-'}  # how the event ids of these calls begin
 FILE_BATCH = 5000    # rows per transaction
 FILE_META = 'files'  # the ledger_meta entry, JSON: see file_meta
+FILE_SCHEMA = 5      # an earlier version, which gives these calls 7 days from the ingest, refuses a ledger of this schema
 LIVE_AT = 'live_at'  # the ledger_meta entry for when a call from another source was last recorded beside them
 
 
 def file_meta(db):
-    """What the last ingests of an agent's files noted in its ledger. ``full``: the settings under which every file was read;
+    """What the last ingests of an agent's files noted in its ledger. ``schema``: that of the ledger then. Below FILE_SCHEMA an
+    earlier version may have added and deleted calls since, so ``full`` and ``keep`` are left out.
+    ``full``: the settings under which every file was read;
     ``keep``: the seconds its rows are kept; ``from``: older calls existed and are not stored; ``floor``: [the same, because the
     ledger was full; the byte limit then]; ``filled``: calls older than that were given to the daily history; ``gone``: the time
     before which calls were, or may have been, deleted under other settings, by an earlier version or for a full ledger."""
@@ -285,7 +288,9 @@ def file_meta(db):
         data = json.loads(row[0]) if row else {}
     except (TypeError, ValueError):
         return {}
-    return data if type(data) is dict else {}
+    if type(data) is not dict:
+        return {}
+    return data if data.get('schema', 0) >= FILE_SCHEMA else {k: v for k, v in data.items() if k not in ('full', 'keep')}
 
 
 def _file_window(now):
@@ -340,7 +345,7 @@ class _Files:
         self.range, self.deleted = (prefix, prefix[:-1] + '.'), 0  # '.' follows '-'
         self.keep, self.low = _file_window(now)
         self.retain = self.keep + DAY  # an ingest deletes these rows, after adding them to the history; core.maintain only if none runs
-        self.meta = file_meta(db)
+        self.meta = {**file_meta(db), 'schema': _ledger_version(db)}
         if self.meta.get('floor') and _raised(self.meta, self.low) == self.low:
             del self.meta['floor']  # the clock has overtaken the cut, or a higher limit lifts it
         self.low = _raised(self.meta, self.low)

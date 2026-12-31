@@ -27,6 +27,7 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 - `compress-experiment plan` says how many different tasks a quality claim needs, has the power figures in `--json`, and no longer understates the runs per arm. `eval` manifests and the report also record models, prompt sizes, compressions and check time ([protocols](docs/experiment-protocols.md) for #144, #145, #146).
 
 ### Fixed
+- Calls that 0.10.0 ingested into a ledger that a newer version had already used kept the 7-day expiry, and Codex calls did not come back after it (#229). The first ingest after the upgrade gives them the 90 days and reads every file once more, so calls that were already deleted return too.
 - The dashboard no longer marks an estimated size as measured: a tool output finding (R01) now says it was seen in your data and its size is estimated, in the Hermes tabs too. In the session charts every cache rebuild is drawn, also when it falls between the sampled calls, and OpenCode is shown by its name (#203).
 - `experiment report` and `history` compare the shares of all models of the two periods (#221). Only the six most used counted, so a model that dropped to seventh place could overstate the shift and withhold a verdict.
 - MCP tools named a Hermes profile in `totals.unreadable_ledgers` when its ledger could not be read (#216). They now say `hermes`, as everywhere else in MCP results.
