@@ -6,7 +6,7 @@ verified: 2026-12-30 db50333
 title: tasks
 description: One task across agents and ledgers - definitions, bindings, conflicts and whole cost.
 files: [tokenscope/tasks.py]
-tests: [tests/test_tasks.py]
+tests: [tests/test_tasks.py, tests/test_deleted_callers.py]
 ---
 
 # tasks
@@ -23,7 +23,7 @@ A ledger covers one profile or agent, a task several, so the store sits at the h
 - Writes: `tokenscope/tasks.py:define`, `tokenscope/tasks.py:bind`, `tokenscope/tasks.py:unbind`, under the outcome store's kind of lock. A binding's id is a hash of its content.
 - `tokenscope/tasks.py:claims` ties calls to tasks, explicit or inferred; the nearest statement counts. Bindings in the ledgers come from `tokenscope/tasks.py:ledger_bindings`.
 - `tokenscope/tasks.py:report` rolls up subtasks. Calls that an unrelated task claims too are in no total.
-- `tokenscope/tasks.py:_missing` lists why calls may be missing; coverage comes from `tokenscope/outcomes.py:join`.
+- `tokenscope/tasks.py:_missing` lists why calls may be missing; coverage comes from `tokenscope/outcomes.py:join`. Deleted calls that a binding named are noted under the task (`tokenscope/core.py:TASK`).
 - JSON: `schemas/task.json:tokenscope.task.v1`.
 
 ## Connected to

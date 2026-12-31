@@ -32,6 +32,7 @@ FACTS = {
     'calls_without_a_session': 'calls by whether they have a session id',
     'other_models': 'models by the names in the calls; no usage counter',
     'children': 'sessions in the tree', 'unjoined': 'tasks tied to no call', 'overlapping_tasks': 'tasks',
+    'anomalies: outcomes.tasks_with_deleted_calls': 'tasks by what the ledgers noted when they deleted calls; no usage counter',
     'attribution_sessions.inferred': 'sessions by how their project is known', 'attribution_sessions.explicit': 'sessions',
     'attribution_sessions.unavailable': 'sessions',
     'bounded_results': 'tool results', 'cce_calls': 'tool results', 'cce_calls_mcp': 'tool results',

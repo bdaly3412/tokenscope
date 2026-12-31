@@ -68,7 +68,8 @@ for each profile. After the first whole week of recording, one more day can be j
 - **Project days** use the stored calls only. The daily history is not used for them yet.
 - **`--local`** uses the stored calls. The days of the history are UTC days, and a local day is part of two of them.
 - **Outcomes** (`--outcomes`) are placed on a day by their calls, so the pass rate of a flagged day is compared with the days whose
-  calls are stored.
+  calls are stored. A task whose early calls were, or may have been, deleted cannot be placed: the verdict reads `record incomplete`
+  unless it holds wherever the task began. JSON `outcomes.tasks_with_deleted_calls` counts them.
 
 To have all of this judged on more than a week, keep the calls longer (`TOKENSCOPE_RETENTION_SECONDS`).
 

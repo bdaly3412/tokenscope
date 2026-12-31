@@ -565,25 +565,34 @@ class _Files:
             self.checkpoint()
         return new
 
-    def note(self, events):
-        """Remember which sessions have calls in the files that are not stored, as `prune` does for those it deletes. Only sessions
-        that have others in the ledger: of the rest nothing looks whole. One whose deleted calls are all back is no longer named."""
-        how = 2 if from_transcript(self.range[0]) else 1
+    def note(self, events, early):
+        """Remember which sessions have calls in the files that are not stored, as `prune` does for those it deletes: those from before
+        the time calls are kept, and of ``early`` (left out by a shorter read) all that no source recorded. Only sessions that have others
+        in the ledger: of the rest nothing looks whole. One of which this read had all that was deleted, and stored it, is no longer named."""
+        how, read, rows = 2 if from_transcript(self.range[0]) else 1, [*events, *early], []
         with writer_transaction(self.db):
-            there = {r[0] for r in self.db.execute('SELECT event_id FROM requests WHERE started_at < ?', (self.low,))}
-            gone = [(e.get('session_id'), e['started_at']) for e in events if e['started_at'] < self.low and e.get('event_id') not in there]
+            until = max([self.low, *(math.nextafter(e['started_at'], math.inf) for e in early)])
+            there = {r[0] for r in self.db.execute('SELECT event_id FROM requests WHERE started_at < ?', (until,))}
+            gone = [e for e in events if e['started_at'] < self.low and e.get('event_id') not in there]
+            early = [e for e in early if e.get('event_id') not in there]
             back = self.db.execute('SELECT session, first_at FROM deleted_sessions WHERE how = ? AND first_at >= ?',  # none of another source
                                    (how, self.low)).fetchall() if _has_table(self.db, 'deleted_sessions') else []
-            if gone or back:
-                first = {digest(r[0]): r[1] for r in self.db.execute(
-                    'SELECT session_id, min(started_at) FROM requests WHERE session_id IS NOT NULL GROUP BY session_id')}
-                # a file is read whole, so with the first of its calls the later ones are back too
-                for session, at in back:
-                    if first.get(session, math.inf) <= at:
-                        self.db.execute('DELETE FROM deleted_sessions WHERE session = ?', (session,))
-                named = {s: not s or digest(s) in first for s in {g[0] for g in gone}}
-                gone = [(*g, how == 2) for g in gone if named[g[0]]]
-            note_deleted(self.db, gone)
+            if gone or early or back:
+                stored = {None, *(r[0] for r in self.db.execute('SELECT DISTINCT session_id FROM requests'))}
+                gone, early = ([e for e in es if e.get('session_id') in stored] for es in (gone, early))
+                first = {}
+                for e in read if back else ():
+                    sid = e.get('session_id')
+                    first[sid] = min(e['started_at'], first.get(sid, math.inf))
+                first = {digest(s) if s else '': at for s, at in first.items() if s in stored}
+                # a file is read whole, so with the first of its calls the later ones were read too; any that is still missing is in `gone`
+                for session in [s for s, at in back if first.get(s, math.inf) <= at]:
+                    self.db.execute('DELETE FROM deleted_sessions WHERE session = ?', (session,))
+            for e in early:  # one that is not valid would not be stored by a full read either
+                with suppress(ValueError):
+                    rows.append(_row(validate(e)))
+            gone = [(e.get('session_id'), e['started_at']) for e in gone] + [(row[4], row[11]) for row in _drop_twins(self.db, rows)]
+            note_deleted(self.db, [(*g, how == 2) for g in gone])
 
     def save(self, **more):
         with writer_transaction(self.db):
@@ -632,10 +641,11 @@ def settle_study(name, path, agent=None, dry_run=False, now=None, begin=False):
 UNREAD = ('unreadable_file', 'unreadable_dir', 'unreadable_db')  # what an adapter counts when it could not read everything
 
 
-def record_files(agent, events, home=None, *, old=(), full=False, now=None, folder=None, since=None, unread=False):
+def record_files(agent, events, home=None, *, old=(), full=False, now=None, folder=None, since=None, unread=False, early=()):
     """Write the calls read from an agent's own files. ``events`` are those since ``file_state``'s time, ``old`` the earlier
     ones, ``full`` whether every file was read, ``folder`` where they are, ``since`` the
-    time a shorter read began at and ``unread`` whether some could not be read. Returns {written, rejected: as record_many, unstored: events left out because
+    time a shorter read began at, ``early`` the calls it left out (only noted, see _Files.note) and ``unread`` whether some
+    could not be read. Returns {written, rejected: as record_many, unstored: events left out because
     the ledger is full, full_from: the time a full ledger was cut to, or None}. Reading the same files again changes nothing.
 
     ``old`` calls are stored in no ledger. The first full read of a new ledger passes them through it to the daily history,
@@ -683,7 +693,7 @@ def record_files(agent, events, home=None, *, old=(), full=False, now=None, fold
                 continue
             i, tries = i + size, 0
         run.forget(run.low)
-        run.note([*old, *events])
+        run.note([*old, *events], early)
         if old or run.deleted or run.meta.get('from'):
             run.meta['from'] = run.low
         if full:
@@ -706,9 +716,10 @@ def record_files(agent, events, home=None, *, old=(), full=False, now=None, fold
     return out
 
 
-def ingest_files(agent, events, home, out, skipped, *, folder, since, dry_run, now):
+def ingest_files(agent, events, home, out, skipped, *, folder, since, dry_run, now, early=()):
     """Record what an adapter read: ``events`` are valid. Puts calls, written, duplicates and what was left out into ``out`` and
-    ``skipped``. ``since`` is None when every file of ``folder`` was read. Returns the events that were already stored or are now, for the adapter to complete."""
+    ``skipped``. ``since`` is None when every file of ``folder`` was read, else ``early`` has the calls
+    from before it. Returns the events that were already stored or are now, for the adapter to complete."""
     low, _ = file_state(home, agent, now)
     old, events = [e for e in events if e['started_at'] < low], [e for e in events if e['started_at'] >= low]
     skipped['older_than_kept'] = len(old)
@@ -716,7 +727,7 @@ def ingest_files(agent, events, home, out, skipped, *, folder, since, dry_run, n
     if dry_run:
         return []
     done = record_files(agent, events, home, old=old, full=since is None, now=now, folder=folder, since=since,
-                        unread=any(skipped.get(k) for k in UNREAD))
+                        unread=any(skipped.get(k) for k in UNREAD), early=early)
     bad = {i for i, _ in done['rejected']}
     skipped['rejected_invalid'] += len(bad)
     skipped['ledger_full'] = done['unstored']

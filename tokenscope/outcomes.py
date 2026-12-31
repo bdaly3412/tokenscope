@@ -773,18 +773,21 @@ def _stray(tasks, rows, meta, deleted):
 
 SHARED_ID = 'session id used by more than one profile'
 CALLS_DELETED = 'the calls of its session were deleted'
+GONE = 'were, or may have been, deleted or left out by `ingest --since`'
+LOST = f'calls of their sessions {GONE}'  # in every report that counts such tasks
 
 
 def _deleted_from(sessions, meta, deleted):
-    """What `deleted` knows of the calls of these sessions, {(profile, session id): first call seen, None without any}: None, or
-    (when the first of them was made, None if that was not noted; how they were recorded, as in core.note_deleted)."""
+    """What `deleted` knows of the calls of these sessions, {(profile, session id): first call seen, None without any}: None, or (when
+    the first of them was made, None if that was not noted; how they were recorded, as in core.note_deleted; when the last was, at most)."""
     noted = [n for n in (deleted.of(*key) for key in sessions) if n]
     if noted:
         how = 0
         for n in noted:
             how |= n[2]
-        return min(n[0] for n in noted), how
-    return (None, 0) if any(seen is not None and deleted.maybe(key[0], _started(meta, key), seen) for key, seen in sessions.items()) else None
+        return min(n[0] for n in noted), how, max(n[1] for n in noted)
+    last = [deleted.ledgers[key[0]][1] for key, seen in sessions.items() if seen is not None and deleted.maybe(key[0], _started(meta, key), seen)]
+    return (None, 0, max(last)) if last else None
 
 
 def join(tasks, rows, meta, multipliers=None, window_profiles=None, gaps=None, deleted=None):
@@ -1279,7 +1282,7 @@ def _efficiency(r):
 
 NAME_IN_FILE = 'name the profile beside the session id in the result file'
 KEEP_CALLS = ('To keep the calls that a comparison needs, begin a study before the first of its tasks: TOKENSCOPE_STUDY=1 '
-              '(docs/everyday-use.md#study-mode)')
+              '(docs/everyday-use.md#study-mode). An ingest without --since reads what the agent files still hold')
 
 
 def _use_line(u, days):
@@ -1302,8 +1305,8 @@ def render(r, base=None, days=None):
                         if r['maybe_started_before_record_tasks'] else ''))
     cut = r['tasks_with_deleted_calls'] + (base['tasks_with_deleted_calls'] if base else 0)
     if r['tasks_with_deleted_calls']:
-        lines.append(f"{r['tasks_with_deleted_calls']} tasks: calls of their sessions were, or may have been, deleted (they expired or the ledger "
-                     'was full), so what these tasks cost has no upper end')
+        lines.append(f"{r['tasks_with_deleted_calls']} tasks: {LOST}, so what these tasks cost has no upper end. "
+                     'Calls are deleted when they expire or the ledger is full')
     if cut:
         lines.append(KEEP_CALLS)
     if r['after_result']['tasks']:

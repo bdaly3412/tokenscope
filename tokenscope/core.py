@@ -718,6 +718,7 @@ def deleted_until(db):
 DELETED_SESSIONS = '''CREATE TABLE IF NOT EXISTS deleted_sessions (
     session TEXT PRIMARY KEY, first_at REAL NOT NULL, last_at REAL NOT NULL, how INTEGER NOT NULL
 ) WITHOUT ROWID'''
+TASK = 'task\0'  # before the id of a task that a deleted call was bound to; it is noted like a session
 MAX_DELETED_SESSIONS = 50_000  # about 3 MB; above it the oldest go, and count as deleted without a note
 NOTED = 'deleted_sessions'  # the ledger_meta entry, JSON [the time up to which calls went without a note, how many were deleted by then]
 
@@ -786,10 +787,12 @@ def prune(db, ids):
     """Delete the rows of these ``(event_id,)`` with all that belongs to them, count them and note how late they began and of
     which sessions they were."""
     before = deleted_until(db)
-    found = (db.execute(f'SELECT session_id, started_at, event_id, kind FROM requests WHERE event_id = ? AND {dated()}', i).fetchone() for i in ids)
+    found = (db.execute(f'''SELECT session_id, started_at, event_id, kind, (SELECT b.hermes_task_id FROM task_bindings b
+        WHERE b.hermes_task_id = requests.hermes_task_id) FROM requests WHERE event_id = ? AND {dated()}''', i).fetchone() for i in ids)
     calls = [r for r in found if r]
     until = max((r[1] for r in calls), default=0.0)
-    note_deleted(db, [(r[0], r[1], from_transcript(r[2])) for r in calls if r[0] or r[3] != 'auxiliary'], len(ids))
+    named = [(r[0], *r) for r in calls if r[0] or r[3] != 'auxiliary'] + [(TASK + r[4], *r) for r in calls if r[4]]
+    note_deleted(db, [(name, r[1], from_transcript(r[2])) for name, *r in named], len(ids))
     if _has_table(db, 'setups'):
         db.executemany('UPDATE setups SET calls = calls - 1 WHERE id = (SELECT setup_id FROM requests WHERE event_id = ?)', ids)
         db.execute('DELETE FROM setups WHERE calls < 1')

@@ -23,7 +23,7 @@ from collections import defaultdict
 
 from . import outcomes, sources
 from .core import base_model, identifier, model_id
-from .counterfactual import DEFAULT_BAND, InputError, _in, _p, _rate, by_model, parse_band, price_factor, rate_ends, units
+from .counterfactual import DEFAULT_BAND, InputError, _in, _p, _rate, by_model, lost_calls, parse_band, price_factor, rate_ends, units
 from .diagnose import DEFAULT_WEIGHTS, usage_known
 from .measure import UNBOUNDED, answered, bounds, claim_bounds, model_of, public
 
@@ -196,7 +196,7 @@ def _missing_targets(policy, profile):
 SLOW_START_S = 30  # without Hermes' own call count, a first call this long after its session began may not be the first
 
 
-def simulate(rows, meta, multipliers, policy, since=None, band=DEFAULT_BAND, switch_penalty=True, made=None, lost=None, silent=None, gaps=None):
+def simulate(rows, meta, multipliers, policy, since=None, band=DEFAULT_BAND, switch_penalty=True, made=None, lost=None, silent=None, gaps=None, deleted=None):
     """rows: every attempt in the ledger (call_index needs each session from its first call); `since` limits which are priced.
     A call without usage is in neither total. `saving_established`: the high end is below the recorded cost even if every such
     call the policy affects used the least it can have on its own model and the most on the new one. The same goes for a call
@@ -207,7 +207,8 @@ def simulate(rows, meta, multipliers, policy, since=None, band=DEFAULT_BAND, swi
     `gaps`: {(profile, session id): units} of the sessions of the window whose source counted more use than their calls hold
     (capture.load with `cold`, then within). Model, kind, size, position and cache of those calls are unknown. So where the policy
     could move one, all of it may have cost nothing before and its most after, and a recorded call of that session has no certain
-    place and may follow a moved call."""
+    place and may follow a moved call. `deleted` (outcomes.Deleted.load): the calls that are left of a session that lost some have no
+    certain place either, and the first of them may follow a moved call."""
     targets = sorted({r['route_to'] for r in policy['rules']} | ({policy['default']} if policy['default'] else set()))
     for t in targets:
         f = price_factor(t, multipliers)
@@ -225,6 +226,7 @@ def simulate(rows, meta, multipliers, policy, since=None, band=DEFAULT_BAND, swi
     seen, unsure_of, unplaced = {}, set(), 0  # session -> time of its last call / sessions whose last model is uncertain
     per, left_out, assumed, assumed_moved, priced, back = {}, 0, 0, 0, 0, 0
     totals = dict(actual=0.0, sim=[0.0, 0.0, 0.0], penalty=0.0)
+    cut = {}  # session -> were, or may calls from before its first one here have been, deleted
     failed, unseen = 0, [0, 0.0, 0.0]  # calls without usage that the policy affects: how many, least recorded, most simulated
     routed = defaultdict(lambda: dict(calls=0, prompt_tokens=0, actual=0.0))
     lo, hi = band
@@ -252,7 +254,9 @@ def simulate(rows, meta, multipliers, policy, since=None, band=DEFAULT_BAND, swi
                 short = outcomes.calls_missing(meta, sid, made[sid])
                 gone = (outcomes._recorded(meta, sid, 'calls') - made[sid] if short else
                         float('inf') if short is None and began is not None and first[sid] - began > SLOW_START_S else 0)
-            if sid in gapped:
+                if deleted and sid not in cut:
+                    cut[sid] = bool(deleted.of(*sid) or deleted.maybe(who, began, at))
+            if sid in gapped or cut.get(sid):
                 gone = float('inf')
             began = float('-inf') if began is None else began
             most = gone + count[sid] + len(loose[who]) - bisect.bisect_left(loose[who], began) if sid else mains[who]
@@ -360,11 +364,12 @@ def simulate(rows, meta, multipliers, policy, since=None, band=DEFAULT_BAND, swi
                 targets=targets)
 
 
-def quality_evidence(tasks, rows, meta, multipliers, targets, quality_target=None, window_profiles=None, damaged=None, gaps=None):
+def quality_evidence(tasks, rows, meta, multipliers, targets, quality_target=None, window_profiles=None, damaged=None, gaps=None, deleted=None):
     """What recorded outcomes say about each target model (tasks it carried >= 80% of): observed, never simulated. Tasks whose
     model is not established widen every interval, so they can only take a verdict away, as does a `damaged` store
-    (outcomes.load_store). 'may_contradict': with those tasks' rejections on the model and their passes elsewhere, it could be below the target. `gaps`: capture.load."""
-    joined, loose = by_model(tasks, rows, meta, multipliers, window_profiles, gaps)
+    (outcomes.load_store). 'may_contradict': with those tasks' rejections on the model and their passes elsewhere, it could be below the target.
+    `gaps`: capture.load, `deleted`: outcomes.Deleted.load."""
+    joined, loose = by_model(tasks, rows, meta, multipliers, window_profiles, gaps, deleted)
     out = {}
     for m in targets:
         ts = [t for t in joined if _in(t['_model'], m)]
@@ -382,7 +387,8 @@ def quality_evidence(tasks, rows, meta, multipliers, targets, quality_target=Non
             out[m]['may_contradict'] = True
     gate = ('no outcome data' if not tasks else 'not verified: no quality target set' if quality_target is None else
             'verified' if out and all(v['verdict'] == 'meets target' for v in out.values()) else 'not verified')
-    return dict(by_model=out, **({'damaged': damaged} if damaged else {}), tasks_loaded=len(tasks), tasks_joined=len(joined), tasks_without_a_known_model=len(loose), quality_target=quality_target, gate=gate)
+    return dict(by_model=out, **({'damaged': damaged} if damaged else {}), tasks_loaded=len(tasks), tasks_joined=len(joined), tasks_without_a_known_model=len(loose),
+                tasks_with_deleted_calls=lost_calls(joined, loose), quality_target=quality_target, gate=gate)
 
 
 def unseen_text(d):
@@ -438,6 +444,8 @@ def render(d):
         lines.append(f"  {q['damaged']}")
     if q['tasks_without_a_known_model']:
         lines.append(f"  {q['tasks_without_a_known_model']} tasks may have run on any model; they widen the ranges below")
+    if q['tasks_with_deleted_calls']:
+        lines.append(f"  {q['tasks_with_deleted_calls']} tasks: {outcomes.LOST}, so which model did them is not known")
     for m, v in q['by_model'].items():
         ci = '' if not v['wilson95'] else f" [{_p(v['wilson95'][0])}-{_p(v['wilson95'][1])}]"
         lines.append(f"  {m}: {v['passed']}/{v['tasks']} passed{ci}" + (' (small sample)' if v['tasks'] and v['small_sample'] else '')
@@ -470,12 +478,12 @@ def run(args):
         print(f'tokenscope route: could not read the ledger or state ({type(e).__name__})', file=sys.stderr)
         return 3
     try:
-        now = time.time()
+        now, deleted = time.time(), outcomes.Deleted.load(home)
         short = capture.within(capture.load(home, rows, cold=True), args.profile or capture.OWN_TOTALS, now - args.days * 86400, math.nextafter(now, math.inf))
         sim = simulate(rows, meta, mult, policy, now - args.days * 86400, band, not args.no_switch_penalty,
-                       lost=outcomes.lost_calls(all_rows, meta, args.profile, now, kept=outcomes.kept_from(home, now)), silent=outcomes.not_recorded(all_rows, meta, args.profile), gaps=short)
+                       lost=outcomes.lost_calls(all_rows, meta, args.profile, now, kept=outcomes.kept_from(home, now)), silent=outcomes.not_recorded(all_rows, meta, args.profile), gaps=short, deleted=deleted)
         sim['quality'] = quality_evidence(tasks, all_rows, meta, mult, sim['targets'], args.quality_target, args.profile,
-                                          stats.get('damaged') or refresh.missing(refresh.behind(args)), capture.load(home, all_rows, mult))
+                                          stats.get('damaged') or refresh.missing(refresh.behind(args)), capture.load(home, all_rows, mult), deleted)
     except (InputError, outcomes.InputError) as e:
         print(f'tokenscope route: {e}', file=sys.stderr)
         return 3

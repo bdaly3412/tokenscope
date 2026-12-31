@@ -368,10 +368,11 @@ def ingest(codex_dir, home=None, since_days=None, dry_run=False, full=False, now
             new[_key(path, codex_dir)] = seen
             read.add(path)
     events = [e for eid, e in found.items() if eid not in paired]  # another copy has this response's record
+    early = []
     if since is not None:
-        kept = [e for e in events if e['started_at'] >= since]
-        skipped['before_since'] = len(events) - len(kept)
-        events = kept
+        early = [e for e in events if e['started_at'] < since]
+        events = [e for e in events if e['started_at'] >= since]
+        skipped['before_since'] = len(early)
     valid = []
     for e in events:
         try:
@@ -380,7 +381,7 @@ def ingest(codex_dir, home=None, since_days=None, dry_run=False, full=False, now
         except ValueError:
             skipped['rejected_invalid'] += 1
     out, upgraded, issues = {}, 0, []
-    stored = sdk.ingest_files(AGENT, valid, home, out, skipped, folder=codex_dir, since=since, dry_run=dry_run, now=now)
+    stored = sdk.ingest_files(AGENT, valid, home, out, skipped, folder=codex_dir, since=since, dry_run=dry_run, now=now, early=early)
     if stored:  # some were already stored: fill what this read knows and the row does not
         try:
             upgraded = complete(stored, home)
