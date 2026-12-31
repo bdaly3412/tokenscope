@@ -305,21 +305,22 @@ def ingest(claude_dir, home=None, since_days=None, dry_run=False, now=None, chan
         if mark and skipped['unreadable_file'] == bad:
             marks[name] = mark
     skipped['in_progress'] = len(deferred & found.keys())
-    events = []
+    events, early = [], []
     for eid, e in found.items():
         if eid in deferred:
             continue
+        e = _final(dict(e, session_id=_owner(claims[eid])))
         if since is not None and e['started_at'] < since:  # judged on the response's first line, never mid-response
             skipped['before_since'] += 1
+            early.append(e)
             continue
-        e = _final(dict(e, session_id=_owner(claims[eid])))
         try:
             sdk.validate(e)
             events.append(e)
         except ValueError:
             skipped['rejected_invalid'] += 1
     out, upgraded, issues = {}, 0, []
-    stored = sdk.ingest_files(AGENT, events, home, out, skipped, folder=claude_dir, since=since, dry_run=dry_run, now=now)
+    stored = sdk.ingest_files(AGENT, events, home, out, skipped, folder=claude_dir, since=since, dry_run=dry_run, now=now, early=early)
     if stored:  # some were already stored: complete any that were stored mid-stream
         try:
             upgraded = _upgrade(stored, home)

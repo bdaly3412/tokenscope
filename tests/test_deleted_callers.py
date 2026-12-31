@@ -3,13 +3,15 @@ or reverse a claim of `counterfactual`, `route` or `optimise` R05, and `task sho
 
 An uncached prompt token costs one unit times the multiplier of its model."""
 import json
+import os
 import random
 from contextlib import closing
 
 import pytest
 from test_json_schemas import SCHEMAS, check
+from test_outcomes_deleted import compare as outcomes_of
 from test_outcomes_deleted import keep
-from test_reingest import DAY, START, clock  # noqa: F401 - clock is a fixture
+from test_reingest import AGENTS, DAY, START, clock, files, ingest  # noqa: F401 - clock is a fixture
 
 from tokenscope import anomalies, core, counterfactual, outcomes, routing, sdk, sources, tasks
 from tokenscope import route_recommend as rr
@@ -258,6 +260,58 @@ def test_anomalies_does_not_place_a_task_on_the_day_of_the_calls_that_are_left(t
         assert d['outcomes']['tasks_with_deleted_calls'] == (20 if name == 'cut' else 0)
         assert ('20 with calls that were, or may have been, deleted' in text) is (name == 'cut')
     assert got['late'] == 'pass rate lower than baseline' and got['all'] != got['late'] and got['cut'] == 'record incomplete', got
+
+
+# ---- ingest --since ----------------------------------------------------------------------------------------------------
+
+SINCE = ('--since', '10')
+
+
+def early_and_late():
+    times = {'other': [START - 30 * DAY]}
+    times |= {f'b{i}': [START - 5 * DAY - 7 * i - k for k in (1, 0)] for i in range(12)}
+    return times | {f'c{i}': [*(START - 20 * DAY - 7 * i - k for k in (3, 2, 1)), START - 4 * DAY - 7 * i] for i in range(12)}
+
+
+@pytest.mark.parametrize('agent', AGENTS)
+def test_a_first_ingest_with_since_says_which_tasks_it_cut(tmp_path, capsys, clock, agent):  # noqa: F811
+    root, home = files(agent, tmp_path / 'files', early_and_late()), tmp_path / 'h'
+    ingest(capsys, agent, root, tmp_path / 'all')
+    whole, _ = outcomes_of(capsys, tmp_path, tmp_path / 'all')
+    assert whole['baseline']['direction'] == 'higher' and whole['tasks_with_deleted_calls'] == 0
+    for _ in range(2):
+        assert ingest(capsys, agent, root, home, *SINCE)['skipped']['before_since'] == 37
+        d, text = outcomes_of(capsys, tmp_path, home)
+        assert (d['baseline']['direction'], d['tasks_with_deleted_calls'], d['weighted_per_success_bounds'][1]) == (None, 12, None)
+        assert d['baseline']['tasks_with_deleted_calls'] == 12 and '--since' in text  # none of the baseline
+    ingest(capsys, agent, root, home, '--since', '25')  # long enough for these tasks
+    assert outcomes_of(capsys, tmp_path, home)[0]['tasks_with_deleted_calls'] == 0
+    for args in ((), SINCE):  # all files are read: the answer is the whole one, and a shorter read later leaves it alone
+        ingest(capsys, agent, root, home, *args)
+        d, _ = outcomes_of(capsys, tmp_path, home)
+        assert (d['baseline'], d['tasks_with_deleted_calls'], d['weighted_per_success_bounds']) == (whole['baseline'], 0, whole['weighted_per_success_bounds'])
+
+
+@pytest.mark.parametrize('agent', ['claude-code', 'codex'])
+def test_calls_left_out_stay_noted_when_their_file_is_gone(tmp_path, capsys, clock, agent):  # noqa: F811
+    """The first and the last call are stored, those between them never were: the first being there does not show that they are."""
+    home, times = tmp_path / 'h', early_and_late()
+    ingest(capsys, agent, files(agent, tmp_path / 'files', {k: v[:1] for k, v in times.items()}), home)
+    root = files(agent, tmp_path / 'files', times)
+    ingest(capsys, agent, root, home, *SINCE)
+    assert outcomes_of(capsys, tmp_path, home)[0]['tasks_with_deleted_calls'] == 12
+    for path in root.rglob('*c3.jsonl'):
+        os.unlink(path)
+    ingest(capsys, agent, root, home)
+    assert outcomes_of(capsys, tmp_path, home)[0]['tasks_with_deleted_calls'] == 1
+
+
+def test_a_call_that_another_source_recorded_is_not_left_out(tmp_path, capsys, clock):  # noqa: F811
+    root, home = files('claude-code', tmp_path / 'files', dict(s=[START - 20 * DAY, START - DAY])), tmp_path / 'h'
+    sdk.record_many([dict(agent='claude-code', event_id='live', request_id='s-r0', session_id='s', model='m', outcome='success',
+                          started_at=START - 20 * DAY + 1, input_tokens=100, output_tokens=5)], home)
+    ingest(capsys, 'claude-code', root, home, *SINCE)
+    assert outcomes.Deleted.load(home).of('agent:claude-code', 's') is None
 
 
 # ---- any loss ----------------------------------------------------------------------------------------------------------

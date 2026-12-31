@@ -556,7 +556,7 @@ def ingest(data_dir, home=None, since_days=None, dry_run=False, now=None, change
                         totals[sid] = new
         except (OSError, sqlite3.Error):
             skipped['unreadable_db'] += 1
-    events = []
+    events, early = [], []
     for e in found.values():
         try:
             sdk.validate(e)
@@ -567,11 +567,12 @@ def ingest(data_dir, home=None, since_days=None, dry_run=False, now=None, change
                 continue
         if since is not None and e['started_at'] < since:
             skipped['before_since'] += 1
+            early.append(e)
         else:
             events.append(e)
     captured = _captured(totals, taken)  # whatever `since` leaves out: it is about the source, not about this run
     out, upgraded, issues = {}, 0, []
-    stored = sdk.ingest_files(AGENT, events, home, out, skipped, folder=data_dir, since=since, dry_run=dry_run, now=now)
+    stored = sdk.ingest_files(AGENT, events, home, out, skipped, folder=data_dir, since=since, dry_run=dry_run, now=now, early=early)
     if stored:  # some were already stored: fill what this read knows and the row does not
         try:
             upgraded = complete(stored, home)
