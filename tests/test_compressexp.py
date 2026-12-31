@@ -1315,6 +1315,31 @@ def test_the_agent_version_is_recorded_per_attempt_and_checked_before_quota_is_s
     assert code == 3 and 'this experiment declares agent 2' in err and not (tmp_path / 'other' / 'tokenscope' / 'eval').exists()
 
 
+def flaky(tmp_path, *fails):
+    """An experiment whose version command fails on the calls numbered in `fails`."""
+    code = ('import pathlib, sys; p = pathlib.Path(sys.argv[1]); n = int(p.read_text()) + 1 if p.exists() else 1; p.write_text(str(n)); '
+            f'sys.exit(1) if n in {fails} else print("agent 1.0")')
+    return setup(tmp_path, tasks=[{'id': 'a', 'cmd': [PY, '-c', 'pass']}], blocks=1,
+                 agent_version={'cmd': [PY, '-c', code, str(tmp_path / 'calls')], 'expect': 'same'})
+
+
+def test_one_failed_look_at_the_version_does_not_end_an_experiment(tmp_path, capsys, monkeypatch):
+    """The attempts are paid for, and one attempt without a version leaves the whole experiment without a result."""
+    monkeypatch.setattr(cx.ev, 'VERSION_PAUSE', 0)
+    home = tmp_path / 'h'
+    code, _, err = cli(capsys, 'run', flaky(tmp_path, 1, 3, 4), '--confirm-spend', '--home', home)
+    assert code == 0, err
+    assert (tmp_path / 'calls').read_text() == '6'  # 2 before the first run, 3 for the first attempt, 1 for the second
+    assert cx.report(home, 'e1', resamples=100)['conditions'][0]['state'] == 'met'
+
+
+def test_a_version_that_cannot_be_read_stays_unknown(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(cx.ev, 'VERSION_PAUSE', 0)
+    home = tmp_path / 'h'
+    code, _, err = cli(capsys, 'run', flaky(tmp_path, 2, 3, 4), '--confirm-spend', '--home', home)
+    assert code == 4 and 'agent version unknown for 1 of 1 attempts' in err
+
+
 @pytest.mark.docs
 @pytest.mark.parametrize('arms, good, bad', [
     (('sequential', 'batch'), dict(calls=6), dict(calls=8)), (('off', 'on'), dict(compressions=1), dict(compressions=0))])

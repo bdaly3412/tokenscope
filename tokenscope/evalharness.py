@@ -33,6 +33,7 @@ from .measure import UNBOUNDED, add, answered, bounds, claim_bounds, from_transc
 OK, REGRESSION, CONFIG, INCONCLUSIVE = 0, 1, 3, 4
 MIN_N = 10  # attempts (or samples) per side before any verdict; below it the metric is inconclusive
 PASS_THRESHOLD = 0.10  # absolute pass-rate drop that counts as material
+VERSION_TRIES, VERSION_PAUSE = 3, 1.0  # how often a version command is tried, and the seconds between two tries
 TOP = {'suite', 'config', 'tasks'}
 TASK = {'id', 'cmd', 'check', 'cwd', 'timeout_s', 'repeats', 'llm'}
 RUN_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.@+-]{0,127}', re.ASCII)  # a file name: no separators, ':' or leading '.'
@@ -177,13 +178,19 @@ def attempt(task, base, env, show):
 
 
 def agent_version(argv, cwd, env):
-    """First line that the user's version command prints, or None when it fails or prints nothing. It calls no model."""
-    try:
-        r = subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    lines = r.stdout.decode('utf-8', 'replace').strip().splitlines()
-    return lines[0].strip()[:200] if r.returncode == 0 and lines else None
+    """First line that the user's version command prints, or None when it failed or printed nothing VERSION_TRIES times in a row. It
+    calls no model, and the attempt it is about is paid for, so one bad moment of the machine must not leave its version unknown."""
+    for n in range(VERSION_TRIES):
+        if n:
+            time.sleep(VERSION_PAUSE)
+        try:
+            r = subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        lines = r.stdout.decode('utf-8', 'replace').strip().splitlines()
+        if r.returncode == 0 and lines:
+            return lines[0].strip()[:200]
+    return None
 
 
 def fault(a):

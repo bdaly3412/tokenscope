@@ -75,7 +75,8 @@ All of them are optional. The values come from the eval manifests, for every sch
 
 - `model`: the model id of every recorded call, or `"same"` for one model whichever it is. `[1m]` at the end makes no difference.
 - `agent_version`: `cmd` is run before every attempt that calls a model, in the suite's folder, and the first line it prints is recorded. `expect` is
-  that line, or `"same"`. `run` starts nothing when the version cannot be read or is not the one declared or started with.
+  that line, or `"same"`. A command that fails is tried three times. `run` starts nothing when the version cannot be read or is not the one
+  declared or started with.
 - `max_fault_share`: the most attempts that a machine or provider fault may have stopped before the agent's first answer: the command could not start,
   or failed without one answered call ([`fault`](eval.md#cost-per-attempt)). A fault after the first answer counts as failed work.
 
