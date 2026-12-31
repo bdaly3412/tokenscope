@@ -5,6 +5,7 @@ from contextlib import closing
 
 import pytest
 
+from tokenscope import gate
 from tokenscope.cli import main
 from tokenscope.core import record
 
@@ -110,7 +111,6 @@ def test_invalid_budgets_json_exits_3(tmp_path, capsys, content):
 
 
 def test_budgets_that_evaluate_no_rule_exit_3(tmp_path, capsys, monkeypatch):
-    from tokenscope import gate
     monkeypatch.setattr(gate, 'evaluate', lambda *a, **k: [])
     code, data, err = check(capsys, make_home(tmp_path), '--max-day', '5')
     assert code == 3 and data is None and 'no rule to evaluate' in err
@@ -263,3 +263,117 @@ def test_an_unreadable_ledger_is_named_also_when_coverage_is_short(tmp_path, cap
     r = data['rules'][0]
     assert code == 4 and r['state'] == 'measurement_unavailable'
     assert 'bad could not be read' in r['reason'] and 'of 168 hours' in r['reason']
+
+
+# --- where a limit and a window end -------------------------------------------------------------------------------
+
+NOON = float(int(NOW))
+
+
+def judged(home, only=None, **limits):
+    return {(r['rule'], r['route']): r for r in gate.evaluate(home, only, limits, NOON)}
+
+
+@pytest.mark.parametrize('name, hours', [('5h', 5), ('day', 24), ('week', 168)])
+def test_a_window_is_as_long_as_its_name_and_a_total_at_the_limit_is_within_it(tmp_path, name, hours):
+    db = tmp_path / 'tokenscope' / 'ledger.sqlite3'
+    # input tokens at an age in seconds; the 10 output tokens of each call are 50 units more
+    for n, (age, size) in enumerate(((400 * 3600, 7), (hours * 3600, 1000), (hours * 3600 - 1, 10), (0, 1), (-60, 1000))):
+        call(db, n, 's', NOON - age, size)
+    for limit, status in ((111, 'ok'), (110.9, 'breach')):
+        rule, = judged(tmp_path, **{f'max_weighted_{name}': limit}).values()
+        assert (rule['observed'], rule['observed_max'], rule['status']) == (111, 111, status)
+        assert rule['reason'] == ('111.0 <= limit 111' if status == 'ok' else '111.0 > limit 110.9')
+        rule, = judged(tmp_path, routes={'p': {f'max_weighted_{name}': limit}}).values()
+        assert (rule['route'], rule['observed'], rule['observed_max'], rule['status']) == ('p', 111, 111, status)
+
+
+def test_a_call_without_a_cache_split_is_judged_at_both_ends(tmp_path):
+    """1,000 prompt tokens cost from 100 (all read from cache) to 1,250 (all written to it), and 10 of output 50 more."""
+    db = tmp_path / 'tokenscope' / 'ledger.sqlite3'
+    call(db, 1, 's', NOON - 8 * 86400, 1)
+    assert record(db, 'post_api_request', dict(api_request_id='r2', session_id='s', started_at=NOON - 9, ended_at=NOON - 8,
+                                               usage=dict(prompt_tokens=1000, output_tokens=10)))
+    for limit, status in ((1300, 'ok'), (1299, 'unknown'), (150, 'unknown'), (149, 'breach')):
+        rule, = judged(tmp_path, max_weighted_day=limit).values()
+        assert (rule['status'], rule['observed_max'], rule['unknown_usage_calls']) == (status, 1300, 0)
+        assert {'unknown': f'between 150 and 1,300, limit {limit:,}', 'breach': 'at least 150 > limit 149'}.get(status, '') in rule['reason']
+
+
+def test_a_rebuild_starts_at_30000_tokens_written_and_the_limit_itself_is_allowed(tmp_path):
+    db = tmp_path / 'tokenscope' / 'ledger.sqlite3'
+    call(db, 9, 's', NOON - 86400, 50_000, write=40_000)  # as long ago as the day is: not in it
+    for n, write in enumerate((29_999, 30_000, 30_001)):
+        call(db, n, 's', NOON - 60 + n, 50_000, write=write)
+    for limit, status in ((2, 'ok'), (1, 'breach')):
+        rule, = judged(tmp_path, max_cache_rebuilds_per_day=limit).values()
+        assert (rule['observed'], rule['status']) == (2, status)
+
+
+def test_the_hours_a_window_covers_are_those_of_the_profile_that_began_last(tmp_path):
+    """One profile is recorded for the whole day, one for 10 hours and one for 3: the day is known in full from 3 hours ago."""
+    for name, hours in (('old', 24), ('mid', 10), ('new', 3)):
+        call(tmp_path / 'profiles' / name / 'tokenscope' / 'ledger.sqlite3', name, 's', NOON - hours * 3600, 100)
+    rule, = judged(tmp_path, max_weighted_day=10**9).values()
+    assert (rule['status'], rule['covered_hours'], rule['partly_recorded_profiles']) == ('unknown', 3, ['mid', 'new'])
+    rule, = judged(tmp_path, ['new', 'mid'], max_weighted_day=10**9).values()  # nothing at all from the first 14 hours
+    assert (rule['status'], rule['covered_hours']) == ('unknown', 10)
+    rule, = judged(tmp_path, ['old'], max_weighted_day=10**9).values()  # recorded from the first moment of the window
+    assert (rule['status'], 'covered_hours' in rule) == ('ok', False)
+
+
+def test_nothing_recorded_is_no_use_that_is_within_a_limit(tmp_path):
+    """The tool results can be read and there are none, but no call was recorded in the last 7 days: every rule is unknown."""
+    state_db(tmp_path)
+    limits = dict(max_weighted_day=9, max_context_pct=9, max_cache_rebuilds_per_day=9, max_waste_tokens_per_day=9)
+    for rule in judged(tmp_path, **limits).values():
+        assert (rule['status'], rule['observed']) == ('unknown', None) and ('recorded' in rule['reason'] or 'no ledger rows' in rule['reason']), rule
+
+
+def test_one_unknown_rule_beside_an_ok_one_fails_strict(tmp_path, capsys):
+    home = make_home(tmp_path)
+    (home / 'state.db').unlink()  # the waste rule cannot be measured
+    code, data, _ = check(capsys, home, '--max-day', '100000000', '--max-waste-per-day', '100000', '--strict')
+    assert data['counts'] == {'ok': 1, 'breach': 0, 'unknown': 1} and code == 4
+
+
+def test_the_headroom_is_shared_by_the_calls_that_reported_nothing(tmp_path):
+    db = tmp_path / 'tokenscope' / 'ledger.sqlite3'
+    call(db, 1, 's', NOON - 86400 * 8, 1), call(db, 2, 's', NOON - 99, 50)
+    for n in range(3, 7):
+        nousage(db, n, 's', NOON - 10 * n)
+    rule, = judged(tmp_path, max_weighted_day=500).values()
+    assert (rule['unknown_usage_calls'], rule['headroom_per_unknown_call']) == (4, 100)  # (500 - 100) / 4
+
+
+def test_calls_without_a_provider_are_the_route_unknown(tmp_path):
+    db = tmp_path / 'tokenscope' / 'ledger.sqlite3'
+    call(db, 1, 's', NOON - 86400 * 8, 1), call(db, 2, 's', NOON - 99, 50, provider=None), call(db, 3, 's', NOON - 98, 900)
+    rules = judged(tmp_path, routes={'unknown': {'max_weighted_day': 100}, 'p': {'max_weighted_day': 100}})
+    assert [(r['observed'], r['status']) for r in (rules['weighted_day', 'unknown'], rules['weighted_day', 'p'])] == [(100, 'ok'), (950, 'breach')]
+
+
+def test_context_is_the_fullest_chat_in_use_and_an_unread_chat_counts_only_while_it_is(tmp_path):
+    ledger = lambda name: tmp_path / 'profiles' / name / 'tokenscope' / 'ledger.sqlite3'
+    call(ledger('small'), 1, 'a', NOON - 60, 1_000), call(ledger('full'), 2, 'b', NOON - 3600, 100_000)
+    call(ledger('left'), 3, 'c', NOON - 7 * 3600, 150_000), nousage(ledger('blind'), 4, 'd', NOON - 7 * 3600)  # idle for over 6 hours
+    size = judged(tmp_path, max_context_pct=100)['context_pct', None]
+    assert size['status'] == 'ok' and 'profile full' in size['reason']
+    assert judged(tmp_path, max_context_pct=size['observed'] - 1)['context_pct', None]['status'] == 'breach'
+    nousage(ledger('blind'), 5, 'd', NOON - 30)
+    assert judged(tmp_path, max_context_pct=100)['context_pct', None]['status'] == 'unknown'
+
+
+def test_waste_seen_up_to_the_limit_is_no_pass_while_some_was_not_looked_at(tmp_path):
+    db = tmp_path / 'tokenscope' / 'ledger.sqlite3'
+    call(db, 0, 'old', NOON - 8 * 86400, 100), call(db, 1, 's', NOON - 8000, 100)
+    call(db, 2, 's', NOON - 100, 50_000, write=40_000)  # rebuilt after an idle gap
+    for limit, status in ((40_000, 'unknown'), (39_999, 'breach')):  # without a state.db the tool results are not known
+        assert judged(tmp_path, max_waste_tokens_per_day=limit)['waste_tokens_per_day', None]['status'] == status
+    state_db(tmp_path)
+    # neither an attempt that failed nor an auxiliary call without a session is an idle rebuild that reported no write
+    assert record(db, 'api_request_error', dict(api_request_id='f', session_id='s', started_at=NOON - 4000, ended_at=NOON - 3999, error_type='x'))
+    assert record(db, 'post_auxiliary_call', dict(api_request_id='x', started_at=NOON - 80, ended_at=NOON - 79, aux_task='title', provider='p'))
+    assert judged(tmp_path, max_waste_tokens_per_day=40_000)['waste_tokens_per_day', None]['status'] == 'ok'
+    nousage(db, 3, None, NOON - 70)  # a main call without a session may be one
+    assert judged(tmp_path, max_waste_tokens_per_day=40_000)['waste_tokens_per_day', None]['status'] == 'unknown'
