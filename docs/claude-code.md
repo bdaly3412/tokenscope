@@ -3,7 +3,7 @@
 `tokenscope ingest claude-code` reads Claude Code's local transcripts (read-only) and records one usage row per API
 response as agent `claude-code`. Every usage report (`today`, `week`, `models`, `sessions`, `trend`, `anomalies`,
 `outcomes`, `report`, `check`, `export`) then shows it as `agent:claude-code`. `tokenscope tools` and `tokenscope waste`
-read the same transcripts at report time (`--source claude-code`) for repeated file reads and expensive tool/MCP
+read the same transcripts at report time for repeated file reads and expensive tool/MCP
 results. No network, no model call, nothing leaves the machine.
 
 ```
@@ -11,7 +11,7 @@ tokenscope ingest claude-code [--claude-dir DIR] [--since DAYS] [--dry-run] [--j
 tokenscope tools|waste --source hermes|claude-code|all [--claude-dir DIR]
 ```
 
-`--source all` reads transcripts only when the home has ingested Claude Code, or with `--claude-dir`. `--source claude-code` always reads them.
+`--source all`, the default, reads transcripts only when the home has ingested Claude Code, or with `--claude-dir`. `--source claude-code` always reads them and reports Claude Code alone.
 
 Transcripts: `--claude-dir`, else `$CLAUDE_CONFIG_DIR/projects`, else `~/.claude/projects` (a Claude config dir that
 contains `projects/` is accepted too). Every `*.jsonl` below it is read: `<project>/<session>.jsonl` and subagent files

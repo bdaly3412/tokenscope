@@ -831,8 +831,10 @@ def build_parser():
         if name in ('projects', 'windows', 'today', 'week', 'whatif', 'models', 'sessions', 'trend', 'anomalies', 'latency'):
             sub.add_argument('--multipliers', type=_num_map, default={}, help='JSON model-substring multipliers, e.g. {"opus": 1.67}')
         if name in ('tools', 'waste'):
-            sub.add_argument('--source', choices=('hermes', 'claude-code', 'all'), default='hermes',
-                             help='Hermes state.db (default), Claude Code (transcripts + the claude-code ledger, run `ingest claude-code` first), or both')
+            sub.add_argument('--source', choices=('hermes', 'claude-code', 'all'), default='all',
+                             help='tool results from: hermes (state.db), claude-code (transcripts, and only its ledger; run `ingest '
+                                  'claude-code` first), or all (default: every agent, and Claude Code transcripts only when this '
+                                  'home has ingested Claude Code, or with --claude-dir)')
             sub.add_argument('--claude-dir', type=Path, help='Claude Code transcripts (default: $CLAUDE_CONFIG_DIR/projects, else ~/.claude/projects)')
         if name == 'tools':
             sub.add_argument('--terminal', action='store_true', help='also list terminal calls by command family')
@@ -881,9 +883,10 @@ def build_parser():
     pf.add_argument('--multipliers', type=_num_map, default={}, help='JSON model-substring multipliers, e.g. {"opus": 1.67}')
     pf.add_argument('--json', action='store_true')
     pf.add_argument('--profile', action='append', help='only these profiles (default: all)')
-    pf.add_argument('--source', choices=('hermes', 'claude-code', 'all'), default='hermes',
-                    help='tool results from Hermes state.db (default), Claude Code transcripts, or both; '
-                         'claude-code also limits usage to agent:claude-code')
+    pf.add_argument('--source', choices=('hermes', 'claude-code', 'all'), default='all',
+                    help='tool results from Hermes state.db, Claude Code transcripts, or all (default: every agent, and '
+                         'transcripts only when this home has ingested Claude Code, or with --claude-dir); claude-code also '
+                         'limits usage to agent:claude-code')
     pf.add_argument('--claude-dir', type=Path, help='Claude Code transcripts (default: $CLAUDE_CONFIG_DIR/projects, else ~/.claude/projects)')
     pf.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
     cp = commands.add_parser('composition', help='what the context is made of: parts that repeat, break the cache, grow or show no use (read-only)')
@@ -922,8 +925,8 @@ def build_parser():
     hl = commands.add_parser('health', help='can this data be trusted? every ledger of the home, with reasons (read-only)')
     hl.add_argument('--days', type=_positive, default=7, help='window of the capability list (default 7)')
     hl.add_argument('--profile', action='append', help='only these profiles (default: all)')
-    hl.add_argument('--source', choices=('hermes', 'claude-code', 'all'), default='hermes',
-                    help='tool histories the capability list may read, as for optimise (default: hermes)')
+    hl.add_argument('--source', choices=('hermes', 'claude-code', 'all'), default='all',
+                    help='tool histories the capability list may read, as for optimise (default: all)')
     hl.add_argument('--claude-dir', type=Path, help='Claude Code transcripts, as for optimise')
     hl.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
     hl.add_argument('--json', action='store_true', help='tokenscope.health.v1 JSON (schemas/health.json)')

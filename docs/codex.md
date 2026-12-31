@@ -15,7 +15,7 @@ tokenscope ingest codex --full           # ignore the checkpoint and re-read eve
 
 ## What reports read at report time
 
-`optimise`, and `tools`, `waste` and `profile` with `--source all`, also read the rollout files of the sessions this home's `codex` ledger holds, from `$CODEX_HOME` (else `~/.codex`; a `--codex-dir` used at ingest is not remembered). Files are matched by the thread id at the end of their name. Nothing read here is stored.
+`optimise`, `tools`, `waste` and `profile` also read the rollout files of the sessions this home's `codex` ledger holds, from `$CODEX_HOME` (else `~/.codex`; a `--codex-dir` used at ingest is not remembered). Files are matched by the thread id at the end of their name. Nothing read here is stored.
 
 | Rollout item | Used for |
 | --- | --- |

@@ -293,7 +293,7 @@ def _conclusion(ledgers, found, store, overlap):
     return dict(state='blocked' if blockers else 'not_established', blockers=blockers, limits=limits)
 
 
-def view(home=None, only=None, *, days=7, source='hermes', claude_dir=None, now=None, shared=True):
+def view(home=None, only=None, *, days=7, source='all', claude_dir=None, now=None, shared=True):
     """The health of every ledger under ``home``. Only counts, times and ledger names leave here. ``shared=False``, for a
     host that shows one profile: open no ledger outside ``only`` and no store that several profiles write."""
     home, now = sources.hermes_home(home), now or time.time()
