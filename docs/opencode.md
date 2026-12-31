@@ -14,15 +14,16 @@ tokenscope ingest opencode --since 7        # only calls from the last 7 days
 
 ## What reports read at report time
 
-`optimise`, and `tools`, `waste` and `profile` with `--source all`, also read the sessions this home's `opencode` ledger holds, from `$OPENCODE_DATA_DIR` (else the XDG directory; a `--opencode-dir` used at ingest is not remembered). Tool parts and the session directory are loaded into memory for one report and never stored.
+`optimise`, `tools`, `waste` and `profile` also read the sessions this home's `opencode` ledger holds, from `$OPENCODE_DATA_DIR` (else the XDG directory; a `--opencode-dir` used at ingest is not remembered). Tool parts and the session directory are loaded into memory for one report and never stored.
 
 | OpenCode data | Used for |
 | --- | --- |
 | `session_part` rows of type `tool`, and `type: "tool"` items in an assistant message's `content` | tool name, call id, size of `state.output` or of the text in `state.content` (the error message for a failed tool), in characters; tokens are estimated as chars/4 |
 | `session_part` rows of type `text`, and text in `content` | whether a large result was referred to later |
+| `instruction_state`, `instruction_blob` and `system` messages | [`composition`](composition.md): sizes of the recorded instructions, and the names of skills, MCP servers and tools behind `execute` |
 | `state.input` of `read` (`path` or `filePath`) and `shell` or `bash` (`command`) | R02 repeated reads; the command family from the fixed allow-list |
 | `session_message` order, rows of type `compaction` | model calls after a result, compaction boundary |
-| `session_v2` or `session`: `directory`, `parent_id` | project (base name, `inferred`) and the child session's parent |
+| `session_v2` or `session`: `directory`, `parent_id` | [project](projects.md) (`inferred`) and the child session's parent |
 
 A missing table or column leaves that capability unavailable; an output whose size cannot be told makes tool attribution `partial`, never 0.
 
@@ -30,11 +31,11 @@ A missing table or column leaves that capability unavailable; an output whose si
 
 **Not checked**, because the database holds none: image or file parts in tool output, a failed or manual compaction, an errored assistant message, per-channel databases, and the `session` table.
 
-**Session totals can be larger than the recorded rows.** OpenCode's own `session_v2` totals equalled the assistant messages in 3 of 13 sessions and were larger in the other 10. Over all sessions the assistant messages held 94% of the output and 97% of the cache-read tokens that `session_v2` reports. A compaction, now recorded, accounts for most of the difference in one session. The rest is not stored as a message (the cause is not confirmed), so it is not recorded: treat OpenCode usage as a lower bound.
+**Session totals can be larger than the recorded rows.** OpenCode adds every request to the totals in `session_v2`, also requests it stores no message for. `ingest` compares the two and keeps the difference per session ([what follows from it](measurement.md#calls-that-were-never-recorded)); `tokenscope health` shows it. On the database above the totals held more in 10 of 13 sessions: 2% of the cache-read and 4% of the output tokens that they count. In 8 of the 10 the difference has the shape of one small request without a stored message: a short prompt with the first user message, 7 to 21 output tokens and no reasoning. That fits the request that names a session, and the two child sessions, which start from a prompt of the agent, matched exactly. The other two sessions hold 99% of the missing output. In one of them the cache read equals the cached prefix of a stored step, as if that step was requested again and its first answer was not stored. The other is **unexplained**. OpenCode does not record what these requests were, so none of these causes is confirmed.
 
 ## What is never stored
 
-Prompts, replies, tool calls and their output, error messages, titles, directories and paths. Rows hold identifiers (model, provider, session id), timestamps and token counts.
+Prompts, replies, tool calls and their output, error messages, titles, directories and paths. Rows hold identifiers (model, provider, session id), timestamps, token counts and the setup below.
 
 ## Running it again
 
@@ -55,6 +56,8 @@ A message already stored is completed, never rewritten: a count the row did not 
 | `tokens.reasoning` | `reasoning_tokens` (subset of output) |
 | `model.providerID`, `model.id` | `provider`, `model` |
 | `session_id` | `session_id` |
+| `agent`, `model.variant` | setup: `mode`, `effort` |
+| `session_v2.version` | setup: `agent_version`, the version that started the session |
 | row `type` | `compaction` is `kind` `auxiliary`, without finish reason or first-token time |
 | `time.created` (milliseconds) | `started_at` |
 | `time.completed`, else `time.streamed` | `ended_at` |

@@ -15,6 +15,7 @@ import itertools
 import json
 import math
 import os
+import re
 import sqlite3
 import sys
 import time
@@ -22,8 +23,8 @@ from collections import Counter, defaultdict
 from contextlib import closing
 from pathlib import Path
 
-from . import sdk, sources
-from .claudecode import _int, combine, complete
+from . import capture, sdk, sources
+from .claudecode import _int, combine, complete, new_context
 
 AGENT = 'opencode'
 
@@ -34,8 +35,8 @@ _COLUMNS = """SELECT session_id, id,
     json_extract(data, '$.tokens.input'), json_extract(data, '$.tokens.output'), json_extract(data, '$.tokens.reasoning'),
     json_extract(data, '$.tokens.cache.read'), json_extract(data, '$.tokens.cache.write'),
     json_extract(data, '$.error.type'), json_extract(data, '$.error.status'), json_extract(data, '$.finish'),
-    type, json_extract(data, '$.status')
-    FROM session_message WHERE type IN ('assistant', 'compaction')"""
+    type, json_extract(data, '$.status'), json_extract(data, '$.agent'), json_extract(data, '$.model.variant'), {version}
+    FROM session_message m WHERE type IN ('assistant', 'compaction')"""
 
 
 def default_dir(arg=None):
@@ -102,31 +103,66 @@ def _uncovered(db):
                       "session_message m WHERE m.session_id = s.id AND m.type = 'assistant')").fetchone()[0]
 
 
-def _rows(db, skipped, changed=None):
+def _totals(db):
+    """{session id: (usage dict of the session's own totals, created, updated)}. OpenCode adds up every request there, also
+    those it stores no message for."""
+    names = ('tokens_input', 'tokens_output', 'tokens_reasoning', 'tokens_cache_read', 'tokens_cache_write', 'time_created', 'time_updated')
+    if not {'id', *names} <= _columns(db, 'session_v2'):
+        return {}
+    out = {}
+    for sid, *counts, created, updated in db.execute(f"SELECT id, {', '.join(names)} FROM session_v2"):
+        inp, visible, think, read, write = map(_big, counts)
+        if _text(sid):
+            out[sid] = ({'input_tokens': None if None in (inp, read, write) else inp + read + write, 'cached_input_tokens': read,
+                         'output_tokens': None if None in (visible, think) else visible + think, 'cache_write_tokens': write},
+                        _ms(created), _ms(updated))
+    return out
+
+
+def _big(v):
+    """A session's sum, which may exceed what one call can hold (_num)."""
+    return v if type(v) is int and v >= 0 else None
+
+
+def _captured(totals, events):
+    """capture.save's `found`: every session with a total, against the events the ledger takes."""
+    calls, found = defaultdict(list), {}
+    for e in events:
+        calls[e['session_id']].append(e)
+    for sid, (total, first, last) in totals.items():
+        if any(total.values()) or sid in calls:
+            found[sid] = dict(missing=capture.shortfall(total, calls[sid]), first=first, last=last)
+    return found
+
+
+def _rows(db, skipped, sessions=None):
     """Assistant-message and compaction rows of one database, without any message content: the SELECT extracts only the
-    mapped fields, so prompt, reply, tool and error text never leaves the database file. ``changed``: only those made or
-    updated since that time, where the table says so."""
+    mapped fields, so prompt, reply, tool and error text never leaves the database file. ``sessions``: only theirs."""
     tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     if 'session_message' not in tables:  # an OpenCode v1.x install has no SQLite database at all; an older v2 schema differs
         skipped['no_session_message_table'] += 1
         return
-    if changed is not None and {'time_created', 'time_updated'} <= _columns(db, 'session_message'):
-        yield from db.execute(f'{_COLUMNS} AND (time_updated >= ?1 OR time_created >= ?1) AND json_valid(data)', (changed * 1000,))
+    known = {'id', 'version'} <= _columns(db, 'session_v2')
+    version = '(SELECT s.version FROM session_v2 s WHERE s.id = m.session_id)' if known else 'NULL'
+    query = f'{_COLUMNS.format(version=version)} AND json_valid(data)'
+    if sessions is not None:
+        for slots, chunk in _chunks(sessions):
+            yield from db.execute(f'{query} AND m.session_id IN ({slots})', chunk)
         return
     skipped['corrupt_json'] += db.execute(
         "SELECT count(*) FROM session_message WHERE type IN ('assistant', 'compaction') AND NOT json_valid(data)").fetchone()[0]
     skipped['session_usage_without_messages'] += _uncovered(db)
-    yield from db.execute(f'{_COLUMNS} AND json_valid(data)')
+    yield from db.execute(query)
 
 
-def _event(row, skipped):
+def _event(row, skipped, key):
     """One usage event of an assistant or compaction row (a compaction is its own model call, ``auxiliary``), or None
     when the row cannot or must not be recorded. ``input_tokens``
     is the total prompt: OpenCode's ``input`` is the non-cached part, so read and write are added; any missing part
     keeps the total unknown. ``output_tokens`` likewise: OpenCode's ``output`` is the visible part only, so
     ``reasoning`` is added."""
     session, mid, created, first, streamed, completed, provider, model, inp, out, reasoning, cread, cwrite, \
-        errtype, status, finish, kind, state = row
+        errtype, status, finish, kind, state, mode, variant, version = row
     compaction = kind == 'compaction'
     tokens_known = any(_num(v) is not None for v in (inp, out, reasoning, cread, cwrite))
     if not tokens_known and not errtype:
@@ -152,7 +188,8 @@ def _event(row, skipped):
             'status_code': _int(status) if errtype else None,
             'input_tokens': None if None in parts else sum(parts), 'cached_input_tokens': parts[1],
             'cache_write_tokens': parts[2], 'output_tokens': None if None in (visible, think) else visible + think,
-            'reasoning_tokens': think}
+            'reasoning_tokens': think, 'agent_version': sdk.setup_word('agent_version', version, key),
+            'effort': sdk.setup_word('effort', variant, key), 'mode': sdk.setup_word('mode', mode, key)}
 
 
 # --- tool results and session metadata (report time, in memory only) ---------------------------------------------
@@ -293,7 +330,11 @@ def load_tool_results(data_dir, wanted, since=None, big_tokens=20_000, stats=Non
                 if not {'id', 'session_id', 'type', 'seq', 'data'} <= there:
                     continue
                 created = 'time_created' if 'time_created' in there else 'NULL'
-                for marks, chunk in _chunks(wanted):
+                here = wanted
+                if since is not None and created != 'NULL':  # only sessions with a message near the window are parsed
+                    here = set(wanted) & {r[0] for r in db.execute(
+                        'SELECT DISTINCT session_id FROM session_message WHERE time_created >= ?', (int((since - 86400) * 1000),))}
+                for marks, chunk in _chunks(here):
                     parts = defaultdict(list)
                     if {'message_id', 'session_id', 'type', 'data'} <= extra:
                         cid = 'call_id' if 'call_id' in extra else 'NULL'
@@ -314,6 +355,141 @@ def load_tool_results(data_dir, wanted, since=None, big_tokens=20_000, stats=Non
     return out, read
 
 
+# Instruction blocks OpenCode records by hash. Key -> kind; every other one is an instruction.
+_BLOCKS = {'core/skill-guidance': 'skills', 'core/mcp-guidance': 'mcp_servers', 'core/instructions': 'memory_files'}
+
+
+def _chars(v):
+    """Characters of every string inside a JSON value, without its keys."""
+    return len(v) if type(v) is str else sum(map(_chars, v.values() if type(v) is dict else v)) if type(v) in (dict, list) else 0
+
+
+def _block(ctx, key, value, ts):
+    """Add one instruction block to ``ctx``; return its characters."""
+    items = [x for x in value if type(x) is dict] if type(value) is list else []
+    if key == 'core/codemode' and type(value) is dict:  # the catalogue of tools that the `execute` tool can call
+        size, blocks = _chars(value.get('header')), value.get('blocks')
+        for b in blocks if type(blocks) is list else ():
+            path = b.get('path') if type(b) is dict and b.get('_tag') == 'tool' else None
+            if type(path) is list and path and all(type(x) is str for x in path):
+                ctx['defined'].append(dict(component='tool definitions', name='.'.join(path), chars=_chars(b.get('text')), ts=ts,
+                                           until=None, lasting=True))
+            elif type(b) is dict:
+                size += _chars(b.get('text'))
+        ctx['loaded'].append(('instructions', ts, size, {}))
+        return size + sum(d['chars'] for d in ctx['defined'])
+    kind, size = _BLOCKS.get(key, 'instructions'), _chars(value)
+    name = {'skills': 'id', 'mcp_servers': 'server'}.get(kind)
+    ctx['loaded'].append((kind, ts, size, {x[name]: _chars(x) for x in items if type(x.get(name)) is str} if name else {}))
+    return size
+
+
+def _uses(item, call_id, used):
+    """Add to ``used`` {(kind, name)} what one tool item shows being used, calls made inside an `execute` script included."""
+    t, state = _tool(item, call_id), _dict(item.get('state'))
+    inner = _dict(state.get('metadata')).get('toolCalls')
+    names = [t['name']] + [c['tool'] for c in (inner if type(inner) is list else ()) if type(c) is dict and type(c.get('tool')) is str]
+    used.update(('tools', n) for n in names)
+    used.update(('mcp_servers', n[:m.start()]) for n in names for m in re.finditer(r'[._]', n))  # server.tool, or server_tool
+    if t['name'] == 'skill':
+        used.update(('skills', t['args'][k]) for k in ('id', 'name') if type(t['args'].get(k)) is str)
+
+
+def _instructions(db, ctx, sid, rows, blobs):
+    """Add the recorded instruction blocks of one session to ``ctx``; True when they were in its first request."""
+    row = db.execute('SELECT epoch_start, initial_values FROM instruction_state WHERE session_id = ?', (sid,)).fetchone()
+    values = _json(row[1]) if row and type(row[0]) is int else None
+    if not values:
+        return False
+    before = [r for r in rows if r[0] <= row[0]]
+    first = not any(r[1] == 'assistant' for r in before)  # nothing was answered before these were set
+    since = 0 if first else _ms(before[-1][2])
+    for key, ref in values.items() if since is not None else ():
+        if ref not in blobs:
+            got = db.execute('SELECT value FROM instruction_blob WHERE hash = ?', (ref,)).fetchone() if type(ref) is str else None
+            try:
+                blobs[ref] = json.loads(got[0]) if got else None
+            except (TypeError, ValueError, RecursionError):
+                blobs[ref] = None
+        if blobs[ref] is None:
+            first = False  # a block without its text: the size of the start is not known
+        else:
+            ctx['start']['chars'] += _block(ctx, key, blobs[ref], since)
+    return first
+
+
+def _session_context(db, sid, blobs, tables):
+    """(context, used) of one session in one database, or None when it holds no message of it."""
+    rows = db.execute("SELECT seq, type, time_created, data FROM session_message WHERE session_id = ? AND (type IN ('user', "
+                      "'synthetic', 'system', 'compaction') OR id = (SELECT id FROM session_message WHERE session_id = ? "
+                      "AND type = 'assistant' ORDER BY seq LIMIT 1)) ORDER BY seq", (sid, sid)).fetchall()
+    if not rows:
+        return None
+    ctx, used = new_context(sid), set()
+    start = ctx['start']
+    start['missing'] = ['system prompt', 'built-in tool definitions']
+    if not (tables['state'] and _instructions(db, ctx, sid, rows, blobs)):
+        start['missing'].append('instructions')
+        start['chars'] = 0
+    if tables['fork'] and db.execute('SELECT 1 FROM session_v2 WHERE id = ? AND fork_session_id IS NOT NULL', (sid,)).fetchone():
+        start['sized'] = False  # a fork starts with its parent's history
+    for _, kind, created, raw in rows:
+        data, ts = _json(raw), _ms(created)
+        if data is None or ts is None:
+            ctx['complete'] = False
+        elif kind == 'assistant':
+            start['by'] = _ms(_dict(data.get('time')).get('created')) or ts
+        elif kind == 'compaction':
+            ctx['compactions'].append(ts)
+        else:
+            size = _chars(data.get('text'))
+            if start['by'] is None:
+                start['chars'] += size
+                start['sized'] &= not data.get('files')
+            if kind == 'system' and size:  # a changed instruction, appended to the conversation
+                ctx['loaded'].append(('instructions', ts, size, {}))
+    items = [(cid, _json(raw)) for cid, raw in db.execute(
+        f"SELECT {tables['call']}, data FROM session_part WHERE session_id = ? AND type = 'tool'", (sid,))] if tables['parts'] else []
+    for (raw,) in db.execute("SELECT data FROM session_message WHERE session_id = ? AND type = 'assistant'", (sid,)):
+        data = _json(raw)
+        content = data.get('content') if data else None
+        items += [(None, x) for x in content if type(x) is dict and x.get('type') == 'tool'] if type(content) is list else []
+        ctx['complete'] &= data is not None
+    for cid, item in items:
+        if item is None:
+            ctx['complete'] = False
+        else:
+            _uses(item, cid, used)
+    return ctx, used
+
+
+def load_contexts(data_dir, wanted):
+    """``(contexts, used)`` of the wanted sessions, as ``claudecode.load_contexts``: one session is one context.
+
+    `instruction_state` names, by hash, the blocks in force since `epoch_start` (the session's start, or its last compaction);
+    `instruction_blob` holds them. What came before that is not recorded. OpenCode's own prompt and the definitions of its
+    built-in tools are in no table. Checked against OpenCode 2.6.6 and 2.6.7."""
+    contexts, used = {}, {}
+    for path in databases(data_dir, Counter()):
+        try:
+            with closing(_ro(path)) as db:
+                if not {'id', 'session_id', 'type', 'seq', 'data', 'time_created'} <= _columns(db, 'session_message'):
+                    continue
+                parts = _columns(db, 'session_part')
+                tables = dict(fork='fork_session_id' in _columns(db, 'session_v2'), parts={'session_id', 'type', 'data'} <= parts,
+                              call='call_id' if 'call_id' in parts else 'NULL',
+                              state={'session_id', 'epoch_start', 'initial_values'} <= _columns(db, 'instruction_state')
+                              and {'hash', 'value'} <= _columns(db, 'instruction_blob'))
+                blobs = {}
+                for sid in sorted(set(wanted) - contexts.keys()):
+                    got = _session_context(db, sid, blobs, tables)
+                    if got:
+                        contexts[sid], used[sid] = got
+        except (OSError, sqlite3.Error):
+            continue
+    return contexts, used
+
+
 def marks(data_dir, files):
     """{key: size and mtime} of the databases and their write-ahead logs, where OpenCode's newest messages are."""
     out = {}
@@ -326,16 +502,34 @@ def marks(data_dir, files):
     return out
 
 
+def _touched(files, since):
+    """The sessions with a message made or updated since then, or a total that was. None when a database cannot say."""
+    out = set()
+    try:
+        for path in files:
+            with closing(_ro(path)) as db:
+                if not {'session_id', 'time_created', 'time_updated'} <= _columns(db, 'session_message'):
+                    return None
+                out.update(r[0] for r in db.execute('SELECT DISTINCT session_id FROM session_message WHERE time_updated >= ?1 OR '
+                                                    'time_created >= ?1', (since * 1000,)))
+                if {'id', 'time_updated'} <= _columns(db, 'session_v2'):
+                    out.update(r[0] for r in db.execute('SELECT id FROM session_v2 WHERE time_updated >= ?', (since * 1000,)))
+    except (OSError, sqlite3.Error):
+        return None
+    return out
+
+
 def ingest(data_dir, home=None, since_days=None, dry_run=False, now=None, changed=False):
     """Scan, map and (unless dry_run) record. Returns counts only. One response counts once even across per-channel
-    database copies; ``sdk.record_files`` deduplicates on re-runs. ``changed``: read only the messages made or updated since a
-    day before the last read, so one that was still being written then is read again whatever its update time says."""
+    database copies; ``sdk.record_files`` deduplicates on re-runs. ``changed``: read only the sessions that
+    changed since a day before the last read, so a message that was still being written then is read again whatever its update
+    time says. A session is read whole, because its total is compared with all of its calls."""
     now = now or time.time()
     since = now - since_days * 86400 if since_days else None
-    skipped, found = Counter(), {}
+    skipped, found, totals, taken, key = Counter(), {}, {}, [], sdk.setup_key(home, AGENT, dry_run)
     files = databases(data_dir, skipped)
     last = sdk.last_read(home, AGENT, data_dir, now) if changed else None
-    last = None if last is None else min(last, now) - 86400
+    sessions = None if last is None else _touched(files, min(last, now) - 86400)
     try:
         seen = marks(data_dir, files)  # before the read: what is written during it is read next time
     except OSError:
@@ -343,23 +537,32 @@ def ingest(data_dir, home=None, since_days=None, dry_run=False, now=None, change
     for path in files:
         try:
             with closing(_ro(path)) as db:
-                for row in _rows(db, skipped, last):
-                    e = _event(row, skipped)
+                for row in _rows(db, skipped, sessions):
+                    e = _event(row, skipped, key)
                     if e is not None:  # another channel database's copy only fills what the first did not know
                         old = found.get(e['event_id'])
                         found[e['event_id']] = e if old is None else combine(old, e)
+                for sid, new in _totals(db).items():  # of two copies the one that counted more
+                    if sessions is not None and sid not in sessions:
+                        continue
+                    if sid not in totals or (new[0]['output_tokens'] or 0) > (totals[sid][0]['output_tokens'] or 0):
+                        totals[sid] = new
         except (OSError, sqlite3.Error):
             skipped['unreadable_db'] += 1
     events = []
     for e in found.values():
-        if since is not None and e['started_at'] < since:
-            skipped['before_since'] += 1
-            continue
         try:
             sdk.validate(e)
-            events.append(e)
+            taken.append(e)
         except ValueError:
-            skipped['rejected_invalid'] += 1
+            if since is None or e['started_at'] >= since:
+                skipped['rejected_invalid'] += 1
+                continue
+        if since is not None and e['started_at'] < since:
+            skipped['before_since'] += 1
+        else:
+            events.append(e)
+    captured = _captured(totals, taken)  # whatever `since` leaves out: it is about the source, not about this run
     out, upgraded, issues = {}, 0, []
     stored = sdk.ingest_files(AGENT, events, home, out, skipped, folder=data_dir, since=since, dry_run=dry_run, now=now)
     if stored:  # some were already stored: fill what this read knows and the row does not
@@ -368,11 +571,16 @@ def ingest(data_dir, home=None, since_days=None, dry_run=False, now=None, change
         except (OSError, sqlite3.Error) as exc:  # the new rows are committed; report, don't fail
             upgraded = None
             issues.append(f'upgrade skipped: {type(exc).__name__}')
+    if captured and not dry_run:
+        try:
+            capture.save(sdk.ledger_path(sources.hermes_home(home), AGENT), captured, now=now)
+        except (OSError, sqlite3.Error) as exc:
+            issues.append(f'capture check not kept: {type(exc).__name__}')
     if seen is not None and not dry_run and since is None and not issues and not skipped['unreadable_db']:
         sdk.save_checkpoint(home, AGENT, seen)
     skipped = {k: v for k, v in sorted(skipped.items()) if v}
     return {'files': len(files), **out, 'upgraded': upgraded, 'skipped': skipped,
-            'dry_run': dry_run, **({'issues': issues} if issues else {})}
+            'capture': capture.summary(captured), 'dry_run': dry_run, **({'issues': issues} if issues else {})}
 
 
 def run(args):
@@ -392,4 +600,6 @@ def run(args):
         skips = ', '.join(f'{k} {v}' for k, v in out['skipped'].items()) or 'none'
         print(f"files {out['files']}, calls {out['calls']}, written {out['written']}, "
               f"duplicates {out['duplicates']}, skipped: {skips}" + (' (dry run: nothing written)' if args.dry_run else '') + sdk.full_text(out))
+        if out['capture']['sessions_compared']:
+            print(capture.compared(AGENT, out['capture']))
     return 0

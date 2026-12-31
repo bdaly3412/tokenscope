@@ -1,4 +1,5 @@
 """Reports, the dashboard and MCP bring the data up to date before they show it (#200, tokenscope/refresh.py)."""
+import hashlib
 import json
 import os
 import shutil
@@ -14,7 +15,7 @@ import pytest
 
 from test_reingest import AGENTS, MODULE, files, iso, stored
 from test_webdash import Live
-from tokenscope import claudecode, codex, core, hookrun, mcpserver, opencode, refresh, sdk, webdash
+from tokenscope import capture, claudecode, codex, core, hookrun, mcpserver, opencode, refresh, sdk, webdash
 from tokenscope.cli import build_parser, main
 
 VARIABLE = {'claude-code': 'CLAUDE_CONFIG_DIR', 'codex': 'CODEX_HOME', 'opencode': 'OPENCODE_DATA_DIR'}
@@ -175,13 +176,66 @@ def test_a_copied_home_is_not_filled(tmp_path, monkeypatch, capsys):
     assert 'another folder' in left_alone(tmp_path / 'copy', monkeypatch, capsys)
 
 
+def as_before(home, agent):
+    """A ledger of a version that did not note the folder."""
+    with closing(sqlite3.connect(sdk.ledger_path(home, agent))) as db, db:
+        db.execute("DELETE FROM ledger_meta WHERE name = 'files'")
+
+
 def test_a_ledger_of_an_earlier_version_waits_for_one_ingest(tmp_path, monkeypatch, capsys):
     root, home = filled('claude-code', tmp_path, monkeypatch)
-    with closing(sqlite3.connect(sdk.ledger_path(home, 'claude-code'))) as db, db:
-        db.execute("DELETE FROM ledger_meta WHERE name = 'files'")
-    assert 'run `tokenscope ingest claude-code` once' in left_alone(home, monkeypatch, capsys)
+    as_before(home, 'claude-code')  # not the home in use, so it may be a copy
+    text = left_alone(home, monkeypatch, capsys)
+    assert text.count('run `tokenscope ingest claude-code` once') == 3  # a line for each of the three text reports, none beside --json
     assert main(['ingest', 'claude-code', '--home', str(home)]) == 0
     assert only(refresh.update(home))['state'] == 'current'
+
+
+@pytest.mark.parametrize('agent', AGENTS)
+def test_a_ledger_of_an_earlier_version_goes_on_when_its_sessions_are_in_the_folder(tmp_path, monkeypatch, capsys, no_pause, agent):
+    root, home = filled(agent, tmp_path, monkeypatch)
+    monkeypatch.setenv('TOKENSCOPE_HOME', str(home))
+    as_before(home, agent)
+    files(agent, root, {'second': ago(3600)})
+    assert only(refresh.update(home, on=False))['state'] == 'unlinked' and len(stored(home, agent)) == 3
+    assert only(refresh.update(home))['state'] == 'updated' and len(stored(home, agent)) == 6
+    assert only(refresh.update(home))['state'] == 'current'
+
+
+@pytest.mark.parametrize('agent', AGENTS)
+def test_one_session_that_is_not_in_the_folder_leaves_it_to_you(tmp_path, monkeypatch, capsys, agent):
+    root, home = filled(agent, tmp_path, monkeypatch)
+    monkeypatch.setenv('TOKENSCOPE_HOME', str(home))
+    MODULE[agent].ingest(files(agent, tmp_path / 'other', {'elsewhere': ago(3600)}), home)
+    as_before(home, agent)
+    assert f'run `tokenscope ingest {agent}` once' in left_alone(home, monkeypatch, capsys)
+
+
+def test_the_folder_is_noted_under_the_key_of_the_home(tmp_path, monkeypatch):
+    root, home = filled('codex', tmp_path, monkeypatch)
+    names = [os.path.normcase(os.path.realpath(p)) for p in (sdk.ledger_path(home, 'codex'), root)]
+    plain = {hashlib.sha256(s.join(n).encode()).hexdigest()[:8] for n in (names, names[1:]) for s in ('\n', '\0')}
+    with closing(sqlite3.connect(sdk.ledger_path(home, 'codex'))) as db:
+        (noted,) = sdk.file_meta(db)['read']
+    assert noted == sdk.folder_id(home, 'codex', root) and not any(h in noted for h in plain)
+    key = home / 'tokenscope' / 'project.key'
+    key.unlink()
+    assert sdk.folder_id(home, 'codex', root) is None and not key.exists()  # looking makes no key
+    assert only(refresh.update(home))['state'] == 'unlinked'  # not "another folder": that is not known
+    codex.ingest(root, home)
+    with closing(sqlite3.connect(sdk.ledger_path(home, 'codex'))) as db:
+        assert list(sdk.file_meta(db)['read']) == [sdk.folder_id(home, 'codex', root)] != [noted]
+
+
+def test_health_says_the_same_time_and_reads_nothing_new(tmp_path, monkeypatch, capsys, no_pause):
+    root, home = filled('codex', tmp_path, monkeypatch)
+    said = only(refresh.update(home))['updated_at']
+    files('codex', root, {'second': ago(3600)})
+    before = snapshot(home)
+    entry = next(e for e in sdk.home_health(home)['ledgers'] if e['name'] == 'agent:codex')
+    assert entry['brought_up_to_date_at'] == said >= entry['last_successful_ingestion_at']
+    assert main(['health', '--home', str(home)]) == 0 and 'last brought up to date: 20' in capsys.readouterr().out
+    assert snapshot(home) == before
 
 
 def test_a_profile_or_exclude_marker_narrows_it(tmp_path, monkeypatch):
@@ -358,27 +412,91 @@ def test_only_recent_and_updated_opencode_messages_are_read(tmp_path, monkeypatc
     now, home, root, day = time.time(), tmp_path / 'home', tmp_path / 'opencode', 86400
     root.mkdir()
 
-    def message(mid, created, done, updated):
+    def message(mid, created, done, updated, session='s'):
         data = {'time': {'created': created * 1000, **({'completed': done * 1000} if done else {})}, 'model': {'id': 'm'},
                 'tokens': {'input': 1, 'output': 5, 'reasoning': 0, 'cache': {'read': 0, 'write': 0}}}
         with closing(sqlite3.connect(root / 'opencode.db')) as db, db:
             db.execute('CREATE TABLE IF NOT EXISTS session_message (id text PRIMARY KEY, session_id text, type text, seq integer, '
                        'time_created integer, time_updated integer, data text)')
-            db.execute("INSERT OR REPLACE INTO session_message VALUES (?, 's', 'assistant', 1, ?, ?, ?)",
-                       (mid, int(created * 1000), int(updated * 1000), json.dumps(data)))
+            db.execute("INSERT OR REPLACE INTO session_message VALUES (?, ?, 'assistant', 1, ?, ?, ?)",
+                       (mid, session, int(created * 1000), int(updated * 1000), json.dumps(data)))
     seen, real = [], opencode._event
-    monkeypatch.setattr(opencode, '_event', lambda row, skipped: seen.append(row[1]) or real(row, skipped))
+    monkeypatch.setattr(opencode, '_event', lambda row, *rest: seen.append(row[1]) or real(row, *rest))
 
     def run(**kw):
         seen.clear()
         return opencode.ingest(root, home, now=now, **kw)['written'], sorted(seen)
+    message('other', now - 9 * day, now - 9 * day + 5, now - 9 * day, 'done')
     message('old', now - 9 * day, now - 9 * day + 5, now - 9 * day)
     message('open', now - 5 * day, None, now - 5 * day)
-    assert run(changed=True) == (1, ['old', 'open'])  # the first read takes everything
-    message('new', now - 60, now - 50, now - 50)
+    assert run(changed=True) == (2, ['old', 'open', 'other'])  # the first read takes everything
+    message('new', now - 60, now - 50, now - 50, 'fresh')
     message('open', now - 5 * day, now - 40, now - 40)  # finished days later
-    assert run(changed=True) == (2, ['new', 'open'])
-    assert run() == (0, ['new', 'old', 'open'])  # `tokenscope ingest opencode` reads all of it
+    assert run(changed=True) == (2, ['new', 'old', 'open'])  # sessions that changed, whole: their totals are compared
+    assert run() == (0, ['new', 'old', 'open', 'other'])  # `tokenscope ingest opencode` reads all of it
+
+
+def gaps(home, agent):
+    with core.reader(sdk.ledger_path(home, agent)) as db:
+        return capture.check(db, f'agent:{agent}')
+
+
+def test_an_update_compares_opencode_sessions_with_all_of_their_calls(tmp_path, monkeypatch, no_pause):
+    now, home, root, day = time.time(), tmp_path / 'home', tmp_path / 'opencode', 86400
+    root.mkdir()
+    monkeypatch.setenv(VARIABLE['opencode'], str(root))
+
+    def turn(n, at, total):
+        data = {'time': {'created': at * 1000, 'completed': at * 1000 + 9}, 'model': {'id': 'm'},
+                'tokens': {'input': 10, 'output': 5, 'reasoning': 0, 'cache': {'read': 0, 'write': 0}}}
+        with closing(sqlite3.connect(root / 'opencode.db')) as db, db:
+            db.execute('CREATE TABLE IF NOT EXISTS session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER, '
+                       'time_created INTEGER, time_updated INTEGER, data TEXT)')
+            db.execute('CREATE TABLE IF NOT EXISTS session_v2 (id TEXT PRIMARY KEY, time_created INTEGER, time_updated INTEGER, tokens_input '
+                       'INTEGER, tokens_output INTEGER, tokens_reasoning INTEGER, tokens_cache_read INTEGER, tokens_cache_write INTEGER)')
+            if n:
+                db.execute("INSERT INTO session_message VALUES (?, 's', 'assistant', 1, ?, ?, ?)", (n, int(at * 1000), int(at * 1000), json.dumps(data)))
+            db.execute("INSERT OR REPLACE INTO session_v2 VALUES ('s', 1, ?, ?, ?, 0, 0, 0)", (int(at * 1000), *total))
+    turn('a', now - 9 * day, (10, 5))
+    opencode.ingest(root, home)
+    turn('b', now - 60, (20, 10))
+    assert only(refresh.update(home))['state'] == 'updated'
+    assert len(stored(home, 'opencode')) == 2 and gaps(home, 'opencode')['state'] == 'reconciled'  # the old call was counted too
+    turn(None, now - 30, (120, 15))  # only the total grew: a request that OpenCode stores no message for
+    assert only(refresh.update(home))['state'] == 'updated'
+    assert gaps(home, 'opencode')['missing_tokens']['input_tokens'] == 100
+
+
+def test_an_update_compares_codex_sessions_and_an_old_checkpoint_is_read_once(tmp_path, monkeypatch, no_pause):
+    root, home = tmp_path / 'codex', tmp_path / 'home'
+    folder = root / 'sessions' / '2026'
+    folder.mkdir(parents=True)
+    monkeypatch.setenv(VARIABLE['codex'], str(root))
+
+    def rollout(name, total, calls):
+        usage = lambda n: {'input_tokens': n, 'cached_input_tokens': 0, 'output_tokens': n}  # noqa: E731
+        lines = [('session_meta', {'id': 's1'})]
+        lines += [('token_usage_record', {'thread_id': 's1', 'response_id': f'r{i}', 'model': 'm', 'usage': usage(10)}) for i in range(calls)]
+        lines.append(('event_msg', {'type': 'token_count', 'info': {'total_token_usage': {**usage(total), 'total_tokens': 2 * total},
+                                                                    'last_token_usage': usage(10)}}))
+        (folder / name).write_text(''.join(json.dumps({'timestamp': iso(time.time() - 300 + i), 'type': k, 'payload': p}) + '\n'
+                                           for i, (k, p) in enumerate(lines)), encoding='utf-8')
+    rollout('rollout-s1.jsonl', 30, 2)
+    codex.ingest(root, home)
+    assert gaps(home, 'codex')['missing_tokens']['input_tokens'] == 10
+    rollout('rollout-s1.jsonl', 30, 3)  # what was being written then is there now
+    assert only(refresh.update(home))['state'] == 'updated'
+    assert gaps(home, 'codex')['state'] == 'reconciled'
+    rollout('rollout-copy-s1.jsonl', 30, 2)
+    refresh.update(home)
+    assert gaps(home, 'codex')['state'] == 'known_gap'
+    rollout('rollout-copy-s1.jsonl', 30, 3)
+    refresh.update(home)
+    assert gaps(home, 'codex')['state'] == 'known_gap'  # the session's other file was not read this time, so the amount stays
+    old = {k: {n: v[n] for n in ('size', 'mtime_ns')} for k, v in sdk.load_checkpoint(home, 'codex').items()}
+    sdk.save_checkpoint(home, 'codex', old)
+    assert only(refresh.update(home))['state'] == 'updated'  # files read before totals were compared
+    assert gaps(home, 'codex')['state'] == 'reconciled'
 
 
 def test_a_short_ingest_with_a_gap_before_it_does_not_count_as_up_to_date(tmp_path):

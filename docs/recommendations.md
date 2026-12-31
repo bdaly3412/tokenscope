@@ -119,13 +119,13 @@ Rules: time to first chunk (pre-generation delay), total duration and tool time 
 
 ### Project scope (`--project`)
 
-`tokenscope optimise --project NAME` runs every rule on one project's sessions (reusing the already loaded snapshot) and adds R14. NAME is a directory base name as `tokenscope projects` lists it; paths are rejected and never printed. The document gains a `project` block:
+`tokenscope optimise --project NAME` runs every rule on one project's sessions (reusing the already loaded snapshot) and adds R14. NAME is a project as `tokenscope projects` lists it: a folder name, or `name~identifier` when several have that name ([rules](projects.md)); paths are rejected and never printed. The document gains a `project` block:
 
-- `attribution_sessions`: sessions by `explicit` (state.db recorded a git repository root), `inferred` (only the working directory's base name) or `unavailable`;
+- `attribution_sessions`: sessions by `explicit` (state.db recorded a git repository root), `inferred` (only the working directory) or `unavailable`;
 - `unallocated`: calls whose project is unknown (Claude Code and SDK sources have no state.db session, sessions missing from state.db, the home folder). They are counted and shown, never assigned to the requested project or any other;
-- `status`: `ok`, `not_found` (exit 2 in text mode), or `attribution_unavailable` (no session of the window could be attributed; no rule runs).
+- `status`: `ok`, `not_found` or `ambiguous` (both exit 2 in text mode; `matches` lists the projects of that name, and no rule runs), or `attribution_unavailable` (no session of the window could be attributed; no rule runs).
 
-Each project finding carries `scope.project` and `scope.project_attribution`; its id differs from the same rule over all work. R14 abstains below 80% attributed calls and without comparable projects.
+Each project finding carries `scope.project` and `scope.project_attribution`; its id differs from the same rule over all work, and from the same rule in another project of that name. R14 abstains below 80% attributed calls and without comparable projects.
 
 
 ### R03: model-aware context
@@ -266,7 +266,7 @@ tokenscope optimise --explain R04-698fc5           # 4. the whole path: found, t
 | --- | --- |
 | `planned`, `running` | recorded, no result yet. The verdict of a running experiment is shown as "so far" |
 | `verified` | `experiment report` says exactly `improved`: at least 10% cheaper per call, less spent per accepted task, pass rate held. Or `eval compare` says `improvement`, cost per accepted attempt included, and its interval rules out a 10-point drop in pass rate. Or `compress-experiment report` recommends an arm |
-| `unconfirmed` | cheaper on one measure only, such as `improved per call (quality not checked)` or `improved (control not checked)` |
+| `unconfirmed` | cheaper on one measure only, such as `improved per call (quality not checked)`, `improved (control not checked)` or `improved (projects not known)` |
 | `rejected` | quality regressed, or the cost rose |
 | `inconclusive` | anything else, `no detectable change` included |
 | `no_longer_holds` | it was verified, and later evidence shows that it is over |

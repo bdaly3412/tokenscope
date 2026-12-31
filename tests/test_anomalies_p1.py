@@ -7,7 +7,7 @@ from contextlib import closing
 import pytest
 
 from test_anomalies import DAY, NOW, add
-from tokenscope import anomalies, outcomes, sources
+from tokenscope import anomalies, outcomes, projects, sources
 from tokenscope.cli import main
 from tokenscope.core import connect_writer, insert, project, writer_transaction
 
@@ -98,17 +98,20 @@ def test_by_project_scores_each_against_own_baseline_with_overrides(tmp_path):
     assert d['unmatched'] == {'rows': 2, 'sessions': 1}  # counted, never scored as a project
     assert [a['key'] for a in d['alerts'] if a['scope'] == 'project'] == [f'alpha@{iso(1)}']
     assert anomalies.has_high(d)
+    assert [p['project'] for p in rep(home, by_project=True)['projects']] == ['project 1', 'project 2']  # no key, no lasting identifier
+    assert projects.make_key(home)
     hashed = rep(home, by_project=True)
-    assert {p['project'] for p in hashed['projects']} == {sources.sid8('alpha'), sources.sid8('beta')}
+    assert [p['project'] for p in hashed['projects']] == [p['project_id'][:8] for p in rep(home, by_project=True)['projects']]
+    assert sources.sid8('alpha') not in json.dumps(hashed)  # a hash without a key can be reversed by guessing the name
     assert 'alpha' not in json.dumps(hashed['projects']) and 'alpha' not in anomalies.render(hashed)
     assert 'unmatched (not scored): 2 calls in 1 sessions' in anomalies.render(hashed)
 
 
 def test_by_project_unknown_usage_day_is_listed_not_scored(tmp_path):
     d = rep(project_home(tmp_path, spikes=(), unknown=('alpha', 5)), by_project=True)
-    alpha = next(p for p in d['projects'] if p['project'] == sources.sid8('alpha'))
+    alpha, beta = d['projects']
     assert alpha['unknown_usage_days'] == [iso(5)] and alpha['days'] == []
-    assert alpha['days_scored'] == next(p for p in d['projects'] if p['project'] == sources.sid8('beta'))['days_scored'] - 1
+    assert alpha['days_scored'] == beta['days_scored'] - 1
 
 
 def test_alerts_list_high_only_in_stable_order(tmp_path):
@@ -149,7 +152,7 @@ def test_cli_config_flags_win_and_fail_on_project_flag(tmp_path, capsys):
     assert main(['anomalies', '--home', str(home), '--by-project', '--json']) == 0
     d = json.loads(capsys.readouterr().out)
     assert d['alerts'] and d['unmatched']['rows'] == 2
-    assert sources.sid8('alpha') in json.dumps(d) and 'work/alpha' not in json.dumps(d)
+    assert 'project 1@' in json.dumps(d['alerts']) and 'alpha' not in json.dumps(d)
 
 
 def quality_home(tmp_path, day1_tasks, base_pass, day1_pass, spike=True):

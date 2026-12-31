@@ -7,9 +7,11 @@ key, so recording an event twice counts it once. ``input_tokens`` is the TOTAL p
 """
 
 import hashlib
+import hmac
 import json
 import logging
 import os
+import re
 import sqlite3
 import tempfile
 import time
@@ -19,17 +21,22 @@ from pathlib import Path
 
 from . import sources
 from .core import measurement_health as measurement_health
-from .core import (HEALTH_RESERVE, SPLIT_COLUMNS, TOKEN_FIELDS, LedgerFull, LedgerTooNew, Request, _has_table, _integer, _timestamp,
-                   admit, connect_writer, identifier, insert, maintain, max_ledger_bytes, model_id, prune, reader, retention_window,
-                   set_meta, study_mode, task_name, writer_transaction)
+from .core import (HEALTH_RESERVE, SETUP_COUNTS, SETUP_FIELDS, SETUP_WORDS, SPLIT_COLUMNS, TOKEN_FIELDS, LedgerFull, LedgerTooNew,
+                   Request, _has_table, _integer, _timestamp, admit, connect_writer, identifier, insert, insert_setup, maintain,
+                   max_ledger_bytes, model_id, prune, reader, retention_window, set_meta, study_mode, task_name, writer_transaction)
 
 SCHEMA = 'tokenscope.usage.v1'
 IDENTIFIERS = ('event_id', 'request_id', 'provider', 'model', 'api_mode', 'session_id', 'turn_id', 'error_type',
-               'finish_reason')
+               'finish_reason', 'project')
 FIELDS = frozenset({'schema', 'agent', 'outcome', 'kind', 'started_at', 'ended_at', 'first_chunk_at', 'retry_count',
-                    'status_code', 'task_id', *IDENTIFIERS, *TOKEN_FIELDS, *SPLIT_COLUMNS})
+                    'status_code', 'task_id', *IDENTIFIERS, *TOKEN_FIELDS, *SPLIT_COLUMNS, *SETUP_FIELDS})
 REQUIRED = ('agent', 'event_id', 'outcome', 'started_at')
 LEDGER_OUTCOME = {'success': 'success', 'failure': 'failed'}
+MAX_WORD = 64  # characters of a setup value: the daily history keeps the values for a year
+
+
+def _word(value):
+    return value if identifier(value) and len(value) <= MAX_WORD else None
 
 
 def _get(event, name, check, what):
@@ -73,8 +80,10 @@ def validate(event):
         out[name] = _get(event, name, check, f'an identifier (letters, digits, _.:/@+-, max 256, no spaces{extra})')
     for name in ('started_at', 'ended_at', 'first_chunk_at'):
         out[name] = _get(event, name, _timestamp, 'epoch seconds')
-    for name in ('retry_count', 'status_code', *TOKEN_FIELDS, *SPLIT_COLUMNS):
+    for name in ('retry_count', 'status_code', *TOKEN_FIELDS, *SPLIT_COLUMNS, *SETUP_COUNTS):
         out[name] = _get(event, name, _integer, 'an integer between 0 and 2147483647')
+    for name in SETUP_WORDS:
+        out[name] = _get(event, name, _word, f'an identifier of at most {MAX_WORD} characters')
     out['task_id'] = _get(event, 'task_id', task_name, 'an identifier that does not start with hermes:, turn: or session:')
     out['request_id'] = out['request_id'] or out['event_id']
     _check_consistent(out)
@@ -116,11 +125,55 @@ def _row(e):
         row.split = tuple(e[k] for k in SPLIT_COLUMNS)
     if e['kind'] == 'main' and (e['first_chunk_at'] is not None or e['finish_reason'] is not None):
         row.timing = (e['first_chunk_at'], e['finish_reason'])
+    setup = {k: e[k] for k in (*SETUP_FIELDS, 'project') if e[k] is not None}
+    row.setup = json.dumps(setup, separators=(',', ':')) if setup else None
     return row
 
 
 def ledger_path(home, agent):
     return sources.agent_dir(home, agent) / 'tokenscope' / 'ledger.sqlite3'
+
+
+# The setup that agents' own files record. Words of the agent itself are kept as they are. One a person may have chosen (an agent or
+# a variant they defined) is kept as a keyed hash: that it changed matters, what it says does not. Anything else is dropped.
+_WORDS = {
+    'effort': {'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'},
+    'permission_mode': {'default', 'acceptEdits', 'plan', 'auto', 'dontAsk', 'bypassPermissions',  # Claude Code
+                        'never', 'on-request', 'on-failure', 'untrusted'},  # Codex approval_policy
+    'sandbox': {'read-only', 'workspace-write', 'danger-full-access', 'external-sandbox'},
+    'mode': {'default', 'plan', 'build', 'general', 'explore'},
+    'cache_ttl': {'5m', '1h'}}
+_VERSION = re.compile(r'\d+(\.\d+){1,3}([-+][A-Za-z0-9.+-]{1,32})?', re.ASCII)
+SETUP_KEY = 'setup.key'
+
+
+def setup_key(home, agent, dry_run=False):
+    """A function that gives the key of `setup_word`, made beside the agent's ledger when it is first needed (a dry run makes none)."""
+    found = []
+
+    def key():
+        if not found:
+            from .cachebust import load_key  # local: only an ingest needs it
+            found.append(os.urandom(32) if dry_run else None)
+            with suppress(OSError):  # without a key such words are unknown; the write of the calls says what is wrong
+                found[0] = found[0] or load_key(ledger_path(sources.hermes_home(home), agent).parent, name=SETUP_KEY)
+        return found[0]
+    return key
+
+
+def setup_hash(name, text, key):
+    """'other-' and a keyed hash of ``text``, or None without a key."""
+    secret = key()
+    return secret and 'other-' + hmac.new(secret, f'{name}\n{text}'.encode('utf-8', 'surrogatepass'), 'sha256').hexdigest()[:8]
+
+
+def setup_word(name, value, key):
+    """What an event may say of the word an agent's file holds for the setup field ``name``; None when it holds none."""
+    if type(value) is not str or not value:
+        return None
+    if name == 'agent_version':
+        return value if len(value) <= MAX_WORD and _VERSION.fullmatch(value) else None
+    return value if value in _WORDS[name] else setup_hash(name, value, key)
 
 
 # Sources that may describe the same request, by event id prefix: Claude Code's transcripts, its OTLP export. Everything else
@@ -190,14 +243,17 @@ def record_many(events, home=None):
         path = ledger_path(home, agent)
         with closing(connect_writer(path, max_bytes=max_bytes, retention_seconds=retention)) as db:
             with writer_transaction(db):
-                saved = 0
+                saved = described = 0
                 for row in _drop_twins(db, rows):
                     if insert(db, row, retention):
                         saved += 1
                         if row[6] is not None:  # the caller named the task: an explicit binding (core.ATTRIBUTED), not an inferred id
                             db.execute('INSERT INTO task_bindings VALUES (?, ?) ON CONFLICT DO NOTHING', (row[6], row[6]))
+                    described += insert_setup(db, row)
                 set_meta(db, {'last_ingest_at': repr(time.time())})  # the batch was accepted, new or already recorded
-                if saved:
+                if saved and agent in FILE_IDS:  # beside calls read from its files, these are deleted sooner
+                    set_meta(db, {LIVE_AT: repr(time.time())})
+                if saved or described:
                     admit(db, path.resolve(), max_bytes, reserve=HEALTH_RESERVE)
             written += saved
             with suppress(OSError, sqlite3.Error):  # housekeeping only: never fails a write that committed
@@ -216,13 +272,15 @@ FILE_DAYS = 90       # the longest range the dashboard offers
 FILE_IDS = {'claude-code': 'cc-', 'codex': 'cx-', 'opencode': 'oc-'}  # how the event ids of these calls begin
 FILE_BATCH = 5000    # rows per transaction
 FILE_META = 'files'  # the ledger_meta entry, JSON: see file_meta
+LIVE_AT = 'live_at'  # the ledger_meta entry for when a call from another source was last recorded beside them
 
 
 def file_meta(db):
     """What the last ingests of an agent's files noted in its ledger. ``full``: the settings under which every file was read;
     ``keep``: the seconds its rows are kept; ``from``: older calls existed and are not stored; ``floor``: [the same, because the
-    ledger was full; the byte limit then]; ``filled``: calls older than that were given to the daily history; ``read``: {folder_id
-    of each folder the calls came from: when an ingest last took in all it held, None when none has}."""
+    ledger was full; the byte limit then]; ``filled``: calls older than that were given to the daily history; ``gone``: the time
+    before which calls were, or may have been, deleted under other settings, by an earlier version or for a full ledger;
+    ``read``: {folder_id of each folder the calls came from: when an ingest last took in all it held, None when none has}."""
     if not _has_table(db, 'ledger_meta'):
         return {}
     row = db.execute('SELECT value FROM ledger_meta WHERE name = ?', (FILE_META,)).fetchone()
@@ -261,11 +319,18 @@ def file_state(home, agent, now=None):
     return _raised(meta, low), meta.get('full') == _file_settings(keep)
 
 
-def folder_id(home, agent, folder):
+def folder_id(home, agent, folder, create=False):
     """Names a folder of agent files inside one ledger, so that a later ingest can tell whether it is the same: a hash of both
-    paths, never a path. A home that was copied or moved, or came from somebody else, does not match."""
-    names = [os.path.normcase(os.path.realpath(p)) for p in (ledger_path(sources.hermes_home(home), agent), folder)]
-    return hashlib.sha256('\n'.join(names).encode('utf-8', 'surrogatepass')).hexdigest()[:32]
+    paths, never a path. A home that was copied or moved, or came from somebody else, does not match. It is made with the
+    home's project.key, so the ledger alone does not confirm a guessed path. None without a key; ``create`` makes one."""
+    from . import projects  # local: only an ingest from files and what looks at one need it
+
+    home = sources.hermes_home(home)
+    if create:
+        projects.make_key(home)
+    folders = projects.Folders(home)
+    names = [os.path.normcase(os.path.realpath(p)) for p in (ledger_path(home, agent), folder)]
+    return folders.stamp(folders.named('\0'.join(['files', *names]))) if folders.stable else None
 
 
 def last_read(home, agent, folder, now=None):
@@ -360,10 +425,17 @@ class _Files:
         if self.meta.get('full') != settings:
             self.meta.pop('full', None)
         if self.meta.get('keep') != self.keep:  # another setting, or rows of an earlier version, which counted from the receipt
+            before, others = self.meta.get('keep'), False
+            if before is None:  # nothing says how the calls got here
+                others = db.execute('SELECT 1 FROM requests WHERE event_id < ? OR event_id >= ? LIMIT 1', self.range).fetchone()
+                used = db.execute("SELECT 1 FROM requests UNION ALL SELECT 1 FROM observer_health WHERE name = 'pruned' LIMIT 1").fetchone()
+                before = retention_window() if used else None
             with writer_transaction(db):
                 db.execute('INSERT OR REPLACE INTO request_receipts SELECT event_id, started_at + ? FROM requests '
                            'WHERE event_id >= ? AND event_id < ?', (self.retain, *self.range))
-            self.meta['keep'] = self.keep
+                if others:
+                    set_meta(db, {LIVE_AT: repr(time.time())})
+            self.meta.update(keep=self.keep, gone=max(self.meta.get('gone', 0), 0 if before is None else now - before))
 
     def checkpoint(self):
         """Empty the write-ahead log, which counts against the byte limit. False while a reader holds it."""
@@ -401,7 +473,7 @@ class _Files:
             if row is None or not self.forget(row[0], live):
                 return False
             self.low = row[0]
-            self.meta['floor'] = [self.low, self.max_bytes]
+            self.meta.update(floor=[self.low, self.max_bytes], gone=max(self.meta.get('gone', 0), self.low))
             self.save()
         try:
             with writer_transaction(self.db):
@@ -413,17 +485,18 @@ class _Files:
 
     def add(self, rows):
         """Insert ``rows`` in one transaction; the start times of the new ones."""
-        new, twins = [], []
+        new, twins, described = [], [], 0
         with writer_transaction(self.db):
             for row in _drop_twins(self.db, rows, twins):
                 if insert(self.db, row, self.keep, row[11] + self.retain):
                     new.append(row[11])
+                described += insert_setup(self.db, row)
             # another source's record stands for this call, so it stays as long as the call would
             self.db.executemany('UPDATE request_receipts SET retain_until = ?1 WHERE event_id = ?2 AND retain_until < ?1',
                                 [(row[11] + self.retain, twin) for row, twin in twins])
-            if new:
+            if new or described:
                 admit(self.db, self.path, self.max_bytes, reserve=HEALTH_RESERVE)
-        if new:
+        if new or described:
             self.checkpoint()
         return new
 
@@ -444,14 +517,16 @@ def record_files(agent, events, home=None, *, old=(), full=False, now=None, fold
     ``old`` calls are stored in no ledger. The first full read of a new ledger passes them through it to the daily history,
     which keeps their sums for longer."""
     now, home, prefix = time.time() if now is None else now, sources.hermes_home(home), FILE_IDS[agent]
-    path, known = ledger_path(home, agent), set()
+    path, known, plain = ledger_path(home, agent), set(), set()  # plain: recorded without a setup, as before schema 5
     with suppress(OSError, sqlite3.Error), reader(path) as db:
         if db is not None:
-            known = {r[0] for r in db.execute('SELECT event_id FROM requests WHERE event_id >= ? AND event_id < ?',
-                                              (prefix, prefix[:-1] + '.'))}
+            rows = db.execute(f"SELECT event_id, {'setup_id' if _has_table(db, 'setups') else 'NULL'} FROM requests "
+                              'WHERE event_id >= ? AND event_id < ?', (prefix, prefix[:-1] + '.')).fetchall()
+            known, plain = {r[0] for r in rows}, {r[0] for r in rows if r[1] is None}
     rows, rejected = [], []
     for i, event in enumerate(events):
-        if event.get('event_id') in known:
+        eid = event.get('event_id')
+        if eid in known and not (eid in plain and any(event.get(k) is not None for k in SETUP_FIELDS)):
             continue
         try:
             rows.append(_row(validate(event)))
@@ -489,10 +564,12 @@ def record_files(agent, events, home=None, *, old=(), full=False, now=None, fold
         if full:
             run.meta['full'] = _file_settings(run.keep)
         if folder is not None:
-            read, name = run.meta.get('read') or {}, folder_id(home, agent, folder)
+            name = folder_id(home, agent, folder, create=True)
+            key = name and name.split(':')[0]  # what another key named can never be matched again
+            read = {k: t for k, t in (run.meta.get('read') or {}).items() if k.split(':')[0] == key}
             last = read.get(name)  # a shorter read brings the ledger up to date only when it leaves no gap after the last one
             whole = not unread and (full or since is not None and last is not None and since <= last)
-            run.meta['read'] = {**read, name: now if whole else last}
+            run.meta['read'] = {**read, name: now if whole else last} if name else {}
         run.save(last_ingest_at=repr(time.time()))
         with suppress(OSError, sqlite3.Error):  # housekeeping only, as in record_many
             maintain(db, run.path, run.max_bytes)
@@ -543,6 +620,24 @@ def home_health(home=None, *, days=7):
     from . import health  # local: it loads the report modules, which a recorder does not need
 
     return health.view(home, days=days)
+
+
+def history(home=None, *, profile=None, days=28, store=None):
+    """``tokenscope history --json`` as data (``tokenscope.history.v1``, docs/history.md). Reads only. ``profile``: a name such as
+    ``agent:my-bot`` or several; ``store``: the experiments file, as ``--store``."""
+    from . import history as report  # local: it loads the report modules, which a recorder does not need
+
+    if type(days) is not int or not report.MIN_PERIOD <= days <= report.MAX_PERIOD:
+        raise ValueError(f'days must be an integer {report.MIN_PERIOD}-{report.MAX_PERIOD}')
+    return report.stamped(sources.hermes_home(home), [profile] if type(profile) is str else profile, days, store)[0]
+
+
+def update_history(home=None, *, profile=None):
+    """``tokenscope history update``: add the ledgers' calls to the daily history before they expire. {profile: 'updated', or why it
+    was not}. It reads whole ledgers, so call it from a job, not beside a measured call."""
+    from . import history as report
+
+    return dict(report.update(sources.hermes_home(home), [profile] if type(profile) is str else profile, timeout=10))
 
 
 def define_task(task_id, *, parent=None, project=None, home=None, replace=False):

@@ -42,11 +42,12 @@ unchanged. The CLI loads `--days + 58` days of history.
 ## Per project (`--by-project`)
 
 Daily weighted units per project, each project against its own baseline (rolling or seasonal). A call's project is its
-session's project, resolved from `state.db` exactly as in `projects`. Calls whose session is not in any `state.db` are
+session's project, [found](projects.md) exactly as in `projects`. Calls whose session is not in any `state.db` are
 **unmatched**: counted (`unmatched: {rows, sessions}`), never scored. A project's days before its first call are not
 covered for it, and its first day is partial and not scored. JSON `projects: [{project, threshold, min_baseline,
 active_baseline_days, idle_days, days_scored, unknown_usage_days, days: [flagged days only]}]`. Project names are shown as
-8-character hashes unless `--include-projects` (text and JSON alike).
+the first 8 characters of their identifier unless `--include-projects` (text and JSON alike), or as `project 1`, `project 2` while the home has
+no [key](projects.md#the-key). In `anomalies.json`, name a project as `projects` prints it.
 
 Projects are often sparse (used one day in seven), and a baseline full of zeros would flag every active day. So a
 project's zero days are **idle**: counted (`idle_days`), not scored, and not part of the baseline. A day is scored only

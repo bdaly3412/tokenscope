@@ -25,6 +25,7 @@ Reports used to decide for themselves, and disagreed: a missing cache counter wa
 - A sum or count over items that may not have reported: `tokenscope/measure.py:total`, `tokenscope/measure.py:tally`.
 - A rate over the calls that reported it, and the least a share can be: `tokenscope/measure.py:cache_read_share`, `tokenscope/measure.py:least_share`.
 - A claim (cheaper, dearer) survives every missing number: `tokenscope/claims.py:worst_case`, `tokenscope/claims.py:cheaper`. A failed call's assumed limit: `tokenscope/measure.py:claim_bounds`.
+- Calls that a source counted and never stored raise only the high end: `tokenscope/capture.py:load`, on the [health](health.md) card.
 - Session ids are unique per profile only: `tokenscope/measure.py:session_key`, `tokenscope/measure.py:separate_sessions`.
 
 ## Connected to

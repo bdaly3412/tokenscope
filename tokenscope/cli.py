@@ -255,7 +255,7 @@ def _context_text(data):
 def _v2(args):
     import time
 
-    from . import attrib, sources, summary
+    from . import attrib, projects, sources, summary
 
     home, only, now = sources.hermes_home(args.home), args.profile, time.time()
     if not any((d / 'tokenscope' / 'ledger.sqlite3').is_file() for _, d in sources.profile_dirs(home, only)):
@@ -298,9 +298,10 @@ def _v2(args):
     elif args.command == 'whatif':
         from . import whatif
 
-        data = whatif.whatif(sources.load_requests(home, only, since), sources.load_tool_results(home, only, since),
-                             sources.load_sessions(home), args.days, multipliers=mult, summary=args.summary_tokens,
-                             refetch=args.refetch, rewrite_base=args.rewrite_base)
+        rows = sources.load_requests(home, only, since)
+        results, read = sources.load_outputs(home, only, since)
+        data = whatif.whatif(rows, results, sources.load_sessions(home), args.days, multipliers=mult,
+                             summary=args.summary_tokens, refetch=args.refetch, rewrite_base=args.rewrite_base, read=read)
         text = whatif.render(data)
     elif args.command == 'compress-audit':
         from . import compress
@@ -370,7 +371,8 @@ def _v2(args):
                            f"{figure(data['total']['weighted'], data['total']['unknown_usage_rows'])}"]
                           if data['total_projects'] > len(data['projects']) else []) +
                          ([f"unmatched sessions: {data['unmatched_sessions']} (ledger rows whose session is not in any "
-                           'state.db, so no project)'] if data['unmatched_sessions'] else []) + ['delegation trees (hub + children):'] +
+                           'state.db, so no project)'] if data['unmatched_sessions'] else []) +
+                         projects.notes(data) + ['delegation trees (hub + children):'] +
                          [f"  tree {t['tree']}  sessions {t['sessions']}  weighted {figure(t['weighted'], t['unknown_usage_rows'])}"
                           + _left_out(t['unknown_usage_rows']) for t in data['delegation_trees']])
     elif args.command == 'waste':
@@ -394,22 +396,31 @@ def _v2(args):
                           'account not in ledgers, route = provider is the finest grain; limits from flags or limits.json, else unknown'] +
                          [f"{route}: {n} used {attrib.used_text(w)}{_left_out(w['unknown_usage_calls'])} limit {w['limit']} pct {attrib.pct_text(w, 'pct_of_limit')} peak {_num(w['peak_in_data'])}"
                           for route, ws in data['routes'].items() for n, w in ws.items()])
-    if args.command != 'context':  # one call, not a total: it says itself when that call's size is unknown
-        from . import health
+    from . import health
 
-        window = since
-        if args.command in ('today', 'week'):
-            days = 1 if args.command == 'today' else 7
-            window = summary.calendar_bounds(days, now)[0] if args.calendar else now - days * 86400
-        elif args.command == 'windows':
-            window = now - 7 * 86400
-        read = ['agent:claude-code'] if getattr(args, 'source', None) == 'claude-code' else only  # what the report read
-        data, text = health.stamp(data, text, home, read, window, told=bool(lost))
+    window = since
+    if args.command in ('today', 'week'):
+        days = 1 if args.command == 'today' else 7
+        window = summary.calendar_bounds(days, now)[0] if args.calendar else now - days * 86400
+    elif args.command == 'windows':
+        window = now - 7 * 86400
+    elif args.command == 'context':
+        window = now - 86400  # one recent call: old gaps say nothing about it
+    read = ['agent:claude-code'] if getattr(args, 'source', None) == 'claude-code' else only  # what the report read
+    data, text = health.stamp(data, text, home, read, window, told=bool(lost))
     if lost:
         data = incomplete(data, lost)
         text = f"INCOMPLETE: the ledger of {', '.join(lost)} could not be read; every total below is a lower bound\n{text}"
     print(json.dumps(data, indent=2) if args.json else text)
     return 0
+
+
+def _warn_beside(found):
+    """The data line on stderr, for output that is data and has no place for it."""
+    from . import health
+
+    if warn := health.ledger_line(found):
+        print(f'tokenscope: {warn}', file=sys.stderr)
 
 
 def _export(args):
@@ -427,6 +438,9 @@ def _export(args):
             return 2
         since = (dt if dt.tzinfo else dt.replace(tzinfo=datetime.timezone.utc)).timestamp()
     rows = export.load_rows(sources.hermes_home(args.home), args.profile, since, args.all_outcomes)
+    from . import health
+
+    _warn_beside(health.trust(sources.hermes_home(args.home), args.profile, since))
     text = export.render(rows, args.format, args.include_session_ids)
     if not args.out:
         out = getattr(sys.stdout, 'buffer', None)
@@ -500,6 +514,10 @@ def _experiment(args, parser):
             home = sources.hermes_home(args.home)
             o, damaged = findings.conclude(home, e), findings.load(home)[1]
             _concluded(o)
+            from . import health
+
+            if o and (warn := health.line(health.trust(home))):  # a verdict was said: say what stands behind it
+                print(warn)
             if not o and damaged:
                 print(f'note: {damaged}. If this experiment was recorded against a finding, its result was not', file=sys.stderr)
             if 'result' not in e:  # kept with the experiment: the ledger will lose the calls behind it (`tokenscope history`)
@@ -520,8 +538,11 @@ def _experiment(args, parser):
             r = ex.report(e, sources.load_attempts(home), sources.load_sessions(home),
                           cfg.get('multipliers') or {}, home, control=args.control, now=now, tasks=tasks, outcomes_reason=why)
             fid = findings.of_experiment(home, e['name'])
-            print(json.dumps(dict(r, finding=fid) if fid else r, indent=2) if args.json else
-                  ex.render(r) + (f'\nFINDING: {fid} (`tokenscope optimise --explain {fid}`)' if fid else ''))
+            from . import health
+
+            r, text = health.stamp(dict(r, finding=fid) if fid else r, None if args.json else ex.render(r)
+                                   + (f'\nFINDING: {fid} (`tokenscope optimise --explain {fid}`)' if fid else ''), home)
+            print(json.dumps(r, indent=2) if args.json else text)
     except (ValueError, OSError, sqlite3.DatabaseError) as error:
         parser.error(str(error))
     return 0
@@ -626,8 +647,9 @@ def _days_arg(text):
 
 def _history_days(text):
     value = _positive_int(text)
-    if not 7 <= value <= 180:
-        raise argparse.ArgumentTypeError('must be an integer 7-180')
+    from .history import MAX_PERIOD, MIN_PERIOD
+    if not MIN_PERIOD <= value <= MAX_PERIOD:
+        raise argparse.ArgumentTypeError(f'must be an integer {MIN_PERIOD}-{MAX_PERIOD}')
     return value
 
 
@@ -809,8 +831,10 @@ def build_parser():
         if name in ('projects', 'windows', 'today', 'week', 'whatif', 'models', 'sessions', 'trend', 'anomalies', 'latency'):
             sub.add_argument('--multipliers', type=_num_map, default={}, help='JSON model-substring multipliers, e.g. {"opus": 1.67}')
         if name in ('tools', 'waste'):
-            sub.add_argument('--source', choices=('hermes', 'claude-code', 'all'), default='hermes',
-                             help='Hermes state.db (default), Claude Code (transcripts + the claude-code ledger, run `ingest claude-code` first), or both')
+            sub.add_argument('--source', choices=('hermes', 'claude-code', 'all'), default='all',
+                             help='tool results from: hermes (state.db), claude-code (transcripts, and only its ledger; run `ingest '
+                                  'claude-code` first), or all (default: every agent, and Claude Code transcripts only when this '
+                                  'home has ingested Claude Code, or with --claude-dir)')
             sub.add_argument('--claude-dir', type=Path, help='Claude Code transcripts (default: $CLAUDE_CONFIG_DIR/projects, else ~/.claude/projects)')
         if name == 'tools':
             sub.add_argument('--terminal', action='store_true', help='also list terminal calls by command family')
@@ -859,9 +883,10 @@ def build_parser():
     pf.add_argument('--multipliers', type=_num_map, default={}, help='JSON model-substring multipliers, e.g. {"opus": 1.67}')
     pf.add_argument('--json', action='store_true')
     pf.add_argument('--profile', action='append', help='only these profiles (default: all)')
-    pf.add_argument('--source', choices=('hermes', 'claude-code', 'all'), default='hermes',
-                    help='tool results from Hermes state.db (default), Claude Code transcripts, or both; '
-                         'claude-code also limits usage to agent:claude-code')
+    pf.add_argument('--source', choices=('hermes', 'claude-code', 'all'), default='all',
+                    help='tool results from Hermes state.db, Claude Code transcripts, or all (default: every agent, and '
+                         'transcripts only when this home has ingested Claude Code, or with --claude-dir); claude-code also '
+                         'limits usage to agent:claude-code')
     pf.add_argument('--claude-dir', type=Path, help='Claude Code transcripts (default: $CLAUDE_CONFIG_DIR/projects, else ~/.claude/projects)')
     pf.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
     cp = commands.add_parser('composition', help='what the context is made of: parts that repeat, break the cache, grow or show no use (read-only)')
@@ -900,8 +925,8 @@ def build_parser():
     hl = commands.add_parser('health', help='can this data be trusted? every ledger of the home, with reasons (read-only)')
     hl.add_argument('--days', type=_positive, default=7, help='window of the capability list (default 7)')
     hl.add_argument('--profile', action='append', help='only these profiles (default: all)')
-    hl.add_argument('--source', choices=('hermes', 'claude-code', 'all'), default='hermes',
-                    help='tool histories the capability list may read, as for optimise (default: hermes)')
+    hl.add_argument('--source', choices=('hermes', 'claude-code', 'all'), default='all',
+                    help='tool histories the capability list may read, as for optimise (default: all)')
     hl.add_argument('--claude-dir', type=Path, help='Claude Code transcripts, as for optimise')
     hl.add_argument('--home', type=Path, help='Hermes home (default: HERMES_HOME root, else %%LOCALAPPDATA%%/hermes or ~/.hermes)')
     hl.add_argument('--json', action='store_true', help='tokenscope.health.v1 JSON (schemas/health.json)')
@@ -1421,7 +1446,11 @@ def _dispatch(args, parser, ingest_timeout):
         _roll_history(args)
         previous, core.WRITER_TIMEOUT = core.WRITER_TIMEOUT, ingest_timeout  # a person is waiting: outwait a background ingest
         try:
-            return _ingest(args)
+            code = _ingest(args)
+            if not code and not getattr(args, 'dry_run', False):  # the first calls of a home: reports can name their projects from now on
+                from . import projects, sources
+                projects.make_key(sources.hermes_home(args.home))
+            return code
         finally:
             core.WRITER_TIMEOUT = previous
     if args.command == 'otlp-receiver':
@@ -1515,16 +1544,23 @@ def _dispatch(args, parser, ingest_timeout):
         elif args.command == 'cachebust':
             from .cachebust import render, report
 
+            from . import health
+
             data = report(db, args.ttl, args.min_lost)
+            data['data_trust'] = health.for_ledger(db)
             if not args.json:
-                print(render(data))
+                warn = health.ledger_line(data['data_trust'])
+                print(f'{warn}\n{render(data)}' if warn else render(data))
                 return 0
         elif args.command == 'context':
             from .context import inspect_fixture
 
             data = inspect_fixture(db)
         elif args.command == 'task':
+            from . import health
+
             rows = inspect_task(db, args.task_id)
+            _warn_beside(health.for_ledger(db))
             data = rows if args.action == 'export' else {'task_id': args.task_id, 'requests': rows}
         else:
             health = _health(db, doctor=args.command == 'doctor')
@@ -1537,6 +1573,10 @@ def _dispatch(args, parser, ingest_timeout):
             print(json.dumps(health, indent=2))
             return int(args.command == 'doctor' and (health['integrity'] != 'ok' or health.get('journal_mode') != 'wal'
                                                      or health.get('schema_version', 0) > LEDGER_SCHEMA_VERSION))
+        if args.command in ('stats', 'diagnose'):
+            from .health import for_ledger
+
+            data['data_trust'] = for_ledger(db)
     except (OSError, sqlite3.Error) as error:
         unavailable = {'error': 'ledger_unavailable', 'type': type(error).__name__}
         if args.command == 'doctor':

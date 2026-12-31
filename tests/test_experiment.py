@@ -39,8 +39,13 @@ def build(before_shape, after_shape, n_before=30, n_after=30, control=((1000, 0,
     return rows
 
 
-def rep(rows, tmp_path, exp=EXP, **kw):
-    return ex.report(exp, rows, {}, {}, tmp_path, now=T + 12 * DAY, **kw)
+def in_projects(rows, of=lambda sid: '/w/alpha'):
+    """What state.db says of the sessions of `rows`: the folder `of` gives each, None when it recorded none."""
+    return {r['session_id']: dict(model=None, cwd=of(r['session_id']), root=None, parent=None, started=None) for r in rows if r['session_id']}
+
+
+def rep(rows, tmp_path, exp=EXP, of=lambda sid: '/w/alpha', **kw):
+    return ex.report(exp, rows, in_projects(rows, of), {}, tmp_path, now=T + 12 * DAY, **kw)
 
 
 def test_normalisation_hand_computed(tmp_path):
@@ -218,6 +223,115 @@ def test_improved_downgraded_by_control_and_model_mix(tmp_path):
             r['model'] = 'other'
     shifted = rep(rows, tmp_path)
     assert shifted['verdict'] == 'inconclusive (model mix shifted)' and shifted['model_mix_flag']
+
+
+def test_a_model_that_drops_to_seventh_place_keeps_its_share(tmp_path):
+    """#221: each period kept six models, so one that went from 16% to 10% of the calls read as a shift of 16 points."""
+    shares = dict(b=(14, 14, 14, 14, 14, 14, 16), a=(15, 15, 15, 15, 15, 15, 10))
+    rows = build((1000, 0, 1000), (1000, 800, 0), n_before=50, n_after=50)
+    left = {side: iter([f'm{i}' for i, n in enumerate(shares[side]) for _ in range(n)]) for side in shares}
+    for r in rows:
+        if r['profile'] == 'p':
+            r['model'] = next(left[r['session_id'][0]])
+    r = rep(rows, tmp_path)
+    assert r['model_mix_shift_points'] == 6 and r['model_mix_flag'] is False and len(r['after']['model_mix']) == 7
+
+
+COST = dict(improved=((1000, 0, 1000), (1000, 800, 0)), worse=((1000, 800, 0), (1000, 0, 1000)), same=((1000, 0, 1000), (1000, 0, 1000)))
+
+
+@pytest.mark.parametrize('cost', COST)
+def test_other_projects_after_the_change_leave_no_answer(tmp_path, cost):
+    """#212: other work can make calls cheaper or dearer, or hide a change. The same calls in one project keep their answer."""
+    rows = build(*COST[cost])
+    alike, other = rep(rows, tmp_path), rep(rows, tmp_path, of=lambda sid: '/w/beta' if sid[0] == 'a' else '/w/alpha')
+    assert alike['verdict'].startswith(dict(same='no detectable change').get(cost, cost)) and alike['project_mix_flag'] is False
+    assert alike['project_mix_shift_points'] == 0 and 'project mix shifted 0 points' in alike['confounders']
+    for v in (other, other['vs_same_length'], other['vs_14d_baseline']):
+        assert v['verdict'] == ex.SHIFTED
+    assert (other['project_mix_flag'], other['project_mix_shift_points']) == (True, 100)
+    assert 'project mix shifted 100 points (>15: flagged)' in other['confounders'] and 'other work' in other['vs_same_length']['note']
+    assert any('different projects' in x for x in other['next']) and not any('revert' in x or 'run longer' in x for x in other['next'])
+    assert '/w/' not in json.dumps(other) and 'beta' not in json.dumps(other)
+    assert other['neutral_control']['verdict'] == 'no detectable change'  # its projects are the same
+
+
+def on_models(rows, moved=30, profile='p', side='a'):
+    """`rows`, with the first `moved` sessions of one side on another model."""
+    for r in rows:
+        if r['profile'] == profile and r['session_id'].lstrip('c')[0] == side and int(r['session_id'].lstrip('cab')) < moved:
+            r['model'] = 'other'
+    return rows
+
+
+@pytest.mark.parametrize('cost', COST)
+def test_other_models_after_the_change_leave_no_answer(tmp_path, cost):
+    """#220: as for other projects. A model that nobody meant to change can make calls dearer or cheaper, or hide a change."""
+    r = rep(on_models(build(*COST[cost])), tmp_path)
+    assert r['verdict'] == r['vs_same_length']['verdict'] == r['vs_14d_baseline']['verdict'] == ex.OTHER_MODELS and r['model_mix_flag']
+    assert any('different models' in x for x in r['next']) and not any('revert' in x or 'run longer' in x for x in r['next'])
+    alone = rep([x for x in on_models(build(*COST[cost])) if x['profile'] == 'p' and x['session_id'][0] == 'a'], tmp_path)
+    assert alone['verdict'] == 'too little data'  # a period without calls used no other model
+
+
+@pytest.mark.parametrize('moved, want', [(4, 'worse'), (5, ex.OTHER_MODELS)])  # of 30 sessions: 13.3 and 16.7 points
+def test_worse_has_the_model_threshold_of_improved(tmp_path, moved, want):
+    for side in 'ab':
+        assert rep(on_models(build(*COST['worse']), moved, side=side), tmp_path)['verdict'] == want
+
+
+def test_a_control_on_other_models_shows_no_direction(tmp_path):
+    rows = on_models(build(*COST['worse'], control=COST['worse']), profile='c')
+    r = rep(rows, tmp_path)
+    assert r['neutral_control']['verdict'] == ex.OTHER_MODELS and r['verdict'] == 'worse'
+
+
+@pytest.mark.parametrize('lever, tests', [
+    ('model-choice', True), ('default', True), ('smart_model_routing', True), ('route_to', True),
+    ('idle_compact_after_seconds', False), ('stable-prompt-prefix', False), ('remodelled-prompt', False)])
+def test_a_model_under_test_keeps_what_speaks_against_it(tmp_path, lever, tests):
+    """The shift is then the change itself. A saving is still not claimed: that needs both models on the same tasks."""
+    assert ex._tests_model(lever) is tests
+    of = {cost: rep(on_models(build(*COST[cost])), tmp_path, dict(EXP, lever=lever)) for cost in COST}
+    assert of['worse']['verdict'] == ('worse' if tests else ex.OTHER_MODELS)
+    assert of['same']['verdict'] == ('no detectable change' if tests else ex.OTHER_MODELS)
+    assert of['improved']['verdict'] == ex.OTHER_MODELS and any('tokenscope eval' in x for x in of['improved']['next']) is tests
+
+
+def test_the_model_lever_that_a_finding_suggests_is_known_as_one(tmp_path):
+    from tokenscope import findings
+    ex.start(tmp_path / 'x.json', 'e', 'model.default', 'now', None, None, tmp_path)
+    assert ex._tests_model(ex.find(tmp_path / 'x.json', 'e')['lever'])
+    assert [k for k, v in findings.LEVER.items() if ex._tests_model(v)] == ['R05'] and not any(map(ex._tests_model, ex.LEVER_KEYS))
+
+
+@pytest.mark.parametrize('moved, flagged', [(4, False), (5, True)])  # of 30 sessions: 13.3 and 16.7 points
+def test_a_project_mix_has_the_threshold_of_the_model_mix(tmp_path, moved, flagged):
+    for side in 'ab':
+        r = rep(build(*COST['improved']), tmp_path, of=lambda sid, side=side: '/w/beta' if sid[0] == side and int(sid[1:]) < moved else '/w/alpha')
+        assert r['project_mix_flag'] is flagged and (r['verdict'] == ex.SHIFTED) is flagged
+
+
+@pytest.mark.parametrize('unknown', ['a', 'b', 'ab'])
+def test_projects_that_are_not_recorded_limit_improved_and_nothing_else(tmp_path, unknown):
+    of = lambda sid: None if sid[0] in unknown else '/w/alpha'
+    r = rep(build(*COST['improved']), tmp_path, of=of)
+    assert r['vs_same_length']['verdict'] == 'improved (projects not known)'
+    assert r['verdict'] == 'improved per call (projects not known; quality not checked)'
+    assert r['project_mix_flag'] is None and r['project_mix_shift_points'] is None and 'not recorded' in r['vs_same_length']['note']
+    assert rep(build(*COST['worse']), tmp_path, of=of)['verdict'] == 'worse'
+    assert rep(build(*COST['same']), tmp_path, of=of)['verdict'] == 'no detectable change'
+
+
+def test_a_shift_that_the_unrecorded_projects_cannot_undo_is_a_shift(tmp_path):
+    """A fifth of each side is not recorded, and the rest moved from alpha to beta."""
+    r = rep(build(*COST['improved']), tmp_path, of=lambda sid: None if int(sid.strip('abc')) < 6 else f'/w/{sid[0]}')
+    assert r['verdict'] == ex.SHIFTED and r['project_mix_flag']
+
+
+def test_without_calls_on_one_side_no_project_shift_is_claimed(tmp_path):
+    r = rep(build(*COST['improved'], n_before=0), tmp_path)
+    assert r['verdict'] == 'too little data' and r['project_mix_flag'] is None and not any('project mix shifted' in x for x in r['confounders'])
 
 
 def test_compare_threshold_boundary_and_rebuild_guard():

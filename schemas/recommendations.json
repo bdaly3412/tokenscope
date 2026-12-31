@@ -7,7 +7,7 @@
   "required": ["schema", "label", "generated_at", "window_days", "source", "profiles", "observed", "coverage", "capabilities",
                "findings", "conclusion", "rule_errors", "notes"],
   "properties": {
-    "data_trust": {"type": "object", "description": "Whether the data behind this report has known gaps (docs/measurement.md, \"Data health\").", "required": ["state", "calls", "undated_calls", "unknown_usage_calls", "dropped_events", "unreadable_ledgers", "stored_from", "reasons"], "additionalProperties": false, "properties": {"state": {"enum": ["no_known_gaps", "partial", "unreadable", "no_data"]}, "calls": {"type": "integer", "minimum": 0}, "undated_calls": {"type": "integer", "minimum": 0}, "unknown_usage_calls": {"type": "integer", "minimum": 0}, "dropped_events": {"type": ["integer", "null"], "minimum": 0}, "unreadable_ledgers": {"type": "array", "items": {"type": "string"}}, "stored_from": {"type": "object", "description": "Ledgers that hold only a part of the window: name, and the time (epoch seconds) from which their calls are stored.", "additionalProperties": {"type": "number"}}, "reasons": {"type": "array", "items": {"type": "string"}}}},
+    "data_trust": {"type": "object", "description": "Whether the data behind this report has known gaps (docs/measurement.md, \"Data health\").", "required": ["state", "calls", "undated_calls", "unknown_usage_calls", "dropped_events", "unreadable_ledgers", "stored_from", "capture", "reasons"], "additionalProperties": false, "properties": {"state": {"enum": ["no_known_gaps", "partial", "unreadable", "no_data"]}, "calls": {"type": "integer", "minimum": 0}, "undated_calls": {"type": "integer", "minimum": 0}, "unknown_usage_calls": {"type": "integer", "minimum": 0}, "dropped_events": {"type": ["integer", "null"], "minimum": 0}, "unreadable_ledgers": {"type": "array", "items": {"type": "string"}}, "stored_from": {"type": "object", "description": "Ledgers that hold only a part of the window: name, and the time (epoch seconds) from which their calls are stored.", "additionalProperties": {"type": "number"}}, "capture": {"type": "object", "description": "Per ledger, whether every call was recorded: reconciled or known_gap by the source's own totals, else not_checked. Not the same as counters being filled in.", "additionalProperties": {"enum": ["reconciled", "known_gap", "not_checked"]}}, "reasons": {"type": "array", "items": {"type": "string"}}}},
     "schema": { "const": "tokenscope.recommendations.v1" },
     "label": { "type": "string" },
     "generated_at": { "type": "string" },
@@ -71,12 +71,13 @@
       }
     },
     "project": {
-      "description": "Present only with `--project`. Additive within v1. How the window's calls were attributed to projects; work with no recorded project is `unallocated` and never assigned. Labels are directory base names, never paths.",
+      "description": "Present only with `--project`. Additive within v1. How the window's calls were attributed to projects; work with no recorded project is `unallocated` and never assigned. Labels are directory base names, never paths, with `~` and the start of the identifier when several projects have the name.",
       "type": "object",
       "required": ["requested", "status", "attribution_sessions", "unallocated", "projects"],
       "properties": {
         "requested": { "type": "string" },
-        "status": { "enum": ["ok", "not_found", "attribution_unavailable"] },
+        "status": { "enum": ["ok", "not_found", "ambiguous", "attribution_unavailable"] },
+        "matches": { "description": "The projects that the requested name stands for. More than one: `ambiguous`, and no rule ran.", "type": "array", "items": { "type": "string" } },
         "attribution_sessions": {
           "type": "object",
           "required": ["explicit", "inferred", "unavailable"],
@@ -93,7 +94,7 @@
           "items": {
             "type": "object",
             "required": ["project", "attribution", "sessions", "calls"],
-            "properties": { "project": { "type": "string" }, "attribution": { "enum": ["explicit", "inferred"] }, "sessions": { "type": "integer" }, "calls": { "type": "integer" } }
+            "properties": { "project": { "type": "string" }, "project_id": { "type": ["string", "null"] }, "attribution": { "enum": ["explicit", "inferred"] }, "sessions": { "type": "integer" }, "calls": { "type": "integer" } }
           }
         }
       }

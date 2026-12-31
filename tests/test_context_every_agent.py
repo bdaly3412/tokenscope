@@ -88,6 +88,7 @@ AGENTS = [hermes, claude, codex, opencode]
 def where(tmp_path, monkeypatch):
     for name, folder in (('CLAUDE_CONFIG_DIR', 'claude'), ('CODEX_HOME', 'codex'), ('OPENCODE_DATA_DIR', 'opencode')):
         monkeypatch.setenv(name, str(tmp_path / folder))
+    monkeypatch.setattr(time, 'time', lambda: NOW)  # the CLI reads the clock itself: an age must not depend on how fast tests run
     return tmp_path, tmp_path / 'home'
 
 

@@ -5,7 +5,8 @@
 those and waits LIMIT seconds for it at most. It never raises and never fails the report: what it could not do is a
 ``state`` with the time the agent was last brought up to date. A slow ingest goes on by itself, so the next report has it.
 
-- Only an agent whose ledger notes an ingest from the folder in use now (``read`` in ``sdk.file_meta``). A demo, a ledger
+- Only an agent whose ledger notes an ingest from the folder in use now (``read`` in ``sdk.file_meta``). One of a version that
+  noted nothing is taken for one only when each of its sessions is in that folder and the home is the one in use. A demo, a ledger
   filled by the SDK, OTLP or Hermes, a copied home and one filled from another folder are left exactly as they are.
 - The lock is the one of ``tokenscope hook`` (hookrun.py). ``<agent>.auto`` beside it is JSON: when the last run started, how
   it ended, and when nothing new was last found.
@@ -19,7 +20,7 @@ import sys
 import threading
 import time
 from collections import Counter
-from contextlib import suppress
+from contextlib import closing, suppress
 from pathlib import Path
 
 from . import claudecode, codex, core, hookrun, opencode, sdk, sources
@@ -41,7 +42,7 @@ WHY = {
     'missing': 'its folder was not found',
     'other_folder': 'its calls came from another folder than the one in use now. Set {variable}, or run `tokenscope ingest {agent}` '
                     'to use this one',
-    'unlinked': 'run `tokenscope ingest {agent}` once to have it brought up to date automatically',
+    'unlinked': 'run `tokenscope ingest {agent}` once: it is not known which folder its calls came from',
 }
 TROUBLE = ('running', 'busy', 'failed', 'unreadable', 'read_only')  # what went wrong in this run, said even beside JSON
 
@@ -57,26 +58,46 @@ def enabled():
     return os.environ.get(SWITCH) != '0'
 
 
+def _files(agent, root):
+    return claudecode.transcripts(root) if agent == 'claude-code' else codex.session_files(root, Counter())
+
+
+def _sessions(agent, root, wanted):
+    """Whether the folder holds every one of these sessions: agents name them at random, so no other folder does."""
+    if agent == 'opencode':
+        found = set()
+        for path in opencode.databases(root, Counter()):
+            with closing(opencode._ro(path)) as db:
+                found.update(r[0] for r in db.execute('SELECT DISTINCT session_id FROM session_message'))
+    elif agent == 'codex':  # a rollout's name ends with its thread id
+        found = {s for p in _files(agent, root) for s in codex.endings(p)}
+    else:
+        found = {p.stem for p in _files(agent, root)}
+    return bool(wanted) and wanted <= found
+
+
 def _changed(home, agent, root):
     """Whether the folder holds a file that is not in the ledger as it is now."""
-    done, module = sdk.load_checkpoint(home, agent), AGENTS[agent][1]
-    if module is opencode:
+    done = sdk.load_checkpoint(home, agent)
+    if agent == 'opencode':
         found = opencode.marks(root, opencode.databases(root, Counter()))
     else:
-        files = (claudecode.transcripts(root) if module is claudecode else
-                 [p for p in codex.session_files(root, Counter()) if codex.readable(p)])
-        found = {sdk.file_key(p, root): sdk.file_mark(p) for p in files}
+        mark = codex.mark if agent == 'codex' else sdk.file_mark
+        found = {sdk.file_key(p, root): mark(p) for p in _files(agent, root) if agent != 'codex' or codex.readable(p)}
     return any(done.get(key) != mark for key, mark in found.items())
 
 
 class _Agent:
+    CALLS = 'FROM requests WHERE event_id >= ? AND event_id < ?'
+
     def __init__(self, home, name, ledger):
         self.home, self.name, self.ledger = home, name, ledger
         self.root, self.state, self.updated_at = AGENTS[name][1].default_dir().absolute(), None, None
         self.folder = sdk.folder_id(home, name, self.root)
+        self.range = (sdk.FILE_IDS[name], sdk.FILE_IDS[name][:-1] + '.')  # '.' follows '-'
         self.hooks = home / 'tokenscope' / 'hooks'
         self.lock, self.note = self.hooks / f'{name}.lock', self.hooks / f'{name}.auto'
-        self.proc, self.waited, self.changed = None, False, True
+        self.proc, self.waited, self.changed, self.ours = None, False, True, None
 
     def noted(self):
         try:
@@ -93,11 +114,9 @@ class _Agent:
         when that rules out an update."""
         with core.reader(self.ledger) as db:
             read = sdk.file_meta(db).get('read')
-            prefix = sdk.FILE_IDS[self.name]
-            if type(read) is not dict or not read:
-                self.state = 'unlinked'  # by a version that did not note the folder
-                return db.execute('SELECT 1 FROM requests WHERE event_id >= ? AND event_id < ? LIMIT 1',
-                                  (prefix, prefix[:-1] + '.')).fetchone() is not None
+            if type(read) is not dict or not read or not self.folder:
+                self.state = 'unlinked'  # by a version that did not note the folder, or the key of the note is gone
+                return db.execute(f'SELECT 1 {self.CALLS} LIMIT 1', self.range).fetchone() is not None
         if self.folder in read:
             times = [read[self.folder], self.noted().get('ok')]
         else:
@@ -106,6 +125,13 @@ class _Agent:
         if self.state is None and not self.root.exists():
             self.state = 'missing'
         return True
+
+    def link(self):
+        """Whether every session of the calls read from files is in the folder in use now, so that they came from there."""
+        with suppress(Exception):  # it stays unlinked
+            with core.reader(self.ledger) as db:
+                wanted = {r[0] for r in db.execute(f'SELECT DISTINCT session_id {self.CALLS} AND session_id IS NOT NULL', self.range)}
+            self.ours = _sessions(self.name, self.root, wanted)
 
     def rest(self, now):
         """Settle the state without looking at the files when that was done less than PAUSE ago."""
@@ -144,6 +170,7 @@ class _Agent:
                 if not self.changed:
                     self.nothing_new(now)
                     return
+            self.folder = self.folder or sdk.folder_id(self.home, self.name, self.root, create=True)
             self.write(tried=now)
             command = hookrun._python(hookrun._LOAD + 'from tokenscope.refresh import child; sys.exit(child(sys.argv[1:]))',
                                       'tokenscope.refresh')
@@ -177,20 +204,26 @@ def update(home, only=None, *, on=None, force=False, limit=None):
         agents = list(_agents(home, only))
     except Exception:  # noqa: BLE001 - never the reason a report fails
         return []
-    todo = []
+    todo, on = [], enabled() if on is None else on
+    own = on and os.path.realpath(home) == os.path.realpath(sources.hermes_home())  # another one may be a copy
     for a in agents:
-        if a.state is None and not (enabled() if on is None else on):
+        linking = a.state == 'unlinked' and own
+        if linking:
+            a.state = None
+        if a.state is None and not on:
             a.state = 'off'
         if a.state is None and not force:
             a.rest(now)
         if a.state is None:
-            todo.append((a, threading.Thread(target=a.check, daemon=True)))
-            todo[-1][1].start()
+            todo.append((a, linking, threading.Thread(target=a.link if linking else a.check, daemon=True)))
+            todo[-1][2].start()
     waiting = []
-    for a, thread in todo:  # listing a very large or slow folder must not hold the report: the ingest then does it
+    for a, linking, thread in todo:  # listing a very large or slow folder must not hold the report: the ingest then does it
         thread.join(max(0, half - time.monotonic()))
         due = a.updated_at is None or now - a.updated_at >= DAY  # once a day in any case: calls past their time are deleted
-        if thread.is_alive() or a.changed or due:
+        if linking and not a.ours:
+            a.state = 'unlinked'
+        elif thread.is_alive() or a.changed or due:
             waiting.append(a)
         else:
             a.nothing_new(now)
@@ -225,7 +258,7 @@ def child(argv):
     core.WRITER_TIMEOUT = LIMIT  # a person's ingest or a hook may hold the ledger for a moment
     try:
         a = _Agent(home, name, sdk.ledger_path(home, name))
-        a.root, a.folder = root, sdk.folder_id(home, name, root)
+        a.root, a.folder = root, sdk.folder_id(home, name, root, create=True)
         from . import history
 
         with suppress(Exception):  # before an ingest deletes calls past their time; it never stops one

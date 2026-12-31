@@ -1,13 +1,17 @@
 """CLI, dashboard and MCP say the same about one agent's tool output (#194): one scenario per agent, on synthetic data."""
 
 import json
+import os
 import shutil
 import sqlite3
 import time
+from unittest import mock
 
 import pytest
 
-from tokenscope import core, mcpserver, webdash
+from tokenscope import claudecode, core, mcpserver, webdash
+from tokenscope import codex as codex_reader
+from tokenscope import opencode as opencode_reader
 from tokenscope.cli import main
 
 T0 = time.time() - 3600
@@ -199,3 +203,125 @@ def test_unread_tool_output_is_not_checked_never_none(world, capsys, agent):
     assert doc['coverage']['tool_output'] == unread and 'not checked' in doc['notes'][0]
     assert main(['profile', '--home', str(home), '--source', 'all', '--profile', name]) == 0
     assert 'REPEATED FILE READS: not checked' in capsys.readouterr().out
+
+
+def budget_check(capsys, home, name, limit):
+    code = main(['check', '--home', str(home), '--profile', name, '--max-waste-per-day', str(limit), '--strict', '--json'])
+    return code, json.loads(capsys.readouterr().out)['rules'][0]
+
+
+@pytest.mark.parametrize('agent', AGENTS)
+def test_today_week_check_and_whatif_count_the_same_waste(world, capsys, agent):
+    home, _ = world
+    name = AGENTS[agent]
+    flags = ('--home', str(home), '--profile', name)
+    for command, days in (('today', '1'), ('week', '7')):
+        waste = waste_of(cli(capsys, 'waste', *flags, '--source', 'all', '--days', days)['findings'])
+        report = cli(capsys, command, *flags)
+        assert waste_of(report['waste']) == waste and report['tool_output'] == {'status': 'checked', 'not_checked': []}
+    total = sum(t for k, _, t in waste_of(cli(capsys, 'waste', *flags, '--source', 'all', '--days', '1')['findings'])
+                if not k.startswith('unreferenced'))
+    code, rule = budget_check(capsys, home, name, 1)
+    assert (code, rule['status'], rule['observed']) == (1, 'breach', total)
+    within = budget_check(capsys, home, name, total * 2)[1]  # an hour of record cannot confirm a day, but it was measured
+    assert (within['state'], within['observed']) == ('insufficient_coverage', total)
+    sim = cli(capsys, 'whatif', *flags)
+    assert sim['tool_output']['status'] == 'checked'
+    assert next(p for p in sim['policies'] if p['policy'] == 'clip results to 2K')['total'] != 0  # the results were there to clip
+
+
+@pytest.mark.parametrize('agent', AGENTS)
+def test_the_other_reports_say_not_checked(world, capsys, agent):
+    home, dirs = world
+    if agent == 'hermes':
+        (home / 'state.db').unlink()
+    else:
+        shutil.rmtree(dirs['claude' if agent == 'claude-code' else agent])
+    name = AGENTS[agent]
+    flags = ('--home', str(home), '--profile', name)
+    for command in ('today', 'week'):
+        assert cli(capsys, command, *flags)['tool_output'] == {'status': 'not_checked', 'not_checked': [name]}
+        assert main([command, *flags]) == 0
+        text = capsys.readouterr().out
+        assert 'waste:   not checked' in text and 'none found' not in text and 'tool re-read (est. tokens): not checked' in text
+        assert 'FIRST: no waste finding in what was read' in text
+    code, rule = budget_check(capsys, home, name, 10**9)
+    assert (code, rule['status'], rule['observed']) == (4, 'unknown', None)
+    assert (agent if agent != 'hermes' else 'state.db') in rule['reason']
+    assert budget_check(capsys, home, name, 1)[1]['status'] == 'unknown'  # nothing was seen that could prove a breach
+    assert main(['budgets', 'suggest', *flags, '--days', '3', '--json']) in (0, 3)
+    detail = json.loads(capsys.readouterr().out)['rules']
+    assert next(r for r in detail if r['key'] == 'max_waste_tokens_per_day')['periods_used'] == 0
+    clip = next(p for p in cli(capsys, 'whatif', *flags)['policies'] if p['policy'] == 'clip results to 2K')
+    assert clip['total'] is None and clip['by_profile'][name] is None
+    assert main(['whatif', *flags]) == 0
+    assert 'not checked' in capsys.readouterr().out
+
+
+def test_the_other_reports_leave_your_transcripts_alone_in_a_separate_home(world, tmp_path, capsys):
+    home = tmp_path / 'other'
+    hermes(home)
+    for command in ('today', 'week'):
+        big = next(w for w in cli(capsys, command, '--home', str(home))['waste'] if w['kind'] == 'results_over_20k_tokens')
+        assert big['count'] == READS
+    total = sum(f['tokens'] for f in cli(capsys, 'waste', '--home', str(home))['findings'] if not f.get('heuristic'))
+    assert budget_check(capsys, home, 'default', 1)[1]['observed'] == total
+    with mock.patch.object(claudecode, 'load_tool_results', side_effect=AssertionError('read your transcripts')):
+        for command in (['today'], ['week'], ['whatif'], ['check', '--max-waste-per-day', '1'], ['budgets', 'suggest']):
+            assert main([*command, '--home', str(home)]) in (0, 1, 3)
+
+
+def test_old_codex_and_opencode_history_is_not_parsed_for_a_short_window(world):
+    _, dirs = world
+    since = time.time() - 7200
+    old = time.time() - 40 * 86400
+    rollout = next(dirs['codex'].rglob('*.jsonl'))
+    os.utime(rollout, (old, old))
+    assert codex_reader.load_tool_results(dirs['codex'], {'codex-session'}, since) == ([], set())
+    assert codex_reader.load_tool_results(dirs['codex'], {'codex-session'})[1] == {'codex-session'}  # no window: all of it
+    with sqlite3.connect(dirs['opencode'] / 'opencode.db') as db:
+        db.execute('UPDATE session_message SET time_created = ?', (int(old * 1000),))
+    assert opencode_reader.load_tool_results(dirs['opencode'], {'ses_parity'}, since) == ([], set())
+
+
+def test_an_old_parent_is_still_read_when_a_codex_fork_copies_it(world):
+    """Skipping files by their time must not let a fork's copies of its parent's results be counted as its own."""
+    _, dirs = world
+    parent = next(dirs['codex'].rglob('*.jsonl'))
+    lines = [json.loads(x) for x in parent.read_text(encoding='utf-8').splitlines()]
+    old = time.time() - 40 * 86400
+    stamp = time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime(old))
+    jsonl(parent, [dict(x, timestamp=stamp) for x in lines])
+    os.utime(parent, (old, old))
+    meta = {'timestamp': iso(0), 'type': 'session_meta', 'payload': {'id': 'fork-session', 'source': 'exec'}}
+    jsonl(parent.with_name('rollout-y-fork-session.jsonl'), [meta, *lines])
+    rows, read = codex_reader.load_tool_results(dirs['codex'], {'codex-session', 'fork-session'}, time.time() - 7200)
+    assert rows == [] and read == {'codex-session', 'fork-session'}
+
+
+@pytest.mark.parametrize('agent', AGENTS)
+def test_waste_tools_profile_and_health_read_every_agent_without_source(world, capsys, agent):
+    home, _ = world
+    flags = ('--home', str(home), '--profile', AGENTS[agent])
+    for command in ('waste', 'tools', 'profile'):
+        assert cli(capsys, command, *flags) == cli(capsys, command, *flags, '--source', 'all'), command
+    assert cli(capsys, 'waste', *flags)['tool_output']['status'] == 'checked'
+    assert cli(capsys, 'tools', *flags)['tool_results'] == READS
+    assert cli(capsys, 'profile', *flags)['waste']['tool_output']['status'] == 'checked'
+    kinds = cli(capsys, 'health', *flags)['capabilities']
+    assert kinds == cli(capsys, 'health', *flags, '--source', 'all')['capabilities']
+    if agent != 'hermes':
+        assert kinds != cli(capsys, 'health', *flags, '--source', 'hermes')['capabilities']
+
+
+def test_the_defaults_leave_your_transcripts_alone_unless_named(world, tmp_path, capsys):
+    """profile counts every agent's usage by default, and a separate home reads transcripts only when told where."""
+    home, dirs = world
+    assert set(cli(capsys, 'profile', '--home', str(home))['profiles']) == set(AGENTS.values())  # usage is not limited
+    other = tmp_path / 'other'
+    hermes(other)
+    with mock.patch.object(claudecode, 'load_tool_results', side_effect=AssertionError('read your transcripts')):
+        for command in ('waste', 'tools', 'profile', 'health'):
+            cli(capsys, command, '--home', str(other))
+    assert cli(capsys, 'tools', '--home', str(other))['tool_results'] == READS
+    assert cli(capsys, 'tools', '--home', str(other), '--claude-dir', str(dirs['claude']))['tool_results'] == 2 * READS

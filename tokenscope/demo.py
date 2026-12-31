@@ -192,6 +192,7 @@ def generate(out, seed=7, days=5, end=FIXED_END, anchor='--anchor fixed'):
 
 
 MANIFEST = ('README.txt', 'state.db', 'tokenscope/ledger.sqlite3', 'tokenscope/ledger-history.sqlite3', 'tokenscope/outcomes.jsonl',
+            'tokenscope/project.key',  # not written here: `history update` on a demo makes one
             *(f'profiles/{p}/{n}' for p, *_ in PROFILES[1:]
               for n in ('state.db', 'tokenscope/ledger.sqlite3', 'tokenscope/ledger-history.sqlite3')))
 SUFFIXES = ('', '-wal', '-shm', '-journal')

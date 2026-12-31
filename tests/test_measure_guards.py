@@ -149,6 +149,9 @@ def test_budget_suggestion_leaves_out_days_with_an_unreported_cache_write(tmp_pa
         led.ok('s', now - k * DAY - 600, usage(1000))
     led.ok('s', now - 500, dict(prompt_tokens=90_000, input_tokens=90_000, output_tokens=1))
     led.write()
+    with sqlite3.connect(home / 'state.db') as db:  # readable, with no tool result: without it no day's waste is known
+        db.execute('CREATE TABLE messages (session_id, role, content, tool_call_id, tool_calls, tool_name, timestamp,'
+                   ' id INTEGER PRIMARY KEY)')
     values, _, unknown = budgets.observe(home, None, now, 3)['max_waste_tokens_per_day']
     assert (len(values), unknown) == (2, 1)
 

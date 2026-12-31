@@ -51,6 +51,7 @@
         "dropped_events",
         "unreadable_ledgers",
         "stored_from",
+        "capture",
         "reasons"
       ],
       "additionalProperties": false,
@@ -95,6 +96,17 @@
           "description": "Ledgers that hold only a part of the window: name, and the time (epoch seconds) from which their calls are stored. Empty here: this view has no window.",
           "additionalProperties": {
             "type": "number"
+          }
+        },
+        "capture": {
+          "type": "object",
+          "description": "Per ledger, whether every call was recorded, by the source's own totals. Not the same as counters being filled in.",
+          "additionalProperties": {
+            "enum": [
+              "reconciled",
+              "known_gap",
+              "not_checked"
+            ]
           }
         },
         "reasons": {
@@ -192,6 +204,7 @@
         "counter_coverage",
         "contradictory_cache_rows",
         "last_successful_ingestion_at",
+        "brought_up_to_date_at",
         "first_call_at",
         "last_call_at",
         "calls_last_24h",
@@ -199,7 +212,8 @@
         "unknown_usage_calls",
         "dropped_events",
         "duplicate_events",
-        "pruned_rows"
+        "pruned_rows",
+        "capture"
       ],
       "additionalProperties": false,
       "properties": {
@@ -259,6 +273,13 @@
           ],
           "description": "When TokenScope last accepted a write; null when not recorded."
         },
+        "brought_up_to_date_at": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "When an ingest last took in every new file of the agent's folder, or found none; null when unknown and for ledgers that are not filled from files."
+        },
         "first_call_at": {
           "type": [
             "number",
@@ -314,6 +335,65 @@
             "null"
           ],
           "minimum": 0
+        },
+        "capture": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "Whether every call was recorded. null when the ledger could not be read.",
+          "required": [
+            "state",
+            "sessions",
+            "sessions_with_gap",
+            "sessions_not_checked",
+            "missing_tokens"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "state": {
+              "enum": [
+                "reconciled",
+                "known_gap",
+                "not_checked"
+              ]
+            },
+            "sessions": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0,
+              "description": "null for a source without totals of its own."
+            },
+            "sessions_with_gap": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0,
+              "description": "Sessions whose own total holds more than their recorded calls."
+            },
+            "sessions_not_checked": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0,
+              "description": "Sessions with calls that were not compared."
+            },
+            "missing_tokens": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "description": "What the totals hold beyond the recorded calls. null when some of it has no known size, or nothing was compared.",
+              "additionalProperties": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
         }
       }
     }

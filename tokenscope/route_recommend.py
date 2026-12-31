@@ -336,5 +336,8 @@ def run(args):
     except (InputError, outcomes.InputError, OSError) as e:
         print(f'tokenscope route: {e}', file=sys.stderr)
         return 3
-    print(json.dumps(d, indent=2) if args.json else render(d))
+    from . import health
+
+    d, text = health.stamp(d, None if args.json else render(d), home, args.profile)
+    print(json.dumps(d, indent=2) if args.json else text)
     return 0
