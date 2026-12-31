@@ -476,6 +476,22 @@ def test_load_tool_results_call_in_other_session_and_boundary(tmp_path):
     assert rows['terminal']['later_calls'] == 0 and rows['terminal']['bounded'] is False and rows['terminal']['family'] == 'other'
 
 
+def test_deeply_nested_tool_arguments_do_not_stop_the_report(tmp_path, capsys):
+    """A model writes its tool arguments, so one odd call must cost its own file name and nothing else."""
+    home = make_home(tmp_path)
+    deep = '[' * 200_000 + ']' * 200_000
+    inner = json.dumps([{'id': 'deep', 'function': {'name': 'read_file', 'arguments': deep}}])
+    with sqlite3.connect(home / 'state.db') as c:
+        before = c.execute('SELECT max(timestamp) FROM messages').fetchone()[0] or NOW
+        for said in (deep, inner):
+            c.execute("INSERT INTO messages (session_id, role, content, tool_calls, timestamp) VALUES ('odd', 'assistant', '', ?, ?)", (said, before))
+        c.execute("INSERT INTO messages (session_id, role, content, tool_call_id, tool_name, timestamp) "
+                  "VALUES ('odd', 'tool', 'text', 'deep', 'read_file', ?)", (before,))
+    from tokenscope.sources import load_tool_results
+    assert [(r['tool'], r['path']) for r in load_tool_results(home) if r['session'] == 'odd'] == [('read_file', None)]
+    assert main(['tools', '--home', str(home)]) == 0 and 'read_file' in capsys.readouterr().out
+
+
 def test_load_tool_results_same_call_id_in_two_sessions_prefers_own_session(tmp_path):
     import sqlite3
     home = tmp_path / 'h'

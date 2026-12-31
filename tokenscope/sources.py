@@ -1038,7 +1038,7 @@ def _load_tool_results(home, only=None, since=None, big_tokens=20_000, read=None
                                     if live_session:
                                         args[sid, key] = path.replace('\\', '/')
                                     last(args_any, key, at, path.replace('\\', '/'))
-                except (ValueError, TypeError, AttributeError):
+                except (ValueError, TypeError, AttributeError, RecursionError):  # a model may nest its arguments as deep as it likes
                     return
 
             def assistant_groups():
