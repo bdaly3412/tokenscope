@@ -21,9 +21,10 @@ TokenScope reads the history of Claude Code, Codex and OpenCode, records Hermes 
 The foundation for everything else. Without a trustworthy quality signal, efficiency cannot be judged.
 
 - **Outcome signals.** *Shipped as `tokenscope outcome` and `outcomes` ([docs](docs/outcomes.md)).* Capture task success from tests, exit codes, user accept/reject and other verifiable results, building on the existing cost-per-verified-success report.
+- **Efficiency over time.** *On `main`: `tokenscope history` ([docs](docs/history.md)).* Whether the agent is more efficient than last month, from daily sums that outlive the ledger.
 - **Quality-adjusted cost benchmarks.** Cost per successful task, per accepted change and per quality point, with confidence intervals and sample sizes. Small samples are flagged, not hidden.
-- **Automated cost anomaly detection.** Extend current anomaly reports with seasonal baselines, per-project thresholds and alerting hooks, plus a quality-aware view (a cost spike with no quality gain is different from one with).
-- **Inference latency analysis.** Time to first token, decode throughput and queueing, separated from provider and network effects, so latency can be weighed against cost and quality.
+- **Automated cost anomaly detection.** *Shipped as `tokenscope anomalies` ([docs](docs/anomalies.md)).* Seasonal baselines, per-project thresholds and an exit code for alerting, plus a quality-aware view (a cost spike with no quality gain is different from one with).
+- **Inference latency analysis.** *Shipped as `tokenscope latency` ([docs](docs/latency.md)), where the source records timing; queueing is not separated.* Time to first token, decode throughput and queueing, separated from provider and network effects, so latency can be weighed against cost and quality.
 
 ## Phase 2: Standard plumbing
 
@@ -33,7 +34,7 @@ The foundation for everything else. Without a trustworthy quality signal, effici
 
 ## Phase 3: Counterfactuals and optimisation experiments
 
-- **Evidence-based recommendations.** *Shipped as `tokenscope optimise` ([docs](docs/recommendations.md)).* Pulls the reports below into ranked findings, each with an evidence level, its risks and a verification plan. It never changes configuration. Still to come: semantic-cache candidates in the fast report (R11), latency-aware findings, workload-normalised anomalies, and Codex/OpenCode adapters feeding the same snapshot.
+- **Evidence-based recommendations.** *Shipped as `tokenscope optimise` ([docs](docs/recommendations.md)).* Pulls the reports below into ranked findings, each with an evidence level, its risks and a verification plan. It never changes configuration. It includes latency (R13) and one workload over time (R16), and reads Codex and OpenCode too. Still to come: semantic-cache candidates in the fast report (R11).
 
 These need Phase 1 outcome data and Phase 2 replay to be credible.
 
