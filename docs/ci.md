@@ -80,7 +80,7 @@ A pull request can edit these rules, because GitHub takes the workflow from the 
 ## When something fails
 
 - **`check`**: lint, a broken CI rule or a documentation test. The log says which.
-- **`test`**: the log ends with the failed tests. To repeat a shard: `python -m pytest -n 4 --shard 1of2`. For one test, drop both options.
+- **`test`**: the log ends with the failed tests. To repeat a shard: `python -m pytest -n 4 --shard 1of2`. For one test, drop both options. Their names and messages are also annotations on the run, the first ten of each job, which can be read without signing in.
 - **`ci-ok` alone**: a test ran nowhere, a report is missing, or a job did not follow the plan. The error names it.
 - **No runner, a lost runner, a failed download**: infrastructure. The job has no failed test. Re-run the failed jobs.
 
