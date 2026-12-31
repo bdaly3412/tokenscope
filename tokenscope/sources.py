@@ -334,7 +334,7 @@ def _each_state(home, only=None, *, strict=False):
             continue
 
 
-def load_sessions(home, only=None, dirs=None, *, strict=False):
+def load_sessions(home, only=None, dirs=None, *, strict=False, rows=None, folders=True):
     """session_id -> dict(profile, model, cwd, root, parent, started) merged over state.db files. Default: all profiles,
     unfiltered (delegation trees cross profiles). With `only` (profile names), just those profiles' state.db files are
     opened: the dashboard uses it so one profile's page never shows another's model or project metadata. `started` is
@@ -343,6 +343,8 @@ def load_sessions(home, only=None, dirs=None, *, strict=False):
     Sessions of ingested agents get an entry from the agent's own files (``dirs``: {agent: directory}, else its default):
     cwd, the parent it names, and ``parent_known`` (the files could say whether there is one). Held in memory only.
     ``projects.of(result)`` tells the project of each.
+    A report that uses the metadata of its own calls only passes them as ``rows``, and one that needs no folder or parent,
+    only the model, passes ``folders=False``: then an agent's files are not opened for sessions that could not matter.
     Strict exposure capture reads Hermes state.db metadata only (the source of its tool rows), propagating read failures."""
     from .projects import Sessions  # it reads a key through cachebust, which imports this module
 
@@ -376,7 +378,14 @@ def load_sessions(home, only=None, dirs=None, *, strict=False):
             continue
     if strict:
         return meta
+    seen = None if rows is None else {r['session_id'] for r in rows}
     for agent, wanted in agent_sessions(home, only).items():
+        if not folders:  # an agent's files name no model, but an id Hermes also has stops being known by either
+            wanted = {s for s in wanted if s in meta}
+        elif seen is not None and agent == 'claude-code':  # one file a session, and none names a parent to follow
+            wanted &= seen
+        if not wanted:
+            continue
         try:
             mod = _adapter(agent)
             found = mod.session_meta(mod.default_dir((dirs or {}).get(agent)), wanted)

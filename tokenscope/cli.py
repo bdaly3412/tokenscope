@@ -366,7 +366,7 @@ def _v2(args):
 
         rows = sources.load_requests(home, only, since)
         results, read = sources.load_outputs(home, only, since)
-        data = whatif.whatif(rows, results, sources.load_sessions(home), args.days, multipliers=mult,
+        data = whatif.whatif(rows, results, sources.load_sessions(home, folders=False), args.days, multipliers=mult,
                              summary=args.summary_tokens, refetch=args.refetch, rewrite_base=args.rewrite_base, read=read)
         text = whatif.render(data)
     elif args.command == 'compress-audit':
@@ -377,7 +377,8 @@ def _v2(args):
     elif args.command in ('models', 'sessions', 'trend'):
         from . import breakdown as bd
 
-        rows, meta = sources.load_attempts(home, only, now - (args.days + 1) * 86400), sources.load_sessions(home)
+        rows = sources.load_attempts(home, only, now - (args.days + 1) * 86400)
+        meta = sources.load_sessions(home, rows=rows, folders=args.command == 'sessions')
         if args.command == 'models':
             data = bd.models_report([r for r in rows if r['started_at'] >= since], meta, mult)
         elif args.command == 'sessions':
@@ -425,11 +426,11 @@ def _v2(args):
 
         left = collections.Counter()
         rows = sources.load_latency_rows(home, only, now - args.days * 86400, left)
-        data = latency.report(rows, sources.load_sessions(home), args.by, mult, args.days, left['auxiliary'])
+        data = latency.report(rows, sources.load_sessions(home, folders=False), args.by, mult, args.days, left['auxiliary'])
         text = latency.render(data)
     elif args.command == 'projects':
-        data = attrib.projects_report(sources.load_attempts(home, only, since), sources.load_sessions(home),
-                                      multipliers=mult)
+        rows = sources.load_attempts(home, only, since)
+        data = attrib.projects_report(rows, sources.load_sessions(home, rows=rows), multipliers=mult)
         text = '\n'.join([f"weighted units ({data['label']}); model multipliers: {mult or 'none configured'}"] +
                          [f"{p['project']:<34} sessions {p['sessions']:>4}  raw {_num(p['raw_tokens']):>12}  "
                           f"weighted {figure(p['weighted'], p['unknown_usage_rows']):>12}" + _left_out(p['unknown_usage_rows'])
@@ -458,7 +459,7 @@ def _v2(args):
     else:
         limits = {k: v for k, v in (('5h', args.limit_5h), ('week', args.limit_week)) if v}
         data = attrib.windows_report(sources.load_attempts(home, only, now - 7 * 86400), now, limits, multipliers=mult,
-                                     meta=sources.load_sessions(home), route_limits=cfg.get('routes'))
+                                     meta=sources.load_sessions(home, folders=False), route_limits=cfg.get('routes'))
         text = '\n'.join([f"weighted units ({data['label']}); reserve {data['interactive_reserve']:.0%} for interactive; "
                           'account not in ledgers, route = provider is the finest grain; limits from flags or limits.json, else unknown'] +
                          [f"{route}: {n} used {attrib.used_text(w)}{_left_out(w['unknown_usage_calls'])} limit {w['limit']} pct {attrib.pct_text(w, 'pct_of_limit')} peak {_num(w['peak_in_data'])}"
@@ -1420,6 +1421,10 @@ def main(argv=None, *, ingest_timeout=10.0):
 
 
 def _main(argv, ingest_timeout):
+    if argv is None:  # a real command line, not a host or a test calling in: it may start processes
+        from . import fanout
+
+        fanout.enable()
     argv = sys.argv[1:] if argv is None else list(argv)
     if argv[:1] == ['statusline']:  # runs on every Claude Code prompt: skip the ~80 ms full parser build
         from . import statusline

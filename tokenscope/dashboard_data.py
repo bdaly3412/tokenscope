@@ -54,16 +54,16 @@ def overview(home, only=None, days=7, now=None):
                 stored_from={name: time.strftime('%Y-%m-%d', time.gmtime(t)) for name, t in short.items()})
 
 
-def _breakdown(home, only, days, now, pad=0):
+def _breakdown(home, only, days, now, pad=0, *, folders=True):
     """(rows from the last `days` (+pad) days, session meta, config multipliers) for the breakdown routes."""
     now = now or time.time()
     cfg = sources.load_config(home)
-    return (sources.load_attempts(home, _only(only), now - (days + pad) * 86400), sources.load_sessions(home, _only(only)),
-            cfg.get('multipliers'), now)
+    rows = sources.load_attempts(home, _only(only), now - (days + pad) * 86400)
+    return rows, sources.load_sessions(home, _only(only), folders=folders), cfg.get('multipliers'), now
 
 
 def models(home, only=None, days=7, now=None):
-    rows, meta, mult, now = _breakdown(home, only, days, now)
+    rows, meta, mult, now = _breakdown(home, only, days, now, folders=False)
     # `weights`: how weighted units are formed, so the page can explain the metric without hard-coding it
     d = dict(breakdown.models_report(rows, meta, mult), days=days, weights=dict(DEFAULT_WEIGHTS), model_multipliers=bool(mult))
     return incomplete(d, sources.unreadable(home, _only(only)))
@@ -77,7 +77,7 @@ def sessions(home, only=None, days=7, now=None, *, profile_calls=False):
 
 def trend(home, only=None, days=14, now=None, *, detail=False):
     """`detail` adds usage by agent and cache reuse to each day (breakdown.trend_report)."""
-    rows, meta, mult, now = _breakdown(home, only, days, now, pad=1)
+    rows, meta, mult, now = _breakdown(home, only, days, now, pad=1, folders=False)
     d = breakdown.trend_report(rows, meta, days, now, mult, covered_from=sources.profile_starts(home, _only(only)), detail=detail)
     return incomplete(d, sources.unreadable(home, _only(only)))
 
@@ -165,7 +165,7 @@ def windows(home, only=None, now=None):
     now = now or time.time()
     cfg = sources.load_config(home)
     d = attrib.windows_report(sources.load_attempts(home, _only(only), now - 7 * 86400), now,
-                              multipliers=cfg.get('multipliers'), meta=sources.load_sessions(home, _only(only)),
+                              multipliers=cfg.get('multipliers'), meta=sources.load_sessions(home, _only(only), folders=False),
                               route_limits=cfg.get('routes'))
     out = dict(label=d['label'], interactive_reserve=d['interactive_reserve'], routes=d['routes'],
                note='limit is "unknown" unless set in limits.json; account is not recorded, route = provider')
@@ -213,7 +213,7 @@ def recommendations(home, only=None, days=7, now=None, context=True):
     def add(slot, kind, title, evidence, action, confidence):
         recs[slot] = dict(kind=kind, title=title, evidence=evidence, action=action, confidence=confidence)
 
-    proj = attrib.projects_report(rows, sources.load_sessions(home, _only(only)), top=None, multipliers=cfg.get('multipliers'))
+    proj = attrib.projects_report(rows, sources.load_sessions(home, _only(only), rows=rows), top=None, multipliers=cfg.get('multipliers'))
     mine = next((p for p in proj['projects'] if p['project'] == attrib.NO_PROJECT), None)
     # "most" must hold for the least these chats used against the most every other call allows, those of no project included
     rest = [_ends(p) for p in (*proj['projects'], proj.get('unattributed')) if p and p is not mine]
