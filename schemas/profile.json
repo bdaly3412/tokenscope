@@ -74,6 +74,7 @@
       "type": "object",
       "required": ["findings", "heuristic_note"],
       "properties": {
+        "tool_output": {"type": "object", "description": "Whether the tool output behind these calls was read. Where it was not, finding nothing about tool results does not mean there is nothing.", "required": ["status", "not_checked"], "properties": {"status": {"enum": ["checked", "partial", "not_checked", "no_calls"]}, "not_checked": {"type": "array", "items": {"type": "string"}}}},
         "findings": { "type": "array", "items": { "$ref": "#/$defs/finding" } },
         "heuristic_note": { "type": "string" }
       }

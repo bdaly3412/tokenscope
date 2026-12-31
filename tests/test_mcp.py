@@ -69,7 +69,7 @@ def test_tools_list_schemas_and_annotations(home):
         assert (s['properties']['days']['minimum'], s['properties']['days']['maximum']) == (1, cap)
     props = {t['name']: t['inputSchema']['properties'] for t in tools}
     assert props['expensive_sessions']['limit']['maximum'] == 50
-    assert props['usage_summary']['agent']['enum'] == ['all', 'hermes', 'claude-code', 'codex']
+    assert props['usage_summary']['agent']['enum'] == ['all', 'hermes', 'claude-code', 'codex', 'opencode']
     assert 'agent' not in props['compare_agents']
 
 

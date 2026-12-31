@@ -221,16 +221,14 @@ def _scope_to_db(args):
     return False
 
 
-def _tool_results(args, home, only, since, big=20_000):
-    """Tool results from the chosen --source (Hermes state.db, Claude Code transcripts, or both)."""
-    from . import claudecode, sources
+def _tool_results(args, home, only, since, rows, big=20_000):
+    """(tool results from the chosen --source, whether the output behind `rows` was read)."""
+    from . import sources
 
-    out = sources.load_tool_results(home, only, since, big) if args.source in ('hermes', 'all') else []
-    if args.source in ('claude-code', 'all'):
-        out += claudecode.load_tool_results(claudecode.default_dir(args.claude_dir), since, big)
-    if args.source == 'all':  # Codex and OpenCode, for the sessions their ledgers hold
-        out += sources.load_agent_tool_results(home, only, since, big)
-    return out
+    out, read = sources.load_outputs(home, only, since, big, args.source, args.claude_dir)
+    if args.source == 'claude-code':
+        rows = [r for r in rows if r['profile'] == 'agent:claude-code']
+    return out, sources.output_coverage(rows, read)
 
 
 def _ago(seconds):
@@ -280,8 +278,8 @@ def _v2(args):
         data = summary.context_meter(home, only, now)
         text = _context_text(data)
     elif args.command == 'tools':
-        results = _tool_results(args, home, only, since)
-        data = attrib.tools_report(results)
+        results, cov = _tool_results(args, home, only, since, sources.load_attempts(home, only, since))
+        data = dict(attrib.tools_report(results), tool_output=cov)
         text = '\n'.join([f"tool results: {data['tool_results']:,}; upper bound for "
                           f"{data['tool_results'] - data['bounded_results']:,}/{data['tool_results']:,} results; {data['note']}"] +
                          [f"cce calls: {data['cce_calls']:,} (terminal {data['cce_calls_terminal']:,}, mcp {data['cce_calls_mcp']:,})"] +
@@ -289,7 +287,8 @@ def _v2(args):
                           f"reread~{t['reread_tokens']:>13,}  max~{t['max_result_tokens']:,}" for t in data['tools']] +
                          ([data['terminal_note']] + [f"terminal:{t['family']:<19} calls {t['calls']:>6,}  result~{t['result_tokens']:>10,}  "
                                                       f"reread~{t['reread_tokens']:>13,}" for t in data['terminal_families']]
-                          if args.terminal else []))
+                          if args.terminal else [])
+                         + [x for x in [sources.not_checked_text(cov)] if x])
         if args.round_trips:
             from . import roundtrip
 
@@ -378,12 +377,13 @@ def _v2(args):
         rows = sources.load_attempts(home, only, since, columns=attrib.WASTE_COLUMNS)
         if args.source == 'claude-code':  # request findings must describe the same source as the tool findings
             rows = [r for r in rows if r['profile'] == 'agent:claude-code']
-        data = attrib.waste_report(rows, _tool_results(args, home, only, since, args.threshold),
-                                   args.threshold)
+        results, cov = _tool_results(args, home, only, since, rows, args.threshold)
+        data = dict(attrib.waste_report(rows, results, args.threshold), tool_output=cov)
         text = '\n'.join([f"{w['kind']}: {w['count']} x, {w['tokens']:,} tokens (est.), worst {w['worst']} -> {w['fix']}"
                           for w in data['findings']]
                          + ([f"{data['unknown_cache_write_calls']:,} calls did not report cache writes, so rebuilds may be missing here"]
                             if data['unknown_cache_write_calls'] else [])
+                         + [x for x in [sources.not_checked_text(cov)] if x]
                          + [sources.left_out_text(data['failed_calls_left_out'], data['other_attempts_left_out']),
                             data['heuristic_note']])
     else:
