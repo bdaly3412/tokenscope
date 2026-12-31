@@ -1386,7 +1386,9 @@ def run(args):
     try:
         if args.since is not None and args.results:
             raise InputError('--since filters the outcome store; it cannot be combined with --results')
-        tasks, stats = (load_tasks(args.results, args.format), {}) if args.results else load_store(home, args.since)
+        # a result file with either is refused, so these are counts here too
+        tasks, stats = ((load_tasks(args.results, args.format), dict(duplicates_ignored=0, unreadable_lines=0)) if args.results
+                        else load_store(home, args.since))
         base_tasks = load_tasks(args.baseline, args.format) if args.baseline else None
         sources.require_readable(home)
     except (InputError, sqlite3.DatabaseError) as e:

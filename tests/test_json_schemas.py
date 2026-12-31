@@ -356,6 +356,19 @@ def test_outcomes_report_on_demo_data_matches_its_schema(tmp_path):
     assert not problems, "\n".join(problems)
 
 
+def test_reports_on_result_files_match_their_schemas(tmp_path):
+    home = tmp_path / "home"
+    write_demo(home)
+    store = home / "tokenscope" / "outcomes.jsonl"
+    results = tmp_path / "results.jsonl"
+    results.write_bytes(store.read_bytes())
+    store.unlink()  # so nothing can come from the store
+    for name, *args in (("outcomes",), ("outcomes", "--baseline", str(results), "--group-by", "model"), ("profile",)):
+        report = run_json(home, name, "--results", str(results), *args)
+        problems = check(SCHEMAS / f"{name}.json", report)
+        assert not problems, f"{name} {args}: " + "\n".join(problems)
+
+
 def test_check_report_pass_and_breach_match_its_schema(tmp_path):
     home = tmp_path / "home"
     write_demo(home)
