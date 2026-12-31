@@ -111,6 +111,8 @@ If `share` exposes private data, [report it privately](SECURITY.md#reporting-a-v
 
 ## Releasing
 
+Before you start, check that the last release's ledger survives the upgrade: in a new virtual environment, `pip install tokenscope-ai`, then `python scripts/upgrade_check.py --old <path to its tokenscope>`. It takes under a minute, uses synthetic data only and must report 0 problems. A `note` line is a difference the changelog already accounts for; after a release, empty `EXPLAINED` in the script.
+
 1. On a branch, set the new version in `pyproject.toml`, `plugin.yaml`, `dashboard/manifest.json`, `plugins/claude-code/.claude-plugin/plugin.json`, `plugins/codex/plugin.json` and `.claude-plugin/marketplace.json`, and rename `## [Unreleased]` in `CHANGELOG.md` to `## [X.Y.Z] - YYYY-MM-DD` (add a fresh empty `## [Unreleased]` above it and update the links at the bottom). `python scripts/release_check.py vX.Y.Z` must print the version.
 2. Merge the pull request once `ci-ok` passes.
 3. Tag the merge commit on `main` and push the tag: `git tag -a vX.Y.Z -m "TokenScope X.Y.Z" <sha> && git push origin vX.Y.Z`.
