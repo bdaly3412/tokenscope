@@ -543,6 +543,7 @@ def ingest(data_dir, home=None, since_days=None, dry_run=False, now=None, change
     for path in files:
         try:
             with closing(_ro(path)) as db:
+                db.execute('BEGIN')  # one moment for the messages and the totals they are compared with
                 for row in _rows(db, skipped, sessions):
                     e = _event(row, skipped, key)
                     if e is not None:  # another channel database's copy only fills what the first did not know
