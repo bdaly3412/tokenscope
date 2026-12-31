@@ -109,6 +109,16 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 - `diagnose` stopped with a traceback on a ledger from before schema 4, such as one written by `tokenscope demo`. It reads it, and counts the split of cache writes as unknown.
 - `cachebust on`, `off` and `status` outside Hermes and without `--db` stopped with a traceback. They now say which ledger to pass and exit 2, like the other one-ledger commands.
 - Documentation that described earlier behaviour: which agents' tool results `tools --round-trips` reads, how project names are hashed, what the Hermes setup page covers, the output of `optimise`, and which commands listen on loopback.
+- `trend` compares the last 7 days, today so far, with the 7 days before to the same time of day. It set an unfinished today against a whole day, so steady use read as a fall of up to 14% just after midnight UTC.
+- `today`, `week`, `projects` and `windows` count what calls with incomplete usage did report, as `models`, `sessions` and `trend` do. They print `at least N` or `between N and M` for the same calls, where they gave a much smaller `at least`, or `unknown`.
+- A small share of use no longer reads as `0%`, nor nearly all of it as `100%`: text says `<1%` or `>99%`, and `by_model`, `by_profile`, `by_project` and `share_pct` keep decimals next to 0 and 100.
+- `models` and `whatif` give 0 weighted units, not `unknown`, for a window without calls. A home or profile without a ledger is still unknown.
+- `whatif` says how many failed and other unanswered attempts it leaves out (`failed_calls_left_out`, `other_attempts_left_out`). The use of 1M-variant sessions is unknown, not 0, when a session that may be one was left out.
+- `cache-sim` names the calls whose messages it did not read (`calls_not_read`), such as those of other agents. It showed `turns 0` and nothing more.
+- `anomalies` no longer says that a baseline of, for example, 1,000 tokens is "about zero".
+- `today` and `optimise` name no largest model or project when several are exactly level.
+- `Infinity` in `limits.json` counts as not given. A multiplier of `Infinity` crashed the usage reports.
+- A change that rounds to nothing reads `+0.0%`, not `-0.0%`.
 - The dashboard no longer shows figures from before an update after it. An answer that was still being computed when new usage was read in was kept for 30 seconds and shown, even when you had pressed Refresh.
 - The dashboard's usage sections no longer wait for the transcripts of another range. An answer that was being computed when you chose a longer range held the others up until all files of that range were read, although its own were read already.
 - The dashboard keeps the folder of each session from its first request on. It looked it up in the transcripts again for every section until a section that reads tool output had run.
