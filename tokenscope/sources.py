@@ -95,6 +95,13 @@ def _require_columns(db, name, columns):
         raise ValueError(f"ledger of profile {name} lacks column(s): {', '.join(sorted(set(columns) - have))}")
 
 
+def _dicts(cursor, **more):
+    """``dict(row, **more)`` of each row. A ``sqlite3.Row`` finds each of its columns by name, one after the other, which was two
+    fifths of the time a report took to load its calls."""
+    names = [c[0] for c in cursor.description]
+    return (dict(zip(names, r), **more) for r in cursor)
+
+
 def _load_requests(home, only=None, since=None, columns=None, attempts=False):
     """Ledger rows from all profiles, each tagged with 'profile': successful responses only, or with `attempts` every
     attempt (also failed calls and stream handoffs, whose usage is usually unknown). `columns` (a tuple of requests-table column
@@ -117,7 +124,7 @@ def _load_requests(home, only=None, since=None, columns=None, attempts=False):
                 # the unary + keeps SQLite from walking the index to read nearly every row
                 q = f"SELECT {sel} FROM requests WHERE {'' if attempts else OK_ROWS}{dated('+started_at')}" + (
                     ' AND started_at >= ?' if since is not None else '')
-                rows += [dict(r, profile=name) for r in db.execute(q, (since,) if since is not None else ())]
+                rows += [*_dicts(db.execute(q, (since,) if since is not None else ()), profile=name)]
         except (OSError, sqlite3.Error):
             continue
     rows.sort(key=lambda r: r['started_at'] or 0)
@@ -135,10 +142,10 @@ def load_active_calls(home, only, since, columns):
                 if db is None:
                     continue
                 _require_columns(db, name, columns)
-                rows += [dict(r, profile=name) for r in db.execute(
+                rows += [*_dicts(db.execute(
                     f"""SELECT {', '.join(columns)} FROM requests WHERE {main} AND (+started_at >= ?1 OR session_id IN (
                         SELECT session_id FROM requests WHERE kind = 'main' AND {OK_ROWS}{dated()} AND started_at >= ?1
-                        AND session_id <> '')) ORDER BY rowid""", (since,))]
+                        AND session_id <> '')) ORDER BY rowid""", (since,)), profile=name)]
         except (OSError, sqlite3.Error):
             continue
     rows.sort(key=lambda r: r['started_at'] or 0)
@@ -223,8 +230,7 @@ def latency_rows(name, db, since=None):
     q = ('SELECT r.*, t.event_id IS NOT NULL AS timed, t.first_chunk_at, t.finish_reason FROM requests r '
          'LEFT JOIN request_timing t ON t.event_id = r.event_id' if timed else
          'SELECT r.*, 0 AS timed, NULL AS first_chunk_at, NULL AS finish_reason FROM requests r')
-    return (dict(r, profile=name) for r in db.execute(f"{q} WHERE r.kind = 'main' AND {_latency_window(since)}",
-                                                      (since,) if since is not None else ()))
+    return _dicts(db.execute(f"{q} WHERE r.kind = 'main' AND {_latency_window(since)}", (since,) if since is not None else ()), profile=name)
 
 
 def load_latency_rows(home, only=None, since=None, left_out=None):
