@@ -17,6 +17,7 @@ import time
 import xml.etree.ElementTree as ET
 from bisect import bisect_left, bisect_right
 from operator import itemgetter
+from pathlib import Path
 from xml.parsers import expat
 from collections import Counter, defaultdict
 
@@ -502,21 +503,36 @@ def calls_missing(meta, key, have):
     return have < n if n else None
 
 
-def lost_calls(rows, meta, profiles=None, now=None, named=None):
+def kept_from(home, now):
+    """{profile: the time before which its rows may have been pruned}, for lost_calls. Each ledger stores how long it keeps them."""
+    from . import history
+
+    out = {}
+    for name, folder in sources.profile_dirs(Path(home)):
+        with contextlib.suppress(OSError, sqlite3.Error), core.reader(folder / 'tokenscope' / 'ledger.sqlite3') as db:
+            if db is not None:
+                out[name] = history.kept_from(db, now)
+    return out
+
+
+def lost_calls(rows, meta, profiles=None, now=None, named=None, kept=None):
     """{(profile, id): how many main calls that Hermes counted are nowhere in `rows` (every profile's)}. Not those of a session
     without any row that began before its profile's first row: the record had not begun. With `now`, nor those of a session that
-    began before that row and longer ago than rows are kept: they were pruned. `profiles`: only sessions that may be theirs.
+    began before that row and longer ago than rows are kept (`kept`: kept_from(); a profile
+    that is not in it goes by the settings of this process): they were pruned. `profiles`: only sessions that may be theirs.
     A profile without any row may never have been recorded (not_recorded), so its sessions count only when a claim is about
     it: `named` (default: `profiles`). Only a delegated child may have been logged by another profile than the one that lists
     it; calls under the id of any other session are not that session's. So a child without a call in any ledger counts always,
     from the first row on that a hook wrote in any profile: imported transcripts keep their old dates."""
     named = set(named or profiles or ())
-    made, starts, elsewhere, kept = count_main(rows), {}, defaultdict(list), float('-inf')
+    made, starts, elsewhere, pruned = count_main(rows), {}, defaultdict(list), float('-inf')
     if now is not None and not core.study_mode():
         try:
-            kept = now - core.retention_window()
+            pruned = now - core.retention_window()
         except ValueError:  # an invalid setting: how long rows are kept is unknown
-            pass
+            kept = None
+    else:
+        kept = None
     for r in rows:
         starts[r['profile']] = min(starts.get(r['profile'], float('inf')), r['started_at'] or 0)
     for (p, sid), n in made.items():
@@ -537,13 +553,14 @@ def lost_calls(rows, meta, profiles=None, now=None, named=None):
             continue
         if profiles and not names & set(profiles) and (have or not m.get('parent')):
             continue
-        if began is not None and began < (kept if first is None else min(first, kept) if have else first):
+        gone = min((kept or {}).get(x, pruned) for x in names)
+        if began is not None and began < (gone if first is None else min(first, gone) if have else first):
             continue
         lost[p, sid] = m['calls'] - have
     return lost
 
 
-def without_rows(rows, meta, now=None, named=None):
+def without_rows(rows, meta, now=None, named=None, kept=None):
     """The sessions, as in lost_calls, that were used, have no count of their calls and are missing some: they have no row, or
     state.db saw them active more than EARLY_S after their last one. How many are gone is unknown (1 stands for some). Only
     for a delegated child do the rows of another profile under its id stand in."""
@@ -558,7 +575,7 @@ def without_rows(rows, meta, now=None, named=None):
         seen = last.get((p, sid), anywhere.get(sid) if m.get('parent') else None)
         if not m.get('calls') and not _unused(m) and (seen is None or (m.get('last') or 0) > seen + EARLY_S):
             short[key] = dict(m, calls=len(rows) + 1)  # more than the ledger can hold, so lost_calls reads it as short
-    return dict.fromkeys(lost_calls(rows, short, now=now, named=named), 1)
+    return dict.fromkeys(lost_calls(rows, short, now=now, named=named, kept=kept), 1)
 
 
 def spans(pairs):
@@ -1407,7 +1424,8 @@ def run(args):
     from . import health
 
     used = {k[0] for t in [*cur, *base] for k in t['rowbounds']}
-    data['capture'] = capture.beside(home, used)
+    tied = {k for t in [*cur, *base] for k in t['rowbounds']}
+    data['capture'] = capture.beside(home, used, min((r['started_at'] for r in rows if _key(r) in tied), default=None))
     data, text = health.stamp(data, render(data, data.get('baseline'), args.since), home, args.profile, since)
     print(json.dumps(data, indent=2) if args.json else text)
     return 0

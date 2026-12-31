@@ -339,12 +339,16 @@ def attach_costs(home, attempts, llm_of, since, profiles=None):
     lat = sources.load_latency_rows(home, only=profiles, since=since)
     meta, mult = sources.load_sessions(home), sources.load_config(home).get('multipliers') or {}
     lost, caps = sources.unreadable(home, profiles, since), modelcaps.load(home)
+    cut = capture.deleted(home, profiles or [name for name, _ in sources.profile_dirs(home)], min(a['started_at'] for a in attempts), meta)
     gaps = {k: v for k, v in capture.load(home, every, mult).items() if not profiles or k[0] in profiles}
     for a in attempts:
         c = a['cost'] = window_cost(a, rows, failed, meta, mult, llm_of[a['task']], caps, gaps)
         if lost and llm_of[a['task']]:  # its calls may be in the ledger that was skipped
             c.update(status='unknown', weighted=None, weighted_bounds=[c['weighted_bounds'][0], None],
                      reason=f"the ledger of {', '.join(lost)} could not be read")
+        elif llm_of[a['task']] and capture.gone_before(cut, cut, a['started_at'], a['ended_at']) is not None:
+            c.update(status='unknown', weighted=None, weighted_bounds=[c['weighted_bounds'][0], None],
+                     reason='calls of this time are no longer all stored')
         c['ttfc_s'], c['ttfc_missing'] = _first_chunks(lat, a['started_at'], a['ended_at'], meta)
     first, last = min(a['started_at'] for a in attempts), max(a['ended_at'] for a in attempts)
     return capture.beside(home, {r['profile'] for r in every if first <= r['started_at'] <= last}

@@ -373,10 +373,11 @@ def _captured(c):
     if c['sessions'] is None:
         return 'not checked, it has no total of tokens to compare with'
     lost, n = c['missing_tokens'], c['sessions_not_checked']
-    return {'reconciled': f"yes, by its own totals ({c['sessions']:,} sessions)", 'not_checked': 'not checked', 'known_gap': (
+    whole = f"yes{', when they were read' if c['sessions_partly_stored'] else ''}, by its own totals ({c['sessions']:,} sessions)"
+    return {'reconciled': whole, 'partly_stored': whole, 'not_checked': 'not checked', 'known_gap': (
         f"no, {c['sessions_with_gap']:,} of {c['sessions']:,} sessions used more by its own totals: " + (
             'how much is not known' if lost is None else f"{lost['input_tokens']:,} input and {lost['output_tokens']:,} output tokens"))
-            }[c['state']] + (f'; {n:,} sessions not compared' if n else '')
+            }[c['state']] + (f'; {n:,} sessions not compared' if n else '') + (f'; {said}' if (said := capture.not_stored(c)) else '')
 
 
 def _ledger_text(e):

@@ -238,6 +238,67 @@ def test_codex_files_read_before_this_existed_are_compared_once(tmp_path):
     assert codex.ingest(cdir, home)['unchanged_files'] == 1
 
 
+# ---- calls that were read and are not in the ledger (#234) --------------------------------------------------------------
+
+def test_an_old_ledger_says_what_it_no_longer_stores_and_is_not_called_broken(tmp_path, capsys):
+    home = tmp_path / 'h'
+    out = ingest(home, tmp_path, [(f'old{i}', NOW - (100 + i) * DAY, 100, 0) for i in range(6)] + [(f'new{i}', NOW - i * DAY - 60, 100, 0) for i in range(6)])
+    assert (out['written'], out['skipped']['older_than_kept'], out['capture']['sessions_compared']) == (6, 6, 12)
+    c = state(home)
+    assert (c['state'], c['sessions'], c['sessions_partly_stored'], c['not_stored_because']) == ('partly_stored', 12, 6, 'expired')
+    assert NOW - 91 * DAY <= c['stored_from'] <= NOW - 89 * DAY and not c['sessions_with_gap'] and c['missing_tokens']['input_tokens'] == 0
+    recent = state(home, since=NOW - 7 * DAY)  # nothing of this window is gone
+    assert (recent['state'], recent['sessions_partly_stored'], recent['stored_from']) == ('reconciled', 0, None)
+    assert state(home, since=NOW - 7 * DAY, summed=True) == recent and state(home, summed=True)['state'] == 'reconciled'
+    d = cli(capsys, 'health', '--home', home, '--json')
+    assert check(SCHEMAS / 'health.json', d) == []
+    assert d['data_trust']['state'] == 'no_known_gaps' and d['data_trust']['reasons'] == [] and d['data_trust']['capture'] == {NAME: 'partly_stored'}
+    assert main(['health', '--home', str(home)]) == 0
+    text = capsys.readouterr().out
+    assert 'every call recorded: yes, when they were read, by its own totals (12 sessions); calls from before 20' in text and 'are no longer stored\n' in text
+    assert cli(capsys, 'week', '--home', home, '--json')['data_trust']['capture'] == {NAME: 'reconciled'}
+    d = cli(capsys, 'share', '--home', home, '--days', '365')
+    assert check(SCHEMAS / 'share.json', d) == [] and d['data_trust']['capture'] == {'partly_stored': 1}
+
+
+def test_a_full_ledger_does_not_hold_all_that_was_read(tmp_path, monkeypatch):
+    home = tmp_path / 'h'
+    monkeypatch.setenv('TOKENSCOPE_MAX_BYTES', '700000')
+    path = database(tmp_path / 'oc' / 'opencode.db', [(f's{d}', NOW - d * DAY, 100, 9900) for d in range(1, 21)])  # 100 calls each
+    with closing(sqlite3.connect(path)) as db, db:
+        for k in range(1, 100):
+            db.execute("INSERT INTO session_message SELECT id || '-' || ?, session_id, type, seq, json_set(data, '$.time.created', "
+                       "json_extract(data, '$.time.created') + ?) FROM session_message WHERE id IN (SELECT 'm' || id FROM session_v2)", (k, k))
+    out = opencode.ingest(path, home)
+    assert out['skipped']['ledger_full'] > 100 and out['capture']['sessions_with_gap'] == 0 and 'issues' not in out
+    c = state(home)
+    assert (c['state'], c['not_stored_because'], c['sessions']) == ('partly_stored', 'ledger_full', 20) and 1 < c['sessions_partly_stored'] < 20
+    assert 'the ledger is full' in capture.not_stored(c)
+    assert state(home, since=c['stored_from'] + DAY)['state'] == 'reconciled'
+
+
+def test_calls_that_a_shorter_first_ingest_left_out_are_said_until_all_is_read(tmp_path):
+    home, sessions = tmp_path / 'h', [('old', NOW - 9 * DAY, 100, 0), ('new', NOW - 60, 100, 0)]
+    ingest(home, tmp_path, sessions, since_days=2)
+    c = state(home)
+    assert (c['state'], c['sessions_partly_stored'], c['not_stored_because']) == ('partly_stored', 1, 'not_read') and '--since' in capture.not_stored(c)
+    assert state(home, since=NOW - DAY)['state'] == 'reconciled'
+    ingest(home, tmp_path, sessions)
+    assert state(home)['state'] == 'reconciled'
+    ingest(home, tmp_path, sessions, since_days=2)  # everything is stored by now
+    assert state(home)['state'] == 'reconciled'
+
+
+def test_a_known_gap_and_a_session_that_was_not_compared_come_first(tmp_path):
+    old = ('old', NOW - 100 * DAY, 100, 0)
+    for i, (other, expected) in enumerate(((40, 'known_gap'), (None, 'not_checked'))):
+        home = tmp_path / f'h{i}'
+        ingest(home, tmp_path, [old, ('new', NOW - 60, 100, other)])
+        c = state(home)
+        assert (c['state'], c['sessions_partly_stored']) == (expected, 1)
+        assert any('no longer stored' in n for n in capture.beside(home, [NAME])['notes'])
+
+
 # ---- verdicts ----------------------------------------------------------------------------------------------------------
 
 def experiment(tmp_path, capsys, hidden=0, hidden_before=0, before=2000, after=1000):
