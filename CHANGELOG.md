@@ -99,6 +99,14 @@ All notable changes to TokenScope. Dates are UTC. Versions follow [Semantic Vers
 - Dashboard profiler: section navigation, a session explorer that compares two sessions call by call, and on-demand tool exposure in the standalone dashboard; matching section navigation in the Hermes tab and desktop page. See [docs/dashboard-redesign.md](docs/dashboard-redesign.md).
 
 ### Fixed
+- `whatif` names every profile in its table. The names were cut to six letters, so every agent ledger read `agent:`.
+- `waste` says how many calls may be rebuilds after an idle gap that it could not judge. It said nothing, so a Claude Code or Codex report read as having none.
+- `projects` prints no `delegation trees` heading when there is no tree.
+- `outcome record` and `outcome run` say so when `--session` is the short id that reports print. Such an outcome is never joined.
+- `demo` says that it cannot write its folder, with exit 2, instead of stopping with a traceback.
+- `history update` no longer advises running `history update` when it could not open a history.
+- A folder or name that the console cannot encode is printed escaped. `init` stopped with a traceback, for example on a redirected Windows console.
+- A reader that leaves early, such as `| head -1`, no longer causes a traceback; the exit code stays that of the command.
 - `check` no longer says `ok` when a source is known to have used more than the budget (#270). When the totals of Codex or OpenCode hold more than their recorded calls, that amount is added to the most a rule can have used, in every window its session touches and for every route. A gap that could break the limit makes the rule `unknown` (exit 4 with `--strict`), one that still fits stays `ok`, and a gap alone is never a breach. A missing call may also be a cache rebuild or an idle one. The reason names the gap; `--json` has `capture_gap_sessions` and `capture_gap_at_most`.
 - `route simulate`, `route recommend` and `counterfactual` no longer answer as if every call were there when some are known to be missing (#274). `route simulate` sets the gap against the saving, `route recommend` recommends and writes nothing while a gap could reverse the result, and `counterfactual` gives the recorded cost as `at least`. Each names the gap in its text. R05 of `optimise` uses the gaps too.
 - `route recommend --holdout-days` also refuses when the holdout tasks of a model contradict the target and only accepted tasks of an unknown model could make up for it. Such tasks used to hide the contradiction.
