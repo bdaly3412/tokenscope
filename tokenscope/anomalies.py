@@ -720,7 +720,7 @@ def report(rows, meta, now, days=BASELINE_DAYS, multipliers=None, local=False, *
         out['notes'].append('quality = pass rate of joined tasks; verdict from a Newcombe 95% interval for the difference; no claim without enough tasks')
     if by_project:
         out['projects'], out['unmatched'] = projects, unmatched
-        out['notes'].append('projects: each scored against its own baseline; unmatched rows (session not in state.db) are counted, not scored')
+        out['notes'].append('projects: each scored against its own baseline; unmatched rows (session not found) are counted, not scored')
     since = now - (days + 1) * 86400
     _, failed, other = split_answered(r for r in attempts if r.get('outcome', 'success') != 'success' and (r['started_at'] or 0) >= since)
     out.update(failed_calls_left_out=failed, other_attempts_left_out=other)
@@ -805,7 +805,7 @@ def render(d):
     if 'projects' in d:
         u = d['unmatched']
         lines.append(f"projects scored: {len(d['projects'])}; unmatched (not scored): {u['rows']} calls in {u['sessions']} sessions "
-                     'with no project (session not in state.db)')
+                     'with no project (session not found)')
     if 'outcomes' in d:
         o = d['outcomes']
         lines.append(f"outcome tasks: {o['tasks']} loaded, {o['joined']} joined to ledger calls, {o['unjoined']} unjoined"

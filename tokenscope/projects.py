@@ -23,7 +23,7 @@ from .cachebust import KEY_BYTES, load_key
 KEY_FILE = 'project.key'
 SCHEME = b'project-1'  # bump when the folder of a project is chosen or written differently: old identifiers then compare with none
 NO_PROJECT = 'no project (home folder)'
-UNMATCHED = 'unmatched (session not in state.db)'
+UNMATCHED = 'unmatched (session not found)'  # in no state.db and in no agent's files
 WORKTREES = ('/.claude/worktrees/', '/.worktrees/')  # folders inside a repository that hold its worktrees
 TAG = 8
 _DRIVE = re.compile(r'[A-Za-z]:(/|$)')

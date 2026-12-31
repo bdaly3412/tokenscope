@@ -482,8 +482,8 @@ def _v2(args):
                          ([f"{data['total_projects'] - len(data['projects'])} smaller projects not listed; all projects: "
                            f"{weighted_text(data['total']['weighted'], data['total']['unknown_usage_rows'], data['total']['weighted_bounds'])}"]
                           if data['total_projects'] > len(data['projects']) else []) +
-                         ([f"unmatched sessions: {data['unmatched_sessions']} (ledger rows whose session is not in any "
-                           'state.db, so no project)'] if data['unmatched_sessions'] else []) +
+                         ([f"unmatched sessions: {data['unmatched_sessions']} (calls whose session is in no state.db "
+                           "and no agent's files, so no project)"] if data['unmatched_sessions'] else []) +
                          projects.notes(data) + (['delegation trees (hub + children):'] if data['delegation_trees'] else []) +
                          [f"  tree {t['tree']}  sessions {t['sessions']}  weighted {weighted_text(t['weighted'], t['unknown_usage_rows'], t['weighted_bounds'])}"
                           + _partly_known(t['unknown_usage_rows']) for t in data['delegation_trees']])

@@ -436,7 +436,7 @@ def test_metadata_of_one_profile_is_not_applied_to_another_with_the_same_id():
     meta = {'same': dict(profile='a', model='big', cwd=None, root='/work/alpha', parent=None, started=None)}
     rows = [row('same', 0, 1, 100), row('same', 0, 2, 200, prof='b')]
     got = {p['project']: p['weighted'] for p in attrib.projects_report(rows, meta)['projects']}
-    assert got == {'alpha': 100, 'unmatched (session not in state.db)': 200}
+    assert got == {'alpha': 100, 'unmatched (session not found)': 200}
     assert {(s['profile'], s['project']) for s in breakdown.sessions_report(rows, meta)['sessions']} == {('a', 'alpha'), ('b', 'unmatched')}
     alone = attrib.projects_report(rows[1:], meta)['projects']  # not shared: metadata in another profile's state.db still counts
     assert [p['project'] for p in alone] == ['alpha']
