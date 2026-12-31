@@ -13,6 +13,8 @@ import time
 from contextlib import closing
 from pathlib import Path
 
+import pytest
+
 from tokenscope import core
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -47,19 +49,22 @@ def is_type(value, name):
     return isinstance(value, TYPES[name])
 
 
-def errors(value, schema, root, path="$"):
-    """The places where `value` breaks `schema`, each as "path: why"."""
+def errors(value, schema, root, path="$", declared=True):
+    """The places where `value` breaks `schema`, each as "path: why". With `declared`, a field of an object that lists
+    its properties and does not list this one is one of them."""
     if "$ref" in schema:
         node = root
         for part in schema["$ref"].lstrip("#/").split("/"):
             node = node[part]
-        return errors(value, node, root, path)
+        return errors(value, node, root, path, declared)
 
     out = []
     if "oneOf" in schema:
-        matches = sum(not errors(value, option, root, path) for option in schema["oneOf"])
-        if matches != 1:
-            out.append(f"{path}: expected one matching schema, got {matches}")
+        matches = [option for option in schema["oneOf"] if not errors(value, option, root, path, False)]
+        if len(matches) != 1:
+            out.append(f"{path}: expected one matching schema, got {len(matches)}")
+        else:
+            out += errors(value, matches[0], root, path, declared)
     if "const" in schema and value != schema["const"]:
         out.append(f"{path}: unexpected constant")
     if "enum" in schema and value not in schema["enum"]:
@@ -83,11 +88,14 @@ def errors(value, schema, root, path="$"):
         extra = schema.get("additionalProperties", True)
         for key, item in value.items():
             if key in props:
-                out += errors(item, props[key], root, f"{path}.{key}")
+                out += errors(item, props[key], root, f"{path}.{key}", declared)
             elif extra is False:
                 out.append(f"{path}.{key}: not in the schema")
             elif isinstance(extra, dict):
-                out += errors(item, extra, root, f"{path}.{key}")
+                out += errors(item, extra, root, f"{path}.{key}", declared)
+            elif props and declared:
+                # A field the report gives and the schema does not name: a reader of the schema cannot know it.
+                out.append(f"{path}.{key}: not declared")
 
     if isinstance(value, list):
         if "minItems" in schema and len(value) < schema["minItems"]:
@@ -96,11 +104,11 @@ def errors(value, schema, root, path="$"):
             out.append(f"{path}: {len(value)} items, at most {schema['maxItems']} wanted")
         prefix = schema.get("prefixItems", [])
         for i, item_schema in enumerate(prefix[: len(value)]):
-            out += errors(value[i], item_schema, root, f"{path}[{i}]")
+            out += errors(value[i], item_schema, root, f"{path}[{i}]", declared)
         item_schema = schema.get("items")
         if item_schema is not None:
             for i in range(len(prefix), len(value)):
-                out += errors(value[i], item_schema, root, f"{path}[{i}]")
+                out += errors(value[i], item_schema, root, f"{path}[{i}]", declared)
     return out
 
 
@@ -414,3 +422,21 @@ def test_session_allows_unknown_usage(tmp_path):
     session = report["session"]
     assert session["weighted"] is None and session["weighted_unknown_rows"] == session["calls"] == 1
     assert {c["tokens"] for c in session["counters"].values()} == {None}
+
+
+@pytest.mark.docs
+def test_the_dashboard_api_page_names_every_field_a_route_returns(tmp_path):
+    from tokenscope import dashboard_data, demo
+
+    demo.generate(tmp_path, days=1, end=time.time(), anchor="--anchor now")
+    page = (ROOT / "docs" / "dashboard-v2-api.md").read_text(encoding="utf-8")
+    routes = dict(trust=dashboard_data.data_trust, overview=dashboard_data.overview, tools=dashboard_data.tools,
+                  waste=dashboard_data.waste, context=dashboard_data.context, windows=dashboard_data.windows,
+                  models=dashboard_data.models, sessions=dashboard_data.sessions, trend=dashboard_data.trend,
+                  anomalies=dashboard_data.anomalies_report, optimise=dashboard_data.optimise,
+                  recommendations=dashboard_data.recommendations, health=dashboard_data.data_health)
+    common = page.split("| Route | Shape |")[0]  # status and scope are said once, for all routes
+    for route, build in routes.items():
+        row = next(line for line in page.splitlines() if line.startswith((f"| `/{route}`", f"| `/{route}?days`")))
+        missing = [key for key in build(tmp_path) if not re.search(rf"\b{key}\b", row + common)]
+        assert not missing, f"/{route}: {missing}"

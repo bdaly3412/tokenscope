@@ -184,6 +184,8 @@ These are on the main branch and not in release 0.10.0. To use them, replace `--
 | Sources | [OpenCode](docs/opencode.md), and tool-output findings for [Codex](docs/codex.md). Both readers were checked on real sessions from one Linux machine, by structure and counts |
 | Up to date | Reports, the dashboard and MCP tools [first read what is new](docs/commands.md#automatic-update) in the files of agents you have ingested, and use `--source all` by default. `init` ends with the finding to look at first |
 | Retention | Calls read from agent files are kept for 90 days, not seven ([settings](docs/everyday-use.md#retention-and-limits)) |
+| Dashboard | A [redesigned page](docs/dashboard-standalone.md#layout): one timeline of usage, cache use and sessions, two sessions side by side, before and after a change, and printing |
+| MCP | `explain_session`: an agent can ask [why one session was heavy](docs/mcp.md#tools) |
 | Scope | `context` covers every agent, not only Hermes. `doctor` without Hermes checks every ledger of the home |
 | Measuring | `experiment report` reads outcomes and gives its verdict on [a date fixed in advance](docs/experiments.md#the-decision-date), so looking daily finds no more by chance. `eval` and `compress-experiment` attribute cost by session, not time window, and paired comparisons use a Student-t interval. [One task can be measured across agents](docs/v2-attribution.md#tasks-across-agents), and [a finding followed](docs/recommendations.md#following-a-finding) to a verified or rejected result |
 | Missing data | It [counts against the claim](docs/measurement.md#claims): a comparison must hold whatever the missing numbers were. Places where released reports still read a missing count as zero are fixed |

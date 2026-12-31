@@ -1,6 +1,6 @@
 ---
 name: context-waste
-description: Use when the user asks why an agent session was expensive, where context is wasted, which files were read repeatedly, which tool or MCP results are oversized, or how context grew. Reads local transcripts and ledgers for Claude Code and Hermes.
+description: Use when the user asks why an agent session was expensive, where context is wasted, which files were read repeatedly, which tool or MCP results are oversized, or how context grew. Reads local agent histories and ledgers.
 ---
 
 # Where context is wasted
@@ -13,18 +13,18 @@ Run `tokenscope --version`. If the command is not found, tell the user to instal
 ## Steps
 
 1. Make sure the ledger is current: `tokenscope ingest claude-code --since 7`.
-2. Repeated reads and oversized results (Claude Code transcripts and Hermes together):
+2. Repeated reads and oversized results (every agent whose tool results can be read):
    - `tokenscope waste --source all --days 7 --json`
    - `tokenscope tools --source all --days 7 --json` (add `--terminal` to break terminal calls down by command family)
    - one-page view with outcomes: `tokenscope profile --source all --json`
-3. Context growth and cache rebuilds per session: `tokenscope sessions --json --profile agent:claude-code`.
+3. Context growth and cache rebuilds per session: `tokenscope sessions --json` (add `--profile agent:claude-code` or another agent to narrow). For one session, `tokenscope session latest --json` (or its short id), if this release has `session`.
 4. Report, for each finding: what it is (file basename or tool/MCP name), how many times, the size, and the session it came from. Rank by size times repeats as the command ranks them.
 5. Suggest the cheap remedy only when the evidence supports it: read a file once and keep the part you need, filter or cap a large tool result, start a fresh session when context has grown a lot, compact earlier. Point to `optimise` for evidence-backed recommendations.
 
 ## Reading the output
 
 - `waste` and `tools` hold a file path or command only in memory for the report and print basenames and families; do not ask for full paths.
-- `--source codex` does not exist for `tools`/`waste`: Codex rollouts are ingested as usage rows only, so say tool-level waste is not available for Codex.
+- `tools` and `waste` have no `--source codex` or `--source opencode`. The default, `--source all`, reads their tool results in releases that have `tokenscope session`; older ones ingest their usage only. Where a report does not cover an agent, or says `not checked`, say its tool results were not read, never that there is no waste.
 - A repeated read is not always waste (the file may have changed). State that.
 
 ## Honesty rules

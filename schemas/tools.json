@@ -42,6 +42,17 @@
         "follow_up_calls": { "type": "integer", "minimum": 0 },
         "follow_up_share": { "type": ["number", "null"] },
         "join_coverage": { "type": ["number", "null"] },
+        "label": { "type": "string" },
+        "note": { "type": "string" },
+        "calls_in_sessions_with_results": { "type": "integer", "minimum": 0 },
+        "results": { "type": "integer", "minimum": 0 },
+        "results_joined": { "type": "integer", "minimum": 0 },
+        "results_without_later_call": { "type": "integer", "minimum": 0 },
+        "results_without_session": { "type": "integer", "minimum": 0 },
+        "results_per_step": { "type": ["number", "null"] },
+        "window_units": { "type": ["number", "null"] },
+        "calls_unknown_usage": { "type": "integer", "minimum": 0 },
+        "tools_not_listed": { "type": "integer", "minimum": 0 },
         "exposure": { "type": "object", "required": ["tokens", "input_tokens", "share_of_input", "calls_capped", "calls_without_input"] },
         "batching": { "$ref": "#/$defs/batching" },
         "tools": { "type": "array", "items": { "type": "object", "required": ["tool", "follow_up_calls", "exposure", "batching"] } },
@@ -50,7 +61,7 @@
     }
   },
   "$defs": {
-    "batching": { "type": "object", "required": ["runs", "steps", "avoidable_calls", "calls_unknown", "ceiling_units", "ceiling_share", "known_units", "known_share"], "properties": { "known_units": { "type": ["number", "null"] }, "known_share": { "type": ["number", "null"] }, "runs": { "type": "integer", "minimum": 0 }, "avoidable_calls": { "type": "integer", "minimum": 0 }, "ceiling_units": { "type": ["number", "null"] }, "ceiling_share": { "type": ["number", "null"] } } },
+    "batching": { "type": "object", "required": ["runs", "steps", "avoidable_calls", "calls_unknown", "ceiling_units", "ceiling_share", "known_units", "known_share"], "properties": { "known_units": { "type": ["number", "null"] }, "known_share": { "type": ["number", "null"] }, "runs": { "type": "integer", "minimum": 0 }, "avoidable_calls": { "type": "integer", "minimum": 0 }, "steps": { "type": "integer", "minimum": 0 }, "calls_unknown": { "type": "integer", "minimum": 0 }, "sessions": { "type": "integer", "minimum": 0 }, "small_result_tokens": { "type": "integer", "minimum": 0 }, "min_run": { "type": "integer", "minimum": 0 }, "ceiling_units": { "type": ["number", "null"] }, "ceiling_share": { "type": ["number", "null"] } } },
     "terminal_family": {
       "type": "object",
       "required": ["family", "calls", "result_tokens", "reread_tokens", "upper_bound_calls"],

@@ -48,6 +48,11 @@
         "failed_calls_recorded": { "type": "integer", "minimum": 0 },
         "tool_output": {"type": "object", "description": "Whether the tool output behind these calls was read. Where it was not, finding nothing about tool results does not mean there is nothing.", "required": ["status", "not_checked"], "properties": {"status": {"enum": ["checked", "partial", "not_checked", "no_calls"]}, "not_checked": {"type": "array", "items": {"type": "string"}}}},
         "tool_results": { "type": "integer", "minimum": 0 },
+        "tool_results_source": { "enum": ["hermes", "claude-code", "all"] },
+        "main_calls": { "type": "integer", "minimum": 0 },
+        "retention_note": { "type": ["string", "null"] },
+        "gap_note": { "type": "string" },
+        "compression_experiments": { "type": "integer", "minimum": 0 },
         "failed_calls_left_out": { "type": "integer", "minimum": 0 },
         "other_attempts_left_out": { "type": "integer", "minimum": 0 },
         "tool_result_input_tokens": { "type": ["integer", "null"], "minimum": 0, "description": "Input tokens of the profiles whose tool results this run read (Hermes profiles and/or agent:claude-code, per source): the denominator of R01, R02 and R15 shares, so usage from agents without tool data cannot dilute them." },
@@ -112,7 +117,7 @@
         "weighted_per_active_day": { "type": ["number", "null"] },
         "baseline": {
           "type": "object",
-          "properties": { "active_days": { "type": "integer" }, "weighted_per_active_day": { "type": ["number", "null"] }, "change_ratio": { "type": ["number", "null"] }, "basis": { "type": "string" } }
+          "properties": { "active_days": { "type": "integer" }, "weighted_per_active_day": { "type": ["number", "null"] }, "change_ratio": { "type": ["number", "null"] }, "basis": { "type": "string" }, "uncovered_profiles": { "type": "array", "items": { "type": "string" } }, "silent_profiles": { "type": "array", "items": { "type": "string" } } }
         },
         "concentration": {
           "type": "object",
@@ -288,7 +293,7 @@
           "type": "object",
           "required": ["source"],
           "description": "Names only (tool, profile, model, association); never paths or raw session ids.",
-          "properties": { "source": { "type": "string" } }
+          "properties": { "source": { "type": "string" } }, "additionalProperties": {}
         },
         "observation": { "type": "object", "description": "Rule-specific supporting metrics and sample sizes; unknown values are null. R03 (additive, within v1): `triggers` {pressure_uncached, growth_rewrites, configured_threshold_only} session counts, `capacity_sources` {explicit, recorded, unknown} session counts, `trigger_basis`, and per top session `triggers`, `peak_pressure` (input/capacity, null when capacity unknown), `uncached_share`, `growth_per_call`, `rebuilds`, `rebuild_rate`, `cache_write_tokens`, `capacity_sources`. R01/R15 (additive): `exposure_split` {cache_read_tokens, cache_write_tokens, uncached_tokens, unattributed_tokens, basis}, `compaction`, `attribution_impossible`. R02 (additive): `identical_size_no_command_between`, `identical_size_after_shell_command`, `after_write_or_edit_tool_excluded`, `order_unknown_excluded`, `repeated_discovery_same_size`. R13: `groups` (comparable source/model/prompt-size/cache groups; `output_tokens_per_s.basis` is `decode_interval` or `broader_total_duration_proxy`), `availability`. R14: project comparison fields. R16 (workload): `stratum`, `earlier`/`later` period blocks (joined, successes, pass_rate, weighted_per_success, cache_write_per_success, tool_calls_per_success, wall_s_per_success each {value, ci95, n}), `direction`, `excluded` counts (unknown_usage, partially_unknown_usage, unjoined, mixed_profile_or_model, no_project), `min_joined_per_period`; the evidence_collection form lists `strata_listed` with what is missing." },
         "impact": {
@@ -333,6 +338,11 @@
             "automatic": { "const": false },
             "baseline": { "type": "string" },
             "suggested_change": { "type": "string" },
+            "treatment": { "type": "string" },
+            "workload": { "type": "string" },
+            "outcome_measure": { "type": "string" },
+            "success_metric": { "type": "string" },
+            "quality_requirement": { "type": "string" },
             "comparable_workload": { "type": "string" },
             "outcome_measurement": { "type": "string" },
             "resource_metrics": { "type": "array", "items": { "type": "string" } },
