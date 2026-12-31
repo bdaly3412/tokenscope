@@ -106,7 +106,7 @@ A claim is a direction: improved, worse, cheaper, regression. `tokenscope/claims
 4. **A task in one result set only withholds the direction** of a paired comparison: the other set proves that the task exists.
 5. **Both sides must be recorded the same way.** Transcript sources never show failed calls. A comparison between a source that shows them and one that does not is `inconclusive`.
 
-**Removing evidence cannot create a claim.** Keep the rows, and each row's profile, session, kind, outcome, model and time. Blank any counter or usage block, or remove a task's link to its calls. Then every reported interval still contains the old one, and no claim appears or changes direction. It holds because the resampled units stay the same, and in every resample the difference at the ends is at least the difference at any possible value.
+**Removing evidence cannot create a claim.** Keep the rows, and each row's profile, session, kind, outcome, model and time. For experiments, keep each session's recorded folder too: without it a shift of projects no longer shows, and the result can read `improved (projects not known)`, which is never a verified improvement. Blank any counter or usage block, or remove a task's link to its calls. Then every reported interval still contains the old one, and no claim appears or changes direction. It holds because the resampled units stay the same, and in every resample the difference at the ends is at least the difference at any possible value.
 
 **Where something belongs is evidence too.** Which side of a change, which day, which session or which model a task or call belongs to is not read off the calls that happen to survive. If a recorded session start, a session without calls or a call without a session id shows that it may belong elsewhere, a claim must hold with it there as well:
 
@@ -128,10 +128,11 @@ A claim is a direction: improved, worse, cheaper, regression. `tokenscope/claims
 2. The same drop in **everything consumed per answered main call** (failed and auxiliary calls included), with every missing number set against the claim: the least possible before the change, the most possible after it.
 3. Pass rate held, and less spent **per accepted task**, unsuccessful tasks included. Without task outcomes the result reads `improved per call (quality not checked)`: cheaper calls are not a cheaper task, because the change may need more of them.
 4. The rebuild and control checks described in [experiments.md](experiments.md).
+5. The same work: no model's and no [project's](projects.md) share of the main calls differs by more than 15 points. With other projects there is no `worse` and no `no detectable change` either. If the projects are not recorded, the result is `improved (projects not known)`.
 
 `worse` must pass the same worst-case test the other way round. If a claim holds only when missing numbers are ignored, the result is `inconclusive`, and `break_even_per_failed_call` says how much each failed call would have to have used to cancel the saving.
 
-An experiment compares two periods. It describes a difference; without a control it does not show the cause.
+An experiment compares two periods. It describes a difference; without a control it does not show the cause. **Not covered:** other tasks inside the same projects.
 
 ### Does an improvement still hold?
 

@@ -540,6 +540,25 @@ def mix_shift(before, after):
                default=0.0)
 
 
+OTHER_WORK = 'the project mix shifted: other work, or a removed worktree that is known by its path alone'
+SHIFTED, UNPLACED = 'inconclusive (project mix shifted)', 'projects not known'
+
+
+def _same_work(v, doubt):
+    """compare()'s answer `v`, as far as the projects of its two periods allow (`doubt`: work_doubt of them). Other projects can
+    make calls cheaper or dearer, or hide a change, so no answer is left when they shifted. Projects that are not known show no
+    shift and rule none out: that limits 'improved', as an unchecked control does."""
+    if not doubt or not v['verdict'].startswith(('improved', 'worse', 'no detectable change')):
+        return v
+    if doubt == OTHER_WORK:
+        verdict = SHIFTED
+    elif not v['verdict'].startswith('improved'):
+        return v
+    else:
+        verdict = f"{v['verdict'][:-1]}; {UNPLACED})" if v['verdict'].endswith(')') else f"{v['verdict']} ({UNPLACED})"
+    return dict(v, verdict=verdict, note='; '.join(filter(None, (v['note'], doubt))))
+
+
 def _lost_in(lost, profiles, a, b):
     """{session: calls} of `lost` (outcomes.may_have_run) that may have run in a <= t < b in one of `profiles`."""
     return {key: n for key, (n, began, end, profile) in lost.items() if (profile is None or profile in profiles) and began < b and end >= a}
@@ -883,13 +902,16 @@ def load_outcomes(home, results=None, window_start=None):
         return None, f'outcomes unreadable ({type(e).__name__}); `tokenscope outcomes` shows why'
 
 
-def gated(verdict, q):
+def gated(verdict, q, other_work=False):
     """Cost verdict after the task guard. The cost verdict is per call; a lever that makes calls cheaper but needs more of
     them is no improvement. So plain 'improved' needs quality 'held' AND less spent per accepted task; without that
-    evidence it reads 'improved per call (...)'. A quality regression is always surfaced."""
+    evidence it reads 'improved per call (...)'. A quality regression is always surfaced; with
+    `other_work` (the project mix shifted) it does not say that the change caused it, so it rejects nothing."""
     s, cost = q['status'], (q.get('cost_per_accepted') or {}).get('result')
     if verdict.startswith('improved') and str(q.get('reason')).startswith(outcomes.DAMAGED):
         return 'inconclusive (outcome store damaged)'  # an unread task may be the regression that rejects it
+    if s == 'regressed' and other_work:
+        return f'{verdict} (quality regressed on other work)'
     if s == 'regressed':
         return 'rejected (quality regressed)' if verdict.startswith('improved') else f'{verdict} (quality regressed)'
     if not verdict.startswith('improved'):
@@ -940,6 +962,8 @@ def next_steps(r, short=()):
         out.append('compare failed and auxiliary calls before and after: they cancel what each answered call saved')
     elif v.startswith('inconclusive (periods recorded differently)'):  # neither a longer run nor a control can fix that
         out.append('compare two periods that the same source recorded, for the same profiles')
+    elif v.startswith(SHIFTED):  # more of the same two periods changes nothing
+        out.append('the two periods worked on different projects: compare periods that worked on the same ones')
     elif v.startswith('inconclusive'):
         out.append('run longer, or name an unaffected profile with --control')
     elif v in ('worse', 'no detectable change') and r['running']:
@@ -975,20 +999,30 @@ def report(exp, rows, meta, mult, home, control=None, now=None, tasks=None, outc
     lost = outcomes.may_have_run(outcomes.lost_calls(rows, meta, now=now, named=exp['profiles']), rows, meta)
     absent = {**outcomes.may_have_run(outcomes.without_rows(rows, meta, now=now, named=exp['profiles']), rows, meta), **lost}
     before, after, base = _compare_profiles(rows, meta, mult, exp['profiles'], wins, caps, lost)
+    folders = projects.of(meta)
+
+    def work(names):  # the doubts about the same-length and the 14-day comparison, and how far the first two mixes are apart
+        old, new, long = (project_mix(rows, meta, names, a, b) for a, b in (wins[:2], wins[1:], (s - BASELINE_DAYS * 86400, s)))
+        same, longer = (work_doubt([m], new, folders) if m and new else None for m in (old, long))
+        return same, longer, _apart(old, new) if old and new and same in (None, OTHER_WORK) else None
+
+    doubt, doubt14, moved = work(exp['profiles'])  # moved: None when the projects are not known, or one side has no calls
     tried = []
     for name in [control] if control else _controls(rows, lost, exp['profiles'], s - length, e) or [None]:
         ctl, cpair, cpair14 = None, None, None
         if name:
             cb, ca, cbase = _compare_profiles(rows, meta, mult, [name], wins, caps, lost)
             cpair, cpair14 = (cb, ca), (cbase, ca)
-            ctl = dict(profile=name, **compare(cb, ca), calls=(cb['calls'], ca['calls']))
-        tried.append((compare(before, after, cpair), compare(base, after, cpair14), ctl))
+            ctl = dict(profile=name, **_same_work(compare(cb, ca), work([name])[0]), calls=(cb['calls'], ca['calls']))
+        tried.append((_same_work(compare(before, after, cpair), doubt), _same_work(compare(base, after, cpair14), doubt14), ctl))
     # more than one only when calls are missing: each saving must then hold against every one that may have been the busiest
     worst = lambda k: min(tried, key=lambda x: (x[k]['verdict'].startswith('improved'), x[k]['verdict'] == 'improved'))
     (cmp_, _, ctl), cmp14 = worst(0), worst(1)[1]
     shift = mix_shift(before, after)
     conf = [f"model mix shifted {shift:.0f} points" + (' (>15: flagged)' if shift > MIX_FLAG else ''),
-            'project mix not controlled (same profile, different tasks)',
+            doubt or 'no calls on one side to compare projects of' if moved is None else
+            f'project mix shifted {moved:.0f} points' + (' (>15: flagged)' if doubt else ''),
+            'different tasks inside the same projects are not controlled',
             f"workload size: {before['calls']} calls before vs {after['calls']} after"]
     gone = sorted(before['_profiles'] - after['_profiles'])
     if gone:
@@ -996,9 +1030,10 @@ def report(exp, rows, meta, mult, home, control=None, now=None, tasks=None, outc
     strip = lambda m: {k: v for k, v in m.items() if not k.startswith('_')}
     q = quality(tasks, rows, meta, mult, exp['profiles'], wins, outcomes_reason or (None if tasks else 'no outcomes recorded'), absent)
     r = dict(name=exp['name'], lever=exp['lever'], profiles=exp['profiles'], running=exp['stopped_at'] is None, note=NOTE,
-             started_at=s, days_elapsed=round(length / 86400, 2), verdict=gated(cmp_['verdict'], q), vs_same_length=cmp_, vs_14d_baseline=cmp14,
+             started_at=s, days_elapsed=round(length / 86400, 2), verdict=gated(cmp_['verdict'], q, doubt == OTHER_WORK), vs_same_length=cmp_, vs_14d_baseline=cmp14,
              quality=q, before=strip(before), after=strip(after), baseline_14d=strip(base), neutral_control=ctl, model_mix_shift_points=round(shift, 1),
-             model_mix_flag=shift > MIX_FLAG, confounders=conf, config_warnings=config_warnings(exp, home),
+             model_mix_flag=shift > MIX_FLAG, project_mix_shift_points=None if moved is None else round(moved, 1),
+             project_mix_flag=None if moved is None else doubt == OTHER_WORK, confounders=conf, config_warnings=config_warnings(exp, home),
              threshold=f'>=10% fewer weighted units per call, 90% interval excluding 0, no rise in compression-after-rebuilds, less spent per accepted task, and pass '
                        f'rate held: >={QUALITY_MIN} outcomes each side, 90% interval rules out a drop over {100 * QUALITY_MARGIN:.0f} points')
     r['next'] = next_steps(r, sorted(before['_short'] | after['_short']))
@@ -1056,15 +1091,19 @@ def _apart(a, b):
 
 
 def work_doubt(earlier, later, folders):
-    """Why the project mixes in `earlier` and `later` do not show the same work, or None. A project stored by a version before
-    projects.py, or under another key, is not known: it can neither match one of now nor differ from it."""
+    """Why the project mixes in `earlier` and `later` do not show the same work, or None: OTHER_WORK when they differ, whatever
+    the unknown projects were. A project stored by a version before projects.py, or under another key, is not known: it can
+    neither match one of now nor differ from it."""
     unknown = lambda m: sum(v for k, v in m.items() if not folders.current(k))  # noqa: E731
+    surely = lambda a, b: max((v - b.get(k, 0) for k, v in a.items() if folders.current(k)), default=0) - unknown(b)  # noqa: E731
+    if max(max(surely(m, later), surely(later, m)) for m in earlier) > MIX_FLAG:
+        return OTHER_WORK
     worst = max((*earlier, later), key=unknown)
     if unknown(worst) > MIX_FLAG:
         return ('the project of these calls is not recorded' if worst.get('', 0) * 2 >= unknown(worst) else
                 'the projects of these calls were recorded by an older version or under another key') + ', so a change of work cannot be told apart'
     if max(_apart(m, later) for m in earlier) > MIX_FLAG:
-        return 'the project mix shifted: other work, or a removed worktree that is known by its path alone'
+        return OTHER_WORK
 
 
 def _less(side, share):
@@ -1123,7 +1162,9 @@ def monitor(exp, kept, rows, meta, mult, home, now=None, tasks=None, outcomes_re
     doubts = []
     if max(mix_shift(before, later), _apart(kept['after_model_mix'], later['model_mix'])) > MIX_FLAG:
         doubts.append('the model mix shifted')
-    if work := work_doubt(kept['projects'], project_mix(rows, meta, ps, start, now), projects.of(meta)):
+    folders = projects.of(meta)
+    # the measured result may itself span two kinds of work: one recorded before report() withheld that
+    if work := work_doubt(kept['projects'], project_mix(rows, meta, ps, start, now), folders) or work_doubt(kept['projects'][:1], kept['projects'][1], folders):
         doubts.append(work)
     if others:
         doubts.append(f"another change was recorded on these profiles ({', '.join(others)})")

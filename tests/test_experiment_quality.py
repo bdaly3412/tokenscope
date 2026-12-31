@@ -4,8 +4,8 @@ import json
 
 import pytest
 
-from tokenscope import experiment as ex, outcomes
-from test_experiment import EXP, T, DAY, build, sessions
+from tokenscope import experiment as ex, findings, outcomes
+from test_experiment import EXP, T, DAY, build, in_projects, sessions
 
 
 def rows_with_ids(rows):
@@ -20,7 +20,7 @@ def tasks(prefix, n, passed):
 
 
 def rep(rows, ts, meta=None, **kw):
-    return ex.report(EXP, rows, meta or {}, {}, '.', now=T + 12 * DAY, tasks=ts, **kw)
+    return ex.report(EXP, rows, {**in_projects(rows), **(meta or {})}, {}, '.', now=T + 12 * DAY, tasks=ts, **kw)
 
 
 S = T + 10 * DAY  # EXP['started_at']
@@ -154,6 +154,16 @@ def test_all_fail_is_not_held_and_never_says_keep():
     r = rep(rows_with_ids(build(*CHEAPER)), tasks('b', 30, 0) + tasks('a', 30, 0))
     assert r['quality']['status'] == 'not checked' and r['quality']['reason'] == 'no verified successes on either side'
     assert r['verdict'] == 'improved per call (quality not checked)' and not any(s.startswith('keep the change') for s in r['next'])
+
+
+@pytest.mark.parametrize('after', [(1000, 800, 0), (1000, 0, 1000)])
+def test_a_lower_pass_rate_on_other_work_rejects_nothing(after):
+    """#212: the pass rate fell, but in another project. It is said, and the change is not blamed for it."""
+    rows, ts = rows_with_ids(build((1000, 0, 1000), after)), tasks('b', 30, 30) + tasks('a', 30, 10)
+    assert findings._period_state(rep(rows, ts)['verdict']) == 'rejected'
+    r = rep(rows, ts, in_projects(rows, lambda sid: f'/w/{sid[0]}'))
+    assert r['quality']['status'] == 'regressed' and r['verdict'] == 'inconclusive (project mix shifted) (quality regressed on other work)'
+    assert findings._period_state(r['verdict']) == 'inconclusive' and not any('revert' in x for x in r['next'])
 
 
 def test_unreadable_outcomes_reason_has_no_path_or_ids(tmp_path):

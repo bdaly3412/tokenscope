@@ -78,6 +78,12 @@ ingested from agent files) unless you raise `TOKENSCOPE_RETENTION_SECONDS`, so a
   `inconclusive (control moved similarly)`, or `may have moved` when usage or session ids are missing. A control that is too small, or has
   unknown usage, calls missing from the ledger or unknown rebuilds, gives `improved (control not checked)`. A model-mix shift above 15 points gives
   `inconclusive (model mix shifted)`.
+- **Same work.** Each side's main calls are split by [project](projects.md). If a project's share differs by more than 15 points, the
+  periods did different work: `improved`, `worse` and `no detectable change` all become `inconclusive (project mix shifted)`. A
+  pass rate that fell is then shown as `(quality regressed on other work)` and does not reject the change. If the projects of more than 15% of
+  the calls on a side are not recorded, a shift can be neither shown nor ruled out: `improved` becomes `improved (projects not known)`, and other
+  verdicts stay. That is always so for SDK and OTLP sources and for work in the home folder. The 14-day baseline and the control are
+  checked the same way, each with its own projects. In `--json`: `project_mix_shift_points` and `project_mix_flag`, `null` when not known.
 - **Quality guard.** Outcomes (the outcome store written by `tokenscope outcome record|run`, or `--results` files) are
   joined to the ledger as in `tokenscope outcomes`. An outcome counts only if it covers at least one call of an affected
   profile (known usage or not) and ALL its calls fall inside BEFORE or inside AFTER, so its cost never crosses the start;
@@ -106,7 +112,8 @@ ingested from agent files) unless you raise `TOKENSCOPE_RETENTION_SECONDS`, so a
 - **Config check.** The lever keys (`threshold_tokens`, `proactive_prune_tokens`, `idle_compact_after_seconds`,
   `target_ratio`, `protect_last_n`) are read at `start`. The report warns if the lever was not set at start, differs from
   the expected value, or has changed since.
-- **Confounders, always listed:** model mix (flagged above 15 points), project mix, workload size.
+- **Confounders, always listed:** model mix and project mix (each flagged above 15 points, or the reason why the projects are not known),
+  different tasks inside the same projects, workload size.
 
 ## What "meaningful" means (declared before looking)
 
