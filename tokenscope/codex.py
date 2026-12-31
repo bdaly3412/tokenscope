@@ -21,7 +21,7 @@ from functools import partial
 from pathlib import Path
 
 from . import sdk, sources
-from .claudecode import _epoch, _int, _lines, _s, combine, complete, transcripts
+from .claudecode import _epoch, _int, _lines, _s, combine, complete, listed_names, new_context, transcripts
 
 try:  # Python 3.14+; older interpreters count archived .zst files as skipped instead of adding a dependency
     from compression import zstd
@@ -486,6 +486,8 @@ def _results(path, wanted, since, big, stats, seen):
                 sid = _s(p.get('id')) or _s(p.get('session_id'))
                 if sid not in wanted:
                     return None, []
+            elif (_s(p.get('id')) or _s(p.get('session_id'))) not in (None, sid):
+                stats['copied_lines'] += 1  # a fork: its parent's lines follow
         elif kind == 'token_usage_record':
             rid = _s(p.get('response_id'))
             if rid not in responses:
@@ -541,8 +543,26 @@ def load_tool_results(codex_dir, wanted, since=None, big_tokens=20_000, stats=No
     ids whose rollout was read. Codex has no whole-file read tool, so ``path`` is always None. Sizes are characters of
     the recorded output."""
     stats = Counter() if stats is None else stats
+    paths = _rollouts(codex_dir, wanted)
+    if since is not None:  # a file last written over a day before `since` cannot hold a result of the window
+        recent = [p for p in paths if _written_since(p, since - 86400)]
+        out, read = _read(recent, wanted, since, big_tokens, stats)
+        if not stats['copied_lines']:
+            return out, read
+        stats.clear()  # a fork repeats its parent's results: the parent is read, so they are not counted twice
+    return _read(paths, wanted, since, big_tokens, stats)
+
+
+def _written_since(path, floor):
+    try:
+        return path.stat().st_mtime >= floor
+    except OSError:
+        return True  # opening it says what is wrong
+
+
+def _read(paths, wanted, since, big_tokens, stats):
     out, read, seen = [], set(), set()
-    for path in _rollouts(codex_dir, wanted):
+    for path in paths:
         bad = stats['unreadable_file']
         try:
             sid, rows = _results(path, wanted, since, big_tokens, stats, seen)
@@ -552,6 +572,163 @@ def load_tool_results(codex_dir, wanted, since=None, big_tokens=20_000, stats=No
             read.add(sid)
             out += rows
     return out, read
+
+
+# --- what each context held and what was loaded into it (report time, in memory only) ------------------------------
+
+_CONTEXT_KEEP = ('"session_meta"', '"message"', '"additional_tools"', '"function_call"', '"custom_tool_call"', '"local_shell_call"',
+                 '"reasoning"', '"agent_message"', '"compaction"', '"compacted"', '"context_compacted"', '"token_usage_record"',
+                 '"token_count"')
+# What a developer or user message part is: Codex says so since 0.149 (`content_item_kinds`); before, its opening does.
+_PART_KINDS = (('host_skills.', 'skills'), ('agents_md.', 'memory_files'), ('memories.', 'memory_files'),
+               ('tools.deferred_namespaces', 'tools'), ('model.base_instructions', 'base'), ('user.', None))
+_OPENINGS = (('<skills_instructions>', 'skills'), ('# AGENTS.md instructions', 'memory_files'), ('<environment_context>', 'instructions'),
+             ('<user_instructions>', 'instructions'), ('<recommended_plugins>', 'instructions'))
+_SKILL_FILE = re.compile(r'([A-Za-z0-9_.-]+)[\\/]+SKILL\.md')
+_MCP_NAME = re.compile(r'mcp__[A-Za-z0-9_-]+')
+_MENTION = re.compile(r'\$([A-Za-z0-9_.:-]+)|<name>([A-Za-z0-9_.:-]+)</name>')  # how a user names a skill, and how Codex adds it
+
+
+def _part_kind(role, said, text):
+    """The kind of one message part, None for conversation."""
+    if type(said) is str and said != 'unknown':
+        return next((kind for start, kind in _PART_KINDS if said.startswith(start)), 'instructions')
+    return next((kind for start, kind in _OPENINGS if text.startswith(start)), 'instructions' if role == 'developer' else None)
+
+
+def _parts(p):
+    """(kind, text) of every part of a developer or user message."""
+    meta = p.get('internal_chat_message_metadata_passthrough')
+    said = meta.get('content_item_kinds') if type(meta) is dict else None
+    for i, c in enumerate(p['content'] if type(p.get('content')) is list else ()):
+        text = (_s(c.get('text')) if type(c) is dict else None) or ''
+        yield _part_kind(p.get('role'), said[i] if type(said) is list and i < len(said) else None, text), text
+
+
+def _definitions(p, ts):
+    """{name: definition} of an `additional_tools` item: functions, grouped in namespaces."""
+    out = {}
+    for space in p['tools'] if type(p.get('tools')) is list else ():
+        if type(space) is not dict:
+            continue
+        inner = space.get('tools')
+        for tool in inner if type(inner) is list else [space]:
+            if type(tool) is dict:
+                name = _call(dict(name=tool.get('name'), namespace=space.get('name') if type(inner) is list else None))[0]
+                out[name] = dict(component='tool definitions', name=name, ts=ts, until=None, lasting=False,
+                                 chars=len(json.dumps(tool, separators=(',', ':'), ensure_ascii=False)))
+    return out
+
+
+def _context(path, ctx, used):
+    """Fill ``ctx`` and ``used`` from the rollout ``path`` (see ``claudecode.new_context``)."""
+    start, base, headers, summed, answering, stats = ctx['start'], 0, 0, False, False, Counter()
+    calls, folders, tools = [], {}, None
+
+    def text_part(role, ts, p):
+        for kind, text in _parts(p):
+            if start['by'] is None and not answering and not (kind == 'base' and base):
+                start['chars'] += len(text)
+            if kind == 'base' and base or not text:
+                continue  # the same text as in the header
+            if kind is None:
+                used.update(('skills', a or b) for a, b in _MENTION.findall(text))
+                continue
+            names = listed_names(text) if kind in ('skills', 'tools') else {}
+            if kind == 'skills':
+                for line in text.split('\n'):
+                    name, folder = next(iter(listed_names(line)), None), _SKILL_FILE.search(line)
+                    if name and folder:
+                        folders.setdefault(folder.group(1), set()).add(name)
+            ctx['loaded'].append(('instructions' if kind == 'base' else kind, ts, len(text), names))
+
+    for obj in _lines(path, stats, _CONTEXT_KEEP, _opener(path)):
+        kind, p, ts = obj.get('type'), obj.get('payload'), _epoch(obj.get('timestamp'))
+        if type(p) is not dict or ts is None:
+            continue
+        what = p.get('type')
+        if kind == 'session_meta':
+            headers += 1
+            if headers == 1:
+                text = p.get('base_instructions')
+                text = _s(text.get('text')) if type(text) is dict else _s(text)
+                base = len(text or '')
+                if base:
+                    ctx['defined'].append(dict(component='system prompt', name=None, chars=base, ts=0, until=None, lasting=True))
+                    start['chars'] += base
+            if headers > 1 or p.get('forked_from_id'):
+                start['sized'] = False  # a fork starts with its parent's history
+        elif kind == 'compacted':
+            ctx['compactions'].append(ts)
+            summed = True
+            history = p.get('replacement_history')
+            for x in history if type(history) is list else ():
+                if type(x) is dict and x.get('type') == 'message' and x.get('role') in ('developer', 'user'):
+                    text_part(x['role'], ts, x)
+                elif type(x) is dict and x.get('type') == 'additional_tools':
+                    tools = _definitions(x, ts)
+                    ctx['defined'] += tools.values()
+        elif kind == 'event_msg' and what == 'context_compacted':
+            if not summed:  # newer builds write both lines for one compaction
+                ctx['compactions'].append(ts)
+            summed = False
+        elif kind == 'token_usage_record' or kind == 'event_msg' and what == 'token_count':
+            info = p.get('info')
+            if start['by'] is None and (kind == 'token_usage_record' or type(info) is dict and type(info.get('last_token_usage')) is dict):
+                start['by'] = ts
+                start['missing'] = [c for c, there in (('system prompt', base), ('tool definitions', tools)) if not there]
+        elif kind != 'response_item':
+            continue
+        elif what == 'additional_tools':
+            more = _definitions(p, ts)
+            if start['by'] is None:
+                start['chars'] += sum(d['chars'] for d in more.values())
+            else:  # added to the prompt, not in place of the first ones: the next prompt grows by about their size
+                ctx['changes'].append((ts, 'tool_set', dict(added=sorted(more.keys() - (tools or {}).keys()), removed=[])))
+            tools = {**(tools or {}), **more}
+            ctx['defined'] += more.values()
+        elif what == 'message' and p.get('role') in ('developer', 'user'):
+            content = p.get('content')
+            if start['by'] is None and type(content) is list and any(type(c) is dict and 'image' in str(c.get('type')) for c in content):
+                start['sized'] = False
+            text_part(p['role'], ts, p)
+        elif what in ('agent_message', 'compaction') and start['by'] is None:
+            start['sized'] = False  # encrypted, or a summary without its text
+        elif what in CALLS:
+            answering = True
+            name, _, text = _call(p)
+            used.add(('tools', name))
+            calls.append(text)
+        else:
+            answering = True  # the first response: logged before its own counters, and not in its prompt
+    for text in calls:
+        used.update(('skills', f) for f in _SKILL_FILE.findall(text))
+        used.update(('tools', m) for m in _MCP_NAME.findall(text))  # called from inside the `exec` script
+    used.update([('skills', name) for f in {n for k, n in used if k == 'skills'} for name in folders.get(f, ())])
+    called = [n for k, n in used if k == 'tools']
+    used.update([('tools', name) for k, _, _, names in ctx['loaded'] if k == 'tools' for name in names  # a namespace
+                 if any(c.startswith(name.rstrip('_') + '__') for c in called)])
+    ctx['complete'] = not any(stats[k] for k in ('corrupt_line', 'oversize_line', 'unreadable_file'))
+
+
+def load_contexts(codex_dir, wanted):
+    """``(contexts, used)`` of the wanted threads, as ``claudecode.load_contexts``: one thread is one context.
+
+    Base instructions are in every header since 0.89 or earlier. Tool definitions are recorded only where Codex sends them
+    as an `additional_tools` item (seen from 0.163, not with every model); elsewhere they are named as missing."""
+    contexts, used = {}, {}
+    for path in _rollouts(codex_dir, wanted):
+        try:
+            sid = next((_s(p.get('id')) or _s(p.get('session_id')) for o in _lines(path, Counter(), ('"session_meta"',), _opener(path))
+                        if type(p := o.get('payload')) is dict and o.get('type') == 'session_meta'), None)
+            if sid not in wanted or sid in contexts:
+                continue
+            ctx, names = new_context(sid), set()
+            _context(path, ctx, names)
+        except Exception:  # noqa: BLE001 - a corrupt .zst stream or similar: nothing from this file, never echo it
+            continue
+        contexts[sid], used[sid] = ctx, names
+    return contexts, used
 
 
 # --- plan windows (shown by ingest codex, never stored) ------------------------------------------------------------------

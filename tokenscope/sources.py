@@ -336,8 +336,11 @@ def load_sessions(home, only=None, dirs=None, *, strict=False):
     Hermes itself counted in it and `messages` how many messages it holds; None when the state.db has no such column or value.
     Sessions of ingested agents get an entry from the agent's own files (``dirs``: {agent: directory}, else its default):
     cwd, the parent it names, and ``parent_known`` (the files could say whether there is one). Held in memory only.
+    ``projects.of(result)`` tells the project of each.
     Strict exposure capture reads Hermes state.db metadata only (the source of its tool rows), propagating read failures."""
-    meta = {}
+    from .projects import Sessions  # it reads a key through cachebust, which imports this module
+
+    meta = Sessions(home)
 
     def add(name, sid, new):
         old = meta.setdefault(sid, new)

@@ -156,10 +156,11 @@ def test_page_has_accessible_picker_and_disclosures():
     btn = found.group(0)
     assert 'aria-expanded="false"' in btn and 'aria-controls="agent-panel"' in btn
     assert '<label class="pl" for="agent-q">' in html and 'id="sources"' not in html
-    assert html.index('id="h-over"') < html.index('id="h-where"') < html.index('id="sec-attention"') < html.index('id="sec-sessions"') < html.index('id="h-adv"')
-    for text in ('All agents', 'Show all (', 'Why am I seeing this?', 'View all models', 'View session details', 'Show exact values',
-                 'Per-agent context and thresholds', 'How is this calculated?', 'not a bill'):
+    order = [html.index(f'id="sec-{name}"') for name in ('head', 'ctx', 'data', 'trend', 'look', 'context', 'sessions', 'change', 'tools')]
+    assert order == sorted(order)  # the lead, how far it can be trusted, the days, then what to do about them
+    for text in ('All agents', 'Show all (', 'Why it is listed', 'more model', 'Exact values by day', 'Compare with', 'How this is read'):
         assert text in js, text
+    assert 'not a price, a bill or a saving' in html
     assert "type: 'radio'" in js  # single choice, like the single `source` the server accepts
     assert "e.key === 'Escape'" in js and "e.key === 'ArrowDown'" in js
     assert "addEventListener('change'" not in js  # arrowing through the radios must not apply (and refresh) each one

@@ -34,7 +34,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 from . import dashboard_data as dd
 from . import sources
-from .core import reader
+from .core import DATED, reader
 from .ttlcache import TTLCache
 
 WEB = Path(__file__).resolve().parent / 'web'
@@ -54,6 +54,7 @@ KNOWN_LABELS = {'agent:claude-code': 'Claude Code', 'agent:codex': 'Codex', 'age
 # route -> (default days or None when the builder takes none, builder(home, only, days, now), cached)
 ROUTES = {
     'trust': (7, lambda h, o, d, n: dd.data_trust(h, o, d, n), True),
+    'health': (7, lambda h, o, d, n: dd.data_health(h, o, d, n), True),
     'overview': (7, lambda h, o, d, n: dd.overview(h, o, d, n), True),
     'models': (7, lambda h, o, d, n: dd.models(h, o, d, n), True),
     'sessions': (7, lambda h, o, d, n: dd.sessions(h, o, d, n, profile_calls=True), True),
@@ -88,7 +89,7 @@ def source_list(home):
                 if db is None:
                     continue
                 n, lo, hi = db.execute("SELECT COUNT(*), MIN(started_at), MAX(started_at) FROM requests "  # every attempt
-                                       "WHERE typeof(started_at) IN ('integer', 'real')").fetchone()
+                                       f"WHERE {DATED}").fetchone()
         except (OSError, sqlite3.Error):
             continue
         out.append(dict(id=name, kind='agent' if name.startswith('agent:') else 'hermes-profile', label=_label(name),
@@ -241,7 +242,9 @@ class Service:
                 else:
                     return 400, dict(status='error', issues=['days must be an integer'])
             scope = dict(source=source or None, label=_label(source) if source else 'All agents')
-            if not known or not any((d / 'tokenscope' / 'ledger.sqlite3').is_file() for n, d in sources.profile_dirs(self.home, only)):
+            # these two answer for a ledger that cannot be read too: that is what they are there to say
+            if not (known or route in ('trust', 'health')) or not any((d / 'tokenscope' / 'ledger.sqlite3').is_file()
+                                                         for n, d in sources.profile_dirs(self.home, only)):
                 return 200, dict(status='missing', scope=scope, issues=['no ledger found for this scope'])
             return 200, self._compute(route, only, days, scope, _flag(query, 'refresh'), build, cached)
         except Exception as exc:  # health: allow BLE001 -- the message may hold paths; class name only

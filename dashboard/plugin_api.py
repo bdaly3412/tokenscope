@@ -439,6 +439,16 @@ def get_diagnostics():
 AllProfiles = Annotated[bool, Query(alias="all")]
 
 
+@router.get("/trust")
+def get_trust(profile: str | None = None, all_profiles: AllProfiles = False, days: int = 7, scope: str | None = None, refresh: bool = False):
+    return _v2(refresh, "trust", profile, scope, days, lambda d, h, o, n: d.data_trust(h, o, n))
+
+
+@router.get("/health")
+def get_health(profile: str | None = None, all_profiles: AllProfiles = False, days: int = 7, scope: str | None = None, refresh: bool = False):
+    return _v2(refresh, "health", profile, scope, days, lambda d, h, o, n: d.data_health(h, o, n, shared=False))
+
+
 @router.get("/overview")
 def get_overview(profile: str | None = None, all_profiles: AllProfiles = False, days: int = 7, scope: str | None = None, refresh: bool = False):
     return _v2(refresh, "overview", profile, scope, days, lambda d, h, o, n: d.overview(h, o, n))

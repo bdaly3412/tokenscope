@@ -228,14 +228,27 @@ function renderHead(models, overview, trend) {
 
 // ---- lead: can the figures be trusted? ----
 // The check is the server's (tokenscope/health.py). This lays it out: one line, with its reasons behind it.
-const TRUST = { no_known_gaps: 'No known gaps in this data', partial: 'This data is partial', unreadable: 'Some of this data could not be read: totals are lower bounds' };
-function renderData(t) {
-  const found = t.data_trust, text = t.headline || TRUST[found.state], n = found.reasons.length;
-  if (!text || found.state === 'no_data') return settle(SECTIONS.data);  // the lead already says there are no calls
+// It is quiet when there are no known gaps, and marked when there are.
+const commands = (text) => text.split('`').map((part, i) => (i % 2 ? el('code', 'cmd', part) : part));
+const alertIcon = () => { const s = svg('svg', { width: 15, height: 14, 'aria-hidden': 'true' }); s.append(svg('path', { d: 'M7.5 1L14 13H1zM7.5 5.5v3.5M7.5 11v.1', class: 'ico' })); return s; };
+function renderData(t, get) {
+  const found = t.data_trust, n = found.reasons.length, was = SECTIONS.data.querySelector('details')?.open;
+  if (found.state === 'no_data') return settle(SECTIONS.data);  // the lead already says there are no calls
+  const checked = disclose('Everything that was checked'), body = checked.lastChild, warn = found.state !== 'no_known_gaps';
   const box = disclose('', n ? el('ul', '', found.reasons.map((r) => el('li', '', r + '.'))) : el('p', '', 'This is about what was recorded. It is not proof that nothing is missing.'),
-    (t.todo || []).map((x) => el('p', '', x)), el('p', '', 'For everything that was checked, for each ledger, run ', el('code', 'cmd', 'tokenscope health')));
-  box.className = 'trust' + (found.state === 'no_known_gaps' ? '' : ' warn');
-  box.firstChild.replaceChildren(el('b', '', text), n ? `, ${plural(n, 'reason')}` : '');
+    (t.todo || []).map((x) => el('p', '', commands(x))), checked);
+  box.className = 'trust' + (warn ? ' warn ' + found.state : '');
+  box.firstChild.replaceChildren(...[warn && alertIcon(), el('b', '', t.headline), n ? `, ${plural(n, 'reason')}` : ''].filter(Boolean));
+  // all that `tokenscope health` shows is a slower answer, so it is asked for when somebody looks
+  checked.addEventListener('toggle', async () => {
+    if (!checked.open || body.childElementCount) return;
+    body.replaceChildren(el('p', '', 'Reading what was checked\u2026'));
+    const h = await get('health', { days: t.days });
+    if (!h) return;
+    body.replaceChildren(...h.status === 'ok' ? h.sections.flatMap(([title, lines]) => [el('h4', '', title), el('ul', '', lines.map((x) => el('li', '', commands(x))))])
+      : [el('p', '', commands('The details could not be loaded. Run `tokenscope health`.'))]);
+  });
+  box.open = was || found.state === 'unreadable';
   settle(SECTIONS.data, box);
 }
 
@@ -266,9 +279,7 @@ function renderCtx(ctx) {
   if (!chats.length) return settle(SECTIONS.ctx, el('h2', '', 'No context reading'), unread.length ? unread : el('p', 'hint', 'No main chat call has been recorded yet.'));
   let head = el('h2', '', live.length ? 'No chat is close to a hand-off' : 'No recent context reading');
   if (a) {
-    const icon = svg('svg', { width: 15, height: 14, 'aria-hidden': 'true' });
-    icon.append(svg('path', { d: 'M7.5 1L14 13H1zM7.5 5.5v3.5M7.5 11v.1', class: 'ico' }));
-    head = el('h2', 'hot-head', icon, el('span', '', `${short(a.profile)} ${a.status === 'handoff now' ? 'needs a hand-off now' : 'is close to a hand-off'}`));
+    head = el('h2', 'hot-head', alertIcon(), el('span', '', `${short(a.profile)} ${a.status === 'handoff now' ? 'needs a hand-off now' : 'is close to a hand-off'}`));
   }
   const order = a ? [a, ...chats.filter((c) => c.profile !== a.profile)] : chats, more = order.slice(4);
   const limits = new Set(chats.map((c) => `${compact(c.handoff_soon ?? ctx.handoff_soon)} and ${compact(c.handoff_now ?? ctx.handoff_now)} of ${compact(c.cap)}`));
@@ -437,7 +448,7 @@ function sessionLane() {
     if (drawn.length && limit) rule(s, w, y(limit.soon), compact(limit.soon), 'lim');
     if (drawn.length && !(limit && limit.soon / max > 0.8)) rule(s, w, y(max), compact(max));
     bs.forEach((b, i) => { if (!b.covered) gap(s, GUTTER + i * bw, bw, h); });
-    const r = drawn.length > 400 ? 3 : drawn.length > 150 ? 4 : 5.5;
+    const crowd = drawn.length / (w - GUTTER), r = crowd > 0.5 ? 3 : crowd > 0.2 ? 4 : 5.5;  // sessions for each pixel of width
     return drawn.map((q) => {
       const t = Date.parse(q.first_call), c = svg('circle', { cx: GUTTER + ((w - GUTTER) * (t - from)) / (to - from), cy: y(q.peak_prompt_tokens), r, 'stroke-width': r > 5 ? 2 : 1, class: 'pt f ' + slot(q.profile) });
       c.append(svg('title', {}, `${q.session}, ${short(q.profile)}: ${exact(q.peak_prompt_tokens)} tokens`));
@@ -474,11 +485,11 @@ function usualLine(day) {
 function readDay() {
   const bs = tl.d.buckets, b = bs[tl.day], c = b.cache || {}, last = tl.day === bs.length - 1;
   for (const p of tl.pickers) p.sync();
-  tl.brief.replaceChildren(b.covered ? el('span', '', atLeast(b.weighted, partly(b)), ' units, ', plural(b.calls, 'call')) : 'not recorded');
+  tl.brief.replaceChildren(b.covered ? el('span', '', atLeast(b.weighted, partly(b)), ' units', el('span', 'o', ', ' + plural(b.calls, 'call'))) : 'not recorded');
   const kv = (...rows) => el('dl', 'kv', rows);
   const line = (mark, text, value, cls) => el('div', '', mark, el('dt', cls || 'name', text), el('dd', 'num', value));
   if (!b.covered) return tl.panel.replaceChildren(el('div', '', el('p', 'big', 'Not recorded'), el('p', '', (notYet(b).length ? `The record of ${names(notYet(b))} starts later. ` : 'The record starts later. ') + 'This day is unknown, not zero.')));
-  const full = bs.filter((x) => x.covered && x.weighted != null), rank = full.filter((x) => x.weighted > b.weighted).length + 1;
+  const full = bs.filter((x) => x.covered && x.calls && x.weighted != null), rank = full.filter((x) => x.weighted > b.weighted).length + 1;
   const about = [plural(b.calls, 'call') + (b.failed_calls ? `, ${exact(b.failed_calls)} failed` : '') + '.',
     b.calls && b.weighted != null && full.length > 1 ? `${rank === 1 ? 'Heaviest' : 'Number ' + rank} of ${full.length} days with known usage.` : '',
     b.weighted_unknown_rows ? (b.weighted_unknown_rows === b.calls ? 'None of them reported usage.' : `${exact(b.weighted_unknown_rows)} of them did not report usage.`) : '',
@@ -625,7 +636,7 @@ function findingRow(group) {
   const [id, text, open] = PLACES[f.inspect] || [], link = id && set(el('a', 'lnk', text), { href: '#' + id });
   if (open) link.addEventListener('click', open);
   return el('li', '', el('div', '', el('h3', '', f.p.headline),
-    group.map((x) => x.p.observation && el('p', 'obs', group.length > 1 && x.scope ? el('b', '', x.scope + ': ') : null, x.p.observation)),
+    group.map((x) => x.p.observation && el('p', 'obs', group.length > 1 && x.scope ? [el('b', '', x.scope + ': '), x.p.observation] : x.p.observation[0].toUpperCase() + x.p.observation.slice(1))),
     el('span', 'ev', sq(f.p.measured ? 'ck' : 'est'), f.p.evidence)), el('p', 'do', f.action), el('div', 'go', link),
     detail.length ? disclose('Why it is listed', el('dl', 'why', detail)) : null);
 }
@@ -676,7 +687,7 @@ function promptBar(l, ctx) {
 }
 function renderContext(data, ctx) {
   const all = data.sources, able = all.filter((s) => s.components && s.components.parts.length);
-  const unable = all.filter((s) => !able.includes(s)).map((s) => el('p', 'hint', `${SOURCES[s.source] || s.source}: not checked. ${s.support.reason ? s.support.reason + '.' : 'No tool results or loaded files were recorded.'}`));
+  const unable = all.filter((s) => !able.includes(s)).map((s) => el('p', 'hint', `${SOURCES[s.source] || s.source}: not checked. ${s.support.reason ? s.support.reason[0].toUpperCase() + s.support.reason.slice(1) + '.' : 'No tool results or loaded files were recorded.'}`));
   if (!able.length) return settle(SECTIONS.context, el('h2', '', 'What fills the context'), all.length ? unable : el('p', 'hint', `No main chat call in ${range(state.days)}.`));
   const s = able.find((x) => x.source === state.contextOf) || able[0], l = s.largest_request, parts = s.components.parts;
   const tabs = able.length > 1 ? el('div', 'tabs', able.map((x) => {
@@ -850,7 +861,7 @@ function renderChange(d) {
   select.value = bs[cut].day;
   select.id = 'cut';
   select.addEventListener('input', () => { state.cut = select.value; renderChange(d); byId('cut').focus(); });
-  const show = (v) => (v == null ? '\u2013' : v < 100 ? v.toFixed(1).replace(/\.0$/, '') : compact(v));
+  const show = (v) => (v == null ? 'unknown' : v < 100 ? v.toFixed(1).replace(/\.0$/, '') : compact(v));
   const most = Math.max(20, Math.ceil(Math.max(0, ...rows.map((r) => Math.abs(r.pct || 0))) / 10) * 10), grid = el('div', 'cg');
   const scale = chart('', (w) => {
     const s = svg('svg', { width: w, height: 14, 'aria-hidden': 'true' });
@@ -1065,7 +1076,7 @@ function refreshAll(hard = false) {
   const d = { days: state.days }, t = { days: Math.max(state.days, 7) }, a = { days: Math.max(state.days, 14) };
   section('ctx', [['context']], renderCtx, 'Context status', get, ctl);
   section('head', [['models', d], ['overview', d], ['trend', t]], renderHead, 'Total usage', get, ctl);
-  section('data', [['trust', d]], renderData, 'The data check', get, ctl);
+  section('data', [['trust', d]], (t) => renderData(t, get), 'The data check', get, ctl);
   const lanes = section('trend', [['trend', t], ['context'], ['models', d]], renderTrend, 'The timeline', get, ctl);
   section('look', [['optimise', d], ['recommendations', d]], renderLook, 'Findings', get, ctl);
   section('sessions', [['sessions', d], ['context']], renderSessions, 'Sessions', get, ctl);
@@ -1115,7 +1126,13 @@ async function start() {
   seg(byId('days'), DAY_CHOICES.map((n) => [n, n === 1 ? '24h' : n + 'd']), state.days, () => {});
   const res = await loadSources(false);
   if (!res || res.status !== 'ok') return onboarding(res ? (res.issues || ['the server refused the request']).join('; ') : 'The local server did not answer');
-  if (!res.sources.length) { drawControls(); return onboarding('No usage is recorded yet'); }
+  if (!res.sources.length) {
+    const t = await api('trust', { days: state.days }, state.ctl.signal).catch(() => null);  // no list: none yet, or none that can be read?
+    if (t?.data_trust?.state !== 'unreadable') return onboarding('No usage is recorded yet');
+    onboarding('Your usage could not be read');
+    byId('onboarding').replaceChildren(el('h1', '', 'Your usage could not be read'), el('p', 'sub', 'There is a record here, but none of it can be opened, so there are no figures to show.'), SECTIONS.data);
+    return renderData(t, (route, extra) => api(route, extra, state.ctl.signal).catch(() => ({ status: 'error' })));
+  }
   refreshAll();
   setInterval(pollContext, POLL_MS);
   setInterval(drawAge, POLL_MS);

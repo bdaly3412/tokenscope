@@ -173,7 +173,7 @@ const painted = [], scrolled = [], asked = [];
 let answer = { status: 'ok', chats: [{ context_tokens: 1, age_s: 10 }] }, top = 100, ctxShown = null;
 const details = { open: true }, summary = { focus() { painted.push('focus'); } };
 const sec = { hasAttribute: () => false, contains: (n) => n === summary, querySelector: (s) => (s === 'details' ? details : summary) };
-const below = { getBoundingClientRect: () => ({ top }) };
+const below = { getBoundingClientRect: () => ({ top }), contains: () => false };
 const SECTIONS = { ctx: sec }, state = { ctl: { signal: { aborted: false } } };
 const document = { hidden: false, activeElement: summary, querySelectorAll: () => [below] };
 const window = { innerHeight: 800, getSelection: () => null, scrollBy: (x, y) => scrolled.push(y) };
@@ -198,7 +198,7 @@ def test_an_open_page_updates_by_itself_without_moving_the_reader():
         pytest.skip('node not installed')
     js = (Path(__file__).resolve().parents[1] / 'tokenscope' / 'web' / 'app.js').read_text(encoding='utf-8')
     parts = [re.search(pattern, js, re.S | re.M).group(0)
-             for pattern in (r'^const ago = .*?$', r'^const ctxKey = .*?$', r'^async function pollContext\(.*?^}\n')]
+             for pattern in (r'^const ago = .*?$', r'^const ctxKey = .*?$', r'^function steady\(.*?^}\n', r'^async function pollContext\(.*?^}\n')]
     run = subprocess.run([node, '-e', '\n'.join(parts) + POLL], capture_output=True, encoding='utf-8', check=True, timeout=30)
     out = json.loads(run.stdout)
     assert out == dict(painted=['paint', 'focus', 'paint', 'focus'], scrolled=[40, 40], asked=4, open=True)

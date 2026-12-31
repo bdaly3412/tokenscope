@@ -506,7 +506,9 @@ def run(args):
     else:
         report = _outcome_report(tasks, every, meta, mult, only) if tasks else None
         d = build(rows, meta, results, report, days=args.days, multipliers=mult, top=args.top, outcome_note=note, lost=lost)
-    d['waste']['tool_output'] = sources.output_coverage(rows, read)
+    cov = d['waste']['tool_output'] = sources.output_coverage(rows, read)
+    if cov['not_checked'] and d['first_fix'].startswith('no waste finding'):
+        d['first_fix'] = summary.NOT_ALL_CHECKED
     if lost:
         d = dict(d, unreadable_ledgers=lost)
         print(f"tokenscope profile: the ledger of {', '.join(lost)} could not be read; totals are lower bounds", file=sys.stderr)

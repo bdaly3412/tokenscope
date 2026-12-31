@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from tokenscope import attrib, claudecode, codex, experiment, opencode, optimise, sdk, sources, tasks
+from tokenscope import claudecode, codex, experiment, opencode, optimise, projects, sdk, sources, tasks
 
 FIXTURES = Path(__file__).parent / 'fixtures' / 'agents'
 TRUTH = json.loads((FIXTURES / 'truth.json').read_text(encoding='utf-8'))
@@ -76,7 +76,7 @@ def test_fixture_reconciles_with_hand_kept_truth(tmp_path, name):
     got = [[r['session'], r['tool'], r['chars'], r['later_calls'], r['bounded']] for r in tool_rows(agent, root, home)]
     assert sorted(got) == sorted(truth['results'])
     meta = sources.load_sessions(home, dirs={agent: root})
-    assert {attrib.project_key(m, Path.home()).lower() for m in meta.values()} == {truth['project']}
+    assert {projects.of(meta).project(m).name.lower() for m in meta.values()} == {truth['project']}
     assert {sid: meta[sid]['parent'] for sid in truth.get('parents', {})} == truth.get('parents', {})
 
 

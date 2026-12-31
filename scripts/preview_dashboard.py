@@ -59,7 +59,13 @@ def bundle(data, days, source=None, run=''):
     # a file opened directly has no query string: hand the script the one it would have had
     js = js.replace('new URLSearchParams(location.search)', f'new URLSearchParams({json.dumps(query)})')
     if run:
-        js += f'\nsetTimeout(() => {{ {run} }}, 300);\n'
+        js += f"""
+const settled = setInterval(() => {{
+  if (document.querySelector('[aria-busy=true]')) return;
+  clearInterval(settled);
+  {run}
+}}, 100);
+"""
     style, script = '<link rel="stylesheet" href="/static/app.css">', '<script type="module" src="/static/app.js"></script>'
     if style not in page or script not in page:
         raise SystemExit('index.html no longer links app.css and app.js the way this script expects')

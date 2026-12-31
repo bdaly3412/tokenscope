@@ -306,6 +306,24 @@ function Section({ id, title, aside, children, className }) {
     children);
 }
 
+// ---- Can the figures be trusted? ------------------------------------------------------------------------
+// The server's words and its check (tokenscope/health.py); this only lays them out, above every figure.
+function DataState({ res, detail }) {
+  return h(Async, { res, label: "the data check" }, (d) => {
+    const found = d.data_trust;
+    if (!found) return null;
+    const warn = found.state === "partial" || found.state === "unreadable";
+    const all = (detail.data && detail.data.sections) || [];
+    return h("div", { className: "ts-sec" },
+      h(Note, { kind: warn ? "unavailable" : "ok" }, h("strong", null, d.headline + " (last " + d.days + " days)."),
+        found.reasons.length ? " " + found.reasons.join("; ") + "." : " This is about what was recorded, not proof that nothing is missing."),
+      h("details", { className: "ts-how" }, h("summary", null, "What to do and what was checked"),
+        (d.todo || []).map((t, i) => h("p", { key: "todo" + i }, t)),
+        all.length ? all.map(([title, lines], i) => h("div", { key: i }, h("h3", { className: "ts-h3" }, title), lines.map((line, j) => h("p", { key: j }, line))))
+          : h("p", null, detail.phase === "loading" ? "Loading the details\u2026" : "The details could not be loaded; run tokenscope health.")));
+  });
+}
+
 // ---- What to do first ------------------------------------------------------------------------------------
 const DAYS = 7;
 // Evidence is a loose dict: known keys get plain-English labels, unknown scalars are humanised, never dropped silently.
@@ -629,13 +647,15 @@ function TokenScopePage() {
   // threads share one interpreter lock: seven concurrent requests made the cheapest one as slow as the slowest).
   const ctx = useApi("context", nonce, scope);
   const verified = ctx.n === nonce && ctx.phase === "done" ? whoOf(ctx.data) : null;
+  const trust = useApi("trust?days=" + DAYS, nonce, scope, false, verified);
   const ov = useApi("overview?days=" + DAYS, nonce, scope, false, verified), win = useApi("windows", nonce, scope, false, verified);
   // Answered for this nonce (data or failure), not merely "not loading": a phase that flips back to loading on Refresh
   // would let the analytics fire, cancel and fire again.
   const held = ![ctx, ov, win].every((r) => r.n === nonce && r.phase !== "loading");
   const rec = useApi("recommendations?days=" + DAYS, nonce, scope, held, verified), tools = useApi("tools?days=" + DAYS, nonce, scope, held, verified);
   const waste = useApi("waste?days=" + DAYS, nonce, scope, held, verified), opt = useApi("optimise?days=" + DAYS, nonce, scope, held, verified);
-  const busy = [rec, ctx, ov, tools, waste, win, opt].some((r) => r.phase === "loading");
+  const checked = useApi("health?days=" + DAYS, nonce, scope, held, verified);
+  const busy = [rec, ctx, ov, tools, waste, win, opt, trust, checked].some((r) => r.phase === "loading");
   const combinedOk = scope === "combined" || [rec, ov].some((r) => r.data && r.data.scope && r.data.scope.combined_available);
   const refresh = useCallback(() => setNonce((n) => n + 1), []);
   const unavailable = [rec, ov].every((r) => r.data && r.data.status === "unavailable");
@@ -653,6 +673,7 @@ function TokenScopePage() {
         h("p", { className: "ts-sub" }, scopeText(rec, ov) + "Figures are weighted units or estimates, never a bill.")),
       h("div", { className: "ts-actions" }, combinedOk ? h(ScopeToggle, { value: scope, onChange: setScope }) : null, h(Button, { onClick: refresh, disabled: busy, "aria-label": "Refresh all sections" }, busy ? "Refreshing\u2026" : "Refresh"))),
     unavailable ? h(Note, { kind: "unavailable" }, "TokenScope could not be loaded by the Hermes backend, so nothing below can be read. See docs/dashboard.md (install).") : null,
+    h(DataState, { res: trust, detail: checked }),
     h("nav", { className: "ts-nav", "aria-label": "Profiler" },
       [["usage", "Usage"], ["first", "Findings"], ["ctx", "Context"], ["opt", "Optimise"], ["tools", "Tools"], ["win", "Windows"]].map(([id, title]) =>
         h("button", { type: "button", key: id, onClick: (event) => {

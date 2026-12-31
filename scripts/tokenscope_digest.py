@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from tokenscope import summary  # noqa: E402
+from tokenscope import health, summary  # noqa: E402
 from tokenscope.sources import hermes_home  # noqa: E402
 
 
@@ -105,7 +105,8 @@ def main(argv=None):
     cur = summary.digest_metrics(home, a.profile, a.days, now)
     text = summary.render(summary.build(home, a.profile, a.days, now), 'digest')
     base_path = a.out / 'baseline.json'
-    lines = ['# TokenScope digest ' + datetime.date.today().isoformat(), '',
+    warn = health.line(health.trust(home, a.profile, now - a.days * 86400))
+    lines = ['# TokenScope digest ' + datetime.date.today().isoformat(), '', *([warn, ''] if warn else []),
              f'## Summary (last {a.days}d rolling incl. today, config multipliers; not the baseline window)', '', '```', text, '```', '']
     if base_path.exists():
         header = '## vs pinned baseline (weighted units/day, proxy, not billing; full local days, no multipliers)'
