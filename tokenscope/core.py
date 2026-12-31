@@ -19,8 +19,9 @@ HOOKS = ('post_api_request', 'api_request_error', 'post_auxiliary_call')
 #   2  receipt-time retention: request_receipts, its index, ledger_retention
 #   3  cache_fingerprints (with its later columns and expiry index) and request_timing
 #   4  requests.cache_write_5m_tokens / cache_write_1h_tokens (NULL = TTL split unknown) and ledger_meta
+#   5  setups, and requests.setup_id: how the agent was set up when it made a call
 # A ledger from before versioning reads 0; its real tables decide where it stands (_inferred_version).
-LEDGER_SCHEMA_VERSION = 4
+LEDGER_SCHEMA_VERSION = 5
 # Per-step DDL, frozen once released (see UPGRADE_STEPS); SCHEMA is composed from it, so SCHEMA cannot be edited
 # without editing a released step.
 SCHEMA_V1 = '''
@@ -74,6 +75,13 @@ REQUEST_TIMING = '''CREATE TABLE IF NOT EXISTS request_timing (
 # to `cache_write_tokens`, which stays the total. Added with ALTER TABLE, so the 21-column positional INSERT of earlier
 # releases would fail on a v4 ledger: they refuse it first (the version guard), and `insert` below names its columns.
 SPLIT_COLUMNS = ('cache_write_5m_tokens', 'cache_write_1h_tokens')
+# Schema 5: what an SDK event or an ingest said about the agent's setup at that call, as a JSON object of the SETUP_FIELDS it knew
+# (docs/sdk.md), and the `project` it named. Calls share a setup, so each is stored once: a call costs two bytes here, not two hundred. `calls`
+# counts them, so that a setup goes with its last call. A call without one has an unknown setup.
+SETUP_WORDS = ('agent_version', 'config_version', 'effort', 'permission_mode', 'sandbox', 'mode', 'cache_ttl', 'instructions')
+SETUP_COUNTS = ('mcp_servers', 'context_window')
+SETUP_FIELDS = SETUP_WORDS + SETUP_COUNTS
+SETUPS = 'CREATE TABLE IF NOT EXISTS setups (id INTEGER PRIMARY KEY, setup TEXT NOT NULL UNIQUE, calls INTEGER NOT NULL)'
 LEDGER_META = 'CREATE TABLE IF NOT EXISTS ledger_meta (name TEXT PRIMARY KEY, value TEXT) WITHOUT ROWID'
 REQUEST_COLUMNS = ('event_id', 'request_id', 'kind', 'outcome', 'session_id', 'turn_id', 'hermes_task_id', 'provider',
                    'model', 'api_mode', 'aux_task', 'started_at', 'ended_at', 'retry_count', 'error_type', 'status_code',
@@ -86,6 +94,7 @@ class Request(tuple):
     """A ``requests`` row. ``timing`` is its ``(first_chunk_at, finish_reason)`` for ``request_timing``, or None when
     the hook did not report stream timing (auxiliary and failed calls, or a Hermes without ``first_chunk_at``)."""
     timing = None
+    setup = None  # JSON object of the SETUP_FIELDS and the project the source reported, else None
     split = None  # (cache_write_5m_tokens, cache_write_1h_tokens) when the source reported the TTL split, else None
 
 
@@ -417,9 +426,15 @@ def _step_split(db, retention_seconds):
     db.execute(LEDGER_META)
 
 
+def _step_setup(db, retention_seconds):
+    if 'setup_id' not in {r[1] for r in db.execute('PRAGMA table_info(requests)')}:
+        db.execute('ALTER TABLE requests ADD COLUMN setup_id INTEGER')
+    db.execute(SETUPS)
+
+
 # Ordered and idempotent: each step is safe to run on a ledger that already has its tables. Never edit a released
 # step or its DDL constant: add a new numbered step instead, or ledgers upgraded earlier and later will differ.
-UPGRADE_STEPS = ((1, _step_baseline), (2, _step_retention), (3, _step_fingerprints), (4, _step_split))
+UPGRADE_STEPS = ((1, _step_baseline), (2, _step_retention), (3, _step_fingerprints), (4, _step_split), (5, _step_setup))
 
 
 def _inferred_version(db):
@@ -506,6 +521,17 @@ def insert(db, row, retention_seconds, retain_until=None):
     return True
 
 
+def insert_setup(db, row):
+    """Keep the setup of a recorded call; True when it was not known before. A stored one is never changed."""
+    if row.setup is None or not _has_table(db, 'setups'):  # absent only if this open's migration failed
+        return False
+    if db.execute('SELECT 1 FROM requests WHERE event_id = ? AND setup_id IS NULL', (row[0],)).fetchone() is None:
+        return False
+    db.execute('INSERT INTO setups (setup, calls) VALUES (?, 1) ON CONFLICT (setup) DO UPDATE SET calls = calls + 1', (row.setup,))
+    db.execute('UPDATE requests SET setup_id = (SELECT id FROM setups WHERE setup = ?) WHERE event_id = ?', (row.setup, row[0]))
+    return True
+
+
 def add_health(db, counts):
     db.executemany('''INSERT INTO observer_health VALUES (?, ?)
         ON CONFLICT(name) DO UPDATE SET count = count + excluded.count''', counts.items())
@@ -553,6 +579,9 @@ PRUNE_BATCH = 32
 
 def prune(db, ids):
     """Delete the rows of these ``(event_id,)`` with all that belongs to them, and count them."""
+    if _has_table(db, 'setups'):
+        db.executemany('UPDATE setups SET calls = calls - 1 WHERE id = (SELECT setup_id FROM requests WHERE event_id = ?)', ids)
+        db.execute('DELETE FROM setups WHERE calls < 1')
     db.executemany('DELETE FROM requests WHERE event_id = ?', ids)
     db.executemany('DELETE FROM request_receipts WHERE event_id = ?', ids)
     if _has_table(db, 'request_timing'):

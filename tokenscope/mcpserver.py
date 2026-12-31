@@ -105,7 +105,7 @@ def _agg(home, only, days, now):
                 weighted_bounds=public(span), unknown_usage_calls=w_unknown, **sums,
                 unrecorded_profiles=_agents(sources.unrecorded(sources.profile_starts(home, only), {r['profile'] for r in rows}, since)),
                 unknown_rows=unknown, cache_read_share=breakdown._cache_share(rows), latency_p50_s=breakdown._pct(lat, 0.5))
-    return incomplete(out, sources.unreadable(home, only, since))
+    return incomplete(out, _agents(sources.unreadable(home, only, since)))
 
 
 def _by_agent(home, days, now, names=COMPARED):

@@ -225,9 +225,14 @@ def _overlap(home, ledgers, cross=True):
                 result = cross_ledger_overlap(path, matched)
         except (OSError, sqlite3.Error):
             result = dict(state='unavailable')
-        states.append(result['state'])
-    state = ('possible_overlap' if 'possible_overlap' in states else
-             'incomplete' if set(states) - {'none_detected'} else 'none_detected')
+        # A matched pair says nothing about whether the rest was compared, so keep a cut check as incomplete.
+        cut = result.get('truncated') or result.get('unreadable_ledgers')
+        states.append('incomplete' if cut else result['state'])
+    # The cross check reads every ledger. The number is only about the rows of the ledgers asked for.
+    mine = {os.path.abspath(p) for p in present}
+    matched = {m for m in matched if m[0] in mine}
+    state = ('possible_overlap' if matched else
+             'incomplete' if set(states) - {'none_detected', 'possible_overlap'} else 'none_detected')
     return dict(state=state, rows=len(matched))
 
 
@@ -288,7 +293,7 @@ def _conclusion(ledgers, found, store, overlap):
     return dict(state='blocked' if blockers else 'not_established', blockers=blockers, limits=limits)
 
 
-def view(home=None, only=None, *, days=7, source='hermes', claude_dir=None, now=None, shared=True):
+def view(home=None, only=None, *, days=7, source='all', claude_dir=None, now=None, shared=True):
     """The health of every ledger under ``home``. Only counts, times and ledger names leave here. ``shared=False``, for a
     host that shows one profile: open no ledger outside ``only`` and no store that several profiles write."""
     home, now = sources.hermes_home(home), now or time.time()
@@ -340,7 +345,8 @@ def _recent_text(d):
 
 def _duplicates_text(dup):
     return (f"Possible double counting: {dup['state'].replace('_', ' ')}"
-            + (f" ({dup['rows']:,} rows each match at least one other row)" if dup['rows'] else ''))
+            + (' (1 row matches at least one other row)' if dup['rows'] == 1 else
+               f" ({dup['rows']:,} rows each match at least one other row)" if dup['rows'] else ''))
 
 
 def _capability_lines(capabilities):

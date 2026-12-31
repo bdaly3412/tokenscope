@@ -3,8 +3,11 @@
 Every CLI command and MCP tool, dashboard route and SDK function is listed here: as one that carries the line (and is
 run to prove it) or as an exception with its reason. A new one fails this file until it is in one of the two."""
 import argparse
+import itertools
 import json
+import sqlite3
 import time
+from contextlib import closing
 
 import pytest
 
@@ -62,10 +65,11 @@ NOT_REPORTS = {
 }
 ALIASES = {'optimize'}
 
-SDK_CARRIES = {'home_health', 'measurement_health'}  # data about the data
-SDK_OTHER = {'record', 'record_many', 'track', 'define_task', 'bind_task'}  # write, never read a figure
+SDK_CARRIES = {'home_health', 'measurement_health',  # data about the data
+               'history'}
+SDK_OTHER = {'update_history', 'record', 'record_many', 'track', 'define_task', 'bind_task'}  # write, never read a figure
 # the rest is what the importers are built from: it reads an agent's own files and ledger bookkeeping, never a figure
-SDK_HELPERS = {'validate', 'ledger_path', 'request_hash', 'ingest_files', 'record_files', 'file_state', 'file_meta', 'full_text'}
+SDK_HELPERS = {'setup_key', 'setup_hash', 'setup_word', 'validate', 'ledger_path', 'request_hash', 'ingest_files', 'record_files', 'file_state', 'file_meta', 'full_text'}
 # every route is a part of one of three pages, each of which shows /trust above all of them
 PAGE_ROUTES = {'overview', 'models', 'sessions', 'trend', 'anomalies', 'tools', 'waste', 'optimise', 'recommendations',
                'context', 'windows'}
@@ -142,22 +146,23 @@ def test_report_carries_the_data_line(name, world, capsys, monkeypatch, tmp_path
         assert 'DATA PARTIAL: ' in out and GAP in out, out + err  # a young record is a second reason
 
 
-@pytest.mark.parametrize('name', sorted(n for n in REPORTS if n not in AS_JSON))
-def test_report_json_carries_data_trust(name, world, capsys, monkeypatch, tmp_path):
-    words = name.split()
-    args = argv(name, world)
+def has_json(name):
     parser = build_parser()
+    for word in name.split():  # walk to the command's own parser
+        action = next((a for a in parser._actions if isinstance(a, argparse._SubParsersAction)), None)
+        parser = action.choices[word] if action else parser
+    return any('--json' in a.option_strings for a in parser._actions)
+
+
+@pytest.mark.parametrize('name', sorted(n for n in REPORTS if n not in AS_JSON and has_json(n)))  # the others: the test above
+def test_report_json_carries_data_trust(name, world, capsys, monkeypatch, tmp_path):
+    args = argv(name, world)
     if name.startswith('experiment'):
         from tokenscope import experiment
 
         monkeypatch.setattr(experiment, 'STORE', tmp_path / 'experiments.json')
         monkeypatch.setenv('TOKENSCOPE_HOME', str(world['home']))
         main(['experiment', 'start', 'trial', '--lever', 'x', '--from', '2020-01-01', '--profile', 'agent:bot'])
-    for word in words:  # walk to the command's own parser to see whether it has --json
-        action = next((a for a in parser._actions if isinstance(a, argparse._SubParsersAction)), None)
-        parser = action.choices[word] if action else parser
-    if not any('--json' in a.option_strings for a in parser._actions):
-        pytest.skip('no --json: covered by the test above')
     capsys.readouterr()
     main([*args, '--json'])
     out = capsys.readouterr().out
@@ -196,6 +201,38 @@ def test_the_mcp_data_line_names_no_hermes_profile(tmp_path):
     found = out['structuredContent']['data_trust']
     assert found['state'] == 'unreadable' and found['unreadable_ledgers'] == ['hermes']
     assert 'private-name' not in json.dumps(found) + out['content'][0]['text']
+
+
+PRIVATE = 'private-name'
+STATES = {
+    'healthy': (),
+    'unreadable': None,
+    'newer version': ('PRAGMA user_version = 999',),
+    'holds part of the window': ('DELETE FROM requests WHERE started_at < {now} - 86400',),
+    'undated calls': ('UPDATE requests SET started_at = 9e999 WHERE rowid % 2 = 0',),
+}
+
+
+@pytest.mark.parametrize('state', STATES)
+def test_no_mcp_result_names_a_hermes_profile(tmp_path, state):
+    """The whole result of every tool, with every argument, not only the fields that are known to hold a ledger name."""
+    home, now = tmp_path / 'demo', time.time()
+    assert main(['demo', '--out', str(home)]) == 0
+    (home / 'profiles' / 'coder').rename(home / 'profiles' / PRIVATE)
+    ledger = home / 'profiles' / PRIVATE / 'tokenscope' / 'ledger.sqlite3'
+    if STATES[state] is None:
+        ledger.write_bytes(b'not a database')
+    else:
+        with closing(sqlite3.connect(ledger)) as db, db:
+            for statement in STATES[state]:
+                db.execute(statement.format(now=now))
+    for tool, spec in mcpserver.BY_NAME.items():
+        props = spec['inputSchema']['properties']
+        choices = [p.get('enum') or sorted({p['minimum'], p['default'], p['maximum']}) for p in props.values()]
+        for values in itertools.product(*choices):
+            args = dict(zip(props, values))
+            out = mcpserver.call_tool(home, tool, args, now)
+            assert not out['isError'] and PRIVATE not in json.dumps(out), (tool, args, out)
 
 
 def test_dashboard_routes_are_listed_and_the_pages_show_the_check(world):
@@ -293,3 +330,7 @@ def test_a_window_longer_than_what_is_stored_is_said_on_these_surfaces_too(tmp_p
         service.close()
     main(['history', '--home', str(tmp_path), '--json'])
     assert json.loads(capsys.readouterr().out)['data_trust']['stored_from'] == {}
+
+
+def test_sdk_history_carries_it(world):
+    assert sdk.history(world['home'])['data_trust']['unknown_usage_calls'] == 1

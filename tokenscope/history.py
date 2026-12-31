@@ -6,7 +6,7 @@ path. `tokenscope history` reads it and rolls the newest rows into a copy in mem
 
 A day holds sums per session hash, model, kind, outcome and *which counters were reported*: a missing counter stays NULL in a
 group of its own, so measure.bounds of a group is the sum of the bounds of its calls. No prompt, path, task or session id is
-stored. Standard library only; the heavy imports are inside the functions, because the Hermes plugin runs `roll`.
+stored. How agents were set up is kept as main calls per value of each allowlisted setting. Standard library only; the heavy imports are inside the functions, because the Hermes plugin runs `roll`.
 """
 
 import hashlib
@@ -25,10 +25,13 @@ from .core import TOKEN_FIELDS
 from .measure import (add, answered, bounds, cache_read_known, cache_read_share, from_transcript, public, span_text, total,
                       usage_known)
 
-VERSION, APP_ID = 1, 0x54534831  # "TSH1": a file without it is not ours and is never written
+VERSION, APP_ID = 2, 0x54534831  # "TSH1": a file without it is not ours and is never written
 DAY = 86400
 MAX_DAYS = 400            # thirteen months: a month can be compared with the same month last year
 MAX_BYTES = 32 * 1024**2  # above it old digests go, then the oldest whole days; twice this is a hard stop
+MIN_PERIOD, MAX_PERIOD = 7, 180  # days of one period of a comparison
+MAX_VALUES = 20           # values kept of one setting in one day, the most used; the calls of the others read as unknown
+MINOR = 5                 # percent of the calls of both periods below which a value is not listed as a change
 MAX_GROUPS = 5000         # groups in one day; above it the day keeps no session detail
 CLOSE_DAYS = 35           # a day this young keeps its event digests even above MAX_BYTES (Claude Code keeps transcripts 30 days)
 IMPORTED_DAYS = 28        # a transcript day first read later than this may already have lost files
@@ -52,7 +55,10 @@ SCHEMA_V1 = (
     'CREATE TABLE gap (first INTEGER, last INTEGER, why TEXT, calls INTEGER, PRIMARY KEY (first, last, why)) WITHOUT ROWID',
     'CREATE TABLE config (day INTEGER, key TEXT, value TEXT, PRIMARY KEY (day, key)) WITHOUT ROWID',
 )
-STEPS = ((1, SCHEMA_V1),)  # as core.UPGRADE_STEPS: never edit a released step, add one
+# Main calls per value of a setting that the calls themselves reported (core.SETUP_FIELDS). The day's other main calls: unknown.
+SCHEMA_V2 = ('CREATE TABLE setup (day INTEGER, key TEXT, value TEXT, calls INTEGER NOT NULL, PRIMARY KEY (day, key, value)) WITHOUT ROWID',)
+UNKNOWN = '?'  # in `config`: from this day on the setting could not be read. No setting is stored as this: they are JSON or a version
+STEPS = ((1, SCHEMA_V1), (2, SCHEMA_V2))  # as core.UPGRADE_STEPS: never edit a released step, add one
 CONTRADICTORY = 1 << len(TOKEN_FIELDS)
 GAPS = {'pruned': 'rows were deleted before they were added to the history', 'replaced': 'the ledger was replaced or lost rows',
         'dropped': 'calls were dropped before they were recorded', 'imported': 'read from transcripts over four weeks later',
@@ -212,6 +218,16 @@ def _groups(rows):
 def _put(db, day, rows):
     db.executemany(f"INSERT INTO usage VALUES ({','.join('?' * (8 + len(TOKEN_FIELDS)))})",
                    [(day, *key, *sums) for key, sums in _groups(rows).items()])
+    setups = Counter((k, str(v)) for r in rows if r['kind'] == 'main' and r['setup'] for k, v in json.loads(r['setup']).items()
+                     if k in core.SETUP_FIELDS)
+    if setups:
+        setups.update({(k, v): n for k, v, n in db.execute('SELECT key, value, calls FROM setup WHERE day = ?', (day,))})
+        db.execute('DELETE FROM setup WHERE day = ?', (day,))
+        kept = Counter()
+        for (k, v), n in sorted(setups.items(), key=lambda x: (-x[1], x[0])):
+            kept[k] += 1
+            if kept[k] <= MAX_VALUES:
+                db.execute('INSERT INTO setup VALUES (?, ?, ?, ?)', (day, k, v, n))
 
 
 def _split(blob):
@@ -235,8 +251,9 @@ def _roll_day(db, src, day, old, sig, count, limit):
         return max(0, old['live'] - count), []
     where, args = ((f'NOT ({_DATED})', {}) if day == UNDATED else
                    (f'{_DATED} AND started_at >= :a AND started_at < :b', dict(a=day * DAY, b=(day + 1) * DAY)))
+    setup = '(SELECT s.setup FROM setups s WHERE s.id = requests.setup_id)' if core._has_table(src, 'setups') else 'NULL'
     rows = [] if sig is None else [dict(r) for r in src.execute(
-        f"SELECT {', '.join(_COLUMNS)} FROM requests WHERE {where}", dict(args, limit=limit))]
+        f"SELECT {', '.join(_COLUMNS)}, {setup} AS setup FROM requests WHERE {where}", dict(args, limit=limit))]
     live = {hashlib.sha256(r['event_id'].encode('utf-8', 'surrogatepass')).digest()[:DIGEST]: r for r in rows}
     if old is None:
         _put(db, day, rows)
@@ -247,6 +264,7 @@ def _roll_day(db, src, day, old, sig, count, limit):
     gone, new = seen - live.keys(), live.keys() - seen
     if not gone:
         db.execute('DELETE FROM usage WHERE day = ?', (day,))
+        db.execute('DELETE FROM setup WHERE day = ?', (day,))
         _put(db, day, rows)
     elif new:
         _put(db, day, [live[k] for k in new])
@@ -286,10 +304,12 @@ def _agent_of(ledger):
 def _roll_sessions(db, ledger, rows, live):
     """Parent, start and project of the sessions in `rows`, while their own records can still be read. `live`: (profile name,
     sources.load_sessions) when the caller has read them already."""
-    last = {}
+    last, said = {}, {}
     for r in rows:
         if r['session_id'] and isinstance(r['started_at'], (int, float)):
             last[r['session_id']] = max(r['started_at'], last.get(r['session_id'], 0))
+            if r['setup'] and (named := json.loads(r['setup']).get('project')):  # an SDK event may name it; no file does
+                said[r['session_id']] = named
     if not last:
         return
     from . import projects
@@ -302,7 +322,7 @@ def _roll_sessions(db, ledger, rows, live):
     folders = projects.of(meta)
     for sid, seen in last.items():
         m = meta.get((name, sid)) or meta.get(sid) or {}
-        p = folders.project(m or None)
+        p = folders.named(said[sid]) if sid in said and not (m.get('cwd') or m.get('root')) else folders.project(m or None)
         # a removed worktree is known by its path alone: what was found while it was there stays. And nothing is stored under a
         # key that is not: such an identifier would match none
         keep = p.gone and folders.current(stored.get(digest(sid))) or not (live or folders.stable)
@@ -314,27 +334,29 @@ def _roll_sessions(db, ledger, rows, live):
 
 
 def _roll_config(db, ledger, today):
-    """The allowlisted Hermes settings, stored when one differs from what was last stored. A file that cannot be read is not a
-    change, and an agent's own settings are not read at all."""
+    """The version of Hermes and its allowlisted settings, stored when one differs from what was last stored. One that cannot be
+    read is unknown from then on, not changed. Other agents say their settings with each call (_put)."""
     home, _, agent = _agent_of(ledger)
     if agent:
         return
     from .hermesconfig import ALLOWLIST, Reader
     status, values, invalid = Reader(home).profile('default')
-    if status != 'ok':
-        return
-    for key in ALLOWLIST:
-        if key in invalid:
-            continue
-        value = json.dumps(values[key]) if key in values else None  # None: not set, Hermes' default applies
+    now = {k: UNKNOWN if status != 'ok' or k in invalid else json.dumps(values[k]) if k in values else None  # None: not set, Hermes'
+           for k in ALLOWLIST}                                                                             # default applies
+    now['agent_version'] = Reader(home.parent.parent if home.parent.name == 'profiles' else home).version() or UNKNOWN
+    looked = day_of(_meta(db).get('rolled_at', today * DAY))
+    for key, value in now.items():
         before = db.execute('SELECT value FROM config WHERE key = ? ORDER BY day DESC LIMIT 1', (key,)).fetchone()
-        if before is None or before[0] != value:
+        if before[0] != value if before else value != UNKNOWN:
+            if before and UNKNOWN not in (value, before[0]) and looked + 1 < today:  # it may have changed on any day since
+                db.execute('INSERT OR REPLACE INTO config VALUES (?, ?, ?)', (looked + 1, key, UNKNOWN))
             db.execute('INSERT OR REPLACE INTO config VALUES (?, ?, ?)', (today, key, value))
 
 
 def _kept_since(src, now):
     """The last day of which rows may have expired by now. How long a row is kept was decided when it was written, perhaps by a
-    process with other settings, so the shortest time that the rows still there show counts too."""
+    process with other settings, so the shortest time that the rows still there show counts too. Calls read from an agent's files
+    are kept for longer, and the ledger notes what else may have been deleted from it (sdk.file_meta)."""
     try:
         keep = core.retention_window()
     except ValueError:
@@ -343,7 +365,13 @@ def _kept_since(src, now):
         least = src.execute('''SELECT min(a.retain_until - max(r.started_at, coalesce(r.ended_at, 0))) FROM requests r
             JOIN request_receipts a ON a.event_id = r.event_id WHERE typeof(r.started_at) IN ('integer', 'real')''').fetchone()[0]
         keep = min(keep, max(least, 0)) if least is not None else keep
-    return day_of(now - keep)
+    from . import sdk
+    files, live = sdk.file_meta(src), 0
+    if 'gone' not in files:
+        return day_of(now - keep)
+    for value, in src.execute('SELECT value FROM ledger_meta WHERE name = ?', (sdk.LIVE_AT,)):
+        live = float(value)  # no call of another source came later than this
+    return day_of(max(now - files['keep'], files['gone'], min(now - keep, live)))
 
 
 def _roll(db, ledger, now, live=None):
@@ -363,7 +391,9 @@ def _roll(db, ledger, now, live=None):
         floor = max(meta.get('floor', 0), today - MAX_DAYS)
         sigs, counts, below = {}, {}, 0  # below: rows of days that are no longer kept
         try:
-            for day, *sig in src.execute(f'SELECT {_DAY} AS d, {_SIG} FROM requests GROUP BY d', dict(limit=limit)):
+            described = 'count(setup_id)' if core._has_table(src, 'setups') else '0'
+            for day, *sig, setups in src.execute(f'SELECT {_DAY} AS d, {_SIG}, {described} FROM requests GROUP BY d', dict(limit=limit)):
+                sig += [setups] if setups else []  # a day without any looks as it did to earlier versions
                 if UNDATED < day < floor:
                     below += sig[0]
                 else:
@@ -421,7 +451,7 @@ def _trim(db, now, max_bytes=None):
     over = lambda: (pages('page_count') - pages('freelist_count')) * size > max_bytes  # noqa: E731
     floor = max(_meta(db).get('floor', 0), today - MAX_DAYS)
     while True:
-        for table in ('usage', 'day'):
+        for table in ('usage', 'setup', 'day'):
             db.execute(f'DELETE FROM {table} WHERE day BETWEEN 0 AND ?', (floor - 1,))
         db.execute('DELETE FROM gap WHERE last < ?', (floor,))
         db.execute('DELETE FROM session WHERE seen < ?', (floor * DAY,))
@@ -529,6 +559,7 @@ class Record:
             self.days = {r['day']: r for r in read('SELECT day, calls, compressions, rebuilt, kept, silent FROM day')}
             self.sessions = {r['id']: r for r in read('SELECT * FROM session')}
             self.gaps, self.config = read('SELECT * FROM gap ORDER BY first, last'), read('SELECT * FROM config ORDER BY day')
+            self.setup = read('SELECT * FROM setup ORDER BY day')
             db.row_factory = None
             meta = _meta(db)
         self.start = max(meta['start'], meta.get('floor', 0) * DAY) if 'start' in meta else None
@@ -644,30 +675,134 @@ def _projects(rows, projects, a, b):
     return {k: 100 * v / sum(n.values()) for k, v in n.items()}
 
 
+def _main_calls(rec, first, last):
+    """{day: main calls} of the days that have any."""
+    out = Counter()
+    for g in rec.usage:
+        if g['kind'] == 'main' and first <= g['day'] < last:
+            out[g['day']] += g['calls']
+    return out
+
+
+def _settings(rec, calls):
+    """{setting: {day: {value: main calls}}}. Calls whose setting is not known are missing from their day. Hermes settings are read
+    once an hour, so a whole day counts under the last value seen on it. The default model is left out: calls name their own."""
+    out = defaultdict(dict)
+    for r in rec.setup:
+        if r['day'] in calls:
+            out[r['key']].setdefault(r['day'], {})[r['value']] = r['calls']
+    for key in {c['key'] for c in rec.config} - {'model.default'}:
+        log = [c for c in rec.config if c['key'] == key]
+        for day, n in calls.items():
+            value = next((c['value'] for c in reversed(log) if c['day'] <= day), UNKNOWN)
+            if value != UNKNOWN:
+                out[key][day] = {'not set' if value is None else value: n}
+    return out
+
+
+def _mix(by_day, calls, a, b):
+    """({value: percent of the main calls in a <= day < b}, percent of them whose value is not known)."""
+    n, seen = sum(c for d, c in calls.items() if a <= d < b), Counter()
+    for day, values in by_day.items():
+        if a <= day < b:
+            seen.update(values)
+    return ({v: 100 * c / n for v, c in seen.items()}, 100 * (n - sum(seen.values())) / n) if n else ({}, 100.0)
+
+
+def _moved(before, after):
+    """Whether the mix of values shifted by more than experiment.MIX_FLAG points; None when the calls of unknown value decide it."""
+    from .experiment import MIX_FLAG
+    (b, no_b), (a, no_a) = before, after
+    pairs = [(b.get(v, 0), a.get(v, 0)) for v in {*b, *a, None}]  # None: a value that no call reported
+    if max(max(y - x - no_b, x - y - no_a) for x, y in pairs) > MIX_FLAG:
+        return True
+    return None if max(max(y + no_a - x, x + no_b - y) for x, y in pairs) > MIX_FLAG else False
+
+
+def _when(old, new, middle):
+    """Where a change falls, from the last day with calls before it and the first with calls after it (None: there is none)."""
+    return 'later' if old is not None and old >= middle else 'earlier' if new is not None and new < middle else 'between'
+
+
+def _switches(by_day, worth):
+    """[(last day of the old value, first day of the new one, old, new)] among the values in `worth`, over the days on which the setting
+    is known. None for old or new: the value was first or last seen while others went on."""
+    days, seen = sorted(by_day), {}
+    for day in days:
+        for v in by_day[day].keys() & worth:
+            seen[v] = (seen.get(v, (day,))[0], day)
+    after = dict(zip(days, days[1:]))
+    ended, out = {v for v, (_, last) in seen.items() if last < days[-1]}, []
+    for v, (began, _) in sorted(seen.items(), key=lambda x: (x[1], x[0])):
+        if began > days[0]:
+            old = next((o for o in sorted(ended - {v}) if began in (seen[o][1], after[seen[o][1]])), None)
+            ended.discard(old)
+            out.append((seen[old][1] if old else max(d for d in days if d < began), began, old, v))
+    return out + [(seen[v][1], after[seen[v][1]], v, None) for v in sorted(ended)]
+
+
 def _changes(records, first, middle, last):
-    """What is known to have changed on the way: settings, models, profiles. A day is when it was first or last seen."""
+    """What is known to have changed on the way: settings, versions, models, profiles, and in which period. A day is when a change was
+    first seen, or when a value or model was last seen."""
     out = []
     for rec in records:
-        now = {}
+        calls, now = _main_calls(rec, first, last), {}
+        what = lambda key: 'version' if key == 'agent_version' else 'setting'  # noqa: E731
         for c in rec.config:
+            if c['value'] == UNKNOWN:
+                continue
             if c['key'] in now and now[c['key']] != c['value'] and first <= c['day'] < last:
-                out.append(dict(day=day_text(c['day']), profile=rec.name, what='setting', name=c['key'],
-                                before=now[c['key']], after=c['value']))
+                old, new = max((d for d in calls if d < c['day']), default=None), min((d for d in calls if d >= c['day']), default=None)
+                out.append(dict(day=day_text(c['day']), profile=rec.name, what=what(c['key']), name=c['key'],
+                                before=now[c['key']], after=c['value'], period=_when(old, new, middle)))
             now[c['key']] = c['value']
+        if not rec.config:
+            for key, by_day in _settings(rec, calls).items():
+                worth = {v for a, b in ((first, middle), (middle, last)) for v, n in _mix(by_day, calls, a, b)[0].items() if n >= MINOR}
+                for old, new, was, value in _switches(by_day, worth):
+                    name = key
+                    if was is None or value is None:  # as a model that came or went
+                        name, was, value = f'{key} {was or value}', was and 'in use', value and 'in use'
+                    out.append(dict(day=day_text(old if value is None else new), profile=rec.name, what=what(key), name=name,
+                                    before=was, after=value, period=_when(old, new, middle)))
         used = [defaultdict(set), defaultdict(set)]
         for g in rec.usage:
             if first <= g['day'] < last:
                 used[g['day'] >= middle][g['model'] or 'not recorded'].add(g['day'])
         if used[0] and used[1]:
-            out += [dict(day=day_text(min(used[1][m])), profile=rec.name, what='model', name=m, before=None, after='in use')
+            out += [dict(day=day_text(min(used[1][m])), profile=rec.name, what='model', name=m, before=None, after='in use',
+                         period='between' if min(used[1][m]) == min(map(min, used[1].values())) else 'later')
                     for m in used[1].keys() - used[0].keys()]
-            out += [dict(day=day_text(max(used[0][m])), profile=rec.name, what='model', name=m, before='in use', after=None)
+            out += [dict(day=day_text(max(used[0][m])), profile=rec.name, what='model', name=m, before='in use', after=None,
+                         period='between' if max(used[0][m]) == max(map(max, used[0].values())) else 'earlier')
                     for m in used[0].keys() - used[1].keys()]
         elif used[0] or used[1]:
             days = set().union(*(used[0] or used[1]).values())
             out.append(dict(day=day_text(max(days) if used[0] else min(days)), profile=rec.name, what='profile', name=rec.name,
-                            before='in use' if used[0] else None, after=None if used[0] else 'in use'))
+                            before='in use' if used[0] else None, after=None if used[0] else 'in use', period='between'))
     return sorted(out, key=lambda c: (c['day'], c['profile'], c['what'], c['name']))
+
+
+def _configuration(rec, answer, reasons, first, middle, last):
+    """Whether the answer for this profile may be tied to its configuration: only when a recorded setting changed, and neither the
+    version of the agent nor (already in `reasons`) its models or projects did."""
+    calls = _main_calls(rec, first, last)
+    settings = {}
+    for key, by_day in {'agent_version': {}, **_settings(rec, calls)}.items():
+        mixes = [_mix(by_day, calls, a, b) for a, b in ((first, middle), (middle, last))]
+        settings[key] = dict(changed=_moved(*mixes), **{side: dict(percent={v: round(n, 1) for v, n in sorted(m.items(), key=lambda x: (-x[1], x[0]))},
+                                                                   not_recorded=round(no, 1)) for side, (m, no) in zip(('before', 'after'), mixes)})
+    named = lambda state: sorted(k for k, s in settings.items() if s['changed'] is state and k != 'agent_version')  # noqa: E731
+    changed, unsure, version = named(True), named(None), settings['agent_version']['changed']
+    why = [] if answer != 'cannot_tell' else [*reasons]
+    if not changed:
+        why.append('no recorded setting changed enough to tell the periods apart' if settings.keys() - {'agent_version'} else 'its settings are not recorded')
+        if unsure:
+            why.append(f"not recorded for many calls: {', '.join(unsure)}")
+    if version is not False:
+        why.append('the version of the agent changed too' if version else 'the version of the agent is not recorded for many calls')
+    return dict(profile=rec.name, answer='cannot_tell' if why else answer, reasons=why, changed=changed, not_known=unsure,
+                settings=dict(sorted(settings.items())))
 
 
 def _coverage(records, first, last):
@@ -751,14 +886,17 @@ def _experiments(home, store, names, since):
         return [], f'the recorded experiments cannot be read: {type(error).__name__}'
 
 
-def build(home, only=None, days=28, now=None, store=None):
-    """The report as a dict (schemas/history.json). Reads only."""
+def build(home, only=None, days=28, now=None, store=None, _read=None):
+    """The report as a dict (schemas/history.json). Reads only. `_read`: (live, mult, records) that the caller has read already."""
     from .experiment import STORE
     home, now = Path(home), time.time() if now is None else now
     last = day_of(now)  # today is not finished, so it is in neither period
     first, middle = last - 2 * days, last - days
-    live, mult = sources.load_sessions(home), sources.load_config(home).get('multipliers') or {}
-    records = [r for r in (Record(name, d, now, live) for name, d in sources.profile_dirs(home)) if r.exists]
+    if _read is None:
+        live = sources.load_sessions(home)
+        _read = (live, sources.load_config(home).get('multipliers') or {},
+                 [r for r in (Record(name, d, now, live) for name, d in sources.profile_dirs(home)) if r.exists])
+    live, mult, records = _read
     names = {n for n, _ in sources.profile_dirs(home, only)}
     chosen = [r for r in records if r.name in names]
     use = {r.name: [any(a <= g['day'] < b for g in r.usage) for a, b in ((first, middle), (middle, last))] for r in chosen}
@@ -792,8 +930,9 @@ def build(home, only=None, days=28, now=None, store=None):
     reasons += doubts
     if silent:
         notes.append(f"no calls of {', '.join(silent)} in the later period: it stopped working or stopped recording")
-    if unread := [r.name for r in active if r.name.startswith('agent:')]:
-        notes.append(f"the settings of {', '.join(unread)} are not read: of these only the models are known")
+    # each profile is judged by itself, exactly as --profile does: pooled use cannot be tied to the settings of one
+    configuration = [_configuration(r, answer, reasons, first, middle, last) for r in active] if len(wanted) == 1 else [
+        c for name in wanted for c in build(home, [name], days, now, store, _read)['configuration']]
     if undated := sum(r.days[UNDATED]['calls'] for r in chosen if UNDATED in r.days):
         notes.append(f'{undated:,} calls without a usable start time are in no day')
 
@@ -828,7 +967,7 @@ def build(home, only=None, days=28, now=None, store=None):
         reasons=reasons, verdict=verdict, days=days, day_basis='UTC; today is not finished and is left out', profiles=wanted,
         periods=dict(before=period(first, middle, 'before'), after=period(middle, last, 'after')), cost=cost,
         quality=quality and {k: quality[k] for k in ('status', 'reason', 'diff', 'interval', 'cost_per_accepted', 'skipped')},
-        changes=_changes(chosen, first, middle, last),
+        configuration=configuration, changes=_changes(chosen, first, middle, last),
         experiments=results,
         notes=notes, daily=[daily(d) for d in range(first, last)],
         store=dict(max_days=MAX_DAYS, max_bytes=MAX_BYTES, profiles=[
@@ -842,9 +981,14 @@ ANSWERS = {'yes': 'YES', 'no': 'NO', 'cannot_tell': 'CANNOT TELL'}
 
 
 def _changed(x):
-    if x['what'] == 'setting':
-        return f"{x['name']} {x['before'] or 'not set'} -> {x['after'] or 'not set'}"
-    return f"{x['name'] if x['what'] == 'model' else 'calls'} {'first' if x['after'] else 'last'} seen"
+    if 'in use' in (x['before'], x['after']):
+        return f"{'calls' if x['what'] == 'profile' else x['name']} {'first' if x['after'] else 'last'} seen"
+    return f"{x['name']} {x['before'] or 'not set'} -> {x['after'] or 'not set'}"
+
+
+def _shares(side):
+    return ', '.join([f'{v} {n:.0f}%' for v, n in side['percent'].items()][:4] + (['...'] if len(side['percent']) > 4 else [])
+                     + ([f"not recorded {side['not_recorded']:.0f}%"] if side['not_recorded'] else []))
 
 
 def _units(ends):
@@ -889,8 +1033,16 @@ def render(d, daily=False):
     for name, p in (('before', b), ('after', a)):
         if p['outcomes']:
             L.append(f'results recorded {name}: ' + ', '.join(f"{k} {n['accepted']} accepted {n['rejected']} rejected" for k, n in p['outcomes'].items()))
+    if d['configuration']:
+        L += ['', 'Is the configuration more efficient? Each agent by itself, by its recorded settings']
+    for c in d['configuration']:
+        L += [f"  {c['profile']}: {ANSWERS[c['answer']]}", *(f'    - {r}' for r in c['reasons'] if r not in d['reasons'])]
+        if any(r in d['reasons'] for r in c['reasons']):
+            L.append('    - see the reasons above')
+        L += [f"    {k}: {_shares(s['before'])} -> {_shares(s['after'])}" for k, s in c['settings'].items() if s['changed'] is not False]
     if d['changes']:
-        L += ['', 'What changed', *(f"  {x['day']}  {x['profile']}: {_changed(x)}" for x in d['changes'])]
+        L += ['', 'What changed (between the periods, or inside the earlier or the later one)',
+              *(f"  {x['day']}  {x['period']:<7}  {x['profile']}: {_changed(x)}" for x in d['changes'])]
     if d['experiments']:
         L += ['', 'Experiment results', *(f"  {e['name']} ({e['lever']} on {', '.join(e['profiles'])}): {e['verdict']}"
                                           + ('' if e['rel'] is None else f", {100 * e['rel']:+.1f}% per call") for e in d['experiments'])]
@@ -904,6 +1056,15 @@ def render(d, daily=False):
     return '\n'.join(L)
 
 
+def stamped(home, only, days, store=None, show=None):
+    """(build() with `data_trust`, show() of it with the warning line): what the command and `sdk.history` give."""
+    from . import health
+
+    data = build(home, only, days, store=store)
+    return health.stamp(data, show and show(data), home, only, time.time() - 2 * days * 86400,  # both periods it compares
+                        window=time.time())  # its daily totals outlive the rows, so no `stored_from`
+
+
 def run(args):
     home = sources.hermes_home(args.home)
     if args.action == 'update':
@@ -911,11 +1072,6 @@ def run(args):
         print(json.dumps({'updated': dict(results)}, indent=2) if args.json else
               '\n'.join(f'{name}: {what}' for name, what in results) or f'no ledger under {home}')
         return 2 if failed(results) else 0
-    data = build(home, args.profile, args.days, store=args.store)
-    from . import health
-
-    data, text = health.stamp(data, None if args.json else render(data, args.daily), home, args.profile,
-                              time.time() - 2 * args.days * 86400,  # both periods it compares
-                              window=time.time())  # its daily totals outlive the rows, so no `stored_from`
+    data, text = stamped(home, args.profile, args.days, args.store, None if args.json else lambda d: render(d, args.daily))
     print(json.dumps(data, indent=2) if args.json else text)
     return 0

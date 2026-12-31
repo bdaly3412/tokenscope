@@ -15,7 +15,7 @@ tokenscope ingest codex --full           # ignore the checkpoint and re-read eve
 
 ## What reports read at report time
 
-`optimise`, and `tools`, `waste` and `profile` with `--source all`, also read the rollout files of the sessions this home's `codex` ledger holds, from `$CODEX_HOME` (else `~/.codex`; a `--codex-dir` used at ingest is not remembered). Files are matched by the thread id at the end of their name. Nothing read here is stored.
+`optimise`, `tools`, `waste` and `profile` also read the rollout files of the sessions this home's `codex` ledger holds, from `$CODEX_HOME` (else `~/.codex`; a `--codex-dir` used at ingest is not remembered). Files are matched by the thread id at the end of their name. Nothing read here is stored.
 
 | Rollout item | Used for |
 | --- | --- |
@@ -46,7 +46,7 @@ An output whose size cannot be told is left out and makes tool attribution `part
 
 ## What is never stored
 
-Prompts, replies, tool calls and their output, reasoning, instructions, `cwd`, git data, file names and paths, account and user ids. Rows hold identifiers (model, provider, session and turn ids), timestamps and token counts. The checkpoint holds a SHA-256 of each file path plus size and mtime, never the path.
+Prompts, replies, tool calls and their output, reasoning, instructions, `cwd`, git data, file names and paths, account and user ids. Rows hold identifiers (model, provider, session and turn ids), timestamps, token counts and the setup below. The checkpoint holds a SHA-256 of each file path plus size and mtime, never the path.
 
 ## Field mapping
 
@@ -61,6 +61,11 @@ Prompts, replies, tool calls and their output, reasoning, instructions, `cwd`, g
 | `thread_id` (else `session_id`), `turn_id` | `session_id`, `turn_id` |
 | `session_meta.model_provider` (else `openai`) | `provider` |
 | line timestamp | `started_at` |
+| `session_meta.cli_version` | setup: `agent_version` |
+| `turn_context.effort`, `approval_policy`, `sandbox_policy.type`, `collaboration_mode.mode` | setup: `effort`, `permission_mode`, `sandbox`, `mode` |
+| `task_started.model_context_window` | setup: `context_window` |
+
+[History](history.md#is-my-configuration-more-efficient) uses the setup. A word that is not one of Codex's own is stored as a keyed hash. `AGENTS.md` is not tracked: Codex records your own and the project's as one text.
 
 `event_id` is `cx-` + a hash of thread id and response id, so re-ingesting counts a response once. Files from older builds have no `token_usage_record`; `token_count` events (`info.last_token_usage`) are used there, and where the record just before one has no usable usage; repeated emissions with an unchanged cumulative total are dropped, and the id is a hash of the session and the cumulative total. A response is never counted from both sources: a `token_count` line is taken to describe the record just before it (true of all 1,146 such lines in the 41 real files checked). Values that break the ledger rules (for example cached above input) are skipped as `rejected_invalid`.
 

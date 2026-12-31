@@ -14,7 +14,7 @@ tokenscope ingest opencode --since 7        # only calls from the last 7 days
 
 ## What reports read at report time
 
-`optimise`, and `tools`, `waste` and `profile` with `--source all`, also read the sessions this home's `opencode` ledger holds, from `$OPENCODE_DATA_DIR` (else the XDG directory; a `--opencode-dir` used at ingest is not remembered). Tool parts and the session directory are loaded into memory for one report and never stored.
+`optimise`, `tools`, `waste` and `profile` also read the sessions this home's `opencode` ledger holds, from `$OPENCODE_DATA_DIR` (else the XDG directory; a `--opencode-dir` used at ingest is not remembered). Tool parts and the session directory are loaded into memory for one report and never stored.
 
 | OpenCode data | Used for |
 | --- | --- |
@@ -35,7 +35,7 @@ A missing table or column leaves that capability unavailable; an output whose si
 
 ## What is never stored
 
-Prompts, replies, tool calls and their output, error messages, titles, directories and paths. Rows hold identifiers (model, provider, session id), timestamps and token counts.
+Prompts, replies, tool calls and their output, error messages, titles, directories and paths. Rows hold identifiers (model, provider, session id), timestamps, token counts and the setup below.
 
 ## Running it again
 
@@ -54,6 +54,8 @@ A message already stored is completed, never rewritten: a count the row did not 
 | `tokens.reasoning` | `reasoning_tokens` (subset of output) |
 | `model.providerID`, `model.id` | `provider`, `model` |
 | `session_id` | `session_id` |
+| `agent`, `model.variant` | setup: `mode`, `effort` |
+| `session_v2.version` | setup: `agent_version`, the version that started the session |
 | row `type` | `compaction` is `kind` `auxiliary`, without finish reason or first-token time |
 | `time.created` (milliseconds) | `started_at` |
 | `time.completed`, else `time.streamed` | `ended_at` |

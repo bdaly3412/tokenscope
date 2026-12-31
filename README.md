@@ -200,7 +200,7 @@ Missing yours? [Request an integration](https://github.com/bdaly3412/tokenscope/
 | `hermes tokenscope status`, `doctor` | Is the ledger healthy, and were any rows dropped? (without Hermes, `doctor` finds the default home†; `status` needs `--db <ledger file>`) |
 | `health`† | Can this data be trusted? Facts and reasons for every ledger (in Hermes, `hermes tokenscope health`) |
 
-`profile`, `tools`, `waste` and, in the latest release, `optimise` read tool output from Hermes unless you add `--source claude-code` or `--source all`. Codex and OpenCode results need `--source all`†, the default for `optimise` on `main`. Most reports take `--json`. See the [full command reference](docs/commands.md).
+`profile`, `tools`, `waste` and `optimise` read tool output from Hermes in the latest release unless you add `--source claude-code` or `--source all`. On `main`† they default to `--source all`, which also reads Codex and OpenCode results. Most reports take `--json`. See the [full command reference](docs/commands.md).
 
 ## Install
 
