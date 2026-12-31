@@ -91,8 +91,8 @@ def test_partly_unknown_usage_is_a_lower_bound(tab, answers):
 def test_no_sentence_of_the_server_is_cut(tab, answers):
     """The desktop tab cut every text at 120 characters: the end of the advice, and that a size is an upper bound."""
     long = 'Find what rewrites the history (pruning, injected context, history edits) and change one of them. ' * 3 + 'Then compare.'
-    first = {**answers['optimise']['findings'][0], 'action': long}
-    said = show(tab, {**answers, 'optimise': {**answers['optimise'], 'findings': [first]}})['shown']['open']['sections']
+    first, *rest = answers['optimise']['findings']
+    said = show(tab, {**answers, 'optimise': {**answers['optimise'], 'findings': [{**first, 'action': long}, *rest]}})['shown']['open']['sections']
     assert long in said['ts-opt']
     assert len(answers['tools']['note']) > 120 and answers['tools']['note'] in said['ts-tools']
 
@@ -103,39 +103,54 @@ def test_the_reset_of_the_web_tab_leaves_the_padding_of_a_notice():
     assert re.search(r'^:where\(\.ts-page\) :is\(h1, h2, h3, p,', css, re.M) and not re.search(r'^\.ts-page :is\(h1, h2, h3, p,', css, re.M)
 
 
-# ---- findings with the same advice ----
+# ---- problems: the server groups, the tab draws ----
+
+def rows_of(shown):
+    return next(n for n in nodes(shown['tree']) if 'ts-opt' in n['attrs'].get('className', ''))['kids']
+
 
 @both
-def test_findings_with_the_same_advice_are_one_row(tab, answers):
-    fs = answers['optimise']['findings']
-    large = [f for f in fs if f['rule'] == 'R01']
+def test_a_problem_shows_every_finding_with_its_own_size_scope_and_id(tab, answers):
+    d = answers['optimise']
+    large = [f for f in d['findings'] if f['rule'] == 'R01']
     assert len(large) > 1 and len({f['action'] for f in large}) == 1  # the demo has several tools with large results
     shown = show(tab, answers)['shown']['open']
-    rows = next(n for n in nodes(shown['tree']) if 'ts-opt' in n['attrs'].get('className', ''))['kids']
-    assert len(rows) == len(fs) - len(large) + 1
+    rows = rows_of(shown)
+    assert len(rows) == len(d['problems']) < len(d['findings'])
     row = next(text(r) for r in rows if 'Output of ' in text(r))
-    assert row.count('Consider: ') == 1 and row.count(large[0]['action']) == 1
-    for f in large:  # nothing of a finding is lost: its size, its scope and the command that explains it
-        assert f['impact'] in row and f['scope'] in row and f['id'] in row and f['plain']['about'][0] in row
-    assert 'These share sessions' in row and 'do not add their sizes' in row
+    assert row.count(large[0]['action']) == 1  # two tools, one advice
+    for p, r in zip(d['problems'], map(text, rows)):  # nothing of a finding is lost: its size, its scope and the command that explains it
+        for f in (f for f in d['findings'] if f['problem'] == p['id']):
+            assert f['impact'] in r and f['scope'] in r and f['id'] in r and f['risk'] in r and f['relation_text'] in r
+        assert p['note'] in r and r.index(p['findings'][0]) < min([r.index(i) for i in p['findings'][1:]] or [len(r)])
+    assert any(p['note'] for p in d['problems'])
     assert [text(r['kids'][0]) for r in rows] == [str(i + 1) for i in range(len(rows))]
 
 
 @both
-def test_only_the_same_advice_of_the_same_rule_is_joined_and_each_keeps_its_own_mark(tab, answers):
-    f = next(f for f in answers['optimise']['findings'] if f['rule'] == 'R01')
-    plain = {**f['plain'], 'pattern': 'Output of {name} takes up a lot of context'}
-    seen = {**f, 'id': 'a', 'overlaps_with': [], 'plain': {**plain, 'about': ['one'], 'measured': True}}
-    guess = {**f, 'id': 'b', 'overlaps_with': ['z'], 'plain': {**plain, 'about': ['$& two'], 'measured': False}}
-    other = {**f, 'id': 'c', 'overlaps_with': [], 'action': 'Something else.', 'title': 'On its own', 'plain': {**plain, 'about': ['three']}}
-    old = [{k: v for k, v in {**f, 'id': i, 'overlaps_with': [], 'title': 'No plain text ' + i}.items() if k != 'plain'} for i in 'de']
-    shown = show(tab, {**answers, 'optimise': {**answers['optimise'], 'findings': [seen, guess, other, *old], 'total': 7}})['shown']['open']
-    rows = next(n for n in nodes(shown['tree']) if 'ts-opt' in n['attrs'].get('className', ''))['kids']
-    assert len(rows) == 4 and 'Output of one and $& two takes up' in text(rows[0]) and 'On its own' in text(rows[1])
-    marks = [n['attrs']['data-kind'] for n in nodes([rows[0]]) if n['attrs'].get('className') == 'ts-conf']
-    assert marks == ['measured', 'estimate']
-    assert 'Shares sessions with z; do not add' in text(rows[0]) and 'do not add' not in text(rows[1])
-    assert '2 more: run tokenscope optimise --all' in shown['sections']['ts-opt']  # findings, not rows
+def test_each_finding_of_a_row_keeps_its_own_mark_and_the_first_thing_to_do_is_on_top(tab, answers):
+    from test_problems import about, payload
+    seen, guess = about('R01', 'one', ['s1', 's2'], qualifier='observed'), about('R01', '$& two', ['s1'], level='inferred')
+    other = about('R08', 'three', ['s2'], action='Something else.', level='inferred')
+    alone = about('R06', 'four', ['s9'], action='On its own.', level='inferred')
+    d = {**payload(seen, guess, other, alone), 'total_problems': 4}
+    d['findings'][0]['overlaps_with'].append('R99-outside')
+    shown = show(tab, {**answers, 'optimise': d})['shown']['open']
+    first, last = rows_of(shown)
+    said = text(first)
+    assert 'Output of one and $& two takes up' in said and said.index('Consider: Narrow') < said.index('Consider: Something else.')
+    marks = [n['attrs']['data-kind'] for n in nodes([first]) if n['attrs'].get('className') == 'ts-conf']
+    assert marks == ['measured', 'estimate', 'estimate']
+    assert 'Shares sessions with R99-outside; do not add' in said and 'do not add' not in text(last) and 'On its own.' in text(last)
+    assert '2 more: run tokenscope optimise --top 4' in shown['sections']['ts-opt']  # problems, not findings
+
+
+@both
+def test_a_server_from_before_problems_shows_each_finding_alone(tab, answers):
+    d = {k: v for k, v in answers['optimise'].items() if k not in ('problems', 'total_problems')}
+    old = [{k: v for k, v in f.items() if k not in ('plain', 'relation_text', 'problem', 'relation')} for f in d['findings']]
+    rows = rows_of(show(tab, {**answers, 'optimise': {**d, 'findings': old}})['shown']['open'])
+    assert [f['title'] in text(r) and f['id'] in text(r) for f, r in zip(old, rows, strict=True)] == [True] * len(old)
 
 
 # ---- usage and cache by day ----

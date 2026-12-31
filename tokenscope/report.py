@@ -262,26 +262,29 @@ def _title(f, include_projects):
 
 
 def _recommendations(home, only, days, now, multipliers, include_projects=False):
-    """The top `tokenscope optimise` findings: titles, evidence level, size and action only (no paths, file names or
-    session ids; a project's name only when asked for). A failure leaves a note; the rest of the report still renders."""
+    """The top `tokenscope optimise` problems with their findings: titles, evidence level, size and action only (no paths,
+    file names or session ids; a project's name only when asked for). A failure leaves a note; the rest of the report still renders."""
     from . import optimise as op
     try:
         doc = op.build(home, only, days, now, 'all', multipliers=multipliers)  # as `optimise` and the dashboard: every agent's tool output
     except Exception as exc:  # noqa: BLE001 - the report must render without recommendations
         return f'<h2>Recommendations</h2><p class="note">Not available ({e(type(exc).__name__)}).</p>'
-    fs = doc['findings'][:op.DEFAULT_TOP]
+    shown = op.top_problems(doc)
     unread = sources.not_checked_text(doc['coverage']['tool_output'])
     unread = unread and f'<p class="note">{e(unread)}</p>'
-    if not fs:
+    if not shown:
         return ('<h2>Recommendations</h2><p>' + ('No calls in this window.' if doc['conclusion'] == 'no_data' else
                 'No sufficiently supported optimisation recommendation is available.') + '</p>' + unread)
-    rows = [[f['priority'], op.clean(_title(f, include_projects), 120), op._TIER_TEXT[f['status']].capitalize(),
-             op._LEVEL_TEXT[f['evidence_level']], op._impact_line(f) or 'unknown', f['recommendation']['action'],
-             f"tokenscope optimise --explain {f['id']}"] for f in fs]
-    return ('<h2>Recommendations</h2><p class="note">From <code>tokenscope optimise</code>. Sizes overlap and are not additive; '
-            'nothing is changed automatically. Verify a change before adopting it.</p>' + unread
-            + _table(f'Top {len(fs)} of {len(doc["findings"])} findings', ['#', 'Finding', 'Priority', 'Evidence', 'Size', 'Action',
-                                                                           'Details'], rows, {0}))
+    rows = []
+    for g, fs in shown:
+        again = {i for a in g['advice'] for i in a['findings'][1:]}  # the row above it has the same advice
+        rows += [[g['priority'], op.clean(_title(f, include_projects), 120), op.relation_text(g, f['id']).capitalize() or 'Main finding',
+                  op._TIER_TEXT[f['status']].capitalize(), op._LEVEL_TEXT[f['evidence_level']], op._impact_line(f) or 'unknown',
+                  'As above' if f['id'] in again else f['recommendation']['action'], f"tokenscope optimise --explain {f['id']}"] for f in fs]
+    return ('<h2>Recommendations</h2><p class="note">From <code>tokenscope optimise</code>. Findings that share sessions are one problem; '
+            'that does not show a shared cause. Sizes overlap and are not additive; nothing is changed automatically. Verify a change before adopting it.</p>' + unread
+            + _table(f'Top {len(shown)} of {len(doc["groups"])} problems, {len(rows)} of {len(doc["findings"])} findings',
+                     ['Problem', 'Finding', 'In this problem', 'Priority', 'Evidence', 'Size', 'Action', 'Details'], rows, {0}))
 
 
 def _data_health(found):

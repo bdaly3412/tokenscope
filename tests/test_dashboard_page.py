@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from tokenscope import dashboard_data, demo, sdk, webdash
+from tokenscope import demo, sdk, webdash
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / 'tokenscope' / 'web'
@@ -204,32 +204,41 @@ def test_the_heading_counts_every_chat_near_its_limit(demo_home):
     assert '3 chats need a hand-off now, and 1 more is close' in fill([now] * 3 + [soon])
 
 
-def finding(rule, scope, size, level='observed', qualifier='upper_bound', action='Ask for less.', metric='estimated_context_exposure_tokens'):
-    f = dict(rule=rule, scope=scope, status='recommended', evidence_level=level, title=f'{rule} title',
-             impact=dict(metric=metric, value=size, qualifier=qualifier, share_of_window_input=size / 1e6))
-    return dict(rule=rule, title=f['title'], action=action, evidence_level=level, plain=dashboard_data.plain(f, 14))
-
-
 def test_findings_with_one_advice_are_one_row_that_names_each(demo_home):
     """Two rows said "A tool's output takes up a lot of context" with two sizes, and nothing said which tool."""
-    def two(payloads):
-        payloads['optimise']['findings'] = [finding('R01', dict(tool='read_file'), 49_000), finding('R05', dict(model='model-a'), 501_000),
-                                            finding('R01', dict(tool='mcp:docs'), 472_000, 'inferred')]
-    text = complete(show(demo_home, 14, change=two))['sec-look']
-    assert text.count('takes up a lot of context') == text.count('Output of mcp:docs and read_file') == 1 and text.count('Ask for less.') == 2
+    from test_problems import about, payload
+
+    def look(*fs):
+        return complete(show(demo_home, 14, change=lambda payloads: payloads['optimise'].update(payload(*fs, days=14))))['sec-look']
+    docs, read = about('R01', 'mcp:docs', ['s1', 's2'], value=472_000), about('R01', 'read_file', ['s3'], value=49_000, level='inferred')
+    model = about('R05', 'x', ['s9'], model='model-a', action='Record outcomes.', level='inferred')
+    model['scope'].pop('tool')
+    text = look(model, read, docs)
+    assert text.count('takes up a lot of context') == text.count('Output of mcp:docs and read_file') == 1
+    advice = docs['recommendation']['action']
+    assert text.count(advice) == 1
     first, second = text.index('mcp:docs: up to 472K'), text.index('read_file: up to 49K')
-    assert first < text.index('Inferred') < second < text.index('Seen in your data')  # the larger first, each with its own evidence
+    assert first < text.index('Seen in your data') < second < text.index('Inferred')  # each with its own evidence
+    assert 'Same advice as the one before' in text and 'The advice is the same for each. Do not add their sizes.' in text
     assert text.index('Output of') < text.index('model-a carries')  # rows stay in the order of the engine
+    text = look(*(about('R01', f'$&{n}', ['s1'], share=0.9 - n / 10) for n in range(5)))  # a name is not a pattern
+    assert 'Output of $&0, $&1 and 3 more takes up' in text
+    text = look(about('R01', 'a', ['s1']), about('R01', 'b', ['s2'], action='Something else.'),
+                about('R03', 'c', ['s3'], profiles=['x', 'o'], action='Another.'))
+    assert 'Output of a takes' in text and 'Output of b takes' in text and 'do not add' not in text
 
-    def more(payloads):
-        payloads['optimise']['findings'] = [finding('R01', dict(tool=f'$&{n}'), 9000 - n) for n in range(5)]  # a name is not a pattern
-    assert 'Output of $&0, $&1 and 3 more takes up' in complete(show(demo_home, 14, change=more))['sec-look']
 
-    def apart(payloads):
-        payloads['optimise']['findings'] = [finding('R01', dict(tool='a'), 2), finding('R01', dict(tool='b'), 1, action='Something else.'),
-                                            finding('R03', dict(profiles=['x', 'o']), 5)]
-    text = complete(show(demo_home, 14, change=apart))['sec-look']
-    assert 'Output of a takes' in text and 'Output of b takes' in text and 'x, o: up to 5' in text
+def test_a_problem_shows_what_to_do_first_and_then_what_was_found_with_it(demo_home):
+    from test_problems import about, payload
+    s = ['s1', 's2', 's3', 's4']
+    idle = about('R04', 'x', s, qualifier='observed', association='idle', action='Batch related work.')
+    fs = [idle, about('R08', 'u', s[:3], action='Open the flagged sessions.'), about('R01', 'docs', s[:2]), about('R02', 'r', s[:1], action='Read once.')]
+    text = complete(show(demo_home, 7, change=lambda payloads: payloads['optimise'].update(payload(*fs))))['sec-look']
+    at = [text.index(x) for x in ('Batch related work.', 'These findings share sessions, which does not show a shared cause.', 'Open the flagged sessions.',
+                                  'Narrow the output', 'Read once.')]
+    assert at == sorted(at) and text.count('Shares sessions only') == 3
+    for f in fs:
+        assert f"tokenscope optimise --explain {f['id']}" in text and f['recommendation']['tradeoffs'][0] in text and f['limitations'][0] in text
 
 
 def test_a_tie_has_no_winner(tmp_path):

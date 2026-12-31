@@ -709,17 +709,8 @@ const PLACES = {  // where on this page a finding's own command would have looke
   'tokenscope tools': ['sec-tools', 'See the tools', () => { byId('tools-report').open = true; }], 'tokenscope sessions': ['sec-sessions', 'See the sessions'],
   'tokenscope anomalies': ['sec-trend', 'See the unusual days', () => { if (tl.more) tl.more.open = true; }], 'tokenscope waste': ['sec-trend', 'See the days'], 'tokenscope models': ['sec-tools', 'See the models'],
 };
-// Findings of one rule with one advice are one row, in the engine's order: two tools with large results are one matter.
-function groupFindings(items) {
-  const groups = new Map();
-  for (const f of items) {
-    const key = JSON.stringify([f.rule, f.p.pattern || f.p.headline, f.action]);
-    if (groups.has(key)) groups.get(key).push(f); else groups.set(key, [f]);
-  }
-  // one rule measures one thing, so inside a group the sizes can be compared
-  return [...groups.values()].map((g) => g.sort((a, b) => (b.p.size || 0) - (a.p.size || 0)));
-}
-function findingRow(group) {
+// A row: findings with the same advice, as the engine put them together (`parts` of a problem), under its headline.
+function findingRow(group, head = group[0].p.headline, level = 'h3') {
   const [f] = group, detail = [];
   const row = (k, values) => { const all = [...new Set(values.flat().filter(Boolean))]; if (all.length) detail.push(el('div', '', el('dt', '', k), el('dd', '', all.join(' \u00b7 ')))); };
   row('Rule', group.map((x) => x.title && x.title !== x.p.headline && `${x.rule ? x.rule + ': ' : ''}${x.title}`));
@@ -730,16 +721,25 @@ function findingRow(group) {
   row('Trade-offs', group.map((x) => (x.tradeoffs || []).length ? x.tradeoffs : x.risk));
   row('How to check it worked', group.map((x) => x.verify));
   row('Limits of this finding', group.map((x) => x.limitations));
-  if (f.inspect) detail.push(el('div', '', el('dt', '', 'Look closer'), el('dd', '', [...new Set(group.map((x) => x.inspect))].map((c) => el('code', 'cmd', c)))));
+  const closer = [...new Set(group.flatMap((x) => [x.inspect, x.id && `tokenscope optimise --explain ${x.id}`]).filter(Boolean))];
+  if (closer.length) detail.push(el('div', '', el('dt', '', 'Look closer'), el('dd', '', closer.map((c) => [el('code', 'cmd', c), ' ']))));
   const [id, text, open] = PLACES[f.inspect] || [], link = id && set(el('a', 'lnk', text), { href: '#' + id });
   if (open) link.addEventListener('click', open);
   // the names stand in the headline, or before what was seen of each
   const many = group.length > 1, about = (x) => (x.p.about || []).map(short), inHead = f.p.pattern;
-  const all = [...new Set(group.map((x) => (x.p.about || [])[0]))], head = many && inHead ? f.p.pattern.replace('{name}', () => names(all.length > 3 ? [...all.slice(0, 2), `${all.length - 2} more`] : all)) : f.p.headline;
+  const rel = (x) => x.relation_text && el('p', 'hint', upper(x.relation_text)), alike = group.every((x) => x.relation_text === f.relation_text);
   const ev = (x) => el('span', 'ev', sq(x.p.measured ? 'ck' : 'est'), x.p.evidence), same = group.every((x) => x.p.evidence === f.p.evidence);
   const seen = (x) => (about(x).length && (many || !inHead) ? [el('b', '', about(x).join(', ') + ': '), x.p.observation] : upper(x.p.observation));
-  return el('li', '', el('div', '', el('h3', '', head), group.map((x) => [x.p.observation && el('p', 'obs', seen(x)), same ? null : ev(x)]), same ? ev(f) : null), el('p', 'do', el('b', '', 'What to do'), ' ', f.action), el('div', 'go', link),
+  return el('li', '', el('div', '', el(level, '', head), group.map((x) => [x.p.observation && el('p', 'obs', seen(x)), same ? null : ev(x), alike ? null : rel(x)]), same ? ev(f) : null, alike ? rel(f) : null), el('p', 'do', el('b', '', 'What to do'), ' ', f.action), el('div', 'go', link),
     detail.length ? disclose('Why it is listed', el('dl', 'why', detail)) : null);
+}
+// A problem of the engine: what to do first on top, then what else was found with it. Nothing is grouped here.
+function problemRow(problem, byId) {
+  const parts = problem.parts.map((x) => [x.findings.map((id) => byId.get(id)).filter(Boolean), x.headline]).filter(([g]) => g.length);
+  const [[first, head], ...rest] = parts, row = findingRow(first, head), left = problem.findings.filter((id) => !byId.has(id)).length;
+  if (problem.note) row.append(el('div', 'also', el('p', 'hint', problem.note), rest.length ? el('ul', 'finds', rest.map(([g, h]) => findingRow(g, h, 'h4'))) : null,
+    left ? el('p', 'hint', `${plural(left, 'more finding')}: `, el('code', 'cmd', `tokenscope optimise --explain ${problem.id}`)) : null));
+  return row;
 }
 // Under the lead: the first finding, so that what to do next is said before anybody scrolls.
 function pointTo(text, more) {
@@ -748,7 +748,8 @@ function pointTo(text, more) {
 function renderLook(opt, rec, overview) {
   let items = (opt.findings || []).map((f) => ({ ...f, p: f.plain || { headline: f.title, observation: f.impact, evidence: titled(f.evidence_level), measured: f.evidence_level === 'observed' } }));
   if (!items.length) items = ((rec && rec.recommendations) || []).filter((r) => r.kind !== 'context').map((r) => ({ action: r.action, p: { headline: r.title, observation: evidence(r.evidence), evidence: titled(r.confidence || 'estimate'), measured: r.confidence === 'measured' } }));
-  const cov = opt.tool_output || (rec && rec.tool_output), gap = unread(cov), rows = groupFindings(items).map(findingRow);
+  const cov = opt.tool_output || (rec && rec.tool_output), gap = unread(cov), byId = new Map(items.map((f) => [f.id, f]));
+  const rows = opt.problems?.length ? opt.problems.map((p) => problemRow(p, byId)) : items.map((f) => findingRow([f]));
   const notes = [gap || (cov?.status === 'checked' ? 'Tool output was checked for every agent in this range.' : ''),
     opt.coverage?.retention_limited && !Object.keys(overview?.stored_from || {}).length ? `${opt.coverage.covered_days < 1 ? 'Less than one' : 'About ' + Math.round(opt.coverage.covered_days)} of ${plural(opt.coverage.requested_days, 'day')} could be looked at: older calls are not stored.` : ''].filter(Boolean);
   // one that says itself that the evidence is missing is listed below, but nobody is sent to it
@@ -758,7 +759,7 @@ function renderLook(opt, rec, overview) {
       `No rule found a pattern strong enough to act on in ${range(state.days)}. That is not proof there is nothing to improve: short or sparse history cannot support a finding.`), notes.map((t) => el('p', 'hint', t)));
   }
   settle(SECTIONS.look, el('div', '', el('h2', '', 'What to look at first'), el('p', 'sub', opt.order || 'Ordered by strength of evidence. Sizes measure different things and are not compared.')),
-    el('ol', 'finds', rows.slice(0, 3)), rows.length > 3 ? disclose(`Show ${plural(rows.length - 3, 'more finding')}`, el('ol', 'finds', rows.slice(3))) : null,
+    el('ol', 'finds', rows.slice(0, 3)), rows.length > 3 ? disclose(`Show ${plural(rows.length - 3, 'more problem')}`, el('ol', 'finds', rows.slice(3))) : null,
     notes.length ? el('div', 'notes', notes.map((t) => el('p', 'hint', t))) : null);
 }
 

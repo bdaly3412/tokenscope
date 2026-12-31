@@ -52,7 +52,7 @@ PROBLEM 1  [INVESTIGATE]  G-23d065
   Risk: Batching can delay interactive work
   Verify: before after with outcomes
   Also: R01-4d5810 Large results from mcp:docs (shares sessions only; sizes not added)
-  Also: R01-5603fa read_file output is a large share of re-sent context (shares sessions only; sizes not added)
+  Also: R01-5603fa read_file output is a large share of re-sent context (shares sessions only, same advice as the one before; sizes not added)
   Also: R02-99d383 The same file is read again with identical size in one session (shares sessions only; sizes not added)
   Inspect: tokenscope waste
 ```
@@ -183,18 +183,20 @@ Findings and problems are sorted by a fixed lexicographic key, not a score. Each
 
 The text view shows **problems** (top 5; `--top N`). `--all` lists every individual finding; `--explain <id>` takes a finding id, a group id (`G-xxxxxx`) or a unique rule.
 
-A finding joins the group of the highest-ranked primary it relates to most strongly. Relations are measured only through shared sessions (at least half of the smaller finding's sessions), so findings that merely sit in the same profile, or share fewer sessions, stay independent. Each member carries a relation to its primary:
+A finding joins the group it belongs to most strongly: first by a declared relation to the primary, then by advice, then by shared sessions alone. Among equals the higher-ranked primary wins. Relations are measured only through shared sessions (at least half of the smaller finding's sessions), so findings that merely sit in the same profile, or share fewer sessions, stay independent. Each member carries a relation to its primary:
 
 | relation | meaning |
 | --- | --- |
 | `confirmed_common_mechanism` | a rule-declared relationship **and** supporting data. Today only R03 (a non-weak trigger fired) + R04 `context_rewrite` in the same sessions. |
 | `likely_associated` | declared as plausibly related (R01/R02/R03 and R03/R04 pairs), data supports the overlap, mechanism not shown |
 | `shared_observation` | the same sessions, no declared relationship: overlap alone never implies a cause |
-| `independent` | nothing shared; the finding is alone in its group |
+| `independent` | too few shared sessions, or none. The finding is alone in its group, or there only because its advice is the same |
 
 Each group answers: what was observed (the primary's metrics), why it matters, evidence level (never stronger than the weakest of the primary and its `confirmed`/`likely` members), possible mechanism (`mechanism_status`: `confirmed`, `hypothesis` or `unidentified`), alternative explanations, suggested intervention, risks and a verification plan. The group's impact is its primary's alone and `additive` stays `false`; nothing is summed.
 
-The text view shows 5 problems. The dashboard and report still show the top 5 findings.
+**One advice is one thing to do.** Two findings of the same rule with the same action, such as two tools with large results, are in one group even when they share no sessions; only a declared relation to another primary is stronger. Their relation to the primary stays what the sessions show, so the same advice never reads as a shared cause. `advice[]` lists what the group asks for, the primary's action first, each with its findings, and `findings[]` and `members[]` are in that order.
+
+**Every surface shows the same problems.** The text view, the standalone dashboard, both Hermes tabs, the HTML report and the MCP server show the same groups for the same scope: the same ids, order and members, 5 problems at most, each with its related findings and their relation. Each finding keeps its own size, evidence level, risk, limits and `--explain` id. The pages and MCP show the first 8 findings of a problem in full and count the rest (MCP fewer, if the answer would be too large). The scope can still differ: the dashboards and MCP leave out the shared outcomes and experiments, which have no profile ownership. `tests/test_problems.py` compares the surfaces.
 
 ## Overlaps: never add the sizes
 
@@ -327,7 +329,7 @@ Schema: [`schemas/recommendations.json`](../schemas/recommendations.json) (`toke
 
 New optional fields can be added within v1. Removing or renaming a field needs `v2`.
 
-The dashboard route `GET /api/plugins/tokenscope/optimise?days=7` returns a pre-formatted subset with the top 5 findings; the page performs no calculation. The existing `/recommendations` route and its contract are unchanged.
+The dashboard route `GET /api/plugins/tokenscope/optimise?days=7` returns the top 5 problems with their findings, pre-formatted; the page groups and calculates nothing. The existing `/recommendations` route and its contract are unchanged.
 
 ## Subscription wording
 
