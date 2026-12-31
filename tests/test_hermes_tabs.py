@@ -4,7 +4,6 @@ import json
 import re
 import shutil
 import subprocess
-import time
 from pathlib import Path
 
 import pytest
@@ -14,7 +13,6 @@ from tokenscope import demo
 
 ROOT = Path(__file__).resolve().parents[1]
 TABS = {'web': 'dashboard/dist/index.js', 'desktop': 'desktop/plugin.js'}
-DAY = 86400
 REFRESH = 'Refresh all sections'
 
 
