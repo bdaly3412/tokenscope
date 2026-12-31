@@ -1391,14 +1391,15 @@ def run_outcome(args):
             code = 126
     try:
         win = {} if args.session else dict(start=start, end=time.time())
-        record_outcome(home, id_, code == 0, **win, **rec)
+        o = record_outcome(home, id_, code == 0, **win, **rec)
+        print(f"tokenscope outcome: recorded {o['id']}: {'passed' if o['passed'] else 'failed'} (exit {code})", file=sys.stderr)
     except (ValueError, FileExistsError, OSError) as e:  # the command's own exit code still wins
         print(f'tokenscope outcome: result not recorded ({type(e).__name__}: {e})', file=sys.stderr)
     return code
 
 
 def run(args):
-    from . import capture  # it loads the history
+    from . import capture, refresh  # they load the history
 
     home = sources.hermes_home(args.home)
     try:
@@ -1419,7 +1420,7 @@ def run(args):
     since = None if args.since is None else time.time() - args.since * 86400
     data = dict(report(cur, args.seed, args.resamples), use=use_split([*cur, *base], rows, meta, mult, since), **stats)
     if base_tasks:
-        data['baseline'] = paired(base, cur, args.seed, args.resamples, stats.get('damaged'))
+        data['baseline'] = paired(base, cur, args.seed, args.resamples, stats.get('damaged') or refresh.missing(refresh.behind(args)))
     if args.group_by:
         data['group_by'] = grouped(cur, args.group_by, args.seed, args.resamples)
     from . import health

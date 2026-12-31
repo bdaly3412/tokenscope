@@ -237,6 +237,7 @@ def test_default_blocks_and_balance_warning(tmp_path, capsys):
 
 def test_list(tmp_path, capsys):
     home = tmp_path / 'h'
+    home.mkdir()
     assert 'no compress experiments' in cli(capsys, 'list', '--home', home)[1]
     cli(capsys, 'run', setup(tmp_path), '--home', home)
     code, out, _ = cli(capsys, 'list', '--home', home, '--json')
@@ -391,6 +392,7 @@ def test_json_schema_keys_missing_and_invalid_runs_and_determinism(tmp_path):
 
 
 def test_report_bad_input_exits_3(tmp_path, capsys):
+    (tmp_path / 'h').mkdir()
     code, _, err = cli(capsys, 'report', 'nosuch', '--home', tmp_path / 'h')
     assert code == 3 and 'no readable experiment manifest' in err
     assert cli(capsys, 'report', '../x', '--home', tmp_path / 'h')[0] == 3

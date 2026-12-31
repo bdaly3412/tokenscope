@@ -604,7 +604,6 @@ def test_7_a_shared_name_changes_no_number(home, surface, same):
 AS_RECORDED = {
     **dict.fromkeys(('cli doctor', 'cli diagnose', 'cli cachebust'), 'one ledger as it is; `diagnose` takes a state.db with --state-db'),
     'cli export': 'the rows as they are', 'dashboard sessions': 'the calls of a session as they are',
-    'cli history': 'the days hold the model that the ledger had, and a call without one has no multiplier',
 }
 
 

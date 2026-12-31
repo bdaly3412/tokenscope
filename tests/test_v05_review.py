@@ -136,6 +136,7 @@ def test_anomalies_baseline_leaves_out_the_partial_ledger_start_day(tmp_path):
 
 
 def test_anomalies_no_covered_days_header(tmp_path, capsys):
+    (tmp_path / 'none').mkdir()
     assert main(['anomalies', '--home', str(tmp_path / 'none')]) == 0
     out = capsys.readouterr().out
     assert 'no covered days' in out and 'None' not in out

@@ -13,6 +13,7 @@ With Hermes, prefix each command with `hermes` (`hermes tokenscope status`), whi
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
+| `tokenscope: --home … is not there` | The path is mistyped, or nothing has made it yet | Check the path. `init` and `ingest` make a new home; reports do not. |
 | `tokenscope: no ledger under … yet` | Nothing has been recorded or ingested in that home | Hermes: check `hermes plugins list` shows TokenScope enabled, restart Hermes, make one request. Claude Code, Codex or OpenCode: run `tokenscope init`. Wrong folder: pass `--home`. A message that names a profile means `--profile` matched none: use a name it lists. |
 | `ingest claude-code` reports 0 files | Claude Code stores transcripts somewhere else | Pass `--claude-dir <path to the projects folder>`, or set `CLAUDE_CONFIG_DIR` the way Claude Code uses it. |
 | `ingest claude-code` reports calls but `profile` shows nothing | The report window is shorter than your data | Use `--days 30`; transcripts older than the window are in the ledger but not in the default view. |

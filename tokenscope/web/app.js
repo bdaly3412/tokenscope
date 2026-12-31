@@ -189,7 +189,11 @@ function chart(cls, paint) {
   return host;
 }
 const TOP = 18, GUTTER = 44;  // room above the marks, and for the axis labels on the left
-const nice = (v) => { const p = 10 ** Math.floor(Math.log10(v)); return [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].map((m) => m * p).find((m) => m >= v * 0.9999); };
+// The top of an axis. Its half is labelled too, so there is no 2.5: half of 2.5M would read 1.3M.
+function nice(v) {
+  const p = 10 ** Math.floor(Math.log10(v));
+  return [1, 2, 3, 4, 5, 6, 8, 10].map((m) => m * p).find((m) => m >= v * 0.9999);
+}
 function rule(s, w, y, text, cls = 'grid') {
   s.append(svg('line', { x1: GUTTER, x2: w, y1: y, y2: y, class: cls }));
   if (text) s.append(svg('text', { x: GUTTER - 8, y: y + 4, 'text-anchor': 'end' }, text));
@@ -208,12 +212,14 @@ function chevron(d) {
 
 // ---- lead: total usage ----
 // Usage against the period before, or why there is no such figure: {pct, head, why}.
-function changeFigure(week, trend, days, name) {
+function changeFigure(week, trend, days, name, agents) {
   const uncovered = (week && week.uncovered_profiles) || [];
   if (week && week.change_pct != null) return { pct: week.change_pct, why: `usage, against the ${days === 1 ? '24 hours' : days + ' days'} before` };
   if (trend && trend.change_pct != null) return { pct: trend.change_pct, why: 'usage, last 7 days against the 7 before' };
-  if (uncovered.length) return { pct: null, head: 'Too early', why: `to compare: ${uncovered.length > 3 ? uncovered.length + ' agents' : uncovered.map(name).join(', ')} not recorded for all of the period before` };
-  if (!week || !week.prev_covered) return { pct: null, head: 'Too early', why: 'to compare: the period before is not recorded' };
+  const before = days === 1 ? 'the 24 hours before' : `the ${days} days before`;
+  // where every agent is meant, or there is only one, its name adds nothing
+  const who = !uncovered.length || uncovered.length >= agents ? '' : uncovered.length > 3 ? ` for ${uncovered.length} of the agents` : ` for ${uncovered.map(name).join(', ')}`;
+  if (uncovered.length || !week || !week.prev_covered) return { pct: null, head: 'Too early', why: `to compare: ${before} are not all recorded${who}` };
   if (!week.prev_weighted) return { pct: null, head: 'Not compared', why: 'no known usage in the period before' };
   return { pct: null, head: 'Not compared', why: 'some calls in the two periods did not report usage' };
 }
@@ -229,21 +235,21 @@ function renderHead(models, overview, trend) {
   const total = input.value == null && output.value == null ? null : (input.value || 0) + (output.value || 0);
   const split = !read.unknown_rows && !input.unknown_rows && read.value != null && input.value >= read.value;
   const fact = (value, text) => el('div', '', el('dt', '', text), el('dd', '', value));
-  const change = changeFigure(overview && overview.week, trend, state.days, short);
+  const change = changeFigure(overview && overview.week, trend, state.days, short, state.source ? 1 : state.sources.length);
   const silent = (overview && overview.week.silent_profiles) || [];
   const starts = new Map();  // the days of the range that are not stored, one date for the ledgers that share it
   for (const [name, day] of Object.entries((overview && overview.stored_from) || {})) starts.set(day, [...(starts.get(day) || []), name]);
-  const part = [...starts].sort().map(([day, who]) => `${dayShort(day)} (${few(who)})`);
+  const part = [...starts].sort().map(([day, who]) => dayShort(day) + (starts.size > 1 || who.length < (state.source ? 1 : state.sources.length) ? ` (${few(who)})` : ''));
   settle(SECTIONS.head,
     el('h1', '', total != null && (missing || lost) ? el('small', '', 'at least ') : null,
       el('span', '', total == null ? 'Tokens not reported' : num(total)), el('small', '', `${total == null ? '' : 'tokens '}in ${range(state.days)}${who}`)),
     el('dl', 'facts',
       fact(change.pct == null ? change.head : signed(change.pct), change.why + (silent.length ? `; no calls from ${few(silent)} now` : '')),
       fact(num(split ? t.cache_read_share : null, { pct: true }), split ? 'of input was read from cache' : 'read from cache: not every call reported it'),
-      split ? fact(num(input.value - read.value), 'input tokens were sent fresh') : fact(atLeast(output.value, output.unknown_rows), 'output tokens'),
+      split ? fact(num(input.value - read.value), 'input tokens were not read from cache') : fact(atLeast(output.value, output.unknown_rows), 'output tokens'),
       fact(num(t.calls, { full: true }), (missing ? `calls, ${missing === t.calls ? 'none' : exact(t.calls - missing)} with a full usage report` : 'calls, all with a usage report')
         + (models.failed_calls ? `; ${exact(models.failed_calls)} failed` : ''))),
-    part.length ? el('p', 'sub part', `${range(state.days).replace('the', 'The')} are not all stored: calls only from ${part.join(', ')}.`) : null);
+    part.length ? el('p', 'sub part', `Calls are stored only from ${part.join(', ')}, not for all of ${range(state.days)}.`) : null);
 }
 
 // ---- lead: can the figures be trusted? ----
@@ -254,7 +260,7 @@ const alertIcon = () => { const s = svg('svg', { width: 15, height: 14, 'aria-hi
 function renderData(t, get) {
   const found = t.data_trust, n = found.reasons.length, was = SECTIONS.data.querySelector('details')?.open;
   if (found.state === 'no_data') return settle(SECTIONS.data);  // the lead already says there are no calls
-  const checked = disclose('Everything that was checked'), body = checked.lastChild, warn = found.state !== 'no_known_gaps';
+  const checked = disclose('Everything that was checked'), body = checked.lastChild, warn = t.warn;
   const box = disclose('', n ? el('ul', '', found.reasons.map((r) => el('li', '', r + '.'))) : el('p', '', 'This is about what was recorded. It is not proof that nothing is missing.'),
     (t.todo || []).map((x) => el('p', '', commands(x))), checked);
   box.className = 'trust' + (warn ? ' warn ' + found.state : '');
@@ -286,6 +292,13 @@ function meters(ctx, chats) {
       el('span', 'r num', `${compact(c.context_tokens)} of ${compact(c.cap)}, ${idle ? 'old reading, ' : ''}${ago(c.age_s) || 'time unknown'}`), mt);
   });
 }
+// Every chat past a mark counts, not only the fullest one.
+function handoffTitle(chats, name) {
+  const now = chats.filter((c) => c.status === 'handoff now'), soon = chats.filter((c) => c.status === 'handoff soon');
+  const who = (list) => (list.length < 3 ? list.map((c) => name(c.profile)).join(' and ') : `${list.length} chats`), many = (list) => list.length > 1;
+  if (!now.length) return `${who(soon)} ${many(soon) ? 'are' : 'is'} close to a hand-off`;
+  return `${who(now)} ${many(now) ? 'need' : 'needs'} a hand-off now${soon.length ? `, and ${soon.length} more ${many(soon) ? 'are' : 'is'} close` : ''}`;
+}
 // What the section shows: it changes when a reading does, or when its age reads differently.
 const ctxKey = (ctx) => JSON.stringify(ctx, (k, v) => (k === 'age_s' ? ago(v) : v));
 let ctxShown = null;
@@ -299,7 +312,7 @@ function renderCtx(ctx) {
   if (!chats.length) return settle(SECTIONS.ctx, el('h2', '', 'No context reading'), unread.length ? unread : el('p', 'hint', 'No main chat call has been recorded yet.'));
   let head = el('h2', '', live.length ? 'No chat is close to a hand-off' : 'No recent context reading');
   if (a) {
-    head = el('h2', 'hot-head', alertIcon(), el('span', '', `${short(a.profile)} ${a.status === 'handoff now' ? 'needs a hand-off now' : 'is close to a hand-off'}`));
+    head = el('h2', 'hot-head', alertIcon(), el('span', '', handoffTitle(chats, short)));
   }
   const order = a ? [a, ...chats.filter((c) => c.profile !== a.profile)] : chats, more = order.slice(4);
   const limits = new Set(chats.map((c) => `${compact(c.handoff_soon ?? ctx.handoff_soon)} and ${compact(c.handoff_now ?? ctx.handoff_now)} of ${compact(c.cap)}`));
@@ -338,17 +351,37 @@ const notYet = (b) => b.unrecorded_profiles || [];
 const partly = (b) => !!(b.weighted_unknown_rows || notYet(b).length);  // what was recorded is a lower bound
 const LISTED = 8, SHOWN = 6;
 
-// The sentence above the lanes, made only from what the days can carry. `agents`: [[id, units]], heaviest first.
+function upper(s) {
+  return s[0].toUpperCase() + s.slice(1);
+}
+// A heading from a clause: a name at its start keeps its case.
+function titleOf(clause) {
+  return clause.startsWith('the ') ? upper(clause) : clause;
+}
+// Who used most, as a clause. `items`: [[id, units]]. Within a tenth of the top nobody leads: the first of a list is not ahead.
+function leadClause(items, name, known, word) {
+  const sized = items.filter(([, w]) => w > 0).sort((a, b) => b[1] - a[1]), all = sized.reduce((t, [, w]) => t + w, 0), of = known ? 'known usage' : 'usage';
+  if (items.length < 2 || !sized.length) return '';
+  const near = sized.filter(([, w]) => w >= 0.9 * sized[0][1]), share = Math.round((100 * near.reduce((t, [, w]) => t + w, 0)) / near.length / all);
+  if (near.length === 1) return `${name(near[0][0])} accounts for ${share === 100 ? 'nearly all' : share + '%'} of the ${of}`;
+  const who = near.length === 2 ? near.map(([id]) => name(id)).join(' and ') : `${near.length} ${word}`;
+  return near.length === items.length ? `the ${of} is split about evenly between ${who}` : `${who} lead with about ${share}% of the ${of} each`;
+}
+// The sentence above the lanes, made only from what the days can carry. `agents`: [[id, units]].
 function timelineTitle(buckets, agents, name, long, lost) {
-  const known = buckets.filter((b) => b.covered && b.calls && b.weighted);
+  const known = buckets.filter((b) => b.covered && b.calls && b.weighted), today = buckets[buckets.length - 1];
   if (!buckets.some((b) => b.calls)) return 'No calls on these days';
   if (!known.length) return 'Calls were recorded, but not their usage';
   const unsure = lost || buckets.some((b) => b.weighted_unknown_rows || (b.unrecorded_profiles || []).length);
-  const top = known.reduce((a, b) => (b.weighted > a.weighted ? b : a)), day = top === buckets[buckets.length - 1] ? 'today' : long(top.day);
-  const heaviest = known.length === 1 ? `${unsure ? 'all known usage' : 'all usage'} was on ${long(top.day)}` : `${day} ${day === 'today' ? 'is' : unsure ? 'has' : 'was'} the ${unsure ? 'most known usage' : 'heaviest day'}`;
-  const all = agents.reduce((t, [, w]) => t + (w || 0), 0), share = all ? Math.round((100 * agents[0][1]) / all) : 0;
-  if (agents.length < 2 || !share) return heaviest[0].toUpperCase() + heaviest.slice(1);
-  return `${name(agents[0][0])} used ${share === 100 ? 'nearly all' : share + '%'} of the ${unsure ? 'known ' : ''}units, and ${heaviest}`;
+  const most = Math.max(...known.map((b) => b.weighted)), top = known.filter((b) => b.weighted >= 0.98 * most);
+  const lead = leadClause(agents, name, unsure, 'agents'), usage = lead ? '' : ' known usage', on = (b) => (b === today ? 'today' : 'on ' + long(b.day));
+  const days = known.length === 1 ? `all ${unsure ? 'known usage' : 'usage'} was ${on(top[0])}`
+    : top.length > 2 && top.length === known.length ? `the ${known.length} days with calls were about level`
+      : top.length > 2 ? `the ${top.length} heaviest days were about level`
+        : top.length === 2 ? (unsure ? `the most${usage} was ${on(top[0])} and ${on(top[1])}` : `${long(top[0].day)} and ${top[1] === today ? 'today' : long(top[1].day)} were the heaviest days`)
+          : unsure ? `the most${usage} was ${on(top[0])}` : top[0] === today ? 'today is the heaviest day' : `${long(top[0].day)} was the heaviest day`;
+  const text = lead ? `${lead}, and ${days}` : days;
+  return lead ? titleOf(text) : upper(text);
 }
 const dayOf = (i) => (i === tl.d.buckets.length - 1 ? 'today' : dayShort(tl.d.buckets[i].day));
 
@@ -403,7 +436,7 @@ function usageLane(agents) {
     state.source ? button('lnk', 'Show all agents', () => applyPick('')) : null];
   // the plot grows with a long legend, so that the lane has no hole
   const height = Math.min(320, Math.max(208, 70 + sum(agents.slice(0, SHOWN).map(([id]) => 8 + 20 * Math.ceil(short(id).length / 24)))));
-  return lane('Usage by agent', 'Weighted units, and the share of each', legend, height, (s, w, bw, h) => {
+  return lane('Usage by agent', agents.length > 1 ? 'Weighted units, and the share of each' : 'Weighted units', legend, height, (s, w, bw, h) => {
     const max = nice(Math.max(1, ...bs.map((b) => b.weighted || 0))), y = (v) => h - ((h - TOP) * v) / max, bar = Math.max(2, Math.min(28, bw * 0.6));
     if (all) { rule(s, w, y(max), compact(max)); rule(s, w, y(max / 2), compact(max / 2)); }
     rule(s, w, h, null, 'base');
@@ -430,7 +463,7 @@ function cacheLane() {
   const unsaid = sum(bs.map((b) => b.cache?.rebuild_unknown_calls || 0)), dark = calls && unsaid === calls;
   const row = (cls, text, value) => el('li', '', el('div', 'it', sq(cls), el('span', '', text), value));
   const text = calls && unknown === calls ? 'No call here reported what it read from the cache.'
-    : `Units read from the cache, above the line. ${dark ? 'Rebuilds are unknown: no call here reported what it wrote.' : 'Below it, calls that wrote 30K tokens or more to it, most often after a break.'}${unknown ? ` ${plural(unknown, 'call')} did not report it.` : ''}${
+    : `Units read from the cache, above the line. ${dark ? 'Rebuilds are unknown: no call here reported what it wrote.' : 'Below it, calls that wrote 30K tokens or more to it, most often after a pause.'}${unknown ? ` ${plural(unknown, 'call')} did not report it.` : ''}${
       !dark && unsaid > unknown ? ` ${plural(unsaid - unknown, 'call')} did not report what they wrote, so rebuilds may be missing.` : ''}`;
   return lane('Cache', text, unknown === calls ? null : el('ul', 'lg', row('cr', 'read', num(sum(read))), row('ch', 'rebuilt', dark ? 'not reported' : atLeast(sum(again), unsaid))), 124, (s, w, bw, h) => {
     const up = nice(Math.max(...read) || Math.max(...again) / 4 || 1), down = Math.max(...again, up * 0.2) * 1.12;
@@ -462,7 +495,7 @@ function sessionLane() {
   let text = tl.sizes === undefined ? 'Reading the sessions\u2026' : tl.sizes === null ? 'The sessions could not be loaded.' : !drawn.length ? 'No session reported the size of its prompts.' : '';
   if (drawn.length) {
     const over = limit ? drawn.filter((s) => s.peak_prompt_tokens >= limit.soon).length : 0;
-    text = (limit ? `${exact(over)} of ${plural(drawn.length + sizes.left_out, 'session')} passed the hand-off mark, the dashed line at ${compact(limit.soon)}.`
+    text = (limit ? `${over ? exact(over) : 'None'} of ${plural(drawn.length + sizes.left_out, 'session')} passed the hand-off mark, the dashed line at ${compact(limit.soon)}.`
       : `${plural(drawn.length + sizes.left_out, 'session')}. The context size differs by agent, so there is no one hand-off mark.`)
       + (sizes.left_out ? ` The ${exact(drawn.length)} largest are drawn.` : '') + (early ? ` ${exact(early)} more began before the first day.` : '') + (sizes.size_unknown ? ` ${exact(sizes.size_unknown)} more did not report a size.` : '');
   }
@@ -638,14 +671,15 @@ const PLACES = {  // where on this page a finding's own command would have looke
   'tokenscope tools': ['sec-tools', 'See the tools', () => { byId('tools-report').open = true; }], 'tokenscope sessions': ['sec-sessions', 'See the sessions'],
   'tokenscope anomalies': ['sec-trend', 'See the unusual days', () => { if (tl.more) tl.more.open = true; }], 'tokenscope waste': ['sec-trend', 'See the days'], 'tokenscope models': ['sec-tools', 'See the models'],
 };
-// Findings with one headline and one advice are one row, in the engine's order: two tools with large results are one matter.
+// Findings of one rule with one advice are one row, in the engine's order: two tools with large results are one matter.
 function groupFindings(items) {
   const groups = new Map();
   for (const f of items) {
-    const key = JSON.stringify([f.p.headline, f.action, f.p.evidence]);
+    const key = JSON.stringify([f.rule, f.p.pattern || f.p.headline, f.action]);
     if (groups.has(key)) groups.get(key).push(f); else groups.set(key, [f]);
   }
-  return [...groups.values()];
+  // one rule measures one thing, so inside a group the sizes can be compared
+  return [...groups.values()].map((g) => g.sort((a, b) => (b.p.size || 0) - (a.p.size || 0)));
 }
 function findingRow(group) {
   const [f] = group, detail = [];
@@ -661,17 +695,20 @@ function findingRow(group) {
   if (f.inspect) detail.push(el('div', '', el('dt', '', 'Look closer'), el('dd', '', [...new Set(group.map((x) => x.inspect))].map((c) => el('code', 'cmd', c)))));
   const [id, text, open] = PLACES[f.inspect] || [], link = id && set(el('a', 'lnk', text), { href: '#' + id });
   if (open) link.addEventListener('click', open);
-  return el('li', '', el('div', '', el('h3', '', f.p.headline),
-    group.map((x) => x.p.observation && el('p', 'obs', group.length > 1 && x.scope ? [el('b', '', x.scope + ': '), x.p.observation] : x.p.observation[0].toUpperCase() + x.p.observation.slice(1))),
-    el('span', 'ev', sq(f.p.measured ? 'ck' : 'est'), f.p.evidence)), el('p', 'do', f.action), el('div', 'go', link),
+  // the names stand in the headline, or before what was seen of each
+  const many = group.length > 1, about = (x) => (x.p.about || []).map(short), inHead = f.p.pattern;
+  const all = [...new Set(group.map((x) => (x.p.about || [])[0]))], head = many && inHead ? f.p.pattern.replace('{name}', () => names(all.length > 3 ? [...all.slice(0, 2), `${all.length - 2} more`] : all)) : f.p.headline;
+  const ev = (x) => el('span', 'ev', sq(x.p.measured ? 'ck' : 'est'), x.p.evidence), same = group.every((x) => x.p.evidence === f.p.evidence);
+  const seen = (x) => (about(x).length && (many || !inHead) ? [el('b', '', about(x).join(', ') + ': '), x.p.observation] : upper(x.p.observation));
+  return el('li', '', el('div', '', el('h3', '', head), group.map((x) => [x.p.observation && el('p', 'obs', seen(x)), same ? null : ev(x)]), same ? ev(f) : null), el('p', 'do', f.action), el('div', 'go', link),
     detail.length ? disclose('Why it is listed', el('dl', 'why', detail)) : null);
 }
-function renderLook(opt, rec) {
+function renderLook(opt, rec, overview) {
   let items = (opt.findings || []).map((f) => ({ ...f, p: f.plain || { headline: f.title, observation: f.impact, evidence: titled(f.evidence_level), measured: f.evidence_level === 'observed' } }));
   if (!items.length) items = ((rec && rec.recommendations) || []).filter((r) => r.kind !== 'context').map((r) => ({ action: r.action, p: { headline: r.title, observation: evidence(r.evidence), evidence: titled(r.confidence || 'estimate'), measured: r.confidence === 'measured' } }));
   const cov = opt.tool_output || (rec && rec.tool_output), gap = unread(cov), rows = groupFindings(items).map(findingRow);
   const notes = [gap || (cov?.status === 'checked' ? 'Tool output was checked for every agent in this range.' : ''),
-    opt.coverage?.retention_limited ? `${opt.coverage.covered_days < 1 ? 'Less than one' : 'About ' + Math.round(opt.coverage.covered_days)} of ${plural(opt.coverage.requested_days, 'day')} could be looked at: older calls are not stored.` : ''].filter(Boolean);
+    opt.coverage?.retention_limited && !Object.keys(overview?.stored_from || {}).length ? `${opt.coverage.covered_days < 1 ? 'Less than one' : 'About ' + Math.round(opt.coverage.covered_days)} of ${plural(opt.coverage.requested_days, 'day')} could be looked at: older calls are not stored.` : ''].filter(Boolean);
   if (!rows.length) {
     return settle(SECTIONS.look, stateBox(gap ? 'Not everything was checked' : 'Nothing stands out',
       `No rule found a pattern strong enough to act on in ${range(state.days)}. That is not proof there is nothing to improve: short or sparse history cannot support a finding.`), notes.map((t) => el('p', 'hint', t)));
@@ -684,9 +721,9 @@ function renderLook(opt, rec) {
 // ---- context: what fills a prompt ----
 // It reads session files, so it is asked for only when the section comes into view.
 const SOURCES = { hermes: 'Hermes', 'claude-code': 'Claude Code', codex: 'Codex', opencode: 'OpenCode', sdk: 'SDK agents' };
-function contextTitle(parts) {
+function contextTitle(parts, source) {
   const top = parts.filter((p) => p.est_tokens).slice(0, 2).map((p) => p.component);
-  return !top.length ? 'What fills the context' : `Of the parts that can be named, ${top.join(' and ')} ${top.length > 1 ? 'take' : 'takes'} up the most context`;
+  return !top.length ? 'What fills the context' : `${source ? `In ${source}, ` : ''}${top.join(' and ')} ${top.length > 1 ? 'are the largest parts' : 'is the largest part'} of the context that can be named`;
 }
 function promptBar(l, ctx) {
   const chat = (ctx?.chats || []).find((c) => c.profile === l.profile), size = l.measured_prompt_tokens, known = chat ? chat.cap : l.profile.startsWith('agent:') ? null : ctx?.cap;
@@ -715,7 +752,8 @@ function renderContext(data, ctx) {
   const all = data.sources, able = all.filter((s) => s.components && s.components.parts.length);
   const unable = all.filter((s) => !able.includes(s)).map((s) => el('p', 'hint', `${SOURCES[s.source] || s.source}: not checked. ${s.support.reason ? s.support.reason[0].toUpperCase() + s.support.reason.slice(1) + '.' : 'No tool results or loaded files were recorded.'}`));
   if (!able.length) return settle(SECTIONS.context, el('h2', '', 'What fills the context'), all.length ? unable : el('p', 'hint', `No main chat call in ${range(state.days)}.`));
-  const s = able.find((x) => x.source === state.contextOf) || able[0], l = s.largest_request, parts = s.components.parts;
+  const size = (x) => x.largest_request?.measured_prompt_tokens || 0;  // the first one shown is where the largest prompt is
+  const s = able.find((x) => x.source === state.contextOf) || able.reduce((a, b) => (size(b) > size(a) ? b : a)), l = s.largest_request, parts = s.components.parts;
   const tabs = able.length > 1 ? el('div', 'tabs', able.map((x) => {
     const b = button('btn', SOURCES[x.source] || x.source, () => { state.contextOf = x.source; renderContext(data, ctx); SECTIONS.context.querySelector('.tabs [aria-pressed=true]').focus(); });
     b.setAttribute('aria-pressed', x === s);
@@ -731,7 +769,7 @@ function renderContext(data, ctx) {
     return row;
   });
   const head = ['Part', '', 'Sent again', ['Entered once', 'o'], 'Times'];
-  settle(SECTIONS.context, el('div', '', el('h2', '', contextTitle(parts)),
+  settle(SECTIONS.context, el('div', '', el('h2', '', contextTitle(parts, tabs && (SOURCES[s.source] || s.source))),
     el('p', 'sub', 'What enters the context stays there and is sent again with every later call. The size of a prompt is measured. The sizes of its parts are estimated from the length of their text.')), tabs,
     l ? el('div', '', el('h3', '', 'The largest prompt, opened: ', num(l.measured_prompt_tokens), ' tokens'),
       el('p', 'sub', `Session ${l.session}, ${short(l.profile)}${l.subagent ? ' (a subagent)' : ''}, call ${exact(l.request)}. \u201cNot named\u201d is the system prompt, messages, replies and the error of the estimate.`), promptBar(l, ctx)) : null,
@@ -811,7 +849,7 @@ const FACTS = [
   ['Calls', (s) => exact(s.calls) + (s.failed_calls ? `, ${exact(s.failed_calls)} failed` : '')], ['Largest prompt', (s) => exact(s.peak_prompt_tokens)],
   ['Rebuilds', (s) => (s.cache_rebuilds == null ? 'not reported' : (s.cache_write_unknown_calls ? 'at least ' : '') + exact(s.cache_rebuilds))], ['Read from cache', (s) => num(s.cache_share, { pct: true })],
   ['Weighted units', (s) => atLeast(s.weighted, s.weighted_unknown_rows)], ['Input', (s) => num(s.tokens.input_tokens)], ['Output', (s) => num(s.tokens.output_tokens)], ['Model', (s) => s.model || 'unknown'],
-  ['Project', project], ['First call', (s) => when(s.first_call)], ['Last call', (s) => when(s.last_call)], ['Started by', (s) => (s.delegated ? 'another agent' : 'no parent recorded')],
+  ['Project', project], ['First call', (s) => when(s.first_call)], ['Last call', (s) => when(s.last_call)], ['Started by', (s) => (s.delegated ? 'another agent' : 'no other agent recorded')],
 ];
 function drawSessions() {
   const all = ss.d.sessions, a = all.find((s) => keyOf(s) === ss.open) || all[0], b = all.find((s) => keyOf(s) === ss.against && s !== a) || null;
@@ -853,8 +891,8 @@ function renderSessions(d, ctx) {
   const apart = loose ? `${exact(loose)} ${loose === 1 ? 'call names' : 'calls name'} no session and ${loose === 1 ? 'is' : 'are'} not shown here. ` : '';
   if (!n) return settle(SECTIONS.sessions, stateBox('No sessions in this range', apart + 'No call in this range names a session. Choose a longer range, or import usage:', GET_DATA));
   Object.assign(ss, { d, ctx, list: el('div', 'sl'), pane: el('div', 'sheet sd') });
-  settle(SECTIONS.sessions, el('div', '', el('h2', '', n === 1 ? 'One session, and where it grew' : d.sessions.every((s) => s.weighted == null) ? `${n < d.total_sessions ? `${n} of ${exact(d.total_sessions)}` : n} sessions, none with known usage` : `The ${n === 10 ? 'ten' : n} heaviest sessions, and where they grew`),
-    el('p', 'sub', `${n < d.total_sessions ? `Of ${exact(d.total_sessions)}. ` : ''}${n > 1 ? 'All curves share one scale. ' : ''}${apart}An orange mark is a call that wrote 30K tokens or more to the cache, most often after a pause.`)), el('div', 'ss', ss.list, ss.pane));
+  settle(SECTIONS.sessions, el('div', '', el('h2', '', n === 1 ? 'One session, and where it grew' : d.sessions.every((s) => s.weighted == null) ? `${n < d.total_sessions ? `${n} of ${exact(d.total_sessions)}` : n} sessions, none with known usage` : n === d.total_sessions ? `${n} sessions, and where they grew` : `The ${n === 10 ? 'ten' : n} heaviest sessions, and where they grew`),
+    el('p', 'sub', `${n < d.total_sessions ? `Of ${exact(d.total_sessions)}. ` : ''}${n > 1 ? 'All curves share one scale. ' : ''}${apart}An orange mark is a cache rebuild.`)), el('div', 'ss', ss.list, ss.pane));
   drawSessions();
 }
 
@@ -881,7 +919,7 @@ function renderChange(d) {
   const bs = d.buckets, sec = SECTIONS.change, span = beforeAfter(bs, 0), first = span.first + 2, last = span.end - 2;
   const intro = (n, picker) => el('div', 'ch2', el('div', '', el('h2', '', 'Before and after a change'),
     el('p', 'sub', n ? `Choose the day you changed something. The ${n} full days before it are set against the ${n} days from it on.` : 'Set the days before a change against the days after it.')), picker);
-  if (last < first) return settle(sec, intro(0), el('p', 'hint', `This needs at least four full days that are recorded for every agent. ${d.days < 90 ? 'Choose a longer range or one agent.' : 'Choose one agent, or come back when there is more history.'}`));
+  if (last < first) return settle(sec, intro(0), el('p', 'hint', `This needs at least four full days ${state.source || state.sources.length < 2 ? 'on record' : 'that are recorded for every agent'}. ${bs[0].covered && !notYet(bs[0]).length && d.days < 90 ? 'Choose a longer range.' : !state.source && state.sources.length > 1 && bs.some((b) => notYet(b).length) ? 'Choose one agent, or come back when there is more history.' : 'Come back when there is more history.'}`));
   let cut = bs.findIndex((b) => b.day === state.cut);
   if (cut < first || cut > last) cut = Math.floor((first + last + 1) / 2);
   const { n, rows } = beforeAfter(bs, cut);
@@ -922,9 +960,9 @@ function renderUsage(models) {
     [5, 6, 7].forEach((i) => { r.children[i].className = 'o'; });
     return r;
   };
-  const heads = ['Model', '', 'Share', 'Weighted units', 'Calls', ['Input', 'o'], ['Output', 'o'], ['Read from cache', 'o']], m = all[0];
+  const heads = ['Model', '', 'Share', 'Weighted units', 'Calls', ['Input', 'o'], ['Output', 'o'], ['Read from cache', 'o']];
   const known = models.share_basis === 'known usage';
-  settle(sec, el('div', '', intro(all.length > 1 && m.share_pct ? `${m.model} carries ${Math.round(m.share_pct)}% of the ${known ? 'known ' : ''}units` : 'Models and tools'),
+  settle(sec, el('div', '', intro(titleOf(leadClause(all.map((x) => [x.model, x.weighted]), (x) => x, known, 'models')) || 'Models and tools'),
     el('p', 'sub', `Usage by model in ${range(state.days)}.${models.weighted_unknown_rows ? ` ${plural(models.weighted_unknown_rows, 'call')} did not report usage: they count as calls and add nothing to the units.` : ''}`)),
     el('div', 'gapt', table('Usage by model', heads, all.slice(0, 6).map(row))), all.length > 6 ? disclose(plural(all.length - 6, 'more model'), table('More models', heads, all.slice(6).map(row))) : null);
 }
@@ -1106,7 +1144,7 @@ function refreshAll(hard = false) {
   section('head', [['models', d], ['overview', d], ['trend', t]], renderHead, 'Total usage', get, ctl);
   section('data', [['trust', d]], (t) => renderData(t, get), 'The data check', get, ctl);
   const lanes = section('trend', [['trend', t], ['context'], ['models', d]], renderTrend, 'The timeline', get, ctl);
-  section('look', [['optimise', d], ['recommendations', d]], renderLook, 'Findings', get, ctl);
+  section('look', [['optimise', d], ['recommendations', d], ['overview', d]], renderLook, 'Findings', get, ctl);
   section('sessions', [['sessions', d], ['context']], renderSessions, 'Sessions', get, ctl);
   section('change', [['trend', t]], renderChange, 'Before and after', get, ctl);
   section('usage', [['models', d]], renderUsage, 'Models', get, ctl);

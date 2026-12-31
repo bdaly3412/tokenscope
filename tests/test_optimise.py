@@ -236,6 +236,12 @@ def test_r05_dominant_model_without_outcomes_never_recommends_a_switch():
     assert f['status'] == 'collect_evidence' and f['evidence_level'] == 'insufficient_evidence'
     assert f['recommendation']['action'].startswith('Do not change routing')
     assert 'cheaper' not in f['title'].lower()
+    assert f['title'].startswith('opus carries most usage')
+
+
+def test_r05_half_of_the_usage_is_not_called_most_of_it():
+    (f,) = op.r05_model_allocation(snap(rows=long_session('a', model='opus') + long_session('b', model='haiku')))
+    assert f['impact']['share_of_window_weighted'] == 0.5 and 'carries about half of the usage; no quality evidence' in f['title']
 
 
 def test_summary_fallback_no_longer_says_route_to_a_cheaper_model():
@@ -586,6 +592,7 @@ def test_cli_survives_a_legacy_code_page(tmp_path, monkeypatch):
 
 
 def test_cli_missing_ledger_is_no_data(tmp_path):
+    (tmp_path / 'nothing').mkdir()
     r = cli(tmp_path / 'nothing', 'optimise', '--json')
     assert r.returncode == 0 and json.loads(r.stdout)['conclusion'] == 'no_data'
 

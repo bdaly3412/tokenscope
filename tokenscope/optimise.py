@@ -910,7 +910,7 @@ def r01_tool_output(s):
                         qualifier='upper_bound' if upper else 'estimate', share_of_window_input=share,
                         basis='upper-bound context exposure: result chars/4 x later assistant turns, not provider token '
                               'accounting and not savings; most of it is cache reads, which weighted units already discount'),
-            action='Narrow or paginate this tool\'s output (offsets, filters, result limits, targeted queries) before it enters context.',
+            action='Narrow or paginate the tool\'s output (offsets, filters, result limits, targeted queries) before it enters context.',
             reason='Large results stay in context and are re-sent on later calls'
                    + ('; some were never referenced again (heuristic)' if unref else ''),
             tradeoffs=['A narrower result can omit information the task needed, causing extra calls'],
@@ -1267,16 +1267,17 @@ def r05_model_allocation(s):
                outcome_tasks_joined=len(s.tied), min_tasks=MIN_TASKS, window_days=s.days)
     common = dict(category='model_allocation', scope=dict(source=s.source, model=clean(model)),
                   inspect=['tokenscope counterfactual --help', 'tokenscope route simulate --help', 'tokenscope route recommend --help'])
+    much = 'most usage' if (least if share is None else share) >= 0.55 else 'about half of the usage'  # half is no majority
     verify = experiment('paired_configuration_comparison', f'current model ({clean(model)})', 'a cheaper model on the same task types',
                         commands=['tokenscope counterfactual --help', 'tokenscope route recommend --help', 'tokenscope eval --help'],
                         confounders=['task difficulty differs between models', 'retries and output length change with the model',
                                      'a model switch rebuilds the cache'])
     if len(s.joined) < MIN_TASKS:
-        return [finding('R05', model, title=f'{clean(model)} carries most usage; no quality evidence to change it',
+        return [finding('R05', model, title=f'{clean(model)} carries {much}; no quality evidence to change it',
                         status='collect_evidence', level='insufficient_evidence', observation=obs,
                         impact=dict(metric='weighted_units', value=used, qualifier='observed', share_of_window_weighted=share,
                                     basis='usage share only; says nothing about whether another model would do the work as well'),
-                        action='Do not change routing on this evidence. Record task outcomes, then run counterfactual and route recommend.',
+                        action='Do not change routing on this evidence. Record task outcomes, then run tokenscope counterfactual and tokenscope route recommend.',
                         reason=f'Only {len(s.joined)} verified tasks joined to reported usage (need {MIN_TASKS})',
                         tradeoffs=['A cheaper model can need more retries or fail more often'], verification=verify,
                         limitations=['Usage share is not evidence of inefficiency', 'Weighted units are a proxy, not billing'], **common)]
@@ -1287,7 +1288,7 @@ def r05_model_allocation(s):
         cf = None
     cheaper = [b for b in (cf or {}).get('targets', []) if str(b.get('verdict', '')).startswith('cheaper per verified success')]
     if not cheaper:
-        return [finding('R05', model, title=f'{clean(model)} carries most usage; outcome data shows no bounded cheaper alternative',
+        return [finding('R05', model, title=f'{clean(model)} carries {much}; outcome data shows no bounded cheaper alternative',
                         status='observation', level='insufficient_evidence', observation=dict(obs, counterfactual_targets=len((cf or {}).get('targets', []))),
                         impact=dict(metric='weighted_units', value=used, qualifier='observed', share_of_window_weighted=share,
                                     basis='usage share; counterfactual ranges overlap or quality is unknown'),
@@ -2172,7 +2173,7 @@ def _observed(s):
 
 
 def build(home, only=None, days=7, now=None, source='hermes', claude_dir=None, multipliers=None, rules=None, snap=None,
-          project=None, scope_sessions=False, *, include_shared_evidence=True, lifecycle=True):
+          project=None, scope_sessions=False, *, include_shared_evidence=True, lifecycle=True, behind=()):
     if snap is not None and not include_shared_evidence and getattr(snap, 'shared_evidence', True):
         raise ValueError('snap was loaded with shared evidence; include_shared_evidence=False needs a snapshot without it')
     s = snap or Snapshot(home, only, days, now, source, claude_dir, multipliers, scope_sessions,
@@ -2223,7 +2224,7 @@ def build(home, only=None, days=7, now=None, source='hermes', claude_dir=None, m
         for f in fs:  # the settings and profiles a test of it would be about
             f['_lever'] = next((c['key'] for c in f.get('configuration') or ()), None)
             f['_profiles'] = _profiles_of(s, f['_sessions']) or sorted({r['profile'] for r in s.rows})
-        track = findings.attach(full.home, fs, full.now, dict(project=project) if project else None)
+        track = findings.attach(full.home, fs, full.now, dict(project=project) if project else None, behind)
     for f in fs:
         for k in ('_sessions', '_mech', '_demoted', '_lever', '_profiles'):
             f.pop(k, None)
@@ -2492,7 +2493,10 @@ def run(args):
     if project is not None and not valid_project(project):
         print('tokenscope optimise: --project takes a project name (a directory base name), not a path.')
         return 2
-    doc = build(home, args.profile, args.days, source=args.source, claude_dir=args.claude_dir, multipliers=args.multipliers, project=project)
+    from . import refresh
+
+    doc = build(home, args.profile, args.days, source=args.source, claude_dir=args.claude_dir, multipliers=args.multipliers, project=project,
+                behind=refresh.behind(args))
     if project is not None and doc['project']['status'] in ('not_found', 'ambiguous') and not args.json:
         print(render(doc))
         return 2

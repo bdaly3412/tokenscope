@@ -139,11 +139,12 @@ def context_rule(home, only, limit, now, max_age_h):
     return rule
 
 
-def evaluate(home, only, budgets, now, multipliers=None, context_max_age_h=CONTEXT_MAX_AGE_H):
+def evaluate(home, only, budgets, now, multipliers=None, context_max_age_h=CONTEXT_MAX_AGE_H, behind=()):
     """List of rule results for the configured budgets, over every request attempt. `breach` and `ok` are both proven:
     breach when even the lowest possible total is over the limit, ok when even the highest is within it. Anything else
     is `unknown`, with the average cost per unreported call that would use up the budget (docs/measurement.md). `state` says
-    which unknown: the record does not reach back over the whole window, or something in it could not be measured."""
+    which unknown: the record does not reach back over the whole window, or something in it could not be measured. `behind`:
+    refresh.behind, the agents whose newest usage is not in the ledger yet."""
     rows = [r for r in sources.load_attempts(home, only, since=now - SPANS['week']) if r['started_at'] <= now]
     meta = sources.load_sessions(home)
     w = [(r, attrib.weighted_or_none(r, DEFAULT_WEIGHTS, multipliers, meta)) for r in rows]
@@ -229,6 +230,10 @@ def evaluate(home, only, budgets, now, multipliers=None, context_max_age_h=CONTE
             r.update(status='unknown', state=UNMEASURED,
                      reason=f"{r['reason']}, but the ledger of {', '.join(lost)} could not be read")
             r.update({k: None for k in ('observed_max',) if k in r})
+        if behind and r['status'] != 'breach':
+            r.update(status='unknown', state=UNMEASURED,
+                     reason=f"{r['reason']}, but the newest usage of {', '.join(e['label'] for e in behind)} is missing")
+            r.update({k: None for k in ('observed_max', 'headroom_per_unknown_call') if k in r})
     for r in out:
         r.setdefault('state', {'ok': COMPLIANT, 'breach': BREACHED}.get(r['status'], UNMEASURED))
     return out
@@ -246,6 +251,8 @@ def has_rules(budgets):
 
 
 def run(args):
+    from . import refresh  # it loads the readers of the agents' files
+
     home, now = sources.hermes_home(args.home), time.time()
     try:
         budgets = merge(load_budgets(home), args)
@@ -255,7 +262,8 @@ def run(args):
         print(f'tokenscope check: config error: {e}', file=sys.stderr)
         return CONFIG
     cfg = sources.load_config(home)
-    rules = evaluate(home, args.profile, budgets, now, cfg.get('multipliers') or {}, args.context_max_age_hours)
+    late = refresh.behind(args)
+    rules = evaluate(home, args.profile, budgets, now, cfg.get('multipliers') or {}, args.context_max_age_hours, late)
     if not rules:
         print('tokenscope check: config error: the budgets configure no rule to evaluate', file=sys.stderr)
         return CONFIG
@@ -265,7 +273,8 @@ def run(args):
     found = health.trust(home, args.profile, now - 7 * 86400)  # the longest window a rule covers
     counts = {s: sum(r['status'] == s for r in rules) for s in ('ok', 'breach', 'unknown')}
     if args.json:
-        print(json.dumps(dict(label=LABEL, strict=bool(args.strict), exit_code=code, counts=counts, rules=rules, data_trust=found), indent=2))
+        print(json.dumps(dict(label=LABEL, strict=bool(args.strict), exit_code=code, counts=counts, rules=rules, not_up_to_date=late,
+                              data_trust=found), indent=2))
     else:
         if warn := health.line(found):
             print(warn)

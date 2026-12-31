@@ -127,7 +127,7 @@ exists, projects included. TokenScope sends nothing; a cron recipe:
 baseline_days, score, direction, flagged, reason}}}], sessions:[flagged only], excluded:{uncovered,
 unknown_usage:{days, sessions}}, summary, notes}`. `reason` says why a value has no score.
 
-Exit 0 always for the report. `--fail-on-anomaly` exits 1 when any **high** anomaly is flagged (for cron) and 4 when a ledger could not be read and nothing high was found in the rest; low
+Exit 0 always for the report. `--fail-on-anomaly` exits 1 when any **high** anomaly is flagged (for cron) and 4 when nothing high was found but a ledger could not be read, or the newest usage of an agent [is missing](commands.md#automatic-update) (`not_up_to_date`); low
 anomalies and unscored values never fail it.
 
 Dashboard: read-only `GET /anomalies?days` (see [dashboard-v2-api.md](dashboard-v2-api.md)).
