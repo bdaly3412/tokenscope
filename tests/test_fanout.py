@@ -6,7 +6,7 @@ from unittest import mock
 
 import pytest
 
-from tokenscope import claudecode, cli, fanout
+from tokenscope import claudecode, cli, fanout, sources
 
 SID = 'sess-1'
 
@@ -82,3 +82,18 @@ def test_a_stored_request_body_is_not_parsed(tmp_path, monkeypatch):
     rows, read, _ = everything(tmp_path)
     assert len(rows) == 1 and read == {SID, 'only-a-blob'}
     assert parsed and not any('BODY' in line for line in parsed)
+
+
+def test_a_report_opens_only_the_transcripts_its_calls_need(tmp_path, monkeypatch):
+    """A session's folder comes from its transcript; a report without folders, or without that session, need not open it."""
+    claude, home = tmp_path / 'claude', tmp_path / 'home'
+    for sid in ('old', 'new'):
+        jsonl(claude / 'p' / f'{sid}.jsonl', dict(type='user', sessionId=sid, cwd=f'/w/{sid}', message=dict(content='hi')))
+    monkeypatch.setattr(sources, 'agent_sessions', lambda home, only=None: {'claude-code': {'old', 'new'}})
+    opened = []
+    real = claudecode._lines
+    monkeypatch.setattr(claudecode, '_lines', lambda path, *a, **k: opened.append(path.stem) or real(path, *a, **k))
+    load = lambda **k: sources.load_sessions(home, dirs={'claude-code': claude}, **k)
+    assert load(folders=False) == {} and opened == []
+    assert set(load(rows=[{'session_id': 'new'}])) == {'new'} and opened == ['new']
+    assert load()['old']['cwd'] == '/w/old' and sorted(opened) == ['new', 'new', 'old']
