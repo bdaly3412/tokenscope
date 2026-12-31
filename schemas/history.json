@@ -5,7 +5,7 @@
   "description": "Daily aggregates that outlive the ledger's rows, and whether the last days were more efficient than the days before. Null means unknown, never zero.",
   "type": "object",
   "required": ["schema", "label", "question", "answer", "reasons", "verdict", "days", "day_basis", "profiles", "periods", "cost", "quality",
-    "changes", "experiments", "notes", "daily", "store"],
+    "changes", "experiments", "capture", "notes", "daily", "store"],
   "properties": {
     "schema": { "const": "tokenscope.history.v1" },
     "label": { "type": "string" },
@@ -16,6 +16,8 @@
     "days": { "type": "integer", "minimum": 7 },
     "day_basis": { "type": "string" },
     "profiles": { "type": "array", "items": { "type": "string" } },
+    "capture": { "type": "object", "description": "Per profile, whether every call was recorded, by the source's own totals.",
+      "additionalProperties": { "enum": ["reconciled", "known_gap", "not_checked"] } },
     "periods": {
       "type": "object",
       "required": ["before", "after"],

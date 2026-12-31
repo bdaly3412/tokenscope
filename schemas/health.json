@@ -50,6 +50,7 @@
         "unknown_usage_calls",
         "dropped_events",
         "unreadable_ledgers",
+        "capture",
         "reasons"
       ],
       "additionalProperties": false,
@@ -87,6 +88,17 @@
           "type": "array",
           "items": {
             "type": "string"
+          }
+        },
+        "capture": {
+          "type": "object",
+          "description": "Per ledger, whether every call was recorded, by the source's own totals. Not the same as counters being filled in.",
+          "additionalProperties": {
+            "enum": [
+              "reconciled",
+              "known_gap",
+              "not_checked"
+            ]
           }
         },
         "reasons": {
@@ -191,7 +203,8 @@
         "unknown_usage_calls",
         "dropped_events",
         "duplicate_events",
-        "pruned_rows"
+        "pruned_rows",
+        "capture"
       ],
       "additionalProperties": false,
       "properties": {
@@ -306,6 +319,65 @@
             "null"
           ],
           "minimum": 0
+        },
+        "capture": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "Whether every call was recorded. null when the ledger could not be read.",
+          "required": [
+            "state",
+            "sessions",
+            "sessions_with_gap",
+            "sessions_not_checked",
+            "missing_tokens"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "state": {
+              "enum": [
+                "reconciled",
+                "known_gap",
+                "not_checked"
+              ]
+            },
+            "sessions": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0,
+              "description": "null for a source without totals of its own."
+            },
+            "sessions_with_gap": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0,
+              "description": "Sessions whose own total holds more than their recorded calls."
+            },
+            "sessions_not_checked": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0,
+              "description": "Sessions with calls that were not compared."
+            },
+            "missing_tokens": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "description": "What the totals hold beyond the recorded calls. null when some of it has no known size, or nothing was compared.",
+              "additionalProperties": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
         }
       }
     }

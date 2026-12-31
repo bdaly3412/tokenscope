@@ -11,7 +11,7 @@ import sqlite3
 import time
 from pathlib import Path
 
-from . import core, sources
+from . import capture, core, sources
 
 SCHEMA = 'tokenscope.health.v1'
 DAY = 86400
@@ -32,7 +32,9 @@ def trust(home, only=None, since=None):
     """What the data behind one report lacks: calls without a usable start time (in no window, so counted apart whatever
     ``since`` is), those and the calls of the window (all dated ones without ``since``) with unusable usage, events the
     observer dropped (lifetime; None when no ledger recorded a count) and ledgers that cannot be read or are too new.
-    Drops are a reason only when some may fall in the window: the last one is later than ``since``, or undated."""
+    Drops are a reason only when some may fall in the window: the last one is later than ``since``, or undated.
+    ``capture`` says per ledger whether every call was recorded (capture.check): a known gap is a reason, not_checked is not."""
+    captured, gaps = {}, []
     calls, undated, unknown, dropped, late, lost, newer = 0, 0, 0, None, False, [], []
     window = core.DATED + (' AND started_at >= ?' if since is not None else '')
     for name, directory in sources.profile_dirs(Path(home), only):
@@ -46,6 +48,10 @@ def trust(home, only=None, since=None):
                 (n, bad), (loose, loose_bad) = (db.execute(
                     f'SELECT count(*), count(CASE WHEN {_UNUSABLE} THEN 1 END) FROM requests WHERE {where}', args).fetchone()
                     for where, args in ((window, () if since is None else (since,)), (core.UNDATED, ())))
+                state = capture.check(db, name, since)
+                captured[name] = state['state']
+                if state['state'] == 'known_gap':
+                    gaps.append(capture.reason(name, state))
                 calls, undated, unknown = calls + n, undated + loose, unknown + bad + loose_bad
                 if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'observer_health'").fetchone():
                     row = db.execute("SELECT count FROM observer_health WHERE name = 'dropped'").fetchone()
@@ -67,9 +73,10 @@ def trust(home, only=None, since=None):
         reasons.append(f'{unknown:,} of {calls + undated:,} calls have missing or contradictory usage')
     if late:
         reasons.append(f'{dropped:,} events were dropped before they were recorded, some possibly in this window')
+    reasons += gaps
     state = 'unreadable' if lost else 'partial' if reasons else 'no_known_gaps' if calls else 'no_data'
     return dict(state=state, calls=calls, undated_calls=undated, unknown_usage_calls=unknown, dropped_events=dropped,
-                unreadable_ledgers=lost, reasons=reasons)
+                unreadable_ledgers=lost, capture=captured, reasons=reasons)
 
 
 def _last_drop(db):
@@ -109,7 +116,7 @@ def _entry(name, directory, now):
     counters = out.pop('observer_counters')
     out = dict(name=name, **out, first_call_at=None, last_call_at=None, calls_last_24h=None, undated_calls=None,
                unknown_usage_calls=None,
-               dropped_events=counters['dropped'], duplicate_events=counters['duplicates'], pruned_rows=None)
+               dropped_events=counters['dropped'], duplicate_events=counters['duplicates'], pruned_rows=None, capture=None)
     if out['ledger'] != 'readable':
         return out
     try:
@@ -123,6 +130,7 @@ def _entry(name, directory, now):
             if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'observer_health'").fetchone():
                 row = db.execute("SELECT count FROM observer_health WHERE name = 'pruned'").fetchone()
                 out['pruned_rows'] = row[0] if row else None
+            out['capture'] = capture.check(db, name)
     except (OSError, sqlite3.Error):
         out['ledger'] = 'unavailable'
     return out
@@ -208,6 +216,11 @@ def _conclusion(ledgers, found, store, overlap):
         limits.append(f"calls without a usable start time, in no report total: {found['undated_calls']:,}")
     if found['dropped_events']:
         limits.append(f"dropped events, in no report: {found['dropped_events']:,}")
+    if gaps := [e['name'] for e in ledgers if (e['capture'] or {}).get('state') == 'known_gap']:
+        limits.append(f"calls that {', '.join(gaps)} counted and did not store: a comparison takes them at the most they can have "
+                      'used, against its claim')
+    if open_ := [e['name'] for e in ledgers if e['first_call_at'] is not None and (e['capture'] or {}).get('state') == 'not_checked']:
+        limits.append(f"whether every call was recorded is not checked for {', '.join(open_)}")
     if overlap['state'] == 'possible_overlap':
         limits.append('some calls may be recorded twice')
     names = {e['name'] for e in ledgers if e['first_call_at'] is not None}
@@ -247,6 +260,18 @@ def _count(n, none='unknown'):
     return none if n is None else f'{n:,}'
 
 
+def _captured(c):
+    if c is None:
+        return 'unknown'
+    if c['sessions'] is None:
+        return 'not checked, it has no total of tokens to compare with'
+    lost, n = c['missing_tokens'], c['sessions_not_checked']
+    return {'reconciled': f"yes, by its own totals ({c['sessions']:,} sessions)", 'not_checked': 'not checked', 'known_gap': (
+        f"no, {c['sessions_with_gap']:,} of {c['sessions']:,} sessions used more by its own totals: " + (
+            'how much is not known' if lost is None else f"{lost['input_tokens']:,} input and {lost['output_tokens']:,} output tokens"))
+            }[c['state']] + (f'; {n:,} sessions not compared' if n else '')
+
+
 def render(d):
     lines = ['TOKENSCOPE / HEALTH: what was recorded, not proof that anything is running now', '']
     if not d['ledgers']:
@@ -262,6 +287,7 @@ def render(d):
                   f"  recorded calls: first {_when(e['first_call_at'])}, last {_when(e['last_call_at'])}",
                   f"  last successful ingestion: {_when(e['last_successful_ingestion_at'])}",
                   f"  missing counters: {missing or 'none'}; contradictory cache rows: {e['contradictory_cache_rows']:,}",
+                  f"  every call recorded: {_captured(e['capture'])}",
                   f"  dropped: {_count(e['dropped_events'], 'no count recorded')}; duplicates refused: "
                   f"{_count(e['duplicate_events'], 'no count recorded')}; pruned by retention: "
                   f"{_count(e['pruned_rows'], 'no count recorded')}"]

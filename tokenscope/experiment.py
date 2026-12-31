@@ -19,7 +19,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from statistics import mean, median
 
-from . import claims, compress, modelcaps, outcomes, sources
+from . import capture, claims, compress, modelcaps, outcomes, sources
 from .attrib import NO_PROJECT, _weighted, project_key
 from .diagnose import DEFAULT_WEIGHTS, _multiplier, usage_known
 from .measure import UNBOUNDED, answered, bounds, claim_bounds, figure, from_transcript, model_of, session_key, tally
@@ -190,10 +190,11 @@ def _unit(row, k):
     return session_key(row) if row['session_id'] else (row['profile'], None, k)
 
 
-def window_metrics(rows, meta, mult, a, b, weights=None, events=None, caps=None, lost=None):
+def window_metrics(rows, meta, mult, a, b, weights=None, events=None, caps=None, lost=None, gaps=None):
     """All metrics for ledger rows of the chosen profiles with a <= started_at < b. `rows` may reach past the window: the call
     after a compression is looked up in all of them. `events`: compress.events(rows), if the caller already has it.
-    `lost`: {(profile, session id): calls that Hermes counted, are not in the ledger and may have been made in the window}."""
+    `lost`: {(profile, session id): calls that Hermes counted, are not in the ledger and may have been made in the window}.
+    `gaps`: {(profile, session id): most weighted units its source counted in the window and stored no call for} (capture.within)."""
     weights = {**DEFAULT_WEIGHTS, **(weights or {})}
     inw = [r for r in rows if a <= r['started_at'] < b]
     mains = defaultdict(list)
@@ -262,16 +263,17 @@ def window_metrics(rows, meta, mult, a, b, weights=None, events=None, caps=None,
                 calls_per_session=round((calls_n - loose) / named, 1) if named else None,
                 model_mix={m: round(100 * c / calls_n, 1) for m, c in sorted(models.items(), key=lambda kv: -kv[1])[:6]},
                 _per_session=per, _sessions=with_answer, _rebuild=(rebuilt, comp['n_with_after'] - rebuilt, silent, comp['n']),
-                **_consumption(inw, meta, mult, weights, caps or {}, lost or {}))
+                **_consumption(inw, meta, mult, weights, caps or {}, lost or {}, gaps or {}))
 
 
-def _consumption(inw, meta, mult, weights, caps, lost):
+def _consumption(inw, meta, mult, weights, caps, lost, gaps):
     """Everything the window consumed, main and auxiliary calls, answered or not, as units for claims.worst_case.
 
     _units = [[least, most used by answered main calls, least, most used by all calls, answers for certain, answers at most]].
     Only measure.answered makes a call an answer. A main call whose outcome was not recorded is set against the claim: it
     counts as an answer on the side said to be dear, and not on the side said to be cheap (_side). So does a `lost` call
-    (window_metrics), which may have cost anything from 0 up. A call without a session id is a unit of its own: compare()
+    (window_metrics), which may have cost anything from 0 up. A session's gap raises the most it can have used and nothing else:
+    the count stays that of the answers its source stored, so work moved into calls it does not store is a cost. A call without a session id is a unit of its own: compare()
     makes no claim while a main call has none, so this is left for auxiliary calls, which routinely have none."""
     units, price, n, spent = {}, {}, Counter(), 0.0
     for k, r in enumerate(inw):
@@ -298,11 +300,16 @@ def _consumption(inw, meta, mult, weights, caps, lost):
         u = units.setdefault(key, [0.0, 0.0, 0.0, 0.0, 0, 0])
         u[1] = u[3] = spent = UNBOUNDED
         u[5] += k
+    for key, most in gaps.items():
+        u = units.setdefault(key, [0.0, 0.0, 0.0, 0.0, 0, 0])
+        u[1], u[3], spent = u[1] + most, u[3] + most, spent + most
+    beyond = sum(gaps.values())
     sure, most, least = (sum(u[i] for u in units.values()) for i in (4, 5, 2))
     return dict(answered_calls=sure, outcome_unknown_calls=most - sure, failed_calls=n['failed'], transcript_calls=n['transcript'],
                 consumed_at_least=round(least), consumed_per_answered_call_at_least=round(least / most, 2) if most else None,
                 unbounded_answered_calls=n['blind', 'answer'], unbounded_failed_calls=n['blind', 'failed'],
-                unbounded_other_calls=n['blind', 'other'], calls_not_in_ledger=sum(lost.values()), _short={p for p, _ in lost},
+                unbounded_other_calls=n['blind', 'other'], calls_not_in_ledger=sum(lost.values()), capture_gap_sessions=len(gaps),
+                capture_gap_at_most=None if beyond == UNBOUNDED else round(beyond), _short={p for p, _ in lost},
                 _loggers={p for p, _ in lost}, _units=list(units.values()), _spent=spent, _rows=len(inw), _profiles={r['profile'] for r in inw})
 
 
@@ -370,6 +377,11 @@ def bootstrap(before, after, seed=SEED, reps=None):
 def _unreported(m):
     """Main calls in window_metrics `m` that did not fail and reported no usage."""
     return m['unknown_usage_calls'] - m['failed_unknown_calls']
+
+
+def _uncaptured(*sides):
+    """In how many sessions the source counted use that it stored no call for (none in a window frozen before that was compared)."""
+    return sum(m.get('capture_gap_sessions', 0) for m in sides)
 
 
 def _missing(*sides):
@@ -494,14 +506,16 @@ def compare(before, after, control=None):
     if loose:  # which sessions made them decides how wide every interval is, and no grouping can be assumed
         return dict(out, verdict=NO_IDS, note=f"{loose} main call{'s' * (loose > 1)} without a session id: "
                                               'no claim about cost can be made while there is one')
+    beyond = _uncaptured(before, after)
+    what = f'{beyond} sessions with use that their source counted and stored no call for' if beyond else 'calls with unknown usage'
     if not _fell(before, after, THRESHOLD):
         if not seen:
-            return dict(out, verdict=unclear, note='calls with unknown usage: no change can be shown')
+            return dict(out, verdict=unclear, note=f'{what}: no change can be shown')
         open_ = silent and _possible(before, after)
         if lo > 0:
             return dict(out, verdict=unclear, note='fewer units per call before, but not for everything consumed per answered call')
         if (hi >= 0 or -diff / base < THRESHOLD) and open_:
-            return dict(out, verdict=unclear, note='calls with unknown usage: no change can be shown or ruled out')
+            return dict(out, verdict=unclear, note=f'{what}: no change can be shown or ruled out')
         if hi >= 0:
             return dict(out, verdict='no detectable change')
         if -diff / base < THRESHOLD:
@@ -510,7 +524,8 @@ def compare(before, after, control=None):
             return dict(out, verdict=unclear,
                         note='cheaper per main call, but not by 10% once failed and auxiliary calls are counted per answered call')
         lost = 'calls' if _unreported(before) or _unreported(after) else 'failed calls or cache counters'
-        return dict(out, verdict=unclear, note='; '.join([f'{lost} with unknown usage: the saving cannot be confirmed', *_failed_note(before, after, even)]))
+        lost = what if beyond else f'{lost} with unknown usage'
+        return dict(out, verdict=unclear, note='; '.join([f'{lost}: the saving cannot be confirmed', *_failed_note(before, after, even)]))
     notes, limits, rebuild = _failed_note(before, after, even), [], _rebuild(before, after)
     if rebuild == 'rose':
         return dict(out, verdict='no detectable change', note='compression-after-rebuild share rose')
@@ -545,14 +560,15 @@ def _lost_in(lost, profiles, a, b):
     return {key: n for key, (n, began, end, profile) in lost.items() if (profile is None or profile in profiles) and began < b and end >= a}
 
 
-def _compare_profiles(rows, meta, mult, profiles, windows, caps, lost, events=None):
+def _compare_profiles(rows, meta, mult, profiles, windows, caps, lost, events=None, gaps=None):
     sel = [r for r in rows if r['profile'] in profiles]
     b0, a0, e = windows
     events, base = compress.events(sel) if events is None else events, a0 - BASELINE_DAYS * 86400
     out = []
     for a, b in ((b0, a0), (a0, e), (base, a0)):
         gone = _lost_in(lost, profiles, a, b)
-        out.append(window_metrics(sel, meta, mult, a, b, events=events, caps=caps, lost=gone))
+        out.append(window_metrics(sel, meta, mult, a, b, events=events, caps=caps, lost=gone,
+                                  gaps=capture.within(gaps, profiles, a, b)))
         if any(lost[key][3] is None for key in gone):  # a delegated child: any of the profiles may have logged it
             out[-1]['_loggers'] = set(profiles)
     return out
@@ -651,7 +667,8 @@ def _task_cost(before, after, either=(), doubt=(), strays=0):
     elif any(t.get('stray') for t in [*before, *after]):
         out['reason'] = 'calls without a session id may belong to these tasks'
     elif not exact:
-        out['reason'] = 'some calls of these tasks reported no usage'
+        out['reason'] = ('sessions of these tasks have use that their source counted and stored no call for'
+                         if any(t.get('gap') for t in [*before, *after]) else 'some calls of these tasks reported no usage')
     return out
 
 
@@ -722,7 +739,7 @@ class _Side:
                 + min(len(alone), self.strays(passed, shared) + sum(self.named(alone, unlinked, timed))))
 
 
-def quality(tasks, rows, meta, mult, profiles, windows, reason=None, gone=None):
+def quality(tasks, rows, meta, mult, profiles, windows, reason=None, gone=None, gaps=None):
     """Pass rate and weighted units per verified success, before vs after, from outcomes joined to the ledger. A task
     counts only if it covers at least one call of an affected profile and ALL its calls fall inside one window, so its
     cost never crosses the start; spanning tasks are skipped and counted. A task without calls is not in the pass rate, but it
@@ -746,7 +763,7 @@ def quality(tasks, rows, meta, mult, profiles, windows, reason=None, gone=None):
     if tasks:
         info = {outcomes._key(r): (r['started_at'], r['profile'], r['session_id']) for r in rows}
         nameless_main = {outcomes._key(r) for r in rows if outcomes.sessionless(r)}
-        joined = outcomes.join(tasks, rows, meta, mult, window_profiles=profiles)
+        joined = outcomes.join(tasks, rows, meta, mult, window_profiles=profiles, gaps=gaps)
         if any(t.get('stray') for t in joined):
             since = min(t['began'] if t['began'] is not None else min(info[k][0] for k in t['rowbounds'])
                         for t in joined if t['link'] == 'session') - outcomes.EARLY_S
@@ -930,6 +947,8 @@ def next_steps(r, short=()):
     elif v.startswith('inconclusive (some usage unknown)') and short:
         out.append(f"calls that Hermes counted are not in the ledger of {', '.join(short)}: check that TokenScope records there "
                    f'(`tokenscope doctor`), then compare periods that are recorded in full')
+    elif v.startswith('inconclusive (some usage unknown)') and _uncaptured(*(r.get(k) or {} for k in ('before', 'after'))):
+        out.append('the source counted use that it stored no call for: a larger change, or periods without such sessions, can still be shown')
     elif v.startswith('inconclusive (some usage unknown)'):  # a control cannot recover what was never reported
         out.append('some usage is unknown: find the provider or route that reports none, then compare windows without it')
     elif v.startswith(NO_IDS):
@@ -974,12 +993,13 @@ def report(exp, rows, meta, mult, home, control=None, now=None, tasks=None, outc
     caps = modelcaps.load(home)  # a recorded context size bounds what a failed call can have used
     lost = outcomes.may_have_run(outcomes.lost_calls(rows, meta, now=now, named=exp['profiles']), rows, meta)
     absent = {**outcomes.may_have_run(outcomes.without_rows(rows, meta, now=now, named=exp['profiles']), rows, meta), **lost}
-    before, after, base = _compare_profiles(rows, meta, mult, exp['profiles'], wins, caps, lost)
+    gaps = capture.load(home, rows, mult)
+    before, after, base = _compare_profiles(rows, meta, mult, exp['profiles'], wins, caps, lost, gaps=gaps)
     tried = []
     for name in [control] if control else _controls(rows, lost, exp['profiles'], s - length, e) or [None]:
         ctl, cpair, cpair14 = None, None, None
         if name:
-            cb, ca, cbase = _compare_profiles(rows, meta, mult, [name], wins, caps, lost)
+            cb, ca, cbase = _compare_profiles(rows, meta, mult, [name], wins, caps, lost, gaps=gaps)
             cpair, cpair14 = (cb, ca), (cbase, ca)
             ctl = dict(profile=name, **compare(cb, ca), calls=(cb['calls'], ca['calls']))
         tried.append((compare(before, after, cpair), compare(base, after, cpair14), ctl))
@@ -994,11 +1014,11 @@ def report(exp, rows, meta, mult, home, control=None, now=None, tasks=None, outc
     if gone:
         conf.append(f"no calls of {', '.join(gone)} after the change: it stopped working or stopped recording")
     strip = lambda m: {k: v for k, v in m.items() if not k.startswith('_')}
-    q = quality(tasks, rows, meta, mult, exp['profiles'], wins, outcomes_reason or (None if tasks else 'no outcomes recorded'), absent)
+    q = quality(tasks, rows, meta, mult, exp['profiles'], wins, outcomes_reason or (None if tasks else 'no outcomes recorded'), absent, gaps)
     r = dict(name=exp['name'], lever=exp['lever'], profiles=exp['profiles'], running=exp['stopped_at'] is None, note=NOTE,
              started_at=s, days_elapsed=round(length / 86400, 2), verdict=gated(cmp_['verdict'], q), vs_same_length=cmp_, vs_14d_baseline=cmp14,
              quality=q, before=strip(before), after=strip(after), baseline_14d=strip(base), neutral_control=ctl, model_mix_shift_points=round(shift, 1),
-             model_mix_flag=shift > MIX_FLAG, confounders=conf, config_warnings=config_warnings(exp, home),
+             model_mix_flag=shift > MIX_FLAG, capture=capture.beside(home, exp['profiles'], s - length), confounders=conf, config_warnings=config_warnings(exp, home),
              threshold=f'>=10% fewer weighted units per call, 90% interval excluding 0, no rise in compression-after-rebuilds, less spent per accepted task, and pass '
                        f'rate held: >={QUALITY_MIN} outcomes each side, 90% interval rules out a drop over {100 * QUALITY_MARGIN:.0f} points')
     r['next'] = next_steps(r, sorted(before['_short'] | after['_short']))
@@ -1075,7 +1095,8 @@ def kept(exp, rows, meta, mult, home, r):
     """What monitor() needs from a result that improved, taken when the experiment is stopped. `r`: report() of it."""
     s, e, ps = exp['started_at'], exp['stopped_at'], exp['profiles']
     caps, lost = modelcaps.load(home), outcomes.may_have_run(outcomes.lost_calls(rows, meta, now=e, named=ps), rows, meta)
-    of = lambda names: _compare_profiles(rows, meta, mult, names, (2 * s - e, s, e), caps, lost)
+    gaps = capture.load(home, rows, mult)
+    of = lambda names: _compare_profiles(rows, meta, mult, names, (2 * s - e, s, e), caps, lost, gaps=gaps)
     before, after, _ = of(ps)
     c = r['neutral_control']
     return dict(before=freeze(before), control=c and dict(profile=c['profile'], before=freeze(of([c['profile']])[0])),
@@ -1094,13 +1115,14 @@ def monitor(exp, kept, rows, meta, mult, home, now=None, tasks=None, outcomes_re
     before, caps = thaw(kept['before']), modelcaps.load(home)
     lost = outcomes.may_have_run(outcomes.lost_calls(rows, meta, now=now, named=ps), rows, meta)
     absent = {**outcomes.may_have_run(outcomes.without_rows(rows, meta, now=now, named=ps), rows, meta), **lost}
-    of = lambda names: _compare_profiles(rows, meta, mult, names, (start, start, now), caps, lost)[1]
+    gaps = capture.load(home, rows, mult)
+    of = lambda names: _compare_profiles(rows, meta, mult, names, (start, start, now), caps, lost, gaps=gaps)[1]
     later, control, rose, notes = of(ps), None, None, []
     if kept['control']:
         control = thaw(kept['control']['before']), of([kept['control']['profile']])
         rose = _control_rose(*control)
     v = compare(before, later, control)
-    q = quality(tasks, rows, meta, mult, ps, (s, start, now), outcomes_reason or (None if tasks else 'no outcomes recorded'), absent)
+    q = quality(tasks, rows, meta, mult, ps, (s, start, now), outcomes_reason or (None if tasks else 'no outcomes recorded'), absent, gaps)
     missing = max(before['calls_not_in_ledger'], later['calls_not_in_ledger'])
     dearer = (v['verdict'] != 'too little data' and not _differently(before, later) and not before['calls_without_session'] + later['calls_without_session']
               and (not missing or _surely_alike(before, later)) and lapsed(before, later))
@@ -1145,6 +1167,7 @@ def render(r):
     L = [f"experiment {r['name']}: {r['lever']} on {', '.join(r['profiles'])}; {'running' if r['running'] else 'stopped'}, "
          f"{r['days_elapsed']}d, from {datetime.datetime.fromtimestamp(r['started_at']):%Y-%m-%d %H:%M} ({r['note']})"]
     L.append(f"VERDICT: {r['verdict']}")
+    L += [f'capture: {x}' for x in r['capture']['notes']]
     v = r['vs_same_length']
     iv = '' if v['interval_rel'] is None else f" {100 * v['rel']:+.1f}% (90% interval {100 * v['interval_rel'][0]:+.1f}..{100 * v['interval_rel'][1]:+.1f}%)"
     L.append(f"cost vs same-length before: {v['verdict']}{iv}; sessions {v['sessions'][0]}/{v['sessions'][1]}, active days "
@@ -1184,6 +1207,7 @@ def render(r):
                           ('  idle rebuild tokens', 'idle_rebuild_tokens', f), ('sessions > 160K', 'sessions_over_cap', part),
                           ('calls / session', 'calls_per_session', f), ('active days', 'active_days', f), ('total calls', 'calls', f),
                           ('  usage unknown (left out)', 'unknown_usage_calls', f), ('  counted, not in ledger', 'calls_not_in_ledger', f),
+                          ('  sessions with a capture gap', 'capture_gap_sessions', f),
                           ('failed attempts', 'failed_calls', f),
                           ('all use / answered call, >=', 'consumed_per_answered_call_at_least', f)):
         L.append(f"{label:<30}" + ''.join(f'{fmt(m[k], m, k) if fmt in (gap, part) else fmt(m[k]):>12}' for m in (r['before'], r['after'], r['baseline_14d'])))

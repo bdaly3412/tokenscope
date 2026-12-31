@@ -20,7 +20,7 @@ from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
 
-from . import sdk, sources
+from . import capture, sdk, sources
 from .claudecode import _epoch, _int, _lines, _s, combine, complete, transcripts
 
 try:  # Python 3.14+; older interpreters count archived .zst files as skipped instead of adding a dependency
@@ -37,6 +37,9 @@ PLAN = re.compile(r'[A-Za-z0-9_.-]{1,32}')
 FIELDS = {'input_tokens': 'input_tokens', 'cached_input_tokens': 'cached_input_tokens',
           'cache_write_tokens': 'cache_write_input_tokens', 'output_tokens': 'output_tokens',
           'reasoning_tokens': 'reasoning_output_tokens'}
+
+
+CAPTURE = 1  # in every checkpoint mark: files read before their totals were compared are read once more
 
 
 class ReadError(Exception):
@@ -73,6 +76,20 @@ def _usage(u):
     return out if out['input_tokens'] is not None or out['output_tokens'] is not None else None
 
 
+def _step(own, last, calls):
+    """What the running total moved by since the `last` one and `calls` (usage dicts) do not account for: a shortfall, or None
+    when the two cannot be compared. The total starts again from 0 in some files. It leaves out the request that compacts a
+    session, so of several calls one may be more than it moved by; of one call alone that is a contradiction."""
+    if last is not None and any(own[k] is not None and last[k] is not None and own[k] < last[k] for k in FIELDS):
+        last = None
+    moved = {k: own[k] if last is None else None if None in (own[k], last[k]) else own[k] - last[k] for k in FIELDS}
+    lost = capture.shortfall(moved, calls)
+    if lost is None and len(calls) > 1:
+        for one in calls:
+            lost = lost or capture.shortfall(moved, [one])
+    return lost
+
+
 def _scan(path, skipped, stats):
     """One session file as read: its usage records, the token_count lines no record stands for, the signature of every
     token_count that moved the running total, and the ids those paired with a record would have had. token_usage_record
@@ -82,11 +99,15 @@ def _scan(path, skipped, stats):
     state = {'provider': 'openai', 'model': None, 'turn': None, 'session': None}
     records, counts, seen, paired, ancestors = [], [], [], set(), set()
     last_total, covered, spare, done, reported = None, False, None, False, False
+    own, since_step, missing, times = None, [], dict.fromkeys(capture.COUNTERS, 0), []
     try:
         for obj in _lines(path, skipped, KEEP, _opener(path)):
             kind, p = obj.get('type'), obj.get('payload')
             if type(p) is not dict:
                 continue
+            at = _epoch(obj.get('timestamp'))
+            if at is not None:
+                times = [min([at, *times[:1]]), max([at, *times[1:]])]
             if kind == 'session_meta':
                 sid = _s(p.get('id')) or _s(p.get('session_id'))
                 if state['session'] is None:
@@ -116,12 +137,23 @@ def _scan(path, skipped, stats):
                 eid = _record_id(thread, rid) if rid and thread else None
                 covered = bool(u is not None and eid) and _accepted(_event(
                     ts, eid, u, model or state['model'], thread, turn or state['turn'], state['provider'], Counter()))
+                if covered:
+                    since_step.append(u)
                 spare = None if covered else eid  # a count standing in takes the record's id, so copies count once
                 records.append((ts, u, thread, rid, model, turn, dict(state)))
             elif kind == 'event_msg' and p.get('type') == 'token_count':
                 info = p.get('info')
                 reported = reported or type(info) is dict
                 total = info.get('total_token_usage') if type(info) is dict else None
+                sums = _totals(total) if total != last_total else None
+                if sums:
+                    use = _usage(info.get('last_token_usage'))
+                    if not covered and _countable(use, _epoch(obj.get('timestamp')), state):
+                        since_step.append(use)
+                    if own is not None or not ancestors - {None}:  # a fork's own total starts with its parent's use
+                        step = _step(sums, own, since_step)
+                        missing = missing and step and capture.plus(missing, step)
+                    own, since_step = sums, []
                 if type(info) is dict and type(info.get('last_token_usage')) is dict and total != last_total:
                     tot = _int(total.get('total_tokens')) if type(total) is dict else None
                     use = _usage(info['last_token_usage'])
@@ -140,8 +172,27 @@ def _scan(path, skipped, stats):
     if done and not reported:  # a turn finished and no usage line was recognised: a format this reader does not know
         skipped['turns_without_usage_file'] += 1
     ancestors -= {None, state['session']}
+    first, last = times or (None, None)
+    if done and not reported:  # calls were made and none left a number
+        captured = dict(missing=capture.UNSIZED, first=first, last=last)
+    else:
+        captured = dict(missing=missing, first=first, last=last) if own else None
     return {'session': state['session'], 'ancestors': ancestors, 'records': records, 'counts': counts, 'seen': seen,
-            'paired': paired}
+            'paired': paired, 'captured': captured}
+
+
+def _totals(total):
+    """The counters of a running total, which may exceed what one call can hold (_int), or None without input and output."""
+    if type(total) is not dict:
+        return None
+    out = {k: v if type(v := total.get(name)) is int and v >= 0 else None for k, name in FIELDS.items()}
+    return None if None in (out['input_tokens'], out['output_tokens']) else out
+
+
+def _countable(use, ts, state):
+    """Whether a token_count line becomes a row of the ledger."""
+    return bool(use and state['session']) and _accepted(_event(
+        ts, _count_id(state['session'], 0), use, state['model'], state['session'], state['turn'], state['provider'], Counter()))
 
 
 def _replayed(own, parent):
@@ -155,7 +206,7 @@ def _replayed(own, parent):
 
 
 def _file_events(path, skipped, stats, related):
-    """``(events, paired)`` of one session file (before ``since`` and validation). ``related(session_id)`` gives the
+    """``(events, paired, (session, captured))`` of one session file (before ``since`` and validation). ``related(session_id)`` gives the
     scans of the other files of that session: a fork's copy of its parent's token_count lines is the parent's usage,
     and a token_count that a copy of this session paired with a record is that record's response."""
     scan = _scan(path, skipped, stats)
@@ -181,7 +232,7 @@ def _file_events(path, skipped, stats, related):
             continue
         events.append(_event(ts, eid or _count_id(st['session'], total), use, st['model'], st['session'], st['turn'],
                              st['provider'], skipped))
-    return [e for e in events if e], paired
+    return [e for e in events if e], paired, (scan['session'], scan['captured'])
 
 
 def _record_id(thread, rid):
@@ -251,6 +302,16 @@ def _save_checkpoint(home, data):
         raise
 
 
+def _merged(a, b):
+    """Two files of one session: which calls either lost is not worked out, so the larger amount of each counter stays."""
+    if a['missing'] is None or b['missing'] is None:
+        missing = None
+    else:
+        missing = {k: None if None in (a['missing'][k], b['missing'][k]) else max(a['missing'][k], b['missing'][k]) for k in capture.COUNTERS}
+    times = [[x[k] for x in (a, b) if x[k] is not None] for k in ('first', 'last')]
+    return dict(missing=missing, first=min(times[0], default=None), last=max(times[1], default=None))
+
+
 def ingest(codex_dir, home=None, since_days=None, dry_run=False, full=False, now=None):
     """Scan, map and (unless dry_run) record. Returns counts only. A file whose size and mtime match the checkpoint
     is skipped; the checkpoint is saved only after a successful write and never when ``since_days`` cut calls off."""
@@ -263,7 +324,7 @@ def ingest(codex_dir, home=None, since_days=None, dry_run=False, full=False, now
         raise ReadError(type(exc).__name__) from None
     old = {} if full else _load_checkpoint(home)
     old = {k: v for k, v in old.items() if type(v) is dict}  # an old/foreign checkpoint is just a full re-read
-    new, paired, scans, named = {}, set(), {}, defaultdict(list)
+    new, paired, scans, named, captured = {}, set(), {}, defaultdict(list), {}
     for path in files:  # Codex ends a rollout's name with its thread id: index every dash-separated ending
         parts = path.name.split('.', 1)[0].split('-')
         for i in range(len(parts)):
@@ -284,7 +345,7 @@ def ingest(codex_dir, home=None, since_days=None, dry_run=False, full=False, now
         except OSError:
             skipped['unreadable_file'] += 1
             continue
-        mark = {'size': st.st_size, 'mtime_ns': st.st_mtime_ns}
+        mark = {'size': st.st_size, 'mtime_ns': st.st_mtime_ns, 'capture': CAPTURE}
         if old.get(_key(path, codex_dir)) == mark:
             stats['unchanged_files'] += 1
             new[_key(path, codex_dir)] = mark
@@ -294,7 +355,9 @@ def ingest(codex_dir, home=None, since_days=None, dry_run=False, full=False, now
             continue
         bad = skipped['unreadable_file']
         # read errors inside a file are counted as unreadable_file
-        events, described = _file_events(path, skipped, stats, partial(related, current=path))
+        events, described, (session, own) = _file_events(path, skipped, stats, partial(related, current=path))
+        if session and own:
+            captured[session] = _merged(captured[session], own) if session in captured else own
         paired |= described
         for e in events:
             # one call per response, even across forked/archived copies; an unusable one never takes a usable one's place,
@@ -329,12 +392,17 @@ def ingest(codex_dir, home=None, since_days=None, dry_run=False, full=False, now
             except (OSError, sqlite3.Error) as exc:  # the new rows are committed; the files are read again next run
                 upgraded = None
                 issues.append(f'upgrade skipped: {type(exc).__name__}')
+    if captured and not dry_run:
+        try:
+            capture.save(sdk.ledger_path(sources.hermes_home(home), AGENT), captured, replace=full, now=now)
+        except (OSError, sqlite3.Error) as exc:
+            issues.append(f'capture check not kept: {type(exc).__name__}')
     if not dry_run and since is None and not issues:
         _save_checkpoint(home, new)
     skipped = {k: v for k, v in sorted(skipped.items()) if v}
     return {'files': len(files), 'calls': calls, 'written': written,
             'duplicates': 0 if dry_run else calls - written - rejected, 'upgraded': upgraded, 'skipped': skipped,
-            **dict(sorted(stats.items())), 'dry_run': dry_run, **({'issues': issues} if issues else {})}
+            **dict(sorted(stats.items())), 'capture': capture.summary(captured), 'dry_run': dry_run, **({'issues': issues} if issues else {})}
 
 
 # --- tool results and session metadata (report time, in memory only) ---------------------------------------------
@@ -607,6 +675,8 @@ def run(args):
                                                                   'usage_limit_turns') if out.get(k))
     print(f"files {out['files']}, calls {out['calls']}, written {out['written']}, duplicates {out['duplicates']}"
           f"{extra}, skipped: {skips}" + (' (dry run: nothing written)' if args.dry_run else ''))
+    if out['capture']['sessions_compared']:
+        print(capture.compared(AGENT, out['capture']))
     if out['limits']:
         print(_limits_text(out['limits']))
     return 0

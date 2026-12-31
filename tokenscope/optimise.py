@@ -21,7 +21,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import anomalies, attrib, breakdown, hermesconfig, latency, measure, modelcaps, outcomes, profile, roundtrip, sources, summary
+from . import anomalies, attrib, breakdown, capture, hermesconfig, latency, measure, modelcaps, outcomes, profile, roundtrip, sources, summary
 from .diagnose import DEFAULT_WEIGHTS, LABEL, tokens_known
 from .measure import answered, figure, separate_sessions
 
@@ -170,6 +170,7 @@ class Snapshot:
         dirs = {k: v for k, v in (('claude-code', claude_dir), ('codex', codex_dir), ('opencode', opencode_dir)) if v}
         self.meta = sources.load_sessions(self.home, self.only if scope_sessions and source != 'claude-code' else None,
                                           **({'dirs': dirs} if dirs else {}))
+        self.gaps = capture.load(self.home, self.attempts, self.mult) if self.tasks else {}
         self.results = list(sources.load_tool_results(self.home, self.only, self.since)) if source in ('hermes', 'all') else []
         self.hermes_results = len(self.results)
         # --home does not move Claude Code's transcripts, so 'all' reads them only for a home that records Claude Code (or
@@ -232,7 +233,7 @@ class Snapshot:
     def _derive(self):
         # A task also paid for its failed attempts and for calls before the window. Rules draw conclusions from joined_all:
         # `joined` has only the tasks with a known cost, and what the others cost could reverse any comparison.
-        self.joined_all = outcomes.join(self.tasks, self.attempts, self.meta, self.mult) if self.tasks else []
+        self.joined_all = outcomes.join(self.tasks, self.attempts, self.meta, self.mult, gaps=getattr(self, 'gaps', None)) if self.tasks else []
         if self.only:
             self.joined_all = [t for t in self.joined_all if outcomes._dominant(t, 1) in (*self.only, 'mixed', 'unknown', outcomes.UNDECIDED)]
         self.joined = [t for t in self.joined_all if t['cost'] is not None]
@@ -408,6 +409,7 @@ def capabilities(s):
     was found here, not that the source can never provide it. ``reasons`` says why a level is not 'available'."""
     out = {}
     lat = latency_availability(s)
+    captured = capture.ledgers(s.home, list(capture.OWN_TOTALS), s.since) if getattr(s, 'home', None) else {}
     level = lambda n, d: 'unavailable' if not n else 'available' if n == d else 'partial'  # noqa: E731
     failed_by = {_source_of(str(r.get('profile') or '')) for r in s.failed}
     for kind in sorted({_source_of(r['profile']) for r in s.rows}):
@@ -436,8 +438,11 @@ def capabilities(s):
                 reasons['repeated_reads'] = 'Codex has no whole-file read tool, so R02 does not apply'
                 if any(r.get('profile') == 'agent:codex' and r['tool'] == 'exec' for r in s.results):
                     reasons['command_families'] = 'commands run inside the exec tool are not read'
-            elif kind == 'opencode':
-                reasons['token_usage'] = 'a lower bound: calls OpenCode does not store as messages are not counted'
+            c = captured.get(f'agent:{kind}')
+            if c and c['state'] == 'known_gap':
+                reasons['token_usage'] = 'a lower bound: ' + capture.reason(f'agent:{kind}', c)
+            elif not c or c['state'] == 'not_checked':
+                reasons['token_usage'] = ('a lower bound: ' if kind == 'opencode' else '') + f'not every session was compared with the totals {kind} keeps, so missing calls may not show'
             told = sum(bool(m.get('parent_known')) for m in metas)
             deleg = level(told, len(keys))
             if deleg != 'available':
@@ -458,7 +463,7 @@ def capabilities(s):
         projects = level(placed, len(keys))
         if kind in sources.RESULT_AGENTS and projects != 'available':
             reasons['project_attribution'] = f'{len(keys) - placed} of {len(keys)} sessions have no directory on record'
-        out[kind] = dict(calls=len(rs), token_usage=level(len(known), len(rs)), cache_accounting=level(len(cache), len(rs)),
+        out[kind] = dict(calls=len(rs), token_usage='partial' if (captured.get(f'agent:{kind}') or {}).get('state') == 'known_gap' and known else level(len(known), len(rs)), cache_accounting=level(len(cache), len(rs)),
                          tool_attribution=tools, delegation=deleg, project_attribution=projects,
                          failed_calls=failed,
                          verified_outcomes=('available' if s.tasks else 'not recorded' if getattr(s, 'shared_evidence', True)
