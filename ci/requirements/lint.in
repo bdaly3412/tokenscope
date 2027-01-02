@@ -1,5 +1,5 @@
 # CI lint tools. PyYAML is for .github/ci_proof.py selftest, which reads the workflows.
 ruff==0.17.8
 actionlint-py==1.7.12.25
-zizmor==1.33.1
+zizmor==1.34.0
 pyyaml==6.0.5
